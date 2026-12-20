@@ -4,7 +4,7 @@ use crate::scripts_ps::{powershell, ps_quote};
 use crate::scripts_run::{script, text};
 use std::process::Command;
 
-const RELEASES: &str = "https://github.com/alexpantiukhin/Al.LocalRunner/releases";
+const RELEASES: &str = "https://github.com/alexpantiukhin/LocalRunner/releases";
 
 const NO_NETWORK: &str = "function Test-Elevated { $false }; \
      function Get-ReleaseFile { param($Url, $OutFile) $global:net += $Url }; \

@@ -15,12 +15,12 @@ services:
     build:
       dockerfile_inline: |
         FROM debian:bookworm-slim
-        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
+        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
     command: ["localrunner", "runner", "run", "--name", "heavy"]
   linux-light:
     build:
       dockerfile_inline: |
-        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
+        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
     hostname: light
     command: ["localrunner", "runner", "run"]
   other:

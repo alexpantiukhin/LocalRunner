@@ -1,4 +1,4 @@
-Al.LocalRunner
+LocalRunner
 Copyright (C) 2026 Alex Pantiukhin
 
 This program is free software: you can redistribute it and/or modify it under
@@ -11,7 +11,7 @@ version 3:
 
 Anyone who copies, modifies or distributes this program or a work based on it
 must preserve this copyright notice and the attribution "Alex Pantiukhin,
-https://github.com/alexpantiukhin/Al.LocalRunner" in the source files, in the
+https://github.com/alexpantiukhin/LocalRunner" in the source files, in the
 documentation (including the README) and in the legal notices that the work
 displays, if it displays any. A modified version must be marked as modified
 and must not be presented as the original.

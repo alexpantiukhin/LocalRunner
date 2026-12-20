@@ -6,7 +6,7 @@ use std::io::Read;
 use std::time::Duration;
 
 /// The repository releases are published in.
-pub const REPOSITORY: &str = "alexpantiukhin/Al.LocalRunner";
+pub const REPOSITORY: &str = "alexpantiukhin/LocalRunner";
 
 const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);

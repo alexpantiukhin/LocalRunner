@@ -179,7 +179,7 @@ fn runner_is_built_from_an_inline_dockerfile_with_visible_packages_and_the_publi
     let parts: Vec<&str> = copies[0].split_whitespace().collect();
     assert_eq!(
         parts[0],
-        format!("--from=ghcr.io/alexpantiukhin/al.localrunner:{VERSION}"),
+        format!("--from=ghcr.io/alexpantiukhin/localrunner:{VERSION}"),
         "the binary comes from the image of the same version"
     );
     assert_eq!(

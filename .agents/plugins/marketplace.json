@@ -5,7 +5,7 @@
       "name": "localrunner",
       "source": {
         "source": "git-subdir",
-        "url": "https://github.com/alexpantiukhin/Al.LocalRunner",
+        "url": "https://github.com/alexpantiukhin/LocalRunner",
         "path": "./plugin",
         "ref": "main"
       },

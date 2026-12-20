@@ -13,7 +13,7 @@ COMPOSE = [
     "services:",
     "  broker:",
     "    image: al-localrunner:0.8.0",
-    "        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.8.0 /usr/local/bin/localrunner /usr/local/bin/localrunner",
+    "        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.8.0 /usr/local/bin/localrunner /usr/local/bin/localrunner",
     "    ports: [\"127.0.0.1:7443:7443\"]",
 ]
 COMPOSE_NEW = [l.replace("0.8.0", "0.9.0") for l in COMPOSE]

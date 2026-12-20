@@ -1,4 +1,4 @@
-# Al.LocalRunner
+# LocalRunner
 
 **English** | [Русский](README.ru.md)
 
@@ -106,14 +106,14 @@ The simplest way: connect the plugin and ask the agent. The plugin gives the age
 Claude Code:
 
 ```
-claude plugin marketplace add alexpantiukhin/Al.LocalRunner
+claude plugin marketplace add alexpantiukhin/LocalRunner
 claude plugin install localrunner@al-localrunner
 ```
 
 Codex:
 
 ```
-codex plugin marketplace add alexpantiukhin/Al.LocalRunner
+codex plugin marketplace add alexpantiukhin/LocalRunner
 codex plugin add localrunner@al-localrunner
 ```
 
@@ -138,7 +138,7 @@ The skills never raise rights on their own and never print join codes or tokens.
 1. Install the binary. Take the script from a release, not from a branch (the repository copy holds the placeholder `@RELEASE_PUBKEY@` and refuses to install). Linux and macOS:
 
    ```
-   curl -fsSL https://github.com/alexpantiukhin/Al.LocalRunner/releases/latest/download/install.sh | sh -s -- --role all
+   curl -fsSL https://github.com/alexpantiukhin/LocalRunner/releases/latest/download/install.sh | sh -s -- --role all
    ```
 
    The script needs `curl` (or `wget`), `tar` and `ssh-keygen` (OpenSSH 8.1 or newer) to check the signature. A minimal image may lack them: on Debian and Ubuntu `apt-get install curl tar openssh-client`, on Alpine `apk add curl tar openssh-client`, on Fedora `dnf install curl tar openssh-clients`. The script names the package when a tool is missing.
@@ -146,7 +146,7 @@ The skills never raise rights on their own and never print join codes or tokens.
    Windows (PowerShell, as an ordinary user; the script takes parameters only as a file):
 
    ```
-   Invoke-WebRequest https://github.com/alexpantiukhin/Al.LocalRunner/releases/latest/download/install.ps1 -OutFile install.ps1
+   Invoke-WebRequest https://github.com/alexpantiukhin/LocalRunner/releases/latest/download/install.ps1 -OutFile install.ps1
    powershell -ExecutionPolicy Bypass -File .\install.ps1 --role all
    ```
 
@@ -188,7 +188,7 @@ The skills never raise rights on their own and never print join codes or tokens.
 
 ### Release scripts
 
-Copies with the release public key built in are attached to every release (https://github.com/alexpantiukhin/Al.LocalRunner/releases); take the script from there, not from a branch. The role is set by `--role hub|broker|runner|all` (default `all`). Other parameters: `--version X.Y.Z`, `--dir DIR`, `--offline ARCHIVE`, `--allow-elevated`, `--upgrade` (update an installed copy, see "Updating"); `--help` lists them. `latest` does not point to a pre-release: use the tag and the version, for example `.../releases/download/v0.1.0-rc1/install.sh` and `--version 0.1.0-rc1`. The script checks the signature of `SHA256SUMS` and the SHA-256 of the archive and installs nothing on any mismatch. While there is no regular release, build from source or use the pre-release link.
+Copies with the release public key built in are attached to every release (https://github.com/alexpantiukhin/LocalRunner/releases); take the script from there, not from a branch. The role is set by `--role hub|broker|runner|all` (default `all`). Other parameters: `--version X.Y.Z`, `--dir DIR`, `--offline ARCHIVE`, `--allow-elevated`, `--upgrade` (update an installed copy, see "Updating"); `--help` lists them. `latest` does not point to a pre-release: use the tag and the version, for example `.../releases/download/v0.1.0-rc1/install.sh` and `--version 0.1.0-rc1`. The script checks the signature of `SHA256SUMS` and the SHA-256 of the archive and installs nothing on any mismatch. While there is no regular release, build from source or use the pre-release link.
 
 ### From source
 
@@ -547,7 +547,7 @@ Only the broker needs an incoming port. There is no automatic broker discovery o
 
 ## Docker Compose
 
-Files: `install/Dockerfile`, `install/compose.yaml`, `install/policy.toml`, `install/runner.toml`. The published image holds only the binary on top of `debian:bookworm-slim` (a shell, glibc, CA certificates) and does not run as root; it stays minimal. Every release publishes it as `ghcr.io/alexpantiukhin/al.localrunner:<version>` and attaches a `compose.yaml` that uses it.
+Files: `install/Dockerfile`, `install/compose.yaml`, `install/policy.toml`, `install/runner.toml`. The published image holds only the binary on top of `debian:bookworm-slim` (a shell, glibc, CA certificates) and does not run as root; it stays minimal. Every release publishes it as `ghcr.io/alexpantiukhin/localrunner:<version>` and attaches a `compose.yaml` that uses it.
 
 The standard way to run a runner is an image of your own that `compose.yaml` builds itself, with no repository and no separate Dockerfile: the runner service has `build: dockerfile_inline`, where you pick the base OS and the packages in one visible list, and the binary is copied from the published image of the same version:
 
@@ -559,7 +559,7 @@ runner:
       RUN apt-get update \
           && apt-get install -y --no-install-recommends ca-certificates git python3 \
           && rm -rf /var/lib/apt/lists/*
-      COPY --from=ghcr.io/alexpantiukhin/al.localrunner:<version> /usr/local/bin/localrunner /usr/local/bin/localrunner
+      COPY --from=ghcr.io/alexpantiukhin/localrunner:<version> /usr/local/bin/localrunner /usr/local/bin/localrunner
       # ... directories, ENV and USER as in install/compose.yaml
 ```
 
@@ -754,7 +754,7 @@ The installation scope is set by `--scope`:
 | `local` | local repository settings, not committed | only you and only in this repository |
 | `user` (default) | user settings | you, in every project |
 
-From a local copy of the repository, give the path to the directory that holds `.claude-plugin/` instead of `alexpantiukhin/Al.LocalRunner`. Removal:
+From a local copy of the repository, give the path to the directory that holds `.claude-plugin/` instead of `alexpantiukhin/LocalRunner`. Removal:
 
 ```
 claude plugin uninstall localrunner@al-localrunner --scope <scope>
@@ -803,7 +803,7 @@ Flags of `submit` and `run`: `--note`, `--platform`, `--timeout <s>` (lowers the
 
 ## Releasing
 
-1. Put one version `X.Y.Z` everywhere: `version` of every `crates/*/Cargo.toml`, `image: al-localrunner:X.Y.Z` and `COPY --from=ghcr.io/alexpantiukhin/al.localrunner:X.Y.Z` in `install/compose.yaml`, `version` of `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json`. Run `localrunner run rust-lock --as <label>` so `Cargo.lock` follows without a build (CI and the release build use `--locked`). A pre-release carries the suffix in all of them, for example `0.2.0-rc1`.
+1. Put one version `X.Y.Z` everywhere: `version` of every `crates/*/Cargo.toml`, `image: al-localrunner:X.Y.Z` and `COPY --from=ghcr.io/alexpantiukhin/localrunner:X.Y.Z` in `install/compose.yaml`, `version` of `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json`. Run `localrunner run rust-lock --as <label>` so `Cargo.lock` follows without a build (CI and the release build use `--locked`). A pre-release carries the suffix in all of them, for example `0.2.0-rc1`.
 2. Open a pull request and wait for `ci-ok`: it is required for `main`, nothing is merged before it passes. A pull request that changes only these version lines (and the matching `version` entries of `Cargo.lock`), together with `.github/release-notes.md`, skips the `rust` matrix, because the same code was tested before the bump; the cheap `lockfile` job runs `cargo metadata --locked` instead, so a `Cargo.toml` and a `Cargo.lock` that disagree fail before the tag. Any other changed line or file, or a diff that cannot be read, runs the full matrix (`.github/scripts/version_only.py`).
 3. Tag the merge commit `vX.Y.Z` and push the tag after the merge, on the merge commit: the first job of the `release` workflow fails at once when the tagged commit is not reachable from `main`. The workflow then builds the archives for five platforms and fails when `localrunner --version` differs from the tag, then (environment `release`, which may wait for approval) signs `SHA256SUMS` with the release key and publishes the archives with `install.sh` and `install.ps1`. `latest` does not point to a pre-release.
 4. Check the release on one machine with `install.sh --upgrade --version X.Y.Z` (or `install.ps1`), then `localrunner doctor`. The broker OS service keeps its own copy of the binary and is updated by hand (see "Autostart, stop, update, uninstall"); other machines follow one by one, the broker first unless the major protocol version changes.

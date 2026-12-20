@@ -1,7 +1,7 @@
 use crate::{install_file, repo_root};
 use std::process::Command;
 
-const RELEASES: &str = "https://github.com/alexpantiukhin/Al.LocalRunner/releases";
+const RELEASES: &str = "https://github.com/alexpantiukhin/LocalRunner/releases";
 const NAMESPACE: &str = "al-localrunner-release";
 pub const KEY_PLACEHOLDER: &str = "@RELEASE_PUBKEY@";
 
