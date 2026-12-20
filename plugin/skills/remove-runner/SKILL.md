@@ -1,7 +1,7 @@
 ---
 name: remove-runner
 description: >-
-  Use to remove a runner or a client (hub) from a broker, or to uninstall Al.LocalRunner from this
+  Use to remove a runner or a client (hub) from a broker, or to uninstall LocalRunner from this
   machine. Triggers: "remove runner", "revoke client", "uninstall localrunner", "удали раннер",
   "отзови клиента", "удали localrunner".
 ---

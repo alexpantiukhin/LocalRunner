@@ -1,4 +1,4 @@
-# Al.LocalRunner
+# LocalRunner
 
 [English](README.md) | **Русский**
 
@@ -106,14 +106,14 @@ flowchart TB
 Claude Code:
 
 ```
-claude plugin marketplace add alexpantiukhin/Al.LocalRunner
+claude plugin marketplace add alexpantiukhin/LocalRunner
 claude plugin install localrunner@al-localrunner
 ```
 
 Codex:
 
 ```
-codex plugin marketplace add alexpantiukhin/Al.LocalRunner
+codex plugin marketplace add alexpantiukhin/LocalRunner
 codex plugin add localrunner@al-localrunner
 ```
 
@@ -138,7 +138,7 @@ codex plugin add localrunner@al-localrunner
 1. Установите бинарник. Берите скрипт из релиза, а не из ветки (копия в репозитории содержит метку `@RELEASE_PUBKEY@` и отказывается что-либо ставить). Linux и macOS:
 
    ```
-   curl -fsSL https://github.com/alexpantiukhin/Al.LocalRunner/releases/latest/download/install.sh | sh -s -- --role all
+   curl -fsSL https://github.com/alexpantiukhin/LocalRunner/releases/latest/download/install.sh | sh -s -- --role all
    ```
 
    Скрипту нужны `curl` (или `wget`), `tar` и `ssh-keygen` (OpenSSH 8.1 или новее) для проверки подписи. В минимальном образе их может не быть: в Debian и Ubuntu `apt-get install curl tar openssh-client`, в Alpine `apk add curl tar openssh-client`, в Fedora `dnf install curl tar openssh-clients`. Если инструмента нет, скрипт называет пакет.
@@ -146,7 +146,7 @@ codex plugin add localrunner@al-localrunner
    Windows (PowerShell, от обычного пользователя; скрипт принимает параметры только как файл):
 
    ```
-   Invoke-WebRequest https://github.com/alexpantiukhin/Al.LocalRunner/releases/latest/download/install.ps1 -OutFile install.ps1
+   Invoke-WebRequest https://github.com/alexpantiukhin/LocalRunner/releases/latest/download/install.ps1 -OutFile install.ps1
    powershell -ExecutionPolicy Bypass -File .\install.ps1 --role all
    ```
 
@@ -188,7 +188,7 @@ codex plugin add localrunner@al-localrunner
 
 ### Скрипты релиза
 
-Копии с вшитым открытым ключом выпуска лежат среди файлов каждого релиза (https://github.com/alexpantiukhin/Al.LocalRunner/releases); берите скрипт оттуда, а не из ветки. Роль задаёт `--role hub|broker|runner|all` (по умолчанию `all`). Остальные параметры: `--version X.Y.Z`, `--dir DIR`, `--offline ARCHIVE`, `--allow-elevated`, `--upgrade` (обновить установленную копию, см. «Обновление»); список даёт `--help`. Для предварительного релиза `latest` в ссылке не подходит: подставьте тег и версию, например `.../releases/download/v0.1.0-rc1/install.sh` и `--version 0.1.0-rc1`. Скрипт проверяет подпись `SHA256SUMS` и SHA-256 архива и при любом несовпадении ничего не ставит. Пока нет ни одного обычного релиза, используйте сборку из исходников или ссылку на предварительный.
+Копии с вшитым открытым ключом выпуска лежат среди файлов каждого релиза (https://github.com/alexpantiukhin/LocalRunner/releases); берите скрипт оттуда, а не из ветки. Роль задаёт `--role hub|broker|runner|all` (по умолчанию `all`). Остальные параметры: `--version X.Y.Z`, `--dir DIR`, `--offline ARCHIVE`, `--allow-elevated`, `--upgrade` (обновить установленную копию, см. «Обновление»); список даёт `--help`. Для предварительного релиза `latest` в ссылке не подходит: подставьте тег и версию, например `.../releases/download/v0.1.0-rc1/install.sh` и `--version 0.1.0-rc1`. Скрипт проверяет подпись `SHA256SUMS` и SHA-256 архива и при любом несовпадении ничего не ставит. Пока нет ни одного обычного релиза, используйте сборку из исходников или ссылку на предварительный.
 
 ### Из исходников
 
@@ -550,7 +550,7 @@ on        = ["passed", "failed", "killed", "cancelled", "timeout"]   # по ум
 
 ## Docker Compose
 
-Файлы: `install/Dockerfile`, `install/compose.yaml`, `install/policy.toml`, `install/runner.toml`. Опубликованный образ содержит только бинарник поверх `debian:bookworm-slim` (оболочка, glibc, сертификаты CA), работает не от root и остаётся минимальным. Каждый релиз публикует его как `ghcr.io/alexpantiukhin/al.localrunner:<версия>` и прикладывает `compose.yaml`, который его использует.
+Файлы: `install/Dockerfile`, `install/compose.yaml`, `install/policy.toml`, `install/runner.toml`. Опубликованный образ содержит только бинарник поверх `debian:bookworm-slim` (оболочка, glibc, сертификаты CA), работает не от root и остаётся минимальным. Каждый релиз публикует его как `ghcr.io/alexpantiukhin/localrunner:<версия>` и прикладывает `compose.yaml`, который его использует.
 
 Стандартный способ запустить раннер — собственный образ, который собирает сам `compose.yaml`, без репозитория и отдельного Dockerfile: у сервиса раннера есть `build: dockerfile_inline`, где вы выбираете базовую ОС и пакеты одним видимым списком, а бинарник копируется из опубликованного образа той же версии:
 
@@ -562,7 +562,7 @@ runner:
       RUN apt-get update \
           && apt-get install -y --no-install-recommends ca-certificates git python3 \
           && rm -rf /var/lib/apt/lists/*
-      COPY --from=ghcr.io/alexpantiukhin/al.localrunner:<version> /usr/local/bin/localrunner /usr/local/bin/localrunner
+      COPY --from=ghcr.io/alexpantiukhin/localrunner:<version> /usr/local/bin/localrunner /usr/local/bin/localrunner
       # ... каталоги, ENV и USER как в install/compose.yaml
 ```
 
@@ -757,7 +757,7 @@ localrunner uninstall [--purge] [--yes] [--dry-run]
 | `local` | локальные настройки репозитория, не коммитятся | только вам и только в этом репозитории |
 | `user` (по умолчанию) | настройки пользователя | вам во всех проектах |
 
-Из локальной копии репозитория вместо `alexpantiukhin/Al.LocalRunner` укажите путь к каталогу, в котором лежит `.claude-plugin/`. Удаление:
+Из локальной копии репозитория вместо `alexpantiukhin/LocalRunner` укажите путь к каталогу, в котором лежит `.claude-plugin/`. Удаление:
 
 ```
 claude plugin uninstall localrunner@al-localrunner --scope <область>
@@ -806,7 +806,7 @@ codex plugin marketplace remove al-localrunner
 
 ## Выпуск версии
 
-1. Везде одна версия `X.Y.Z`: `version` каждого `crates/*/Cargo.toml`, `image: al-localrunner:X.Y.Z` и `COPY --from=ghcr.io/alexpantiukhin/al.localrunner:X.Y.Z` в `install/compose.yaml`, `version` в `plugin/.claude-plugin/plugin.json` и `plugin/.codex-plugin/plugin.json`. Выполните `localrunner run rust-lock --as <метка>`, чтобы `Cargo.lock` обновился без сборки (CI и сборка релиза идут с `--locked`). У пре-релиза суффикс во всех местах, например `0.2.0-rc1`.
+1. Везде одна версия `X.Y.Z`: `version` каждого `crates/*/Cargo.toml`, `image: al-localrunner:X.Y.Z` и `COPY --from=ghcr.io/alexpantiukhin/localrunner:X.Y.Z` в `install/compose.yaml`, `version` в `plugin/.claude-plugin/plugin.json` и `plugin/.codex-plugin/plugin.json`. Выполните `localrunner run rust-lock --as <метка>`, чтобы `Cargo.lock` обновился без сборки (CI и сборка релиза идут с `--locked`). У пре-релиза суффикс во всех местах, например `0.2.0-rc1`.
 2. Откройте pull request и дождитесь `ci-ok`: проверка обязательна для `main`, до её прохождения слить нельзя. Pull request, меняющий только эти строки версии (и соответствующие записи `version` в `Cargo.lock`) вместе с `.github/release-notes.md`, пропускает матрицу `rust`: тот же код уже проверен до повышения версии; вместо неё идёт дешёвое задание `lockfile` с `cargo metadata --locked`, так что расхождение `Cargo.toml` и `Cargo.lock` падает до тега. Любая другая изменённая строка или файл, а также дифф, который не удалось прочитать, запускают полную матрицу (`.github/scripts/version_only.py`).
 3. Поставьте на коммит слияния тег `vX.Y.Z` и отправьте тег только после слияния: первое задание workflow `release` сразу падает, если помеченный коммит не достижим из `main`. Затем workflow собирает архивы для пяти платформ и падает, если `localrunner --version` не равна тегу, затем (окружение `release`, оно может ждать подтверждения) подписывает `SHA256SUMS` ключом релиза и публикует архивы с `install.sh` и `install.ps1`. `latest` не указывает на пре-релиз.
 4. Проверьте релиз на одной машине: `install.sh --upgrade --version X.Y.Z` (или `install.ps1`), затем `localrunner doctor`. Служба брокера в ОС держит свою копию бинарника и обновляется вручную (см. «Автозапуск, остановка, обновление, удаление»); остальные машины по очереди, брокер первым, если не меняется старшая версия протокола.

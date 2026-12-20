@@ -47,7 +47,7 @@ services:
         RUN apt-get update \
             && apt-get install -y --no-install-recommends ca-certificates git python3 \
             && rm -rf /var/lib/apt/lists/*
-        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.32.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
+        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.32.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
         RUN mkdir -p /var/lib/al-localrunner /etc/al-localrunner /run/al-localrunner \
             && chown 65532:65532 /var/lib/al-localrunner /etc/al-localrunner /run/al-localrunner
         ENV LOCALRUNNER_STATE_DIR=/var/lib/al-localrunner LOCALRUNNER_CONFIG_DIR=/etc/al-localrunner

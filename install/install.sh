@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-RELEASES_URL="https://github.com/alexpantiukhin/Al.LocalRunner/releases"
+RELEASES_URL="https://github.com/alexpantiukhin/LocalRunner/releases"
 RELEASE_KEY="@RELEASE_PUBKEY@"
 SIG_NAMESPACE="al-localrunner-release"
 

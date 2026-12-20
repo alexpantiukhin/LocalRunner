@@ -13,7 +13,7 @@ COMPOSE = [
     "services:",
     "  broker:",
     "    image: al-localrunner:0.8.0",
-    "        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.8.0 /usr/local/bin/localrunner /usr/local/bin/localrunner",
+    "        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.8.0 /usr/local/bin/localrunner /usr/local/bin/localrunner",
     "    ports: [\"127.0.0.1:7443:7443\"]",
 ]
 COMPOSE_NEW = [l.replace("0.8.0", "0.9.0") for l in COMPOSE]
@@ -51,6 +51,11 @@ class VersionOnly(unittest.TestCase):
         only_image = [COMPOSE_NEW[0], COMPOSE_NEW[1], COMPOSE_NEW[2], COMPOSE[3], COMPOSE[4]]
         old = COMPOSE
         self.assertTrue(check({"install/compose.yaml": (old, only_image)}))
+
+    def test_the_old_image_name_of_the_copy_from_is_a_version_line_too(self):
+        old_name = [l.replace("alexpantiukhin/localrunner", "alexpantiukhin/al.localrunner") for l in COMPOSE]
+        old_name_new = [l.replace("0.8.0", "0.9.0") for l in old_name]
+        self.assertTrue(check({"install/compose.yaml": (old_name, old_name_new)}))
 
     def test_another_line_next_to_the_version_gives_the_full_matrix(self):
         for path, old, new, extra in [

@@ -1,7 +1,7 @@
 ---
 name: repo-setup
 description: >-
-  Use to set up Al.LocalRunner in a repository interactively: find what is heavy, write the
+  Use to set up LocalRunner in a repository interactively: find what is heavy, write the
   profiles file and the `temp/` ignore line after you confirm each diff, and check the result.
   Triggers: "set up localrunner in this repo", "configure profiles", "настрой localrunner в
   репозитории", "добавь профили раннера", "что тяжёлое запускать через раннер".

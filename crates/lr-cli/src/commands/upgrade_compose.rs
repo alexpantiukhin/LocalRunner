@@ -7,7 +7,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const MARKERS: [&str; 2] = ["al-localrunner:", "al.localrunner:"];
+const MARKERS: [&str; 3] = [
+    "al-localrunner:",
+    "al.localrunner:",
+    "alexpantiukhin/localrunner:",
+];
 
 /// Runs `docker compose`.
 pub trait Docker {

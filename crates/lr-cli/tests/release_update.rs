@@ -154,12 +154,12 @@ fn latest_version_skips_prereleases() {
         {"tag_name": "v0.2.0", "prerelease": false, "draft": false}
     ]"#;
     let fetch = MapFetch::new(vec![(
-        "https://api.github.com/repos/alexpantiukhin/Al.LocalRunner/releases".into(),
+        "https://api.github.com/repos/alexpantiukhin/LocalRunner/releases".into(),
         body.as_bytes().to_vec(),
     )]);
     assert_eq!(latest_version(&fetch), Ok("0.3.0".to_string()));
     let none = MapFetch::new(vec![(
-        "https://api.github.com/repos/alexpantiukhin/Al.LocalRunner/releases".into(),
+        "https://api.github.com/repos/alexpantiukhin/LocalRunner/releases".into(),
         b"[]".to_vec(),
     )]);
     assert!(latest_version(&none).is_err());

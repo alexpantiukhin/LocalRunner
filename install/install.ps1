@@ -1,4 +1,4 @@
-$LocalRunnerReleasesUrl = 'https://github.com/alexpantiukhin/Al.LocalRunner/releases'
+$LocalRunnerReleasesUrl = 'https://github.com/alexpantiukhin/LocalRunner/releases'
 $LocalRunnerReleaseKey = '@RELEASE_PUBKEY@'
 $LocalRunnerSigNamespace = 'al-localrunner-release'
 $LocalRunnerArchive = 'al-localrunner-windows-x64.zip'
