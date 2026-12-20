@@ -15,7 +15,7 @@ services:
     build:
       dockerfile_inline: |
         FROM debian:bookworm-slim
-        COPY --from=ghcr.io/alexpantiukhin/localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
+        COPY --from=ghcr.io/alexpantiukhin/al.localrunner:0.12.0 /usr/local/bin/localrunner /usr/local/bin/localrunner
     command: ["localrunner", "runner", "run", "--name", "heavy"]
   linux-light:
     build:
@@ -63,7 +63,8 @@ fn only_the_localrunner_image_tags_are_replaced() {
     let (text, old) = retag(COMPOSE, "0.14.0");
     assert_eq!(old, ["0.12.0".to_string()].into());
     assert_eq!(text.matches("al-localrunner:0.14.0").count(), 1);
-    assert_eq!(text.matches("al.localrunner:0.14.0").count(), 2);
+    assert_eq!(text.matches("al.localrunner:0.14.0").count(), 1);
+    assert_eq!(text.matches("alexpantiukhin/localrunner:0.14.0").count(), 1);
     assert!(text.contains("postgres:16") && text.contains("name: al-localrunner\n"));
     assert!(
         text.contains("al-localrunner:\n"),

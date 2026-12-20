@@ -12,7 +12,7 @@ PLUGIN_JSONS = ("plugin/.claude-plugin/plugin.json", "plugin/.codex-plugin/plugi
 VERSION_ASSIGN = re.compile(r'^version\s*=\s*"[^"]*"\s*$')
 NAME_ASSIGN = re.compile(r'^name\s*=\s*"([^"]*)"\s*$')
 SECTION = re.compile(r"^\s*\[")
-IMAGE_TAG = re.compile(r"(al[.-]localrunner:)[0-9][^\s\"']*")
+IMAGE_TAG = re.compile(r"((?:al[.-]|alexpantiukhin/)localrunner:)[0-9][^\s\"']*")
 JSON_VERSION = re.compile(r'^(\s*"version"\s*:\s*)"[^"]*"(,?)\s*$')
 
 

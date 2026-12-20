@@ -52,6 +52,11 @@ class VersionOnly(unittest.TestCase):
         old = COMPOSE
         self.assertTrue(check({"install/compose.yaml": (old, only_image)}))
 
+    def test_the_old_image_name_of_the_copy_from_is_a_version_line_too(self):
+        old_name = [l.replace("alexpantiukhin/localrunner", "alexpantiukhin/al.localrunner") for l in COMPOSE]
+        old_name_new = [l.replace("0.8.0", "0.9.0") for l in old_name]
+        self.assertTrue(check({"install/compose.yaml": (old_name, old_name_new)}))
+
     def test_another_line_next_to_the_version_gives_the_full_matrix(self):
         for path, old, new, extra in [
             ("crates/lr-core/Cargo.toml", CRATE, CRATE_NEW, 'edition = "2021"'),
