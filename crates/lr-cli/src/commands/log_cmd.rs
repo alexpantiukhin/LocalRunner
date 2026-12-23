@@ -269,25 +269,77 @@ pub fn grep_lines(text: &str, needle: &str, around: usize) -> String {
     out
 }
 
-/// `log <job>`.
-pub async fn log(layout: &Layout, a: LogArgs) -> Result<i32, String> {
-    let client = hub(layout).await?;
+/// The first line `log` prints: the job, its profile and the argument values of its order.
+pub fn log_header(job: &JobId, profile: Option<&str>, args: &[(String, String)]) -> String {
+    let mut parts = vec![format!("job {job}")];
+    if let Some(profile) = profile {
+        parts.push(format!("profile {profile}"));
+    }
+    if !args.is_empty() {
+        let list: Vec<String> = args
+            .iter()
+            .map(|(name, value)| format!("{name}={}", value.replace(['\r', '\n'], " ")))
+            .collect();
+        parts.push(format!("args {}", list.join(" ")));
+    }
+    format!("=== {} ===\n", parts.join(" | "))
+}
+
+struct Described {
+    profile: Option<String>,
+    args: Vec<(String, String)>,
+}
+
+async fn describe(client: &IpcClient, broker: Option<&str>, job: &JobId) -> Described {
+    let Ok((_, detail)) = super::history_cmd::find_job(client, broker, job).await else {
+        return Described {
+            profile: None,
+            args: Vec::new(),
+        };
+    };
+    let args = match detail.needs {
+        Some(needs) if needs.bound_args.is_empty() => needs.args.into_iter().collect(),
+        Some(needs) => needs.bound_args,
+        None => Vec::new(),
+    };
+    Described {
+        profile: detail.summary.profile,
+        args,
+    }
+}
+
+fn masked_value(redactor: &Redactor, name: &str, value: &str) -> String {
+    let masked = redactor.redact_text(&format!("{name}={value}"));
+    masked
+        .split_once('=')
+        .map_or_else(|| masked.clone(), |(_, v)| v.to_string())
+}
+
+/// `log <job>` over an open hub channel; `out` receives exactly what goes to stdout.
+pub async fn log_on(
+    client: &IpcClient,
+    a: &LogArgs,
+    redactor: &Arc<Redactor>,
+    out: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let q = LogQuery {
-        job: JobId(a.job),
-        step: a.step,
+        job: JobId(a.job.clone()),
+        step: a.step.clone(),
         tail: a.tail,
         follow: a.follow,
     };
-    let mut stdout = std::io::stdout();
-    let json = a.json;
-    let job = q.job.clone();
-    let grep = a.grep.clone();
-    let around = a.around;
+    let described = match a.grep {
+        Some(_) => None,
+        None => Some(describe(client, a.broker.as_deref(), &q.job).await),
+    };
+    let mut header = described.as_ref().filter(|_| !a.json).map(|d| {
+        redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &d.args))
+    });
     let mut print = |text: &str| {
         let filtered;
-        let text = match &grep {
+        let text = match &a.grep {
             Some(needle) => {
-                filtered = grep_lines(text, needle, around);
+                filtered = grep_lines(text, needle, a.around);
                 filtered.as_str()
             }
             None => text,
@@ -295,20 +347,49 @@ pub async fn log(layout: &Layout, a: LogArgs) -> Result<i32, String> {
         if text.is_empty() {
             return;
         }
-        let line = if json {
-            format!("{}\n", json!({ "job": job, "text": text, "end": false }))
+        if let Some(header) = header.take() {
+            out(&header);
+        }
+        if a.json {
+            out(&format!(
+                "{}\n",
+                json!({ "job": q.job, "text": text, "end": false })
+            ));
         } else {
-            text.to_string()
-        };
-        let _ = stdout.write_all(line.as_bytes());
-        let _ = stdout.flush();
+            out(text);
+        }
     };
-    let redactor = cli_redactor(layout);
-    let found = find_log(&client, a.broker.as_deref(), &q, &redactor, &mut print).await;
-    client.close().await;
-    let broker = found?;
-    if json {
-        println!("{}", json!({ "job": q.job, "broker": broker, "end": true }));
+    let broker = find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
+    if let Some(header) = header.take() {
+        out(&header);
     }
+    if a.json {
+        let mut last = json!({ "job": q.job, "broker": broker, "end": true });
+        if let Some(d) = described {
+            let args: serde_json::Map<String, serde_json::Value> = d
+                .args
+                .iter()
+                .map(|(n, v)| (n.clone(), masked_value(redactor, n, v).into()))
+                .collect();
+            last["profile"] = d.profile.into();
+            last["args"] = args.into();
+        }
+        out(&format!("{last}\n"));
+    }
+    Ok(())
+}
+
+/// `log <job>`.
+pub async fn log(layout: &Layout, a: LogArgs) -> Result<i32, String> {
+    let client = hub(layout).await?;
+    let redactor = cli_redactor(layout);
+    let mut stdout = std::io::stdout();
+    let printed = log_on(&client, &a, &redactor, &mut |text| {
+        let _ = stdout.write_all(text.as_bytes());
+        let _ = stdout.flush();
+    })
+    .await;
+    client.close().await;
+    printed?;
     Ok(0)
 }
