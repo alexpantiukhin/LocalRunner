@@ -541,3 +541,53 @@ fn filters_narrow_the_machines_and_keep_the_centre() {
         "{v}"
     );
 }
+
+const FLEET: &str = r#"function fleet(extra) {
+  var three = function (p) { return [runner(p + "1"), runner(p + "2"), runner(p + "3")]; };
+  var vps3 = three("c");
+  for (var i = 0; i < extra; i++) vps3.push(runner("gh" + i, { kind: "unmanaged" }));
+  return buildGraph(data([{ name: "hub", zone: "local", runners: three("a") }, { name: "Honor8x", zone: "lan", runners: [runner("h")] },
+    { name: "vps2", zone: "remote", runners: three("b") }, { name: "vps3", zone: "remote", runners: vps3 }]));
+}
+"#;
+
+#[test]
+fn every_ring_hugs_its_cards() {
+    let v = run(
+        "hug",
+        &format!(
+            r#"{FLEET}
+        var g = fleet(9), l = layoutGraph(g), keys = Object.keys(l.boxes), clashes = [], far = [];
+        var gap = function (a, b) {{ return Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w), a.y - (b.y + b.h), b.y - (a.y + a.h)); }};
+        keys.forEach(function (a, i) {{ keys.slice(i + 1).forEach(function (b) {{ if (overlap(l.boxes[a], l.boxes[b])) clashes.push([a, b]); }}); }});
+        l.rings.forEach(function (r) {{
+          var own = g.machines.filter(function (m) {{ return m.broker !== g.centre && m.zone === r.zone; }});
+          var best = Math.min.apply(null, own.map(function (m) {{
+            return Math.min.apply(null, keys.filter(function (k) {{ return k !== m.broker; }}).map(function (k) {{ return gap(l.boxes[m.broker], l.boxes[k]); }}));
+          }}));
+          if (!(best <= 24)) far.push([r.zone, best]);
+        }});
+        console.log(JSON.stringify({{ rings: l.rings.length, clashes: clashes, far: far, width: l.width, height: l.height }}));"#
+        ),
+    );
+    assert_eq!(v["rings"], 2, "{v}");
+    assert_eq!(v["clashes"], serde_json::json!([]), "{v}");
+    assert_eq!(v["far"], serde_json::json!([]), "{v}");
+    assert!(v["width"].as_f64().unwrap() <= 1400.0, "{v}");
+    assert!(v["height"].as_f64().unwrap() <= 1100.0, "{v}");
+}
+
+#[test]
+fn unmanaged_runners_take_one_line_until_opened() {
+    let v = run(
+        "unmanaged-height",
+        &format!(
+            r#"{FLEET}
+        var h = function (extra, open) {{ return layoutGraph(fleet(extra), open).boxes.vps3.h; }};
+        console.log(JSON.stringify({{ plain: h(0), closed: h(9), opened: h(9, {{ vps3: true }}) }}));"#
+        ),
+    );
+    let at = |k: &str| v[k].as_f64().unwrap();
+    assert_eq!(at("closed"), at("plain") + 24.0, "{v}");
+    assert_eq!(at("opened"), at("closed") + 9.0 * 60.0, "{v}");
+}

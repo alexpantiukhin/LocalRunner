@@ -1061,6 +1061,46 @@ fn unmanaged_runner(name: &str, state: &str, seen: bool) -> Value {
 }
 
 #[test]
+fn unmanaged_runners_collapse_into_one_line_that_expands() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
+    runners.push(unmanaged_runner("gh-held", "held", true));
+    runners.push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var rows = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === name; }}).length; }};
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var look = function () {{ return {{ text: $("tab-nodes").text(), held: rows("gh-held"), idle: rows("gh-idle"), expanded: more().attrs["aria-expanded"], card: $("node-card").hidden }}; }};
+  out.closed = look();
+  more().fire("click");
+  out.opened = look();
+  more().fire("click");
+  out.again = look();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "unmanaged_runners_collapse",
+    );
+    let text = out["closed"]["text"].as_str().unwrap();
+    assert!(text.contains("unmanaged: 2 · 1 busy"), "{text}");
+    for (step, rows, expanded) in [
+        ("closed", 0, "false"),
+        ("opened", 1, "true"),
+        ("again", 0, "false"),
+    ] {
+        assert_eq!(out[step]["held"], rows, "{step}: {out}");
+        assert_eq!(out[step]["idle"], rows, "{step}: {out}");
+        assert_eq!(out[step]["expanded"], expanded, "{step}: {out}");
+        assert_eq!(out[step]["card"], true, "{step}: {out}");
+    }
+}
+
+#[test]
 fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
     let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
@@ -1070,6 +1110,7 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     let scenario = r##"
   location.hash = "#tab=nodes";
   handlers.hashchange();
+  (function walk(n) { if (n.className === "rn-more") n.fire("click"); (n.children || []).forEach(walk); })($("tab-nodes"));
   out.text = $("tab-nodes").text();
   var rows = [];
   (function walk(n) { if (n.attrs && n.attrs["data-runner"]) rows.push(n); (n.children || []).forEach(walk); })($("tab-nodes"));
@@ -1124,6 +1165,7 @@ fn the_card_of_an_unmanaged_runner_has_no_empty_description_or_capability_rows()
         r##"{WALK}
   location.hash = "#tab=nodes";
   handlers.hashchange();
+  find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0].fire("click");
   var open = function (name) {{
     find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === name; }})[0].fire("click");
     return $("node-card-fields").text();
