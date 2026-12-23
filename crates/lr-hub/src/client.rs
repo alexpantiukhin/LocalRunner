@@ -85,7 +85,7 @@ impl Pending {
         }
     }
 
-    fn deliver(&self, broker: &str, req: u64, msg: BrokerToHub) {
+    pub(crate) fn deliver(&self, broker: &str, req: u64, msg: BrokerToHub) {
         let waiter = self
             .waiting
             .lock()
