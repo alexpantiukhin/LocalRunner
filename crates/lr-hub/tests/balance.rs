@@ -543,3 +543,22 @@ fn passed_elsewhere(job: &JobId) -> JobDetail {
         runner_os: None,
     }
 }
+
+#[tokio::test]
+async fn a_reply_that_arrives_while_the_order_is_given_back_has_no_routing() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+    let asked = ask_explain(&lan, 1, &job).await;
+    let (entered, release) = lan.rig.store.hold("rebroker");
+    lan.brokers[1].set(|s| s.start_now = Some(false));
+    lan.brokers[1].returned(&job, ReasonCode::Moved).await;
+    entered.await.unwrap();
+    assert_eq!(
+        answer_explain(&lan, 1, &job, asked).await,
+        "waits: no free runner"
+    );
+    release.send(()).unwrap();
+    lan.until_placed(2).await;
+    assert_eq!(lan.placed(), [1, 1]);
+}
