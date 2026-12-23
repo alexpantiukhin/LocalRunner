@@ -267,7 +267,13 @@ fn the_style_turns_rows_into_cards_on_narrow_screens() {
 fn the_phone_menu_is_one_popup_and_long_names_wrap() {
     let html = render_snapshot(&common::snapshot(), &[]);
     let menu = &html[html.find("id=\"menu\"").unwrap()..html.find("<main>").unwrap()];
-    for id in ["menu-close", "filters", "sort-bar", "ld-controls", "menu-nodes"] {
+    for id in [
+        "menu-close",
+        "filters",
+        "sort-bar",
+        "ld-controls",
+        "menu-nodes",
+    ] {
         assert!(menu.contains(&format!("id=\"{id}\"")), "{id}");
     }
     let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
