@@ -1139,6 +1139,8 @@ impl WaitHub {
 
 /// The exit code of `localrunner wait <jobs> --json` against `hub`.
 async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
+    use clap::Parser;
+    use lr_cli::commands::Cli;
     let dir = crate::common::TempDir::new("wait-hub");
     let state = dir.path().join("state");
     let config = dir.path().join("config");
