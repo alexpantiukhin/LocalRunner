@@ -2,7 +2,9 @@
 //! hand the rest to the downloaded binary, which replaces this one.
 
 use super::args::UpgradeArgs;
+use super::plugin_update::Selection;
 use super::progress::rewrite;
+use super::upgrade_cmd::{parse_version, Version};
 use crate::paths::Layout;
 use crate::release::{fetch_release_with, from_offline, latest_version, Fetch};
 use std::io::{IsTerminal, Write};
@@ -196,33 +198,80 @@ pub fn fetch_and_relaunch(
     )
 }
 
-/// Reads the version of a binary.
-pub type Probe<'a> = dyn Fn(&Path) -> Option<super::upgrade_cmd::Version> + 'a;
+/// The first release that has the plugin step of `upgrade`.
+const PLUGIN_STEP_SINCE: (u64, u64, u64) = (0, 13, 0);
 
-/// [`fetch_and_relaunch`] with the way the version of an `--offline` binary is read.
+const PLUGINS_FLAG_SINCE: (u64, u64, u64) = (0, 21, 0);
+
+/// `args` as the release `target` understands them. A release older than `--plugins` gets no
+/// flag when what it does by itself is what was chosen (every copy, or nothing before it had a
+/// plugin step) and is refused otherwise; an unreadable version changes nothing.
+fn for_release(args: &UpgradeArgs, target: Option<&Version>) -> Result<UpgradeArgs, String> {
+    let mut out = args.clone();
+    let (Some(selection), Some(target)) = (&args.plugins, target) else {
+        return Ok(out);
+    };
+    if target.number >= PLUGINS_FLAG_SINCE {
+        return Ok(out);
+    }
+    let updates = target.number >= PLUGIN_STEP_SINCE;
+    let same = match selection {
+        Selection::All => updates,
+        Selection::None => !updates,
+        Selection::Words(words) => {
+            updates
+                && ["claude", "codex"]
+                    .iter()
+                    .all(|a| words.iter().any(|w| w == a))
+        }
+    };
+    if !same {
+        let without = if updates {
+            "would offer to update every outdated plugin copy"
+        } else {
+            "would not update any plugin"
+        };
+        let (major, minor, patch) = PLUGINS_FLAG_SINCE;
+        return Err(format!(
+            "release {} does not know `--plugins` (it came with {major}.{minor}.{patch}) and {without}, not `--plugins {selection}`: nothing changed; run without `--plugins`, or install {major}.{minor}.{patch} or later",
+            target.text
+        ));
+    }
+    out.plugins = None;
+    Ok(out)
+}
+
+/// Reads the version of a binary.
+pub type Probe<'a> = dyn Fn(&Path) -> Option<Version> + 'a;
+
+/// [`fetch_and_relaunch`] with the way the version of an `--offline` binary is read. A release
+/// that cannot take `--plugins` as given is refused: before the download when the version is
+/// asked for, before the binary is started when it comes from `--offline`.
 pub fn fetch_and_relaunch_with(
     layout: &Layout,
     args: &UpgradeArgs,
     fetch: &dyn Fetch,
     keys: &[String],
-    _probe: &Probe,
+    probe: &Probe,
     spawn: &Spawn,
 ) -> Result<i32, String> {
     let dir = scratch_dir()?;
     let run = || {
-        let binary = match &args.offline {
+        let (binary, args) = match &args.offline {
             Some(source) => {
                 println!("verifying {}", source.display());
                 let binary = from_offline(keys, source, &dir)?;
                 println!("the signature and the SHA-256 match");
-                binary
+                let args = for_release(args, probe(&binary).as_ref())?;
+                (binary, args)
             }
             None => {
                 let version = match &args.version {
                     Some(v) => v.trim_start_matches('v').to_string(),
                     None => latest_version(fetch)?,
                 };
-                if version == env!("CARGO_PKG_VERSION") {
+                let args = for_release(args, parse_version(&version).as_ref())?;
+                let binary = if version == env!("CARGO_PKG_VERSION") {
                     println!("{version} is installed: nothing to download");
                     this_binary_copy(&dir)?
                 } else {
@@ -267,10 +316,11 @@ pub fn fetch_and_relaunch_with(
                     let binary = fetched?;
                     println!("the signature and the SHA-256 match");
                     binary
-                }
+                };
+                (binary, args)
             }
         };
-        spawn(&binary, &relaunch_args(layout, args))
+        spawn(&binary, &relaunch_args(layout, &args))
     };
     let result = run();
     let _ = std::fs::remove_dir_all(&dir);

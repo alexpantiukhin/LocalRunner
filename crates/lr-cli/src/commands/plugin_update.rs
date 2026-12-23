@@ -118,31 +118,37 @@ impl Agents for OsAgents {
     }
 }
 
-/// The `localrunner` plugins in `claude plugin list --json`.
-pub fn parse_claude_list(json: &str) -> Vec<Installed> {
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(json) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|p| {
-            let id = p.get("id")?.as_str()?;
-            id.starts_with("localrunner@").then(|| Installed {
-                agent: Agent::Claude,
-                id: id.to_string(),
-                version: p
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .into(),
-                scope: p.get("scope").and_then(|v| v.as_str()).map(String::from),
-                project: p
-                    .get("projectPath")
-                    .and_then(|v| v.as_str())
-                    .map(PathBuf::from),
-            })
-        })
-        .collect()
+/// The `localrunner` plugins in `claude plugin list --json`; an error when the answer is not a
+/// list of plugins with an `id` each.
+pub fn parse_claude_list(json: &str) -> Result<Vec<Installed>, String> {
+    let unreadable = |why: String| format!("the answer is not a list of plugins: {why}");
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|e| unreadable(e.to_string()))?;
+    let mut found = Vec::new();
+    for p in &items {
+        let id = p
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| unreadable("an entry has no `id`".into()))?;
+        if !id.starts_with("localrunner@") {
+            continue;
+        }
+        found.push(Installed {
+            agent: Agent::Claude,
+            id: id.to_string(),
+            version: p
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .into(),
+            scope: p.get("scope").and_then(|v| v.as_str()).map(String::from),
+            project: p
+                .get("projectPath")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from),
+        });
+    }
+    Ok(found)
 }
 
 /// The installed `localrunner` plugins in the table of `codex plugin list`.
@@ -213,13 +219,13 @@ pub fn update_steps(plugin: &Installed) -> Vec<Step> {
 pub enum Listing {
     /// The agent is not installed.
     NotInstalled,
-    /// Its list command failed, with the command and the reason.
+    /// Its list command failed or its answer could not be read, with the command and the reason.
     Failed(String),
     /// The installed copies, empty when there is none.
     Found(Vec<Installed>),
 }
 
-type Parse = fn(&str) -> Vec<Installed>;
+type Parse = fn(&str) -> Result<Vec<Installed>, String>;
 
 /// Asks each agent for its installed `localrunner` plugins.
 pub fn survey(agents: &dyn Agents) -> [(Agent, Listing); 2] {
@@ -228,8 +234,8 @@ pub fn survey(agents: &dyn Agents) -> [(Agent, Listing); 2] {
             return (agent, Listing::NotInstalled);
         }
         let step = Step::new(agent.program(), args, None);
-        match agents.run(&step) {
-            Ok(out) => (agent, Listing::Found(parse(&out))),
+        match agents.run(&step).and_then(|out| parse(&out)) {
+            Ok(found) => (agent, Listing::Found(found)),
             Err(e) => (agent, Listing::Failed(format!("`{}`: {e}", step.line()))),
         }
     };
@@ -239,7 +245,9 @@ pub fn survey(agents: &dyn Agents) -> [(Agent, Listing); 2] {
             &["plugin", "list", "--json"],
             parse_claude_list,
         ),
-        ask(Agent::Codex, &["plugin", "list"], parse_codex_list),
+        ask(Agent::Codex, &["plugin", "list"], |text| {
+            Ok(parse_codex_list(text))
+        }),
     ]
 }
 

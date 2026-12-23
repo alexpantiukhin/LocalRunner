@@ -25,7 +25,7 @@ docker-skills@docker  installed, enabled  0.3.1    https://github.com/docker/ski
 
 #[test]
 fn the_localrunner_plugins_of_claude_code_are_read_with_scope_and_project() {
-    let found = parse_claude_list(CLAUDE);
+    let found = parse_claude_list(CLAUDE).unwrap();
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(found[0].agent, Agent::Claude);
     assert_eq!(found[0].version, "0.12.0");
@@ -33,7 +33,7 @@ fn the_localrunner_plugins_of_claude_code_are_read_with_scope_and_project() {
     assert_eq!(found[1].version, "0.5.0");
     assert_eq!(found[1].scope.as_deref(), Some("project"));
     assert_eq!(found[1].project, Some(PathBuf::from("D:\\work\\Al.Tabs")));
-    assert!(parse_claude_list("not json").is_empty());
+    assert!(parse_claude_list("not json").is_err());
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn the_installed_localrunner_plugin_of_codex_is_read_and_an_available_one_is_not
 
 #[test]
 fn only_a_plugin_older_than_the_new_version_is_outdated() {
-    let mut all = parse_claude_list(CLAUDE);
+    let mut all = parse_claude_list(CLAUDE).unwrap();
     all.extend(parse_codex_list(CODEX));
     let old = outdated(&all, "0.12.0");
     assert_eq!(old.len(), 2, "{old:?}");
@@ -58,7 +58,7 @@ fn only_a_plugin_older_than_the_new_version_is_outdated() {
 
 #[test]
 fn the_steps_refresh_the_marketplace_then_update_the_plugin_in_its_own_scope() {
-    let claude = &parse_claude_list(CLAUDE)[1];
+    let claude = &parse_claude_list(CLAUDE).unwrap()[1];
     let steps = update_steps(claude);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].program, "claude");
@@ -139,7 +139,7 @@ fn detection_asks_both_agents_and_an_agent_that_is_not_installed_is_skipped() {
 
 #[test]
 fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_command_to_repeat() {
-    let found = parse_claude_list(CLAUDE);
+    let found = parse_claude_list(CLAUDE).unwrap();
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
