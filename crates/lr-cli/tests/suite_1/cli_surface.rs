@@ -328,3 +328,35 @@ fn a_failed_wait_outranks_a_failed_job() {
     }
     assert_eq!(combined_code(combined_code(0, 1, false), 5, false), 1);
 }
+
+#[test]
+fn cli_surface_lists_preference_rules() {
+    for line in [
+        &["add-broker-rule", "n", "--when", "{}", "--order", "a,b"][..],
+        &[
+            "add-broker-rule",
+            "n",
+            "--when",
+            "{}",
+            "--zone-order",
+            "any",
+            "--strategy",
+            "first",
+        ],
+        &["remove-broker-rule", "n"],
+        &["add-runner-rule", "n", "--when", "{}", "--runners", "a,b"],
+        &["remove-runner-rule", "n"],
+    ] {
+        let words = ["localrunner", "policy"].into_iter().chain(line.iter().copied());
+        Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+    }
+    assert!(Cli::try_parse_from([
+        "localrunner",
+        "policy",
+        "add-runner-rule",
+        "n",
+        "--when",
+        "{}"
+    ])
+    .is_err());
+}
