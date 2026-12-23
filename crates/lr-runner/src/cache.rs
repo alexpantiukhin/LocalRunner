@@ -216,10 +216,13 @@ impl Caches<'_> {
         match self.owned(path).await {
             Ok(true) => {}
             Ok(false) => {
-                if let Err(err) = self.forget(e).await {
-                    self.store_err("cache entry not removed", &err);
-                }
-                return true;
+                return match self.forget(e).await {
+                    Ok(()) => true,
+                    Err(err) => {
+                        self.store_err("cache entry not removed", &err);
+                        false
+                    }
+                };
             }
             Err(err) => {
                 self.not_removed(&e.path, &err);
