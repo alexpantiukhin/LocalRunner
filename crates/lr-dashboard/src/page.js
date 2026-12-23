@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, brokerKey: "", open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -855,11 +855,12 @@
   function historyQuery() {
     return FILTERS.map(function (k) { return S.filters[k] ? "&h_" + k + "=" + encodeURIComponent(S.filters[k]) : ""; }).join("");
   }
+  function snapshotQuery() { return "history_offset=" + S.hp.offset + "&history_limit=" + S.hp.limit + historyQuery(); }
   function refresh() {
     if (!config.live) return;
-    var n = ++S.snapN;
-    fetch("/api/snapshot?history_offset=" + S.hp.offset + "&history_limit=" + S.hp.limit + historyQuery(), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && n === S.snapN) { S.data = d; render(); } }).catch(function () { return; });
+    var n = ++S.snapN, query = snapshotQuery();
+    fetch("/api/snapshot?" + query, { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && n > S.shownN && query === snapshotQuery()) { S.shownN = n; S.data = d; render(); } }).catch(function () { return; });
     if (S.open && $("log-follow").checked) loadLog();
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
