@@ -434,7 +434,7 @@ impl Engine {
                 job: id,
                 requirements: spec.requirements.clone(),
                 enqueued_at: spec.enqueued_at,
-                declared: Declared::from_spec(&spec.identity, &spec.labels),
+                declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
             },
             client: ClientView {

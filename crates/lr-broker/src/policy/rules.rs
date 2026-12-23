@@ -1,6 +1,5 @@
 use super::error::PolicyError;
-use super::when::RawWhen;
-use lr_core::{Condition, Quota, Reserve, Rule};
+use lr_core::{Condition, Quota, RawWhen, Reserve, Rule};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

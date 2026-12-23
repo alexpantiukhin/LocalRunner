@@ -18,12 +18,16 @@ pub struct Declared {
     pub label: Option<String>,
     /// Labels of the profile.
     pub labels: Vec<String>,
+    /// Name of the profile.
+    pub profile: Option<String>,
 }
 
 impl Declared {
-    /// Declared attributes of a submitter identity and the labels of its profile.
-    pub fn from_spec(id: &Identity, labels: &[String]) -> Declared {
+    /// Declared attributes of a submitter identity, the name of its profile and the profile's
+    /// labels.
+    pub fn from_spec(id: &Identity, profile: &str, labels: &[String]) -> Declared {
         Declared {
+            profile: Some(profile.to_string()),
             labels: labels.to_vec(),
             ..Declared::from_identity(id)
         }
@@ -42,6 +46,7 @@ impl Declared {
             project: Some(id.project.clone()),
             label: Some(id.label.clone()),
             labels: Vec::new(),
+            profile: None,
         }
     }
 }
