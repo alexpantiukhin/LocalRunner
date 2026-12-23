@@ -272,11 +272,26 @@ function layoutGraph(model, open) {
   Object.keys(boxes).forEach(function (k) {
     var b = boxes[k]; out[k] = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
   });
+  var spots = [0, -90, 90, 180, -45, 45, -135, 135, -67, 67, -112, 112, -22, 22, -157, 157];
+  var label = function (r) {
+    var at = spots.map(function (deg) {
+      var a = deg * Math.PI / 180;
+      return { x: dx + r.rx * Math.cos(a), y: dy + r.ry * Math.sin(a) - 6 };
+    });
+    var free = at.filter(function (p) {
+      var text = { x: p.x - 25, y: p.y - 14, w: 50, h: 18 };
+      return !Object.keys(out).some(function (k) { return graphClash(text, out[k]); });
+    });
+    return free[0] || at[0];
+  };
   return {
     width: hi.x - lo.x + 2 * pad,
     height: hi.y - lo.y + 2 * pad,
     centre: { x: dx, y: dy },
-    rings: rings.map(function (r) { return { zone: r.zone, cx: dx, cy: dy, rx: r.rx, ry: r.ry }; }),
+    rings: rings.map(function (r) {
+      var p = label(r);
+      return { zone: r.zone, cx: dx, cy: dy, rx: r.rx, ry: r.ry, lx: p.x, ly: p.y };
+    }),
     boxes: out
   };
 }

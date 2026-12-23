@@ -577,7 +577,11 @@ fn every_ring_hugs_its_cards() {
     assert_eq!(v["rings"], 2, "{v}");
     assert_eq!(v["clashes"], serde_json::json!([]), "{v}");
     assert_eq!(v["far"], serde_json::json!([]), "{v}");
-    assert_eq!(v["covered"], serde_json::json!([]), "a ring label is under a card: {v}");
+    assert_eq!(
+        v["covered"],
+        serde_json::json!([]),
+        "a ring label is under a card: {v}"
+    );
     assert!(v["width"].as_f64().unwrap() <= 1400.0, "{v}");
     assert!(v["height"].as_f64().unwrap() <= 1100.0, "{v}");
 }

@@ -716,7 +716,7 @@
     var svg = svgEl("svg", { "class": "graph-lines", width: lay.width, height: lay.height, viewBox: "0 0 " + lay.width + " " + lay.height, "aria-hidden": "true" });
     lay.rings.forEach(function (r) {
       svg.appendChild(svgEl("ellipse", { "class": "ring", cx: r.cx, cy: r.cy, rx: r.rx, ry: r.ry }));
-      svg.appendChild(svgEl("text", { "class": "ring-label", x: r.cx + r.rx - 6, y: r.cy - 6, "text-anchor": "end", text: r.zone }));
+      svg.appendChild(svgEl("text", { "class": "ring-label", x: r.lx, y: r.ly, "text-anchor": "middle", text: r.zone }));
     });
     var stage = el("div", { cls: "graph" }, [svg]);
     stage.style.width = lay.width + "px"; stage.style.height = lay.height + "px";
