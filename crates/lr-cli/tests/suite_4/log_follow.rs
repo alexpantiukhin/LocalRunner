@@ -9,13 +9,17 @@ use lr_proto::{
     JobSummary, ReadReply, ReadRequest, ReasonCode, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const NAMES: [&str; 2] = ["old", "new"];
+const LABEL: &str = "agent-1";
+const HANG: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy)]
 struct Run {
     state: JobState,
     moved: bool,
+    queued: u64,
     log: &'static str,
 }
 
@@ -23,26 +27,45 @@ struct Run {
 struct Phase {
     runs: [Option<Run>; 2],
     held: bool,
+    truncated: bool,
 }
 
 fn run(state: JobState, log: &'static str) -> Option<Run> {
     Some(Run {
         state,
         moved: false,
+        queued: 1,
         log,
     })
+}
+
+fn second_run(state: JobState, log: &'static str) -> Option<Run> {
+    run(state, log).map(|r| Run { queued: 9, ..r })
 }
 
 fn moved(state: JobState, log: &'static str) -> Option<Run> {
     Some(Run {
         state,
         moved: true,
+        queued: 1,
         log,
     })
 }
 
 fn held(runs: [Option<Run>; 2]) -> Phase {
-    Phase { runs, held: true }
+    Phase {
+        runs,
+        held: true,
+        truncated: false,
+    }
+}
+
+fn over(runs: [Option<Run>; 2]) -> Phase {
+    Phase {
+        runs,
+        held: false,
+        truncated: false,
+    }
 }
 
 fn summary(state: JobState, reason: Option<ReasonCode>) -> JobSummary {
@@ -61,7 +84,7 @@ fn summary(state: JobState, reason: Option<ReasonCode>) -> JobSummary {
         exit_code: None,
         reason,
         project: None,
-        label: None,
+        label: Some(LABEL.into()),
         profile: None,
         source: None,
         note: None,
@@ -78,7 +101,10 @@ fn summary(state: JobState, reason: Option<ReasonCode>) -> JobSummary {
 fn detail(run: Run) -> JobDetail {
     JobDetail {
         runner_os: None,
-        summary: summary(run.state, run.moved.then_some(ReasonCode::Moved)),
+        summary: JobSummary {
+            queued_at: Timestamp(run.queued),
+            ..summary(run.state, run.moved.then_some(ReasonCode::Moved))
+        },
         note: None,
         cwd: None,
         os_user: None,
@@ -137,10 +163,22 @@ impl Script {
                     summary: summary(JobState::Queued, None),
                     log: None,
                 });
+                let truncated = self.now().truncated;
                 self.advance();
                 CliReply::Orders {
                     orders: orders.into_iter().collect(),
-                    truncated: false,
+                    truncated,
+                }
+            }
+            CliRequest::Jobs { label, active } => {
+                assert!(active, "a finished order is not held");
+                let known = self.now().held && label == LABEL;
+                self.advance();
+                CliReply::Jobs {
+                    jobs: known
+                        .then(|| summary(JobState::Queued, None))
+                        .into_iter()
+                        .collect(),
                 }
             }
             CliRequest::Read(CliRead { broker, request }) => {
@@ -209,6 +247,10 @@ struct Followed {
 }
 
 async fn followed(phases: Vec<Phase>) -> Followed {
+    read(phases, true).await
+}
+
+async fn read(phases: Vec<Phase>, follow: bool) -> Followed {
     let script = Arc::new(Mutex::new(Script {
         phases,
         at: 0,
@@ -219,13 +261,16 @@ async fn followed(phases: Vec<Phase>) -> Followed {
         job: JobId("j1".into()),
         step: None,
         tail: Some(5),
-        follow: true,
+        follow,
     };
     let redactor = Arc::new(Redactor::new(&[]));
     let mut text = String::new();
-    let broker = find_log(&client, None, &query, &redactor, &mut |t| text.push_str(t))
+    let mut out = |t: &str| text.push_str(t);
+    let reading = find_log(&client, None, &query, &redactor, &mut out);
+    let broker = tokio::time::timeout(HANG, reading)
         .await
-        .expect("the log is followed");
+        .expect("the read never ends")
+        .expect("the log is read");
     let asked = script.lock().unwrap().asked.clone();
     Followed {
         broker,
@@ -288,20 +333,73 @@ async fn a_follow_goes_on_when_the_same_broker_takes_the_order_again() {
 #[tokio::test(start_paused = true)]
 async fn a_follow_ends_when_the_hub_no_longer_holds_the_moved_order() {
     let given_back = moved(JobState::Failed, "first\n");
+    let f = followed(vec![
+        held([run(JobState::Running, "first\n"), None]),
+        over([given_back, None]),
+    ])
+    .await;
+    assert_eq!((f.broker.as_str(), f.text.as_str()), ("old", "first\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_ends_when_the_order_ended_and_the_list_of_orders_is_truncated() {
+    let given_back = moved(JobState::Failed, "first\n");
     let gone = Phase {
-        runs: [given_back, None],
-        held: false,
+        truncated: true,
+        ..over([given_back, None])
     };
     let f = followed(vec![held([run(JobState::Running, "first\n"), None]), gone]).await;
     assert_eq!((f.broker.as_str(), f.text.as_str()), ("old", "first\n"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_log_of_a_moved_order_that_ended_nowhere_else_is_still_shown() {
-    let f = followed(vec![Phase {
-        runs: [moved(JobState::Failed, "first\n"), None],
-        held: false,
-    }])
+async fn a_follow_shows_a_second_run_that_is_over_before_it_is_noticed() {
+    let f = followed(vec![
+        held([run(JobState::Running, "first\n"), None]),
+        over([second_run(JobState::Passed, "second\n"), None]),
+    ])
+    .await;
+    assert_eq!(
+        (f.broker.as_str(), f.text.as_str()),
+        ("old", "first\nsecond\n")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_is_shown_once() {
+    let f = followed(vec![
+        held([run(JobState::Running, "first\n"), None]),
+        over([run(JobState::Passed, "first\n"), None]),
+    ])
     .await;
     assert_eq!((f.broker.as_str(), f.text.as_str()), ("old", "first\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_of_a_moved_order_that_ended_nowhere_else_is_still_shown() {
+    for follow in [true, false] {
+        let f = read(
+            vec![over([moved(JobState::Failed, "first\n"), None])],
+            follow,
+        )
+        .await;
+        assert_eq!((f.broker.as_str(), f.text.as_str()), ("old", "first\n"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_log_skips_the_run_that_was_given_back() {
+    let runs = [
+        moved(JobState::Failed, "old\n"),
+        run(JobState::Passed, "new\n"),
+    ];
+    let f = read(vec![over(runs)], false).await;
+    assert_eq!((f.broker.as_str(), f.text.as_str()), ("new", "new\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_log_of_a_later_run_without_output_is_empty() {
+    let runs = [moved(JobState::Failed, "old\n"), run(JobState::Running, "")];
+    let f = read(vec![held(runs)], false).await;
+    assert_eq!((f.broker.as_str(), f.text.as_str()), ("new", ""));
 }
