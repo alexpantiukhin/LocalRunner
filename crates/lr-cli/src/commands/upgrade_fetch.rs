@@ -186,6 +186,28 @@ pub fn fetch_and_relaunch(
     keys: &[String],
     spawn: &Spawn,
 ) -> Result<i32, String> {
+    fetch_and_relaunch_with(
+        layout,
+        args,
+        fetch,
+        keys,
+        &super::upgrade_cmd::installed_version,
+        spawn,
+    )
+}
+
+/// Reads the version of a binary.
+pub type Probe<'a> = dyn Fn(&Path) -> Option<super::upgrade_cmd::Version> + 'a;
+
+/// [`fetch_and_relaunch`] with the way the version of an `--offline` binary is read.
+pub fn fetch_and_relaunch_with(
+    layout: &Layout,
+    args: &UpgradeArgs,
+    fetch: &dyn Fetch,
+    keys: &[String],
+    _probe: &Probe,
+    spawn: &Spawn,
+) -> Result<i32, String> {
     let dir = scratch_dir()?;
     let run = || {
         let binary = match &args.offline {

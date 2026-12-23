@@ -5,7 +5,10 @@ use base64::Engine;
 use common::TempDir;
 use ed25519_dalek::{Signer, SigningKey};
 use lr_cli::commands::plugin_update::Selection;
-use lr_cli::commands::upgrade_fetch::{fetch_and_relaunch, is_installed, relaunch_args};
+use lr_cli::commands::upgrade_cmd::parse_version;
+use lr_cli::commands::upgrade_fetch::{
+    fetch_and_relaunch, fetch_and_relaunch_with, is_installed, relaunch_args,
+};
 use lr_cli::commands::UpgradeArgs;
 use lr_cli::paths::Layout;
 use lr_cli::release::{
@@ -353,6 +356,101 @@ fn every_flag_of_upgrade_is_passed_on_to_the_downloaded_binary() {
             "--{long} is not passed on: {argv:?}"
         );
     }
+}
+
+fn selection(text: &str) -> Option<Selection> {
+    Some(Selection::parse(text).unwrap())
+}
+
+fn handover(version: &str, plugins: &str) -> (Result<i32, String>, Vec<Vec<String>>, usize) {
+    let dir = TempDir::new("handover");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let r = good(version);
+    let mut args = upgrade_args();
+    args.version = Some(version.into());
+    args.plugins = selection(plugins);
+    let calls = Mutex::new(Vec::new());
+    let spawn = |_: &Path, argv: &[String]| {
+        calls.lock().unwrap().push(argv.to_vec());
+        Ok(0)
+    };
+    let result = fetch_and_relaunch(&layout, &args, &r.fetch, &r.keys, &spawn);
+    let asked = r.fetch.asked.lock().unwrap().len();
+    (result, calls.into_inner().unwrap(), asked)
+}
+
+#[test]
+fn a_release_without_the_plugins_flag_is_refused_when_its_default_differs() {
+    for (version, plugins) in [
+        ("0.20.0", "none"),
+        ("0.20.0", "user"),
+        ("0.20.0", "claude"),
+        ("0.12.0", "all"),
+    ] {
+        let (result, calls, asked) = handover(version, plugins);
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("--plugins") && err.contains(version) && err.contains("0.21.0"),
+            "{err}"
+        );
+        assert!(calls.is_empty(), "{version} {plugins}: {calls:?}");
+        assert_eq!(asked, 0, "{version} {plugins}: nothing is downloaded");
+    }
+}
+
+#[test]
+fn a_release_without_the_plugins_flag_gets_no_flag_when_its_default_is_the_choice() {
+    for (version, plugins) in [
+        ("0.20.0", "all"),
+        ("0.20.0", "claude,codex"),
+        ("0.12.0", "none"),
+    ] {
+        let (result, calls, _) = handover(version, plugins);
+        assert_eq!(result, Ok(0), "{version} {plugins}");
+        assert!(
+            !calls[0].iter().any(|a| a == "--plugins"),
+            "{version} {plugins}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn the_first_release_with_the_plugins_flag_gets_it() {
+    let (result, calls, _) = handover("0.21.0", "none");
+    assert_eq!(result, Ok(0));
+    assert!(
+        calls[0].windows(2).any(|w| w == ["--plugins", "none"]),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn the_version_of_an_offline_binary_decides_about_the_plugins_flag() {
+    let source = TempDir::new("handover_offline_source");
+    let dir = TempDir::new("handover_offline");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let r = good("0.20.0");
+    for (url, bytes) in &r.fetch.files {
+        let name = url.rsplit('/').next().unwrap();
+        std::fs::write(source.path().join(name), bytes).unwrap();
+    }
+    let probe = |_: &Path| parse_version("localrunner 0.20.0");
+    let mut args = upgrade_args();
+    args.version = None;
+    args.offline = Some(source.path().to_path_buf());
+    let calls = Mutex::new(Vec::new());
+    let spawn = |_: &Path, argv: &[String]| {
+        calls.lock().unwrap().push(argv.to_vec());
+        Ok(0)
+    };
+    args.plugins = selection("none");
+    let result = fetch_and_relaunch_with(&layout, &args, &r.fetch, &r.keys, &probe, &spawn);
+    assert!(result.unwrap_err().contains("0.20.0"));
+    assert!(calls.lock().unwrap().is_empty());
+    args.plugins = selection("all");
+    let result = fetch_and_relaunch_with(&layout, &args, &r.fetch, &r.keys, &probe, &spawn);
+    assert_eq!(result, Ok(0));
+    assert!(!calls.lock().unwrap()[0].iter().any(|a| a == "--plugins"));
 }
 
 #[test]

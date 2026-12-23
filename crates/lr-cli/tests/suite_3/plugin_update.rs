@@ -495,3 +495,56 @@ fn a_selection_updates_only_the_copies_it_names_after_the_handover() {
         );
     }
 }
+
+struct ClaudeAnswers(&'static str);
+
+impl Agents for ClaudeAnswers {
+    fn run(&self, step: &Step) -> Result<String, String> {
+        Ok(match step.program.as_str() {
+            "claude" => self.0.to_string(),
+            _ => CODEX.to_string(),
+        })
+    }
+}
+
+fn claude_lines(answer: &'static str) -> Vec<String> {
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    offer_updates(
+        &ClaudeAnswers(answer),
+        "0.5.0",
+        true,
+        false,
+        &mut console(true, &mut input, &mut out),
+    )
+}
+
+#[test]
+fn a_claude_list_that_cannot_be_read_is_a_failure() {
+    for answer in [
+        "not json",
+        "",
+        r#"{"plugins":[]}"#,
+        r#"[{"name":"x"}]"#,
+        "[1]",
+    ] {
+        let lines = claude_lines(answer);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l
+                    .starts_with("warn  plugins in claude: failed: `claude plugin list --json`: ")),
+            "{answer:?}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_claude_list_means_no_plugin_is_installed() {
+    let lines = claude_lines("[]");
+    assert!(
+        lines.contains(
+            &"note  plugins in claude: skipped: no localrunner plugin is installed".to_string()
+        ),
+        "{lines:?}"
+    );
+}

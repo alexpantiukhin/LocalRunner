@@ -180,7 +180,7 @@ pub async fn replace_binary(system: &dyn System, copies: &[Action]) -> Result<()
 }
 
 /// The version `path --version` prints; `None` when it does not run or prints none.
-pub fn installed_version(path: &Path) -> Option<Version> {
+pub pub(crate) fn installed_version(path: &Path) -> Option<Version> {
     let out = std::process::Command::new(path)
         .arg("--version")
         .output()
