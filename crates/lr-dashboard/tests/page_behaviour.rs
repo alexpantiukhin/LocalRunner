@@ -1800,6 +1800,48 @@ fn the_tab_is_on_a_queued_a_running_and_a_finished_job() {
 }
 
 #[test]
+fn the_runners_tab_leaves_out_unmanaged_runners() {
+    let mut v: Value = serde_json::from_str(&cards_snapshot()).unwrap();
+    v["runners"][0]["runners"]
+        .as_array_mut()
+        .unwrap()
+        .push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = r##"
+  var idle = { broker: "home", runner: "gh-idle", fits: false, reasons: ["busy"], state: "online" };
+  routes["/api/explain/"] = { body: { fits: [
+    { broker: "home", runner: "box-1", fits: true, state: "online" }, idle
+  ] } };
+  var open = async function (key, row) {
+    row.fire("click"); await tick();
+    $("card-tab-runners").fire("click"); await tick();
+    out[key] = find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (n) { return n.attrs["data-runner"]; });
+  };
+  await open("queued", $("queue-body").children[1]);
+  location.hash = "#tab=history"; handlers.hashchange();
+  await open("finished", $("history-body").children[0]);
+  routes["/api/explain/"] = { body: { fits: [idle] } };
+  await open("only", $("history-body").children[1]);
+  out.text = $("card-runners").text();
+"##;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &format!("{NAV}\n  sources[0].onopen(); await tick();\n{scenario}"),
+        "the_runners_tab_leaves_out_unmanaged",
+    );
+    assert_eq!(out["queued"], serde_json::json!(["box-1"]), "{out}");
+    assert_eq!(out["finished"], serde_json::json!(["box-1"]), "{out}");
+    assert_eq!(out["only"], serde_json::json!([]), "{out}");
+    assert!(
+        out["text"]
+            .as_str()
+            .unwrap()
+            .contains("The broker knows no runner."),
+        "{out}"
+    );
+}
+
+#[test]
 fn another_job_opened_from_the_grid_keeps_the_selected_tab() {
     let out = nav(
         r#"
