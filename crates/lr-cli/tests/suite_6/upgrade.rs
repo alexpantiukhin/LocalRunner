@@ -7,7 +7,9 @@ use lr_cli::commands::upgrade_cmd::{
     parse_duration, parse_version, restart_roles, restart_summary, stop_names, verdict, Job,
     Verdict,
 };
-use lr_cli::commands::upgrade_jobs::{pages, Activity, RunningJob, WaitProgress};
+use lr_cli::commands::upgrade_jobs::{
+    after_wait_line, pages, spinner_line, Activity, RunningJob, WaitProgress,
+};
 use lr_cli::commands::upgrade_pool::{
     plan_lines, report_lines, unset_secret_lines, Kind, PoolRunner, Reconnected,
 };
@@ -142,6 +144,7 @@ struct Case {
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
+    live: bool,
 }
 
 struct Outcome {
@@ -159,6 +162,7 @@ struct Outcome {
     said_err: Vec<String>,
     service_starts: Vec<Vec<String>>,
     dashboard_starts: usize,
+    lived: Vec<String>,
 }
 
 async fn run(case: Case) -> Outcome {
@@ -171,6 +175,7 @@ async fn run(case: Case) -> Outcome {
     roles.service_rights = case.service_rights;
     roles.dashboard = case.dashboard;
     roles.dashboard_fails = case.dashboard_fails;
+    roles.is_live = case.live;
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
     *roles.outcomes.lock().unwrap() = case
@@ -242,6 +247,7 @@ async fn run(case: Case) -> Outcome {
         broker_stops,
         out,
         said: roles.said(),
+        lived: roles.lived.lock().unwrap().clone(),
         said_err: roles.said_err(),
         service_starts,
         dashboard_starts: roles
@@ -276,6 +282,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
         outcomes: Vec::new(),
+        live: false,
     }
 }
 
@@ -1571,5 +1578,68 @@ fn the_wait_names_the_runners_that_still_drain() {
         line.starts_with("the jobs have finished, waiting for the runners to stop: r1")
             && line.contains("cleanup hooks"),
         "{line}"
+    );
+}
+
+#[test]
+fn the_spinner_names_the_jobs_and_turns() {
+    let jobs = [job("j1", 0), job("j2", 0)];
+    assert_eq!(spinner_line(0, &jobs), "| waiting for 2 jobs: j1, j2");
+    assert_eq!(spinner_line(1, &jobs[..1]), "/ waiting for 1 job: j1");
+    assert_eq!(spinner_line(4, &[]), "| waiting for the runners to stop");
+}
+
+#[test]
+fn the_line_after_the_wait_says_what_follows() {
+    assert_eq!(
+        after_wait_line(false, "hub, runner (r1)"),
+        "after the jobs: the binary is replaced, then these start again: hub, runner (r1)"
+    );
+    assert_eq!(
+        after_wait_line(true, "runner (r1)"),
+        "after the jobs: the binary is replaced and the broker service updated, then these start again: runner (r1)"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
+    let mut c = busy_case();
+    c.live = true;
+    c.answers = 6;
+    c.listed = Some(Vec::new());
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert!(
+        o.said
+            .iter()
+            .any(|l| l.starts_with("after the jobs: the binary is replaced")),
+        "{:?}",
+        o.said
+    );
+    assert!(
+        o.lived.iter().any(|l| l.starts_with('|')) && o.lived.iter().any(|l| l.starts_with('/')),
+        "{:?}",
+        o.lived
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_terminal_the_wait_without_a_terminal_has_no_spinner() {
+    let mut c = busy_case();
+    c.answers = 6;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert!(o.lived.is_empty(), "{:?}", o.lived);
+    assert!(
+        o.said
+            .iter()
+            .any(|l| l.starts_with("waiting for 1 job to finish")),
+        "{:?}",
+        o.said
+    );
+    assert!(
+        !o.said.iter().any(|l| l.starts_with("after the jobs")),
+        "{:?}",
+        o.said
     );
 }

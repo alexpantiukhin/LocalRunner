@@ -20,6 +20,8 @@ pub fn with_runner(dir: &super::TempDir) -> Layout {
 /// never exit); the broker is an OS service when `service`.
 pub struct FakeRoles {
     pub service: bool,
+    pub is_live: bool,
+    pub lived: Mutex<Vec<String>>,
     answers_left: AtomicUsize,
     pub told: Mutex<Vec<(String, DownMode)>>,
     pub reasons: Mutex<Vec<Option<DrainReason>>>,
@@ -53,6 +55,8 @@ impl FakeRoles {
     pub fn new(service: bool, answers_left: usize) -> FakeRoles {
         FakeRoles {
             service,
+            is_live: false,
+            lived: Mutex::new(Vec::new()),
             answers_left: AtomicUsize::new(answers_left),
             told: Mutex::new(Vec::new()),
             reasons: Mutex::new(Vec::new()),
@@ -167,6 +171,14 @@ impl Roles for FakeRoles {
 
     fn say(&self, line: &str) {
         self.said.lock().unwrap().push(line.to_string());
+    }
+
+    fn is_live(&self) -> bool {
+        self.is_live
+    }
+
+    fn live(&self, line: &str) {
+        self.lived.lock().unwrap().push(line.to_string());
     }
 
     async fn runner_answers(&self, _name: &str) -> bool {
