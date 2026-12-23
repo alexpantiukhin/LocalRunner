@@ -245,6 +245,13 @@ impl Engine {
         if track.gen != gen || track.stage != Stage::Selecting {
             return;
         }
+        let unreachable = ReasonCode::Rejected(RejectReason::BrokersUnreachable);
+        let decision = match decision {
+            Decision::Reject(code, detail) if code == unreachable && track.tried_on_disk() => {
+                Decision::Wait(detail)
+            }
+            other => other,
+        };
         match decision {
             Decision::Chosen(name) => {
                 let mut saved = Ok(());
@@ -343,10 +350,13 @@ impl Engine {
             return;
         };
         let retry = spec.disk_retry.get_or_insert_with(DiskRetry::default);
-        retry.tried.push(TriedRunner {
+        let tried = TriedRunner {
             broker: from.to_string(),
             runner: runner.to_string(),
-        });
+        };
+        if !retry.tried.contains(&tried) {
+            retry.tried.push(tried);
+        }
         retry.avoid.clear();
         if let Err(e) = self.store_retry(job, &spec).await {
             self.s.diag(

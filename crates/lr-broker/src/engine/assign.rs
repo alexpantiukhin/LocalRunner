@@ -540,11 +540,16 @@ impl Engine {
             started_at,
             finished_at: Some(now),
         };
-        if !matches!(
-            self.store.update_step(&key, update).await,
-            Ok(Applied::Changed)
-        ) {
-            return;
+        match self.store.update_step(&key, update).await {
+            Ok(Applied::Changed) => {}
+            Ok(Applied::Ignored) => return,
+            Err(e) => {
+                return self.store_failed(
+                    "record a step result; the step stays without a result",
+                    &key,
+                    &e,
+                )
+            }
         }
         let msg = BrokerToHub::StepResult(StepResult {
             seq: 0,

@@ -1,7 +1,7 @@
 use super::retry::{transient, Retry};
 use super::{Cancel, Engine, Job};
 use lr_abstractions::{Applied, OutboxKind, StoreError, Transition};
-use lr_core::{JobState, Timestamp};
+use lr_core::{JobState, StepState, Timestamp};
 use lr_proto::{BrokerToHub, JobResult, QueueEvent, ReasonCode, Returned, StartedNotice};
 
 pub(crate) enum StartWrite {
@@ -129,8 +129,17 @@ impl Engine {
         if retry.after_start {
             return Ok(true);
         }
-        let rec = self.store.job(&job.key).await?;
-        Ok(rec.is_some_and(|rec| rec.steps.iter().all(|s| s.started_at.is_none())))
+        let Some(rec) = self.store.job(&job.key).await? else {
+            return Ok(false);
+        };
+        let ran_or_unknown = rec
+            .steps
+            .iter()
+            .filter(|s| (s.ord as usize) < job.spec.steps.len())
+            .any(|s| {
+                s.started_at.is_some() || matches!(s.state, StepState::Queued | StepState::Running)
+            });
+        Ok(!ran_or_unknown)
     }
 
     fn park_result(&mut self, what: &str, e: &StoreError, job: Job, r: &JobResult, at: Timestamp) {

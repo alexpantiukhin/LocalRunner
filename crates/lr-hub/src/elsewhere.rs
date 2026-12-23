@@ -66,6 +66,9 @@ impl Engine {
                 s.pending.forget(req, &name);
                 if let Some(BrokerToHub::ReadReply(a)) = answer {
                     if let ReadReply::Job(d) = a.reply {
+                        if d.summary.reason == Some(ReasonCode::Moved) {
+                            continue;
+                        }
                         found = Some(Found {
                             broker: name,
                             state: d.summary.state,

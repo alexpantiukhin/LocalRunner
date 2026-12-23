@@ -234,6 +234,23 @@ impl Engine {
         self.ack_sent(name, job, cancel_seq).await;
     }
 
+    /// Whether `seq` is the next message of the job, without recording it: a returned order starts
+    /// its streams over in the same write that places it again, so a hub that dies before that
+    /// write gets the message once more.
+    async fn is_next(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
+        let order = self.s.store.active(job).await?;
+        let Some(last) = order.map(|o| o.last_seq) else {
+            return Err(StoreError::NotFound(format!("active order {job}")));
+        };
+        if seq > last.saturating_add(1) {
+            return Err(StoreError::SeqGap {
+                expected: last + 1,
+                got: seq,
+            });
+        }
+        Ok(seq > last)
+    }
+
     async fn on_sequenced(&mut self, name: &str, job: JobId, seq: u64, m: BrokerToHub) {
         let ack = HubToBroker::Ack(Ack {
             job: job.clone(),
@@ -242,7 +259,11 @@ impl Engine {
         if !self.is_current(&job, name) {
             return self.send_now(name, &ack);
         }
-        match self.s.store.accept_seq(&job, seq).await {
+        let accepted = match &m {
+            BrokerToHub::Returned(_) => self.is_next(&job, seq).await,
+            _ => self.s.store.accept_seq(&job, seq).await,
+        };
+        match accepted {
             Ok(true) => {
                 if let Some(t) = self.tracks.get_mut(&job) {
                     t.order.last_seq = seq;
