@@ -922,3 +922,24 @@ path = \"/usr/bin\"
     let e = RunnerSettings::from_toml(&zero, PathBuf::from("/state")).unwrap_err();
     assert!(e.0.contains("min_free_disk_mb"), "{}", e.0);
 }
+
+#[test]
+fn min_free_gb_is_read_raises_the_floor_and_zero_is_refused() {
+    let parse = |text: &str| {
+        RunnerSettings::from_toml(&format!("name = \"r\"\n{text}"), PathBuf::from("/state"))
+    };
+    let s = parse("[accept]\nmin_free_disk_mb = 1000\n[cache]\nmin_free_gb = 20\n").unwrap();
+    assert_eq!(s.cache_min_free_gb, Some(20));
+    assert_eq!(s.capabilities(None).accept_min_free_disk_mb, Some(20480));
+    let higher = parse("[accept]\nmin_free_disk_mb = 40960\n[cache]\nmin_free_gb = 20\n").unwrap();
+    assert_eq!(higher.disk_floor_mb(), Some(40960));
+    let none = parse("").unwrap();
+    assert_eq!(none.cache_min_free_gb, None);
+    assert_eq!(none.capabilities(None).accept_min_free_disk_mb, None);
+    let e = parse("[cache]\nmin_free_gb = 0\n").unwrap_err();
+    assert!(
+        e.0.contains("[cache] min_free_gb must be above 0"),
+        "{}",
+        e.0
+    );
+}

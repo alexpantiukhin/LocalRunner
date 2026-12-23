@@ -1,9 +1,9 @@
 mod common;
 
 use common::*;
-use lr_abstractions::fakes::{JobScript, StepScript};
+use lr_abstractions::fakes::{JobScript, MemoryFiles, StepScript};
 use lr_abstractions::{
-    CacheEntry, CacheKey, Enforce, Exceeded, Files, LimitedResource, RunnerStore, Usage,
+    CacheEntry, CacheKey, DiskSpace, Enforce, Exceeded, Files, LimitedResource, RunnerStore, Usage,
 };
 use lr_core::{JobState, Timestamp};
 use lr_proto::{AssignSpec, ReasonCode, WireEnforce, WireLimits};
@@ -733,4 +733,71 @@ async fn an_undeletable_directory_does_not_stop_the_sweep() {
     assert!(rig.files.is_dir(&locked));
     assert!(!rig.files.exists(&stray()).await.unwrap());
     assert!(indexed(&rig).await.is_empty());
+}
+
+async fn after_a_job_with_free_space(free_mb: Option<u64>) -> Rig {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.files.mkdir(Path::new("/w/tree"));
+    if let Some(mb) = free_mb {
+        rig.disk.set(Path::new("/"), mb);
+    }
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    put_stray(&rig);
+    run_one_job(&b, cached_job("target")).await;
+    rig
+}
+
+#[tokio::test]
+async fn low_free_space_evicts_unused_cache() {
+    let rig = after_a_job_with_free_space(Some(100)).await;
+    assert!(!rig.files.exists(&cache_dir("unused")).await.unwrap());
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    assert!(rig.files.is_dir(&cache_dir("target")));
+    assert_eq!(indexed(&rig).await, ["target"]);
+}
+
+#[tokio::test]
+async fn low_free_space_is_not_assumed_when_enough_is_free_or_unmeasured() {
+    for free in [Some(5000), None] {
+        let rig = after_a_job_with_free_space(free).await;
+        assert!(rig.files.is_dir(&cache_dir("unused")), "{free:?}");
+        assert!(rig.files.exists(&stray()).await.unwrap(), "{free:?}");
+    }
+}
+
+struct FreeWhileThere {
+    files: MemoryFiles,
+    watched: PathBuf,
+}
+
+impl DiskSpace for FreeWhileThere {
+    fn free_mb(&self, _path: &Path) -> Option<u64> {
+        Some(if self.files.is_dir(&self.watched) {
+            100
+        } else {
+            5000
+        })
+    }
+}
+
+#[tokio::test]
+async fn low_free_space_eviction_stops_once_enough_is_free() {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.files.mkdir(Path::new("/w/tree"));
+    index(&rig, "older", 5, START - 2 * DAY).await;
+    index(&rig, "newer", 5, START - DAY).await;
+    let mut deps = rig.deps();
+    deps.disk = std::sync::Arc::new(FreeWhileThere {
+        files: rig.files.clone(),
+        watched: cache_dir("older"),
+    });
+    let _h = tokio::spawn(lr_runner::RunnerAgent::new(deps).run());
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert_eq!(indexed(&rig).await, ["newer"]);
 }
