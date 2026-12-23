@@ -103,6 +103,7 @@ fn messages_are_tagged_by_type_in_snake_case() {
         tag_of(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
             req: 1,
             probe: None,
+            load_window_s: None,
         })),
         "capabilities_query"
     );

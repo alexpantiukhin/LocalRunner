@@ -96,6 +96,7 @@ macro_rules! broker_store_contract {
             broker_history::prune_removes_rows_and_logs_by_age,
             broker_history::prune_by_total_log_size_removes_oldest_first,
             broker_history::prune_never_touches_active_runs,
+            broker_history::oldest_run_start_is_the_first_start,
             broker_registry::join_records_key_and_spends_single_use,
             broker_registry::issuing_a_code_drops_used_up_and_expired_codes,
             broker_registry::multi_use_code_counts_down_per_join,

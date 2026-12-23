@@ -423,6 +423,7 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
         HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
             req: 1,
             probe: None,
+            load_window_s: None,
         }),
         HubToBroker::Order(Order {
             job: job(1),
@@ -483,6 +484,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             }],
             start_now: None,
             refusal: None,
+            load: None,
         }),
         BrokerToHub::Accepted(Accepted {
             job: job(1),

@@ -112,6 +112,7 @@ async fn local_runner_machine_is_hidden_from_other_clients() {
         c.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
             req: 5,
             probe: None,
+            load_window_s: None,
         }))
         .await;
         let caps = loop {

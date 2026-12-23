@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use lr_core::{Zone, MAX_FRAME_BYTES};
+use lr_core::{JobId, Zone, MAX_FRAME_BYTES};
 use lr_proto::*;
 use serde_json::json;
 
@@ -648,6 +648,7 @@ fn a_capabilities_query_and_reply_of_an_earlier_minor_version_carry_no_start_now
     let v = serde_json::to_value(HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         req: 4,
         probe: None,
+        load_window_s: None,
     }))
     .unwrap();
     assert!(v.get("probe").is_none());
@@ -661,6 +662,7 @@ fn a_start_now_answer_round_trips() {
         runners: Vec::new(),
         start_now: Some(true),
         refusal: None,
+        load: None,
     }))
     .unwrap();
     assert_eq!(v["start_now"], true);
@@ -685,6 +687,7 @@ fn a_refusal_in_a_capabilities_reply_round_trips_and_is_absent_from_older_broker
             code: ReasonCode::Rejected(RejectReason::SecretNotAllowed),
             detail: "secret x is not allowed".into(),
         }),
+        load: None,
     }))
     .unwrap();
     assert_eq!(v["refusal"]["code"], "rejected_secret_not_allowed");
@@ -752,4 +755,43 @@ fn hello_without_the_field_parses() {
         HubToBroker::Hello(h) => assert!(!h.slot_only),
         other => panic!("expected hello, got {other:?}"),
     }
+}
+
+#[test]
+fn the_broker_load_is_optional_on_the_wire() {
+    let q: HubToBroker =
+        serde_json::from_value(json!({"type": "capabilities_query", "req": 4})).unwrap();
+    let HubToBroker::CapabilitiesQuery(q) = q else {
+        panic!("a query")
+    };
+    assert_eq!(q.load_window_s, None);
+    let v = serde_json::to_value(HubToBroker::CapabilitiesQuery(q.clone())).unwrap();
+    assert!(v.get("load_window_s").is_none());
+    let v = serde_json::to_value(HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
+        load_window_s: Some(3600),
+        ..q
+    }))
+    .unwrap();
+    assert_eq!(v["load_window_s"], 3600);
+
+    let old = json!({"type": "capabilities_reply", "req": 4, "zone": "lan", "runners": []});
+    let BrokerToHub::CapabilitiesReply(mut r) = serde_json::from_value(old).unwrap() else {
+        panic!("a reply")
+    };
+    assert_eq!(r.load, None);
+    let v = serde_json::to_value(BrokerToHub::CapabilitiesReply(r.clone())).unwrap();
+    assert!(v.get("load").is_none());
+    r.load = Some(BrokerLoad {
+        running: 2,
+        own_running: vec![JobId("j1".into())],
+        busy_ms: 90_000,
+        runs: 3,
+        fill_bp: 31,
+        covered_s: 90,
+    });
+    let v = serde_json::to_value(BrokerToHub::CapabilitiesReply(r.clone())).unwrap();
+    let BrokerToHub::CapabilitiesReply(back) = serde_json::from_value(v).unwrap() else {
+        panic!("a reply")
+    };
+    assert_eq!(back.load, r.load);
 }

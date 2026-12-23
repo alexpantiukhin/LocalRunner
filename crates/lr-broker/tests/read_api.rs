@@ -600,6 +600,7 @@ async fn capabilities_query_reports_runner_zones_relative_to_the_hub() {
     hub.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         req: 4,
         probe: None,
+        load_window_s: None,
     }))
     .await;
     let reply = loop {
