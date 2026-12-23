@@ -1606,7 +1606,7 @@ fn the_line_after_the_wait_says_what_follows() {
 async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
     let mut c = busy_case();
     c.live = true;
-    c.answers = 6;
+    c.answers = 60;
     c.listed = Some(Vec::new());
     let o = run(c).await;
     assert!(!o.copies.is_empty(), "{:?}", o.result);
@@ -1622,12 +1622,31 @@ async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
         "{:?}",
         o.lived
     );
+    assert!(
+        o.lived.iter().any(|l| l.ends_with("waiting for 1 job: j1")),
+        "{:?}",
+        o.lived
+    );
+    assert!(
+        o.said
+            .iter()
+            .any(|l| l.starts_with("the jobs have finished")),
+        "{:?}",
+        o.said
+    );
+    assert!(
+        o.lived
+            .iter()
+            .any(|l| l.ends_with("waiting for the runners to stop")),
+        "{:?}",
+        o.lived
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn on_a_terminal_the_wait_without_a_terminal_has_no_spinner() {
     let mut c = busy_case();
-    c.answers = 6;
+    c.answers = 60;
     let o = run(c).await;
     assert!(!o.copies.is_empty(), "{:?}", o.result);
     assert!(o.lived.is_empty(), "{:?}", o.lived);
