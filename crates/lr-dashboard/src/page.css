@@ -126,6 +126,10 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .card dd.tone-bad { color: var(--bad); }
 .card dd.tone-dim { color: var(--muted); }
 .node-search { padding: 0 0 8px; }
+.node-filters { padding: 0 0 8px; }
+.node-filters label { white-space: nowrap; }
+.rn-more { display: block; width: 100%; height: 20px; margin-top: 4px; padding: 0 6px; text-align: left; font-size: 12px; color: var(--muted); }
+.col.others { margin-top: 4px; }
 .rn-cap { grid-column: 2 / 4; color: var(--muted); font-size: 11px; }
 .rn-tags { grid-column: 1 / 4; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--skip); display: inline-block; }

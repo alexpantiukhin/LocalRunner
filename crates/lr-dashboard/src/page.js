@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -291,11 +291,21 @@
   function nodeColumn(m, title, list) {
     return el("div", { cls: "col" }, [el("div", { cls: "col-title", text: title })].concat(list.map(function (r) { return nodeRunner(m, r); })));
   }
+  function nodeOthers(m) {
+    var list = m.host.concat(m.container).filter(graphUnmanaged);
+    if (!list.length) return [];
+    var open = !!S.openUnmanaged[m.broker];
+    var busy = list.filter(function (r) { return r.working; }).length;
+    var more = el("button", { type: "button", cls: "rn-more", "aria-expanded": String(open), text: "unmanaged: " + list.length + " · " + busy + " busy" });
+    more.addEventListener("click", function (e) { e.stopPropagation(); S.openUnmanaged[m.broker] = !open; renderNodes(); });
+    more.addEventListener("keydown", function (e) { e.stopPropagation(); });
+    return open ? [more, el("div", { cls: "col others" }, list.map(function (r) { return nodeRunner(m, r); }))] : [more];
+  }
   function nodeMachine(m, box) {
     var down = m.state !== "online";
-    var cols = [];
-    if (m.host.length) cols.push(nodeColumn(m, "on the machine" + (m.os ? " · " + m.os : ""), m.host));
-    if (m.container.length) cols.push(nodeColumn(m, "in a container" + (m.containerOs ? " · " + m.containerOs : ""), m.container));
+    var cols = [], host = m.host.filter(graphManaged), container = m.container.filter(graphManaged);
+    if (host.length) cols.push(nodeColumn(m, "on the machine" + (m.os ? " · " + m.os : ""), host));
+    if (container.length) cols.push(nodeColumn(m, "in a container" + (m.containerOs ? " · " + m.containerOs : ""), container));
     var card = el("div", { cls: "node" + (down ? " down" : ""), "data-node": m.broker, tabindex: "0", role: "button" }, [
       el("div", { cls: "node-head" }, [
         el("span", { cls: "dot " + (down ? "offline" : "online") }),
@@ -306,7 +316,7 @@
       el("div", { cls: "node-line", text: "disk free " + gb(m.diskFreeMb) }),
       el("div", { cls: "node-line", text: poolText(m.pool) }),
       el("div", { cls: "node-line", text: "queue " + m.queue + (m.queue === 1 ? " order" : " orders") })
-    ].concat(cols.length ? [el("div", { cls: "cols" }, cols)] : []));
+    ].concat(cols.length ? [el("div", { cls: "cols" }, cols)] : [], nodeOthers(m)));
     card.style.left = box.x + "px"; card.style.top = box.y + "px"; card.style.width = box.w + "px";
     card.addEventListener("click", function () { openMachine(m, false); });
     card.addEventListener("keydown", function (e) { if (e.key === "Enter") openMachine(m, false); });
@@ -607,7 +617,7 @@
     var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
     var tableView = (S.nodeView || load("nodeView") || "graph") === "table";
     if (!all.machines.length) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
-    var lay = layoutGraph(model), t = model.totals;
+    var lay = layoutGraph(model, S.openUnmanaged), t = model.totals;
     var tiles = [
       ["Runners online", t.runnersOnline + " of " + t.runnersAll + (t.hiddenOffline ? " (+" + t.hiddenOffline + " long offline)" : "")], ["Machines online", t.machinesOnline + " of " + t.machinesAll],
       ["Cores free", t.cpuFree + " of " + t.cpuTotal], ["Memory free", gb(t.memFreeMb) + " of " + gb(t.memTotalMb)],

@@ -1,9 +1,7 @@
 var GRAPH_ZONES = ["shared", "lan", "remote"];
 var GRAPH_TAGS_SHOWN = 4;
 var GRAPH_LONG_OFFLINE_S = 7 * 24 * 3600;
-var GRAPH_RING = { shared: 260, lan: 340, remote: 420 };
-var GRAPH_ANGLE = { shared: -62, lan: 18, remote: -138 };
-var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, pad: 10, gap: 8, minW: 260, margin: 12 };
+var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, more: 24, ringStep: 4, pad: 10, gap: 8, minW: 260, margin: 12 };
 
 function graphZone(zone) {
   return zone === "local" || zone === "shared" || zone === "lan" ? zone : "remote";
@@ -186,12 +184,22 @@ function graphFilter(machines, centre, query) {
   });
 }
 
-function graphSize(m) {
-  var c = GRAPH_CARD, cols = (m.host.length ? 1 : 0) + (m.container.length ? 1 : 0);
-  var rows = Math.max(m.host.length, m.container.length);
+function graphUnmanaged(r) {
+  return r.kind === "unmanaged";
+}
+
+function graphManaged(r) {
+  return r.kind !== "unmanaged";
+}
+
+function graphSize(m, open) {
+  var c = GRAPH_CARD, host = m.host.filter(graphManaged), container = m.container.filter(graphManaged);
+  var cols = (host.length ? 1 : 0) + (container.length ? 1 : 0), rows = Math.max(host.length, container.length);
+  var other = m.host.length + m.container.length - host.length - container.length;
   return {
     w: Math.max(c.minW, cols * (c.runnerW + c.gap) - c.gap + 2 * c.pad),
-    h: c.head + (rows ? c.section + rows * (c.runnerH + c.gap) - c.gap : 0) + c.pad
+    h: c.head + (rows ? c.section + rows * (c.runnerH + c.gap) - c.gap : 0) +
+      (other ? c.more + (open ? other * (c.runnerH + c.gap) : 0) : 0) + c.pad
   };
 }
 
@@ -200,39 +208,42 @@ function graphClash(a, b) {
   return a.x < b.x + b.w + g && b.x < a.x + a.w + g && a.y < b.y + b.h + g && b.y < a.y + a.h + g;
 }
 
-function graphPlace(list, sizes, zone, scale) {
-  var rx = GRAPH_RING[zone] * 1.45 * scale, ry = GRAPH_RING[zone] * 0.85 * scale;
-  return list.map(function (m, i) {
-    var a = (GRAPH_ANGLE[zone] + i * 360 / list.length) * Math.PI / 180, s = sizes[m.broker];
-    return { broker: m.broker, x: Math.cos(a) * rx - s.w / 2, y: Math.sin(a) * ry - s.h / 2, w: s.w, h: s.h };
+function graphPlace(list, sizes, angles, rx) {
+  return list.map(function (m) {
+    var a = angles[m.broker], s = sizes[m.broker];
+    return { broker: m.broker, x: Math.cos(a) * rx - s.w / 2, y: Math.sin(a) * rx * 0.6 - s.h / 2, w: s.w, h: s.h };
   });
 }
 
-function layoutGraph(model) {
-  var sizes = {}, boxes = {}, placed = [], rings = [], reach = 0;
-  model.machines.forEach(function (m) { sizes[m.broker] = graphSize(m); });
+function layoutGraph(model, open) {
+  var sizes = {}, boxes = {}, placed = [], rings = [], angles = {}, rx = 0;
+  model.machines.forEach(function (m) { sizes[m.broker] = graphSize(m, !!(open && open[m.broker])); });
   if (model.centre !== null) {
     var s = sizes[model.centre], c = { broker: model.centre, x: -s.w / 2, y: -s.h / 2, w: s.w, h: s.h };
     boxes[c.broker] = c; placed.push(c);
   }
-  GRAPH_ZONES.forEach(function (zone) {
-    var list = model.machines.filter(function (m) {
-      return m.broker !== model.centre && (m.zone === zone || (zone === "shared" && m.zone === "local"));
-    });
-    if (!list.length) return;
-    var scale = Math.max(1, reach * 1.12 / (GRAPH_RING[zone] * 1.45)), tries = 0, put;
+  var lists = GRAPH_ZONES.map(function (zone) {
+    return {
+      zone: zone,
+      list: model.machines.filter(function (m) {
+        return m.broker !== model.centre && (m.zone === zone || (zone === "shared" && m.zone === "local"));
+      })
+    };
+  }).filter(function (ring) { return ring.list.length; });
+  var around = lists.reduce(function (all, ring) { return all.concat(ring.list); }, []);
+  around.forEach(function (m, i) { angles[m.broker] = i * 2 * Math.PI / around.length; });
+  lists.forEach(function (ring) {
+    var put, clash;
     do {
-      put = graphPlace(list, sizes, zone, scale);
-      var clash = put.some(function (b, i) {
+      rx += GRAPH_CARD.ringStep;
+      put = graphPlace(ring.list, sizes, angles, rx);
+      clash = put.some(function (b, i) {
         return placed.some(function (p) { return graphClash(b, p); }) ||
           put.some(function (o, j) { return j > i && graphClash(b, o); });
       });
-      if (clash) scale *= 1.12;
-      tries += 1;
-    } while (clash && tries < 80);
+    } while (clash);
     put.forEach(function (b) { boxes[b.broker] = b; placed.push(b); });
-    reach = GRAPH_RING[zone] * 1.45 * scale;
-    rings.push({ zone: zone, cx: 0, cy: 0, rx: reach, ry: GRAPH_RING[zone] * 0.85 * scale });
+    rings.push({ zone: ring.zone, cx: 0, cy: 0, rx: rx, ry: rx * 0.6 });
   });
   var lo = { x: 0, y: 0 }, hi = { x: 0, y: 0 };
   placed.forEach(function (b) {
