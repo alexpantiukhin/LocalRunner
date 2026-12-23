@@ -9,7 +9,7 @@ use lr_obs::Redactor;
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, DashboardList, DashboardSnapshot, HubOrder, IpcChannel,
     IpcOpenReply, JobSummary, LoadView, PoolLoad, QueueItem, ReadReply, ReadRequest, ReasonCode,
-    RunLoad, RunnerLoad, RunningView, StatusFilter, StatusView, PROTOCOL_VERSION,
+    RejectReason, RunLoad, RunnerLoad, RunningView, StatusFilter, StatusView, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 
@@ -408,15 +408,13 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
     .unwrap();
     assert_eq!(
         history_requests(&seen),
-        [(Some(100), Some(50)), (Some(100), Some(50))]
+        [(None, Some(150)), (None, Some(150))],
+        "every broker is read from its newest run up to the end of the page"
     );
-    let done: Vec<String> = snap
-        .jobs
-        .iter()
-        .filter(|j| j.list == DashboardList::History)
-        .map(|j| j.detail.summary.job.0.clone())
-        .collect();
-    assert_eq!(done, ["page-home-100", "page-office-100"]);
+    assert!(
+        snap.jobs.iter().all(|j| j.list != DashboardList::History),
+        "each fake page holds one run, so none lies beyond the offset"
+    );
     assert_eq!(
         snap.history_page,
         Some(HistoryPage {
@@ -468,6 +466,198 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
         Some(500),
         "the size is bounded"
     );
+}
+
+type HistoryPages = fn(&str, u64) -> (Vec<JobSummary>, u64);
+
+fn histories(inner: Answer, history: HistoryPages) -> Answer {
+    Box::new(move |req| {
+        if let CliRequest::Read(r) = req {
+            if let ReadRequest::History(f) = &r.request {
+                let name = r.broker.clone().unwrap();
+                let (jobs, total) = history(&name, f.offset.unwrap_or(0));
+                return CliReply::Read {
+                    broker: name,
+                    reply: ReadReply::History {
+                        jobs,
+                        next: None,
+                        total: Some(total),
+                    },
+                };
+            }
+        }
+        inner(req)
+    })
+}
+
+fn done_at(job: &str, finished: u64) -> JobSummary {
+    JobSummary {
+        finished_at: Some(Timestamp(finished)),
+        ..summary(job, JobState::Passed)
+    }
+}
+
+fn two_histories(broker: &str, _offset: u64) -> (Vec<JobSummary>, u64) {
+    let (prefix, times) = match broker {
+        "home" => ("h", [100, 80, 60]),
+        _ => ("o", [90, 70, 50]),
+    };
+    let runs = times
+        .iter()
+        .map(|t| JobSummary {
+            runner: Some(format!("r-{broker}")),
+            ..done_at(&format!("{prefix}-{t}"), *t)
+        })
+        .collect();
+    (runs, 3)
+}
+
+fn history_ids(snap: &DashboardSnapshot) -> Vec<String> {
+    snap.jobs
+        .iter()
+        .filter(|j| j.list == DashboardList::History)
+        .map(|j| j.detail.summary.job.0.clone())
+        .collect()
+}
+
+async fn history_page_of(
+    client: &IpcClient,
+    window: lr_abstractions::HistoryWindow,
+) -> DashboardSnapshot {
+    lr_cli::dashboard::build_snapshot_page(
+        client,
+        &StatusFilter::default(),
+        Some(window),
+        &Redactor::new(&[]),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_history_page_is_merged_across_brokers() {
+    use lr_abstractions::HistoryWindow;
+    use lr_proto::HistoryPage;
+    let answer = histories(hub(&["home", "office"], &[], Vec::new()), two_histories);
+    let (client, seen) = fake_hub(answer).await;
+    let snap = history_page_of(
+        &client,
+        HistoryWindow {
+            offset: 2,
+            limit: Some(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(history_ids(&snap), ["h-80", "o-70"]);
+    assert_eq!(
+        snap.history_page,
+        Some(HistoryPage {
+            offset: 2,
+            limit: 2,
+            total: 6
+        })
+    );
+    assert_eq!(history_requests(&seen), [(None, Some(4)), (None, Some(4))]);
+    let office = snap
+        .runner_cards
+        .iter()
+        .find(|c| c.broker == "office")
+        .unwrap();
+    let card = serde_json::to_string(&office.rows).unwrap();
+    assert!(
+        card.contains("o-90"),
+        "the runner card lists the recent runs, whatever page the history shows: {card}"
+    );
+}
+
+#[tokio::test]
+async fn a_history_search_looks_through_every_page() {
+    use lr_abstractions::{HistorySearch, HistoryWindow};
+    let answer = histories(hub(&["home"], &[], Vec::new()), |_, offset| {
+        let project = match offset {
+            0 => "alpha",
+            _ => "beta",
+        };
+        let run = JobSummary {
+            project: Some(project.into()),
+            ..done_at(&format!("x-{offset}"), 10)
+        };
+        (vec![run], 600)
+    });
+    let (client, seen) = fake_hub(answer).await;
+    let snap = history_page_of(
+        &client,
+        HistoryWindow {
+            offset: 0,
+            limit: Some(20),
+            search: HistorySearch {
+                project: Some("BET".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    assert_eq!(history_ids(&snap), ["x-500"]);
+    assert_eq!(snap.history_page.map(|p| p.total), Some(1));
+    assert_eq!(
+        history_requests(&seen),
+        [(None, Some(500)), (Some(500), Some(500))]
+    );
+}
+
+#[tokio::test]
+async fn history_search_by_broker_zone_and_result() {
+    use lr_abstractions::{HistorySearch, HistoryWindow};
+    let runs: HistoryPages = |broker, _| {
+        let ended =
+            |job: &str, zone: Zone, state: JobState, reason: Option<ReasonCode>| JobSummary {
+                zone: Some(zone),
+                reason,
+                ..summary(&format!("{broker}-{job}"), state)
+            };
+        let rejected = || Some(ReasonCode::Rejected(RejectReason::ALL[0].clone()));
+        let runs = vec![
+            ended("wanted", Zone::Lan, JobState::Cancelled, rejected()),
+            ended("near", Zone::Local, JobState::Cancelled, rejected()),
+            ended("stopped", Zone::Lan, JobState::Cancelled, None),
+            ended("green", Zone::Lan, JobState::Passed, None),
+        ];
+        (runs, 4)
+    };
+    let search = |search: HistorySearch| HistoryWindow {
+        offset: 0,
+        limit: Some(20),
+        search,
+    };
+
+    let (client, seen) = fake_hub(histories(hub(&["home", "office"], &[], Vec::new()), runs)).await;
+    let snap = history_page_of(
+        &client,
+        search(HistorySearch {
+            broker: Some("office".into()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert!(history_ids(&snap)
+        .iter()
+        .all(|id| id.starts_with("office-")));
+    assert_eq!(history_ids(&snap).len(), 4);
+    assert_eq!(history_requests(&seen).len(), 1, "only office is asked");
+
+    let by_zone_and = |result: &str| {
+        search(HistorySearch {
+            zone: Some("lan".into()),
+            result: Some(result.into()),
+            broker: Some("home".into()),
+            ..Default::default()
+        })
+    };
+    let snap = history_page_of(&client, by_zone_and("rejected")).await;
+    assert_eq!(history_ids(&snap), ["home-wanted"]);
+    let snap = history_page_of(&client, by_zone_and("cancelled")).await;
+    assert_eq!(history_ids(&snap), ["home-stopped"]);
 }
 
 #[tokio::test]
