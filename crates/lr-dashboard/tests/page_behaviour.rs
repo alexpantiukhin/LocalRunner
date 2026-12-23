@@ -1284,6 +1284,7 @@ fn a_live_update_keeps_the_zoomed_view() {
   var one = function (pred) {{ return find($("tab-nodes"), pred)[0]; }};
   var shown = function () {{ return one(function (n) {{ return n.className === "graph"; }}).style.transform; }};
   var press = function (id) {{ one(function (n) {{ return n.attrs && n.attrs.id === id; }}).fire("click"); }};
+  press("g-full");
   out.fit = shown();
   press("g-in");
   out.zoomed = shown();
@@ -1334,6 +1335,7 @@ fn a_drag_pans_the_graph_and_swallows_the_click_after_it() {
     return seen.stopped;
   }};
   var at = function (x, y) {{ return {{ pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }}; }};
+  find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "g-full"; }})[0].fire("click");
   out.start = shown();
   send("pointerdown", at(100, 100)); send("pointermove", at(102, 101));
   out.nudged = shown();
@@ -1374,8 +1376,6 @@ fn the_graph_takes_the_height_left_below_it_in_the_window() {
   out.first = look();
   top = 300; window.innerHeight = 600; handlers.resize();
   out.resized = look();
-  find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "g-in"; }})[0].fire("click");
-  out.zoomed = look();
   window.innerHeight = 900; handlers.resize();
   out.taller = look();
 "##
@@ -1390,7 +1390,75 @@ fn the_graph_takes_the_height_left_below_it_in_the_window() {
     assert_eq!(out["resized"][0], "288px", "{out}");
     assert_ne!(out["resized"][1], out["first"][1], "{out}");
     assert_eq!(out["taller"][0], "588px", "{out}");
-    assert_eq!(out["taller"][1], out["zoomed"][1], "{out}");
+}
+
+#[test]
+fn the_graph_is_fixed_until_it_is_expanded_to_the_full_screen() {
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (pred) {{ return find($("tab-nodes"), pred)[0]; }};
+  var view = one(function (n) {{ return n.className === "graph-view"; }});
+  var shown = function () {{ return one(function (n) {{ return n.className === "graph"; }}).style.transform; }};
+  var button = function (id) {{ return one(function (n) {{ return n.attrs && n.attrs.id === id; }}); }};
+  var state = function () {{
+    var full = button("g-full");
+    return {{ view: view.className, label: full.textContent, title: full.attrs.title,
+      hidden: ["g-in", "g-out", "g-fit"].map(function (id) {{ return button(id).hidden; }}) }};
+  }};
+  var prevented = false;
+  var send = function (type, e) {{
+    e.preventDefault = function () {{ prevented = true; }};
+    e.stopPropagation = function () {{}};
+    (view.listeners[type] || []).forEach(function (f) {{ f(e); }});
+  }};
+  var at = function (x, y) {{ return {{ pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }}; }};
+  var move = function () {{
+    send("wheel", {{ deltaY: -1, clientX: 10, clientY: 10 }});
+    send("pointerdown", at(100, 100)); send("pointermove", at(150, 130)); send("pointerup", at(150, 130));
+  }};
+  out.small = state(); out.fit = shown();
+  move(); out.moved = shown(); out.wheelTaken = prevented;
+  button("g-full").fire("click");
+  out.big = state();
+  move(); out.bigMoved = shown(); out.bigWheelTaken = prevented;
+  button("g-full").fire("click");
+  out.closed = state(); out.after = shown();
+  button("g-full").fire("click");
+  handlers.keydown({{ key: "Escape", target: {{ tagName: "BODY" }} }});
+  out.escaped = state();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "the_graph_is_fixed_until_it_is_expanded",
+    );
+    assert_eq!(out["small"]["view"], "graph-view", "{out}");
+    assert_eq!(out["small"]["label"], "Expand", "{out}");
+    assert_eq!(out["small"]["title"], "Expand to full screen", "{out}");
+    assert_eq!(
+        out["small"]["hidden"],
+        serde_json::json!([true, true, true]),
+        "{out}"
+    );
+    assert_eq!(out["moved"], out["fit"], "{out}");
+    assert_eq!(out["wheelTaken"], false, "{out}");
+    assert_eq!(out["big"]["view"], "graph-view full", "{out}");
+    assert_eq!(out["big"]["label"], "Collapse", "{out}");
+    assert_eq!(out["big"]["title"], "Exit full screen", "{out}");
+    assert_eq!(
+        out["big"]["hidden"],
+        serde_json::json!([false, false, false]),
+        "{out}"
+    );
+    assert_ne!(out["bigMoved"], out["fit"], "{out}");
+    assert_eq!(out["bigWheelTaken"], true, "{out}");
+    assert_eq!(out["closed"]["view"], "graph-view", "{out}");
+    assert_eq!(out["after"], out["fit"], "{out}");
+    assert_eq!(out["escaped"]["view"], "graph-view", "{out}");
 }
 
 #[test]

@@ -75,6 +75,12 @@ fn the_logo_is_inline_in_the_header_and_is_the_favicon() {
         "{header}"
     );
     assert_self_contained(&html);
+    let logo = &header[header.find("<svg").unwrap()..header.find("</svg>").unwrap()];
+    assert_eq!(logo.matches("<circle").count(), 4, "{logo}");
+    assert_eq!(logo.matches("fill=\"none\"").count(), 3, "{logo}");
+    for dark in ["#161b22", "#0d1117", "<polygon"] {
+        assert!(!logo.contains(dark), "{dark}: {logo}");
+    }
 }
 
 #[test]
