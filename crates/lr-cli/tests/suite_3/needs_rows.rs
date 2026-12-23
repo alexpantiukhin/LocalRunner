@@ -1,6 +1,6 @@
 use lr_cli::needs_rows::{mask_needs, needs_rows};
-use lr_obs::Redactor;
 use lr_core::{Program, Requirements, VariantWhen, Zone};
+use lr_obs::Redactor;
 use lr_proto::{CardRow, JobNeeds};
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -3,12 +3,12 @@
 //! visibility policy does not give this client, and every line passes the secret redactor
 //! before it is printed.
 
-use crate::needs_rows::masked_value;
 use super::history_cmd::{find_job, is_moved};
 use super::jobs::hub;
 use super::view::{problem, reachable, read};
 use super::LogArgs;
 use crate::ipc_client::IpcClient;
+use crate::needs_rows::masked_value;
 use crate::paths::Layout;
 use lr_core::JobId;
 use lr_obs::{LoggingConfig, Redactor};

@@ -77,8 +77,7 @@ impl Engine {
     ) -> Vec<RunnerFit> {
         let mut fits = self.fit_list(&client_view(client), req);
         if let Some(r) = self.intake_refusal_of(client, req) {
-            let repeats_runners =
-                r.code == ReasonCode::Rejected(RejectReason::NoMatchingRunner);
+            let repeats_runners = r.code == ReasonCode::Rejected(RejectReason::NoMatchingRunner);
             for fit in &mut fits {
                 fit.fits = false;
                 if repeats_runners && !fit.reasons.is_empty() {

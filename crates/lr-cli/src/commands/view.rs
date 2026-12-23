@@ -1,13 +1,13 @@
 //! `status` and `brokers` (spec 9.1, 11.1): text for people, `--json` for agents. Every job of
 //! the JSON carries its project, source and label (absent values are `null`).
 
-use crate::needs_rows::mask_needs;
 use super::history_cmd::{is_over, reason_text, show_lines, shown_state};
 use super::jobs::hub;
 use super::log_cmd::cli_redactor;
 use super::timefmt::{format_ms, format_time, Recent};
 use super::SourceArg;
 use crate::ipc_client::IpcClient;
+use crate::needs_rows::mask_needs;
 use crate::paths::Layout;
 use crate::render::{Cell, Out, Table, Tone};
 use lr_core::{JobId, Timestamp};
