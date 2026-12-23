@@ -378,8 +378,8 @@ impl Choice {
         out
     }
 
-    /// The broker, other than `from`, that would start the order now, the preferred zone group first. Only
-    /// when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
+    /// The broker, other than `from`, that would start the order now, the preferred zone group
+    /// first. Only when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
     pub(crate) async fn move_target(&self, from: &str) -> Option<String> {
         let groups = self.groups();
         let all: Vec<Candidate> = groups.iter().flatten().cloned().collect();
