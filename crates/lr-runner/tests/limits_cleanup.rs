@@ -906,3 +906,24 @@ async fn a_stale_entry_that_cannot_be_removed_still_counts_against_the_limit() {
     assert!(!rig.files.exists(&stray()).await.unwrap());
     assert_eq!(indexed(&rig).await, ["stale"]);
 }
+
+#[tokio::test]
+async fn a_foreign_entry_that_cannot_be_forgotten_still_counts_against_the_limit() {
+    let rig = limited_to_one_gb();
+    rig.store
+        .upsert_cache(CacheEntry {
+            key: key("foreign"),
+            path: "/old-root/cache/c/p/n".into(),
+            bytes: 2 * GB,
+            last_used: Timestamp(START - DAY),
+        })
+        .await
+        .unwrap();
+    index(&rig, "mine", GB, START).await;
+    rig.fail_remove_cache
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_c, _h) = rig.start();
+    let _b = Broker::accept(&rig).await;
+    rig.settle().await;
+    assert!(!rig.files.exists(&cache_dir("mine")).await.unwrap());
+}
