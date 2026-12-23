@@ -1,6 +1,7 @@
 //! `status` and `brokers` (spec 9.1, 11.1): text for people, `--json` for agents. Every job of
 //! the JSON carries its project, source and label (absent values are `null`).
 
+use crate::needs_rows::mask_needs;
 use super::history_cmd::{is_over, reason_text, show_lines, shown_state};
 use super::jobs::hub;
 use super::log_cmd::cli_redactor;
@@ -66,12 +67,21 @@ pub fn status_json(views: &[(String, StatusView)]) -> Value {
     json!({ "brokers": brokers })
 }
 
-/// Masks the last lines of running jobs with `redactor` before anything prints them.
+/// Masks the last lines of running jobs and the arguments of running and queued ones with
+/// `redactor` before anything prints them.
 pub fn mask_status(views: &mut [(String, StatusView)], redactor: &Redactor) {
     for (_, v) in views.iter_mut() {
         for r in v.running.iter_mut() {
             for l in r.last_lines.iter_mut() {
                 *l = redactor.redact_job_text(l);
+            }
+            if let Some(needs) = r.needs.as_mut() {
+                mask_needs(needs, redactor);
+            }
+        }
+        for q in v.queue.iter_mut() {
+            if let Some(needs) = q.needs.as_mut() {
+                mask_needs(needs, redactor);
             }
         }
     }
@@ -747,7 +757,10 @@ pub async fn status_job(
     let client = hub(layout).await?;
     let found = find_job(&client, &JobId(job.clone()), broker.as_deref(), run_client).await;
     client.close().await;
-    let (b, text, detail) = found?;
+    let (b, text, mut detail) = found?;
+    if let Some(needs) = detail.as_mut().and_then(|d| d.needs.as_mut()) {
+        mask_needs(needs, &cli_redactor(layout));
+    }
     if json_out {
         print_json(&job_status_document(&b, &job, &text, detail.as_ref()))?;
     } else {

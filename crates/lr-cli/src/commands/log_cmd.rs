@@ -3,6 +3,7 @@
 //! visibility policy does not give this client, and every line passes the secret redactor
 //! before it is printed.
 
+use crate::needs_rows::masked_value;
 use super::history_cmd::{find_job, is_moved};
 use super::jobs::hub;
 use super::view::{problem, reachable, read};
@@ -423,13 +424,6 @@ async fn describe(client: &IpcClient, broker: Option<&str>, job: &JobId) -> Desc
         profile: detail.summary.profile,
         args,
     }
-}
-
-fn masked_value(redactor: &Redactor, name: &str, value: &str) -> String {
-    if !value.is_empty() && redactor.is_sensitive_field(name) {
-        return "***".to_string();
-    }
-    redactor.redact_text(value)
 }
 
 /// `log <job>` over an open hub channel; `out` receives exactly what goes to stdout.

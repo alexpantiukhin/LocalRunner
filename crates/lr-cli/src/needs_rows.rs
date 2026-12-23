@@ -1,5 +1,25 @@
 use lr_core::VariantWhen;
+use lr_obs::Redactor;
 use lr_proto::{CardRow, CardTone, JobNeeds};
+
+/// The value of the argument `name` as it may be shown: `***` under a sensitive name, else with
+/// the secrets the redactor recognizes masked.
+pub fn masked_value(redactor: &Redactor, name: &str, value: &str) -> String {
+    if !value.is_empty() && redactor.is_sensitive_field(name) {
+        return "***".to_string();
+    }
+    redactor.redact_text(value)
+}
+
+/// Masks the argument values of `n` before anything prints them.
+pub fn mask_needs(n: &mut JobNeeds, redactor: &Redactor) {
+    for (name, value) in &mut n.args {
+        *value = masked_value(redactor, name, value);
+    }
+    for (name, value) in &mut n.bound_args {
+        *value = masked_value(redactor, name, value);
+    }
+}
 
 fn listed<'a>(items: impl IntoIterator<Item = &'a String>) -> String {
     items
@@ -35,8 +55,8 @@ fn push(rows: &mut Vec<CardRow>, label: &str, value: String) {
 }
 
 /// What a job needs from a runner as rows, in the order of the profile keys, for the CLI and
-/// the dashboard alike. A row with an empty value is left out; the arguments are shown as the
-/// submitter gave them and the secrets by name only.
+/// the dashboard alike. A row with an empty value is left out; the arguments are shown as they
+/// are in `n` (callers pass it through [`mask_needs`]) and the secrets by name only.
 pub fn needs_rows(n: &JobNeeds) -> Vec<CardRow> {
     let r = &n.requirements;
     let mut rows: Vec<CardRow> = Vec::new();

@@ -4,7 +4,7 @@
 use crate::commands::view::{known_brokers, read, read_all};
 use crate::dashboard_history::history_slice;
 use crate::ipc_client::IpcClient;
-use crate::needs_rows::needs_rows;
+use crate::needs_rows::{mask_needs, needs_rows};
 use crate::runner_rows::{runner_jobs, runner_rows, FINISHED_JOBS};
 use lr_abstractions::HistoryWindow;
 use lr_core::{JobId, JobState, Timestamp};
@@ -241,7 +241,7 @@ pub async fn build_snapshot_page(
             }
         };
         read_from.push(name.to_string());
-        for r in status.running {
+        for mut r in status.running {
             let mut j = job(
                 name,
                 DashboardList::Running,
@@ -253,7 +253,10 @@ pub async fn build_snapshot_page(
                 .map(|l| redactor.redact_text(l))
                 .collect();
             j.requested = r.requested;
-            j.needs = r.needs.as_ref().map(needs_rows).unwrap_or_default();
+            if let Some(needs) = r.needs.as_mut() {
+                mask_needs(needs, redactor);
+                j.needs = needs_rows(needs);
+            }
             snap.jobs.push(j);
         }
         queue_shown += status.queue.len() as u64;
@@ -261,7 +264,10 @@ pub async fn build_snapshot_page(
             Some(t) => queue_all += u64::from(t),
             None => queue_known = false,
         }
-        for q in status.queue {
+        for mut q in status.queue {
+            if let Some(needs) = q.needs.as_mut() {
+                mask_needs(needs, redactor);
+            }
             let wait = crate::commands::view::wait_text(&q);
             let mut j = job(
                 name,
@@ -287,7 +293,10 @@ pub async fn build_snapshot_page(
     }
     if let Some(window) = window.as_ref().filter(|_| !read_from.is_empty()) {
         let slice = history_slice(client, &read_from, filter, window, snap.taken_at).await;
-        for (broker, d) in slice.runs {
+        for (broker, mut d) in slice.runs {
+            if let Some(needs) = d.needs.as_mut() {
+                mask_needs(needs, redactor);
+            }
             snap.jobs.push(job(&broker, DashboardList::History, d));
         }
         snap.history_page = slice.total.map(|total| HistoryPage {

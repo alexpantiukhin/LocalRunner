@@ -103,9 +103,10 @@ function graphMachine(name, entry, jobs, showAll) {
     for (var i = 0; i < runners.length; i++) { if (runners[i].caps_os) return runners[i].caps_os; }
     return runners.length ? runners[0].os : null;
   };
-  m.containerOs = m.container.length ? firstOs(m.container) : null;
-  m.os = m.host.length ? firstOs(m.host) : m.containerOs;
-  [m.host, m.container].forEach(function (runners) {
+  var host = m.host.filter(graphManaged), container = m.container.filter(graphManaged);
+  m.containerOs = container.length ? firstOs(container) : null;
+  m.os = host.length ? firstOs(host) : m.containerOs;
+  [host, container].forEach(function (runners) {
     if (m.diskFreeMb !== null) return;
     runners.forEach(function (r) {
       if (r.diskMb !== null && (m.diskFreeMb === null || r.diskMb > m.diskFreeMb)) m.diskFreeMb = r.diskMb;
@@ -273,6 +274,7 @@ function layoutGraph(model, open) {
     var b = boxes[k]; out[k] = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
   });
   var spots = [0, -90, 90, 180, -45, 45, -135, 135, -67, 67, -112, 112, -22, 22, -157, 157];
+  var taken = [];
   var label = function (r) {
     var at = spots.map(function (deg) {
       var a = deg * Math.PI / 180;
@@ -280,9 +282,12 @@ function layoutGraph(model, open) {
     });
     var free = at.filter(function (p) {
       var text = { x: p.x - 25, y: p.y - 14, w: 50, h: 18 };
-      return !Object.keys(out).some(function (k) { return graphClash(text, out[k]); });
+      return !Object.keys(out).some(function (k) { return graphClash(text, out[k]); }) &&
+        !taken.some(function (o) { return Math.abs(o.x - p.x) < 50 && Math.abs(o.y - p.y) < 18; });
     });
-    return free[0] || at[0];
+    var put = free[0] || at[0];
+    taken.push(put);
+    return put;
   };
   return {
     width: hi.x - lo.x + 2 * pad,

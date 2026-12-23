@@ -7,7 +7,7 @@ use super::timefmt::{format_ms, format_time, now};
 use super::view::{print_json, problem, reachable, read, source_name};
 use super::{HistoryFilters, ResultArg, ShowArgs, SourceArg};
 use crate::ipc_client::IpcClient;
-use crate::needs_rows::needs_rows;
+use crate::needs_rows::{mask_needs, needs_rows};
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
 use lr_core::{JobId, JobState, Timestamp};
@@ -606,7 +606,10 @@ pub async fn show(layout: &Layout, a: ShowArgs) -> Result<i32, String> {
         _ => None,
     };
     client.close().await;
-    let (broker, detail) = found?;
+    let (broker, mut detail) = found?;
+    if let Some(needs) = detail.needs.as_mut() {
+        mask_needs(needs, &super::log_cmd::cli_redactor(layout));
+    }
     if a.json {
         print_json(
             &json!({ "broker": broker, "runner_os": os, "stopped": stopped, "job": detail }),
