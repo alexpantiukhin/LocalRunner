@@ -63,6 +63,28 @@ fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+fn names_in(
+    path: &Path,
+    wanted: fn(&std::fs::FileType) -> bool,
+) -> Result<Vec<String>, FilesError> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(e) => e,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(err(path, e)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| err(path, e))?;
+        if wanted(&entry.file_type().map_err(|e| err(path, e))?) {
+            if let Some(name) = entry.file_name().to_str() {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 #[async_trait]
 impl Files for StdFiles {
     async fn exists(&self, path: &Path) -> Result<bool, FilesError> {
@@ -125,24 +147,10 @@ impl Files for StdFiles {
     }
 
     async fn list_files(&self, dir: &Path) -> Result<Vec<String>, FilesError> {
-        blocking(dir, |p| {
-            let entries = match std::fs::read_dir(&p) {
-                Ok(e) => e,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(e) => return Err(err(&p, e)),
-            };
-            let mut names = Vec::new();
-            for entry in entries {
-                let entry = entry.map_err(|e| err(&p, e))?;
-                if entry.file_type().map_err(|e| err(&p, e))?.is_file() {
-                    if let Some(name) = entry.file_name().to_str() {
-                        names.push(name.to_string());
-                    }
-                }
-            }
-            names.sort();
-            Ok(names)
-        })
-        .await
+        blocking(dir, |p| names_in(&p, std::fs::FileType::is_file)).await
+    }
+
+    async fn list_dirs(&self, dir: &Path) -> Result<Vec<String>, FilesError> {
+        blocking(dir, |p| names_in(&p, std::fs::FileType::is_dir)).await
     }
 }

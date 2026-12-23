@@ -187,6 +187,7 @@ impl AgentControl {
         older_than_days: Option<u64>,
         dry_run: bool,
     ) -> Result<(u64, u64), String> {
+        let _serial = self.shared.sweep_lock.lock().await;
         let in_use = self.shared.state().in_use.clone();
         self.shared
             .caches()

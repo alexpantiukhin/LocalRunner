@@ -2,12 +2,15 @@ use crate::diag::Diag;
 use crate::settings::Retention;
 use crate::source::dir_name;
 use lr_abstractions::metric::{CACHE_EVICTED_TOTAL, CACHE_USED_MB, REASON, RUNNER};
-use lr_abstractions::{CacheEntry, CacheKey, Files, Level, Meter, RunnerStore, StoreError};
+use lr_abstractions::{
+    CacheEntry, CacheKey, Files, FilesError, Level, Meter, RunnerStore, StoreError,
+};
 use lr_core::{cache_env_var, Timestamp};
 use std::path::{Path, PathBuf};
 
 const DAY_MS: u64 = 86_400_000;
 const MB: u64 = 1024 * 1024;
+const LEVELS: usize = 3;
 
 /// Where named caches live: `<job root>/cache/<client>/<project>/<name>`, each part a safe
 /// directory name made unique by a hash, so two clients never share a directory unless the
@@ -38,6 +41,7 @@ impl CacheLayout {
 pub(crate) enum Eviction {
     Age,
     Size,
+    Unindexed,
 }
 
 impl Eviction {
@@ -45,6 +49,7 @@ impl Eviction {
         match self {
             Eviction::Age => "age",
             Eviction::Size => "size",
+            Eviction::Unindexed => "unindexed",
         }
     }
 }
@@ -58,7 +63,7 @@ pub fn plan_sweep(
     limits: &Retention,
     in_use: &[CacheKey],
 ) -> Vec<CacheKey> {
-    plan_evictions(entries, now, limits, in_use)
+    plan_evictions(entries, now, limits, in_use, 0)
         .into_iter()
         .map(|(key, _)| key)
         .collect()
@@ -69,6 +74,7 @@ fn plan_evictions(
     now: Timestamp,
     limits: &Retention,
     in_use: &[CacheKey],
+    other_bytes: u64,
 ) -> Vec<(CacheKey, Eviction)> {
     let mut doomed = Vec::new();
     let mut kept: Vec<&CacheEntry> = Vec::new();
@@ -83,7 +89,9 @@ fn plan_evictions(
         }
     }
     if let Some(max) = limits.max_bytes() {
-        let mut total = kept.iter().fold(0u64, |t, e| t.saturating_add(e.bytes));
+        let mut total = kept
+            .iter()
+            .fold(other_bytes, |t, e| t.saturating_add(e.bytes));
         kept.sort_by_key(|e| (e.last_used, e.key.clone()));
         for e in kept {
             if total <= max {
@@ -137,7 +145,8 @@ impl Caches<'_> {
             Ok(e) => e,
             Err(e) => return self.store_err("cache index unreadable", &e),
         };
-        let doomed = plan_evictions(&entries, now, &self.cache, in_use);
+        let other = self.trim_unindexed(&entries, now, in_use).await;
+        let doomed = plan_evictions(&entries, now, &self.cache, in_use, other);
         for (key, why) in doomed {
             let Some(e) = entries.iter().find(|e| e.key == key) else {
                 continue;
@@ -155,10 +164,150 @@ impl Caches<'_> {
             }
             self.diag
                 .event(Level::Info, "cache entry removed", &[("path", &e.path)]);
-            let labels = [(RUNNER, self.runner), (REASON, why.label())];
-            self.meter.add(CACHE_EVICTED_TOTAL, &labels, 1);
+            self.count(why.label());
         }
         self.used_mb().await;
+    }
+
+    fn count(&self, reason: &str) {
+        let labels = [(RUNNER, self.runner), (REASON, reason)];
+        self.meter.add(CACHE_EVICTED_TOTAL, &labels, 1);
+    }
+
+    fn unreadable(&self, path: &Path, e: &FilesError) {
+        self.diag.event(
+            Level::Warn,
+            "cache folder unreadable",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        );
+    }
+
+    /// What lies in the cache folder and belongs to no index entry and to no cache in use: the
+    /// highest such directories and the files beside them, with their sizes, in path order.
+    /// Nothing outside the cache folder is ever named, symbolic links are not followed, and
+    /// empty leftovers are left alone.
+    pub(crate) async fn unindexed(
+        &self,
+        entries: &[CacheEntry],
+        in_use: &[CacheKey],
+    ) -> Vec<(PathBuf, u64)> {
+        let keep: Vec<PathBuf> = entries
+            .iter()
+            .flat_map(|e| [PathBuf::from(&e.path), self.layout.path(&e.key)])
+            .chain(in_use.iter().map(|k| self.layout.path(k)))
+            .collect();
+        let mut found = Vec::new();
+        let mut level = vec![self.layout.root.clone()];
+        for _ in 0..LEVELS {
+            let mut next = Vec::new();
+            for dir in level {
+                match self.files.list_files(&dir).await {
+                    Ok(names) => found.extend(
+                        names
+                            .iter()
+                            .map(|n| dir.join(n))
+                            .filter(|p| !keep.contains(p)),
+                    ),
+                    Err(e) => self.unreadable(&dir, &e),
+                }
+                match self.files.list_dirs(&dir).await {
+                    Ok(names) => {
+                        for path in names.iter().map(|n| dir.join(n)) {
+                            if keep.contains(&path) {
+                                continue;
+                            }
+                            if keep.iter().any(|k| k.starts_with(&path)) {
+                                next.push(path);
+                            } else {
+                                found.push(path);
+                            }
+                        }
+                    }
+                    Err(e) => self.unreadable(&dir, &e),
+                }
+            }
+            level = next;
+        }
+        found.sort();
+        let mut sized = Vec::new();
+        for path in found {
+            match self.files.size(&path).await {
+                Ok(0) => {}
+                Ok(bytes) => sized.push((path, bytes)),
+                Err(e) => {
+                    self.unreadable(&path, &e);
+                    sized.push((path, 0));
+                }
+            }
+        }
+        sized
+    }
+
+    async fn remove_stray(&self, path: &Path) -> Result<(), FilesError> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(());
+        };
+        let files = self.files.list_files(parent).await?;
+        if files.iter().any(|f| name == f.as_str()) {
+            self.files.remove_file(path).await
+        } else {
+            self.files.remove_dir_all(path).await
+        }
+    }
+
+    async fn evict_stray(&self, path: &Path) -> bool {
+        let shown = path.display().to_string();
+        if let Err(e) = self.remove_stray(path).await {
+            self.diag.event(
+                Level::Error,
+                "unindexed cache content not removed",
+                &[("path", &shown), ("error", &e.to_string())],
+            );
+            return false;
+        }
+        self.diag.event(
+            Level::Info,
+            "unindexed cache content removed",
+            &[("path", &shown)],
+        );
+        self.count(Eviction::Unindexed.label());
+        true
+    }
+
+    /// Removes unindexed content while the folder is above `max_size_gb`, counting out the
+    /// entries the age limit is about to remove; gives the unindexed bytes left.
+    async fn trim_unindexed(
+        &self,
+        entries: &[CacheEntry],
+        now: Timestamp,
+        in_use: &[CacheKey],
+    ) -> u64 {
+        let Some(max) = self.cache.max_bytes() else {
+            return 0;
+        };
+        let strays = self.unindexed(entries, in_use).await;
+        let age_only = Retention {
+            max_size_gb: None,
+            ..self.cache
+        };
+        let stale = plan_sweep(entries, now, &age_only, in_use);
+        let indexed = entries
+            .iter()
+            .filter(|e| !stale.contains(&e.key))
+            .fold(0u64, |t, e| t.saturating_add(e.bytes));
+        let mut other = strays.iter().fold(0u64, |t, s| t.saturating_add(s.1));
+        for (path, bytes) in strays {
+            if indexed.saturating_add(other) <= max {
+                break;
+            }
+            if self.evict_stray(&path).await {
+                other = other.saturating_sub(bytes);
+            }
+        }
+        other
     }
 
     /// Removes (or, with `dry_run`, only counts) the entries of [`plan_clean`]; gives how many
@@ -186,11 +335,22 @@ impl Caches<'_> {
                     .remove_cache(&e.key)
                     .await
                     .map_err(|err| err.to_string())?;
-                let labels = [(RUNNER, self.runner), (REASON, "clean")];
-                self.meter.add(CACHE_EVICTED_TOTAL, &labels, 1);
+                self.count("clean");
             }
             count += 1;
             bytes = bytes.saturating_add(e.bytes);
+        }
+        if older_than_days.is_none() {
+            for (path, size) in self.unindexed(&entries, in_use).await {
+                if !dry_run {
+                    self.remove_stray(&path)
+                        .await
+                        .map_err(|err| format!("{} not removed: {err}", path.display()))?;
+                    self.count("clean");
+                }
+                count += 1;
+                bytes = bytes.saturating_add(size);
+            }
         }
         if !dry_run {
             self.used_mb().await;
@@ -251,7 +411,13 @@ impl Caches<'_> {
     pub(crate) async fn used_mb(&self) -> Option<u64> {
         match self.store.cache_entries().await {
             Ok(entries) => {
-                let mb = entries.iter().fold(0u64, |t, e| t.saturating_add(e.bytes)) / MB;
+                let strays = self.unindexed(&entries, &[]).await;
+                let mb = entries
+                    .iter()
+                    .map(|e| e.bytes)
+                    .chain(strays.iter().map(|s| s.1))
+                    .fold(0u64, u64::saturating_add)
+                    / MB;
                 self.meter
                     .set(CACHE_USED_MB, &[(RUNNER, self.runner)], mb as f64);
                 Some(mb)
