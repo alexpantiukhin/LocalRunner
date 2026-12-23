@@ -64,6 +64,12 @@ fn spec_example_policy_parses() {
         nightly.when.not.as_ref().and_then(|n| n.tag.as_deref()),
         Some("flaky")
     );
+    assert_eq!(f.routing.runner_order, ["box-1", "box-2"]);
+    assert_eq!(f.routing.rules.len(), 1);
+    let big = &f.routing.rules[0];
+    assert_eq!(big.name.as_deref(), Some("big-box"));
+    assert_eq!(big.when.profile.as_deref(), Some("rust-unit"));
+    assert_eq!(big.runner_order, ["box-big"]);
     assert_eq!(f.clients.group_by, GroupBy::Label);
     assert_eq!(f.join.code_ttl_min.get(), 60);
     assert_eq!(f.orphans.absent_after_min.get(), 360);
