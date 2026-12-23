@@ -2,7 +2,7 @@ use crate::common::TempDir;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{DataError, Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::snapshot_cmd::{log_targets, readable_logs, SNAPSHOT_LOG_LINES};
-use lr_cli::dashboard::{build_snapshot, fits_of, keep_last_known, log_copy};
+use lr_cli::dashboard::{build_snapshot, detail_of, fits_of, keep_last_known, log_copy};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
 use lr_obs::Redactor;
@@ -658,6 +658,109 @@ async fn history_search_by_broker_zone_and_result() {
     assert_eq!(history_ids(&snap), ["home-wanted"]);
     let snap = history_page_of(&client, by_zone_and("cancelled")).await;
     assert_eq!(history_ids(&snap), ["home-stopped"]);
+}
+
+#[test]
+fn history_search_matches_like_the_filters_of_the_page() {
+    use lr_abstractions::HistorySearch;
+    use lr_cli::dashboard_history::history_matches;
+    let mut run = detail_of(
+        JobSummary {
+            runner: Some("local:box".into()),
+            ..summary("j-1", JobState::Failed)
+        },
+        Vec::new(),
+        Some("disk was full".into()),
+    );
+    run.note = Some("Nightly".into());
+    run.cwd = Some("/work/app".into());
+    let now = Timestamp(1_700_000_060_000);
+    let matched = |search: HistorySearch| history_matches(&search, "office", &run, now);
+    let text = |q: &str| HistorySearch {
+        text: Some(q.into()),
+        ..Default::default()
+    };
+    for q in [
+        "J-1",
+        "acme",
+        "agent",
+        "unit",
+        "/work",
+        "office:box",
+        "disk was",
+        "nightly",
+    ] {
+        assert!(matched(text(q)), "{q}");
+    }
+    assert!(!matched(text("local:box")), "the shown name is searched");
+    assert!(matched(HistorySearch {
+        runner: Some("OFFICE:".into()),
+        label: Some("AGE".into()),
+        result: Some("failed".into()),
+        period_s: Some(60),
+        ..Default::default()
+    }));
+    for miss in [
+        HistorySearch {
+            period_s: Some(59),
+            ..Default::default()
+        },
+        HistorySearch {
+            source: Some("github".into()),
+            ..Default::default()
+        },
+        HistorySearch {
+            broker: Some("off".into()),
+            ..Default::default()
+        },
+        HistorySearch {
+            result: Some("passed".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(!matched(miss.clone()), "{miss:?}");
+    }
+}
+
+#[tokio::test]
+async fn kept_history_rows_obey_the_search_and_the_page_size() {
+    use lr_abstractions::{HistorySearch, HistoryWindow};
+    use lr_cli::dashboard_history::retain_history;
+    let answer = histories(hub(&["home"], &[], Vec::new()), two_histories);
+    let (client, _) = fake_hub(answer).await;
+    let whole = history_page_of(&client, HistoryWindow::default()).await;
+
+    let mut snap = whole.clone();
+    retain_history(
+        &mut snap,
+        &HistoryWindow {
+            search: HistorySearch {
+                text: Some("h-80".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(history_ids(&snap), ["h-80"]);
+    assert_eq!(
+        snap.jobs.len(),
+        whole.jobs.len() - 2,
+        "only history rows are dropped"
+    );
+
+    let mut snap = whole.clone();
+    retain_history(
+        &mut snap,
+        &HistoryWindow {
+            limit: Some(2),
+            ..Default::default()
+        },
+    );
+    assert_eq!(history_ids(&snap), ["h-100", "h-80"]);
+
+    let mut snap = whole.clone();
+    retain_history(&mut snap, &HistoryWindow::default());
+    assert_eq!(snap, whole);
 }
 
 #[tokio::test]

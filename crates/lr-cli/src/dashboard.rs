@@ -7,6 +7,7 @@
 use crate::commands::jobs::hub;
 use crate::commands::log_cmd::cli_redactor;
 use crate::commands::view::{known_brokers, read};
+use crate::dashboard_history::retain_history;
 pub use crate::dashboard_model::{
     add_hub_orders, build_snapshot, build_snapshot_page, detail_of, finished_page, finished_runs,
     hub_orders, keep_last_known, HISTORY_LIMIT, ORDERS_WAIT,
@@ -253,13 +254,19 @@ impl DataSource for HubSource {
     async fn snapshot_page(&self, history: HistoryWindow) -> Result<DashboardSnapshot, DataError> {
         let client = hub(&self.layout).await.map_err(unavailable)?;
         let redactor = cli_redactor(&self.layout);
-        let snap =
-            build_snapshot_page(&client, &StatusFilter::default(), Some(history), &redactor).await;
+        let snap = build_snapshot_page(
+            &client,
+            &StatusFilter::default(),
+            Some(history.clone()),
+            &redactor,
+        )
+        .await;
         client.close().await;
         let mut snap = snap.map_err(unavailable)?;
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         keep_last_known(&mut snap, last.as_ref());
         *last = Some(snap.clone());
+        retain_history(&mut snap, &history);
         Ok(snap)
     }
 
