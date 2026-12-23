@@ -2244,13 +2244,20 @@ async fn log_hub(detail: JobDetail) -> IpcClient {
 }
 
 async fn printed_log(detail: JobDetail, flags: &[&str]) -> String {
+    printed_log_with(Arc::new(lr_obs::Redactor::new(&[])), detail, flags).await
+}
+
+async fn printed_log_with(
+    redactor: Arc<lr_obs::Redactor>,
+    detail: JobDetail,
+    flags: &[&str],
+) -> String {
     let client = log_hub(detail).await;
     let mut argv = vec!["log", "j1"];
     argv.extend_from_slice(flags);
     let Command::Log(a) = parse(&argv) else {
         panic!("log");
     };
-    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
     let mut printed = String::new();
     log_on(&client, &a, &redactor, &mut |text| printed.push_str(text))
         .await
@@ -2299,6 +2306,20 @@ async fn the_header_masks_secrets_and_stays_one_line() {
     for leaked in ["abc", "def", "first", "second", "third"] {
         assert!(!json.contains(leaked), "{leaked}: {json}");
     }
+}
+
+#[tokio::test]
+async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("zzprofilezz");
+    redactor.protect("zznamezz");
+    let mut detail = record(&[], &[("zznamezz", "v"), ("token", "abc def")]);
+    detail.summary.profile = Some("zzprofilezz".into());
+    let printed = printed_log_with(redactor, detail, &[]).await;
+    assert_eq!(
+        printed,
+        "=== job j1 | profile *** | args ***=v token=***(name: token) ===\n=== step build ===\nb1\n"
+    );
 }
 
 #[tokio::test]
