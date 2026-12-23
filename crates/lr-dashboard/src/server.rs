@@ -1,8 +1,8 @@
 use crate::guard::{data_error, guard, random_hex, AppState, LaunchTokens};
-use crate::snapshot::{render, render_snapshot, Mode, SCRIPT, STYLE};
+use crate::snapshot::{render, Mode, SCRIPT, STYLE};
 use crate::{actions, sse};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
@@ -197,7 +197,6 @@ where
             .route("/", get(index::<D>))
             .route("/app.js", get(script))
             .route("/app.css", get(style))
-            .route("/snapshot.html", get(snapshot_file::<D>))
             .route("/api/snapshot", get(snapshot_json::<D>))
             .route("/api/log/{job}", get(log::<D>))
             .route("/api/explain/{job}", get(explain::<D>))
@@ -344,23 +343,6 @@ where
     };
     match state.source.snapshot_page(window).await {
         Ok(snapshot) => Json(snapshot).into_response(),
-        Err(e) => data_error(&e),
-    }
-}
-
-async fn snapshot_file<D>(State(state): State<Arc<AppState<D>>>) -> Response
-where
-    D: DataSource<Snapshot = DashboardSnapshot> + 'static,
-{
-    match state.source.snapshot().await {
-        Ok(snapshot) => {
-            let mut resp = html(render_snapshot(&snapshot, &[]));
-            resp.headers_mut().insert(
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"queue.html\""),
-            );
-            resp
-        }
         Err(e) => data_error(&e),
     }
 }

@@ -245,7 +245,7 @@ fn fill(template: &str, values: &[(&str, String)]) -> String {
     out
 }
 
-/// The dashboard as one self-contained HTML file (`status --html`, `Save snapshot`): styles,
+/// The dashboard as one self-contained HTML file (`status --html`): styles,
 /// code and data are inline, nothing is fetched, live updates and actions are off. Logs are
 /// embedded only when `logs` is not empty, since they may hold secrets from profile commands.
 pub fn render_snapshot(snapshot: &DashboardSnapshot, logs: &[(JobId, String)]) -> String {

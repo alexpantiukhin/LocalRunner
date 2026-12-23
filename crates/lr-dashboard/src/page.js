@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 100 }, open: null, nodeQuery: "", paused: false, missed: 0, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 100 }, open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "profile", "state", "period"];
@@ -243,7 +243,6 @@
     S.load.open[name] = !S.load.open[name];
     renderLoad();
   }
-  function loadRows() { return S.load.report ? S.load.report[S.load.group + "s"] || [] : []; }
   function oldToggle(count) {
     if (!count && !S.showOld) return null;
     var box = el("input", { type: "checkbox", id: "show-old" });
@@ -637,7 +636,7 @@
   function pageTo(offset, limit) {
     S.hp = { offset: Math.max(0, offset), limit: limit };
     setSel(-1);
-    refresh(true);
+    refresh();
   }
 
   function render() {
@@ -822,19 +821,6 @@
     }).catch(function (e) { $("cancel-error").textContent = String(e); });
   }
 
-  function exportRows(kind) {
-    var rows = S.tab === "queue" || S.tab === "history" ? visible().map(function (r) { return r.j; }) : S.tab === "stats" ? loadRows() : S.data.runners;
-    var text, type;
-    if (kind === "json") { text = JSON.stringify(rows, null, 2); type = "application/json"; } else {
-      var cols = S.tab === "history" ? HCOLS : QCOLS;
-      var flat = S.tab === "queue" || S.tab === "history" ? visible() : rows.map(function (r) { return { json: JSON.stringify(r) }; });
-      if (!(S.tab === "queue" || S.tab === "history")) cols = ["json"];
-      text = [cols.join(",")].concat(flat.map(function (r) { return cols.map(function (c) { return csvCell(r[c]); }).join(","); })).join("\n");
-      type = "text/csv";
-    }
-    download(S.tab + "." + kind, text, type);
-  }
-  function csvCell(v) { v = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
   function download(name, text, type) {
     var a = el("a", { download: name, href: URL.createObjectURL(new Blob([text], { type: type })) });
     document.body.appendChild(a); a.click(); a.remove();
@@ -842,7 +828,7 @@
   }
 
   function tickTime() {
-    if (S.paused || !config.live) return;
+    if (!config.live) return;
     (S.waitCells || []).forEach(function (c) { c.td.textContent = row(c.j).wait; });
     var t = now();
     (S.stepCells || []).forEach(function (c) {
@@ -853,10 +839,10 @@
   }
 
   var timer = null;
-  function refresh(force) {
+  function refresh() {
     if (!config.live) return;
     fetch("/api/snapshot?history_offset=" + S.hp.offset + "&history_limit=" + S.hp.limit, { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && (force === true || !S.paused)) { S.data = d; render(); } }).catch(function () { return; });
+      .then(function (d) { if (d) { S.data = d; render(); } }).catch(function () { return; });
     if (S.open && $("log-follow").checked) loadLog();
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
@@ -872,9 +858,7 @@
         hint.hidden = false;
       }
     };
-    es.addEventListener("update", function () {
-      if (S.paused) { S.missed += 1; $("pause").textContent = "Resume (" + S.missed + " new)"; } else { schedule(); }
-    });
+    es.addEventListener("update", schedule);
   }
 
   function move(delta) {
@@ -944,13 +928,6 @@
   });
   $("log-copy").addEventListener("click", function () { if (navigator.clipboard) navigator.clipboard.writeText($("log").textContent); });
   $("log-download").addEventListener("click", function () { if (S.open) download(S.open.detail.summary.job + ".log", S.log, "text/plain"); });
-  $("export-csv").addEventListener("click", function () { exportRows("csv"); });
-  $("export-json").addEventListener("click", function () { exportRows("json"); });
-  $("pause").addEventListener("click", function () {
-    S.paused = !S.paused;
-    $("pause").textContent = S.paused ? "Resume" : "Pause";
-    if (!S.paused) { S.missed = 0; refresh(); }
-  });
 
   window.addEventListener("hashchange", function () { restoreState(); setSel(-1); render(); if (S.tab === "stats") askLoad(); });
   if (!config.live) document.querySelectorAll(".live-only").forEach(function (n) { n.classList.add("hidden-mode"); });
@@ -959,7 +936,7 @@
   if (S.tab === "stats") askLoad();
   if (config.live) {
     connect();
-    setInterval(function () { if (S.open && $("log-follow").checked && !S.paused) loadLog(); }, 2000);
+    setInterval(function () { if (S.open && $("log-follow").checked) loadLog(); }, 2000);
     setInterval(tickTime, 1000);
   }
 }());

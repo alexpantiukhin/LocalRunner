@@ -21,7 +21,8 @@ fn authorized(method: Method, uri: &str, cookie: &str, csrf: &str) -> Request<Bo
 const READ: &[&str] = &[
     "/",
     "/app.js",
-    "/app.css",    "/api/snapshot",
+    "/app.css",
+    "/api/snapshot",
     "/api/log/{job}",
     "/api/explain/{job}",
     "/api/load",
