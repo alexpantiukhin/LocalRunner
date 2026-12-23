@@ -80,7 +80,7 @@ Which runner gets an order first, on the machine of the broker: `localrunner pol
 
 Which broker gets an order, on the machine of the hub: `localrunner policy add-broker-rule <name> --when '{ mem_mb = { ge = 16384 } }' --order <broker>,<broker> --strategy balanced` (at least one of `--order`, `--zone-order`, `--strategy`; `remove-broker-rule <name>` takes it back). `--zone-order any` gives the zones no priority. For all the others: `localrunner config set hub brokers.strategy <first|least_loaded|balanced>`; `balanced` takes the broker with the fewest jobs in work, then the lowest load over `brokers.balance_window` by `brokers.balance_metric` (`busy`, `runs`, `fill`). The first matching rule wins. The conditions are `project`, `profile`, `source`, `label`, `tag`, `platform`, `submitter_label`, `mem_mb`, `cpu`, `disk_mb`, `timeout_s`; a broker rule cannot use `client_label`. `localrunner explain <job>` shows which rule decided.
 
-`localrunner config show runner:<name>` prints the path and the text of the file a runner reads; `localrunner config show broker` the same for the broker policy.
+`localrunner config show runner:<name>` prints the path and the text of the file a runner reads; `localrunner config unset runner:<name> <key>` returns a key to its default; `localrunner config show broker` the same for the broker policy.
 
 Never propose `allow_elevated` or `allow_same_user_as_broker`.
 
