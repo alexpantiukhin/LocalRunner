@@ -333,11 +333,20 @@ fn an_agent_without_the_plugin_says_so() {
 }
 
 fn quiet(fake: &Fake, selection: Option<&Selection>, here: Option<&str>) -> Vec<String> {
+    quiet_at(fake, "0.12.0", selection, here)
+}
+
+fn quiet_at(
+    fake: &Fake,
+    new: &str,
+    selection: Option<&Selection>,
+    here: Option<&str>,
+) -> Vec<String> {
     let (mut input, mut out) = (std::io::Cursor::new(b"yes\n".to_vec()), Vec::new());
     let here = here.map(PathBuf::from);
     offer_updates_for(
         fake,
-        "0.12.0",
+        new,
         false,
         false,
         selection,
@@ -434,7 +443,7 @@ fn a_selection_is_the_answer_and_only_the_named_copies_change() {
 }
 
 #[test]
-fn all_takes_other_projects_and_none_changes_nothing() {
+fn all_takes_other_projects() {
     let fake = fresh();
     let lines = quiet(&fake, Some(&Selection::All), Some("D:\\work\\here"));
     assert!(lines.iter().all(|l| l.starts_with("ok")), "{lines:?}");
@@ -443,8 +452,46 @@ fn all_takes_other_projects_and_none_changes_nothing() {
         .borrow()
         .iter()
         .any(|c| c.contains("--scope project")));
-    let fake = fresh();
-    let lines = quiet(&fake, Some(&Selection::None), None);
-    assert!(lines.iter().all(|l| l.starts_with("note")), "{lines:?}");
-    assert_eq!(fake.calls.borrow().len(), 2, "only the list commands ran");
+}
+
+#[test]
+fn plugins_none_runs_no_plugin_command_and_says_so() {
+    for dry_run in [false, true] {
+        let fake = fresh();
+        let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+        let lines = offer_updates_for(
+            &fake,
+            "0.13.0",
+            true,
+            dry_run,
+            Some(&Selection::None),
+            None,
+            &mut console(true, &mut input, &mut out),
+        );
+        assert_eq!(lines, ["note  plugins: skipped (--plugins none)"]);
+        assert!(fake.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_selection_updates_only_the_copies_it_names_after_the_handover() {
+    for (word, expected) in [
+        ("user", ["--scope user", "codex plugin add"].as_slice()),
+        ("project", ["--scope project"].as_slice()),
+    ] {
+        let passed = Selection::parse(word).unwrap().to_string();
+        let selection = Selection::parse(&passed).unwrap();
+        let fake = fresh();
+        quiet_at(&fake, "0.13.0", Some(&selection), None);
+        let calls = fake.calls.borrow();
+        let updates: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.contains("plugin update") || c.contains("plugin add"))
+            .collect();
+        assert_eq!(updates.len(), expected.len(), "{word}: {updates:?}");
+        assert!(
+            expected.iter().zip(&updates).all(|(e, u)| u.contains(e)),
+            "{word}: {updates:?}"
+        );
+    }
 }

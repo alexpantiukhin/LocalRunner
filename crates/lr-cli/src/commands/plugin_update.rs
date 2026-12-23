@@ -330,6 +330,16 @@ pub enum Selection {
     Words(Vec<String>),
 }
 
+impl std::fmt::Display for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Selection::All => f.write_str("all"),
+            Selection::None => f.write_str("none"),
+            Selection::Words(words) => f.write_str(&words.join(",")),
+        }
+    }
+}
+
 impl Selection {
     /// Reads the value of `--plugins`.
     pub fn parse(text: &str) -> Result<Selection, String> {

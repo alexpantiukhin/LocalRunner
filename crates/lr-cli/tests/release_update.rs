@@ -4,6 +4,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use common::TempDir;
 use ed25519_dalek::{Signer, SigningKey};
+use lr_cli::commands::plugin_update::Selection;
 use lr_cli::commands::upgrade_fetch::{fetch_and_relaunch, is_installed, relaunch_args};
 use lr_cli::commands::UpgradeArgs;
 use lr_cli::paths::Layout;
@@ -303,6 +304,7 @@ fn the_downloaded_binary_is_started_with_upgrade_and_the_remaining_flags() {
     let mut full = upgrade_args();
     full.wait_timeout = Some(std::time::Duration::from_secs(900));
     full.dry_run = true;
+    full.plugins = Some(Selection::None);
     let tail = relaunch_args(&layout, &full);
     assert_eq!(
         &tail[4..],
@@ -311,10 +313,46 @@ fn the_downloaded_binary_is_started_with_upgrade_and_the_remaining_flags() {
             "--yes",
             "--cancel",
             "--dry-run",
+            "--plugins",
+            "none",
             "--wait-timeout",
             "900s"
         ]
     );
+}
+
+#[derive(clap::Parser)]
+struct Flags {
+    #[command(flatten)]
+    upgrade: UpgradeArgs,
+}
+
+#[test]
+fn every_flag_of_upgrade_is_passed_on_to_the_downloaded_binary() {
+    use clap::{CommandFactory, Parser};
+    let dir = TempDir::new("relaunch_flags");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    for arg in Flags::command().get_arguments() {
+        let Some(long) = arg.get_long() else { continue };
+        if ["help", "version", "offline"].contains(&long) {
+            continue;
+        }
+        let mut line = vec!["upgrade".to_string(), format!("--{long}")];
+        if arg.get_action().takes_values() {
+            line.push(match long {
+                "dir" => "d".into(),
+                "wait-timeout" => "90s".into(),
+                "compose" => "c.yml".into(),
+                "plugins" => "user,codex".into(),
+                other => panic!("add a sample value for --{other}"),
+            });
+        }
+        let argv = relaunch_args(&layout, &Flags::parse_from(&line).upgrade);
+        assert!(
+            argv.contains(&format!("--{long}")),
+            "--{long} is not passed on: {argv:?}"
+        );
+    }
 }
 
 #[test]
