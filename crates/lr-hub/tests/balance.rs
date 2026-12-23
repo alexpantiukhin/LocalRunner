@@ -3,10 +3,10 @@ mod common;
 use common::broker::{FakeBroker, Script};
 use common::*;
 use lr_core::{JobId, JobState, Zone};
-use lr_hub::{BalanceMetric, BrokerStrategy};
+use lr_hub::{parse_hub_policy, BalanceMetric, BrokerStrategy, HubPolicy};
 use lr_proto::{
-    BrokerLoad, CancelRequest, CancelTarget, CliReply, CliRequest, DryRunVerdict, HubToBroker,
-    SubmitRequest,
+    BrokerLoad, BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest,
+    DryRunVerdict, HubToBroker, ReadAnswer, ReadReply, ReadRequest, SubmitRequest,
 };
 
 fn load(running: u32, fill_bp: u32) -> BrokerLoad {
@@ -41,9 +41,15 @@ struct Lan {
 
 impl Lan {
     async fn start(scripts: Vec<Script>, metric: BalanceMetric) -> Lan {
+        let mut policy = HubPolicy::default();
+        policy.brokers.strategy = BrokerStrategy::Balanced;
+        policy.brokers.balance_metric = metric;
+        Lan::with_policy(scripts, policy).await
+    }
+
+    async fn with_policy(scripts: Vec<Script>, policy: HubPolicy) -> Lan {
         let mut rig = Rig::new();
-        rig.policy.brokers.strategy = BrokerStrategy::Balanced;
-        rig.policy.brokers.balance_metric = metric;
+        rig.policy = policy;
         let mut brokers = Vec::new();
         for (script, name) in scripts.into_iter().zip(["lan-a", "lan-b", "lan-c"]) {
             rig.join(name).await;
@@ -292,5 +298,132 @@ async fn the_load_is_asked_only_for_a_balanced_choice() {
             })
             .collect();
         assert_eq!(asked, [window], "{strategy:?}");
+    }
+}
+
+async fn explained(lan: &Lan, broker: usize, job: &JobId) -> String {
+    let name = ["lan-a", "lan-b", "lan-c"][broker];
+    let cli = lan.rig.cli().await;
+    cli.send(CliRequest::Read(CliRead {
+        broker: Some(name.into()),
+        request: ReadRequest::Explain {
+            job: job.clone(),
+            client: None,
+        },
+    }))
+    .await;
+    let fake = &lan.brokers[broker];
+    let asked = || {
+        fake.received().into_iter().find_map(|m| match m {
+            HubToBroker::Read(c) => match c.request {
+                ReadRequest::Explain { job: of, .. } if of == *job => Some(c.req),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    until(fake, "the explain reaches the broker", || asked().is_some()).await;
+    fake.send(BrokerToHub::ReadReply(ReadAnswer {
+        req: asked().unwrap(),
+        reply: ReadReply::Explain {
+            job: job.clone(),
+            text: "waits: no free runner".into(),
+            detail: None,
+            fits: None,
+        },
+    }))
+    .await;
+    match cli.reply().await {
+        CliReply::Read {
+            reply: ReadReply::Explain { text, .. },
+            ..
+        } => text,
+        other => panic!("expected an explain, got {other:?}"),
+    }
+}
+
+fn heavy_rule() -> HubPolicy {
+    parse_hub_policy(
+        r#"
+[brokers]
+strategy = "balanced"
+
+[[brokers.rule]]
+name = "heavy"
+when = { submitter_label = "agent" }
+"#,
+    )
+    .unwrap()
+}
+
+fn short_history() -> Vec<Script> {
+    vec![
+        lan(Some(BrokerLoad {
+            covered_s: 3600,
+            ..load(1, 4000)
+        })),
+        lan(Some(load(0, 1200))),
+    ]
+}
+
+const HEAVY_BLOCK: &str = "waits: no free runner
+routing: rule `heavy`
+  1. lan-b: in work 0, fill 12%
+  2. lan-a: in work 1, fill 40%, history 3600s of 86400s";
+
+#[tokio::test]
+async fn explain_shows_the_rule_and_the_candidates_load() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+    assert_eq!(explained(&lan, 1, &job).await, HEAVY_BLOCK);
+}
+
+#[tokio::test]
+async fn explain_of_a_finished_job_keeps_the_routing() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    lan.brokers[1]
+        .result(&job, JobState::Passed, Some(0))
+        .await;
+    until_acked(&lan.brokers[1], &job, 1).await;
+    assert_eq!(explained(&lan, 1, &job).await, HEAVY_BLOCK);
+}
+
+#[tokio::test]
+async fn explain_of_a_job_the_hub_did_not_place_is_unchanged() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let other = JobId("j999-9".into());
+    assert_eq!(explained(&lan, 1, &other).await, "waits: no free runner");
+}
+
+#[tokio::test]
+async fn explain_by_a_broker_that_does_not_hold_the_job_is_unchanged() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    assert_eq!(explained(&lan, 0, &job).await, "waits: no free runner");
+}
+
+#[tokio::test]
+async fn explain_names_the_default_preference_and_the_compared_figure() {
+    let figures = |running| {
+        lan(Some(BrokerLoad {
+            busy_ms: 90_500,
+            runs: 7,
+            ..load(running, 0)
+        }))
+    };
+    for (metric, figure) in [
+        (BalanceMetric::Busy, "busy 90s"),
+        (BalanceMetric::Runs, "runs 7"),
+    ] {
+        let lan = Lan::start(vec![figures(0), lan(None)], metric).await;
+        let job = lan.place().await;
+        assert_eq!(
+            explained(&lan, 0, &job).await,
+            format!(
+                "waits: no free runner\nrouting: default preference\n  1. lan-a: in work 0, {figure}\n  2. lan-b: no load report"
+            )
+        );
     }
 }
