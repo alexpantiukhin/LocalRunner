@@ -1,4 +1,4 @@
-use crate::engine::{refusal, CliEvent, ConnId, Engine, LOCAL_BROKER};
+use crate::engine::{refusal, CliEvent, ConnId, Engine, Shared, LOCAL_BROKER};
 use crate::handles::{handle_path, log_path, write_handle};
 use crate::limits::Overflow;
 use crate::orders::{build, order_payload, Refusal};
