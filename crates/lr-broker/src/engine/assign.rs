@@ -463,6 +463,9 @@ impl Engine {
                     return;
                 };
                 let job = self.active.remove(i);
+                if r.reason == Some(ReasonCode::DiskInsufficient) {
+                    self.distrust_free_disk(&name);
+                }
                 if r.reason == Some(ReasonCode::RunnerDraining) && job.started_at.is_none() {
                     self.requeue_or_retry(job).await;
                 } else {

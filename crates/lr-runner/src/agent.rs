@@ -368,6 +368,16 @@ impl Shared {
         self.caches().sweep(self.now(), &in_use).await;
     }
 
+    pub(crate) async fn sweep_after_disk_failure(&self) {
+        let _serial = self.sweep_lock.lock().await;
+        self.state().in_use.clear();
+        let caches = Caches {
+            min_free_mb: self.deps.settings.get().disk_floor_mb(),
+            ..self.caches()
+        };
+        caches.sweep(self.now(), &[]).await;
+    }
+
     pub(crate) fn stop_job(&self, stop: Stop, reason: ReasonCode, text: &str) {
         if let Some(cur) = self.state().job.as_mut() {
             cur.reason.get_or_insert(reason);

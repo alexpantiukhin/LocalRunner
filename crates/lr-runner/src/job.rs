@@ -404,6 +404,9 @@ async fn execute(shared: &Shared, a: Assign, signal: lr_abstractions::StopSignal
         None => f,
     };
     crate::hooks::run_cleanup(shared, &job, CleanupOn::of(f.state, f.reason.as_ref())).await;
+    if f.reason == Some(ReasonCode::DiskInsufficient) {
+        shared.sweep_after_disk_failure().await;
+    }
     finish(shared, &job, f).await;
     shared.release_disk().await;
     shared.deps.awake.release();
