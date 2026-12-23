@@ -124,7 +124,13 @@ impl Ended {
 
     /// Whether the order is over (the wait stopped for no other reason).
     pub fn finished(&self) -> bool {
-        matches!(self, Ended::Exit { .. } | Ended::Rejected)
+        match self {
+            Ended::Exit { state, reason, .. } => {
+                super::history_cmd::is_over(*state, reason.as_ref())
+            }
+            Ended::Rejected => true,
+            Ended::Lost { .. } | Ended::TimedOut => false,
+        }
     }
 
     /// Why a wait that did not see the end stopped: `connection_lost` or `timeout`.

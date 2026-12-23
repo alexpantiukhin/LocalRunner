@@ -1,7 +1,7 @@
 //! `status` and `brokers` (spec 9.1, 11.1): text for people, `--json` for agents. Every job of
 //! the JSON carries its project, source and label (absent values are `null`).
 
-use super::history_cmd::{reason_text, show_lines, shown_state};
+use super::history_cmd::{is_over, reason_text, show_lines, shown_state};
 use super::jobs::hub;
 use super::log_cmd::cli_redactor;
 use super::timefmt::{format_ms, format_time, Recent};
@@ -24,7 +24,10 @@ fn item(summary: &JobSummary, extra: Value) -> Value {
         o.extend(e);
     }
     if let Value::Object(o) = &mut v {
-        o.insert("finished".into(), json!(summary.state.is_final()));
+        o.insert(
+            "finished".into(),
+            json!(is_over(summary.state, summary.reason.as_ref())),
+        );
     }
     v
 }
@@ -729,7 +732,7 @@ pub fn job_status_document(
         "text": text,
         "detail": detail,
         "state": detail.map(|d| d.summary.state),
-        "finished": detail.map(|d| d.summary.state.is_final()),
+        "finished": detail.map(|d| is_over(d.summary.state, d.summary.reason.as_ref())),
     })
 }
 

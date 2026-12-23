@@ -56,6 +56,12 @@ pub fn is_moved(s: &JobSummary) -> bool {
     s.state == JobState::Cancelled && s.reason == Some(ReasonCode::Moved)
 }
 
+/// The `finished` of every JSON: the state is final and the record is not one of an order that
+/// was given back (`moved`) and continues elsewhere.
+pub fn is_over(state: JobState, reason: Option<&ReasonCode>) -> bool {
+    state.is_final() && reason != Some(&ReasonCode::Moved)
+}
+
 /// The broker that holds the order a moved record continues at: another row of `rows` with the
 /// same job of the same client that is not itself moved.
 pub fn continues_at(rows: &[(String, JobSummary)], broker: &str, s: &JobSummary) -> Option<String> {
