@@ -8,7 +8,7 @@
 use super::confirm::{proceed, Console, Stdio, Strength};
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
-use crate::os_service::{service_installed, Os};
+use crate::os_service::{service_binary, service_installed, Os};
 use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_proto::{
@@ -24,9 +24,15 @@ const POLL: Duration = Duration::from_millis(200);
 const ROLE_GONE_WITHIN: Duration = Duration::from_secs(15);
 const STOPPED_WITHIN: Duration = Duration::from_secs(3);
 const CANCELLED_EXIT_WITHIN: Duration = Duration::from_secs(30);
-/// How long `upgrade` waits for the step that starts the runner services again (the rights
-/// prompt and the service manager together).
+/// How long `upgrade` waits for a step on OS services: the one that updates the broker service
+/// and the one that starts the runner services again (the rights prompt and the service manager
+/// together).
 pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
+
+const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
+    what: "broker update-service",
+    why: "replace the broker service's copy of the binary and restart the service",
+};
 
 /// Runs `work` on its own thread and waits at most `limit` for its result; `None` when it did
 /// not finish (the thread is left to end on its own, the process does not wait for it).
@@ -613,50 +619,57 @@ impl Roles for IpcRoles<'_> {
             |_| "localrunner runner restart-service".to_string(),
             |exe| crate::config_edit::elevated_command_line_as(Os::current(), &exe, &args, None),
         );
-        let started = within(SERVICES_WITHIN, move || {
-            let Ok(exe) = std::env::current_exe() else {
-                return Vec::new();
-            };
-            let mut stdio = Stdio::new();
-            let mut console = stdio.console();
-            let mut err = std::io::stderr();
-            let outcome = super::rights::ask_for_rights_consent(
-                &need,
-                &session,
-                &args,
-                &mut console,
-                &crate::config_edit::OsElevator,
-                Os::current(),
-                &exe,
-                None,
-                yes,
-                &mut err,
-            );
-            let done = match outcome {
-                Ok(super::rights::Outcome::Here) => {
-                    super::service_cmd::restart_runner_services_on(
-                        &crate::os_service::OsSystem,
-                        Os::current(),
-                        &names,
-                    ) == 0
-                }
-                Ok(super::rights::Outcome::Elevated(code)) => code == 0,
-                _ => false,
-            };
-            if done {
-                names
-            } else {
-                Vec::new()
-            }
+        let restarted = names.clone();
+        let done = within(SERVICES_WITHIN, move || {
+            super::rights::run_with_rights_consent(&need, &session, &args, yes, || {
+                Ok(super::service_cmd::restart_runner_services_on(
+                    &crate::os_service::OsSystem,
+                    Os::current(),
+                    &names,
+                ))
+            })
         })
         .await;
-        started.unwrap_or_else(|| {
-            eprintln!(
-                "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
-                SERVICES_WITHIN.as_secs()
-            );
-            Vec::new()
+        match done {
+            Some(Ok(0)) => restarted,
+            Some(_) => Vec::new(),
+            None => {
+                eprintln!(
+                    "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
+                    SERVICES_WITHIN.as_secs()
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    fn agree_service_update(&self, yes: bool, console: &mut Console<'_>) -> bool {
+        let os = Os::current();
+        let current = super::upgrade_cmd::installed_version(&service_binary(os))
+            .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
+    }
+
+    async fn update_broker_service(&self) -> Result<(), String> {
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        let mut args = super::rights::layout_args(self.layout);
+        args.extend(["broker".into(), "update-service".into()]);
+        let done = within(SERVICES_WITHIN, move || {
+            super::rights::run_with_rights_consent(&UPDATE_SERVICE, &session, &args, true, || {
+                super::service_cmd::update_service(false)
+            })
         })
+        .await;
+        match done {
+            Some(Ok(0)) => Ok(()),
+            Some(Ok(code)) => Err(format!("`broker update-service` ended with code {code}")),
+            Some(Err(e)) => Err(e),
+            None => Err(format!(
+                "no answer within {} s from the rights prompt or the service manager",
+                SERVICES_WITHIN.as_secs()
+            )),
+        }
     }
 
     async fn broker_service_state(&self) -> ServiceState {

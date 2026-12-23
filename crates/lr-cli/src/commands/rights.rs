@@ -140,12 +140,7 @@ pub fn ask_for_rights_consent(
         "{} needs administrator rights: {}",
         need.what, need.why
     );
-    let how = if os == Os::Windows {
-        "a UAC prompt"
-    } else {
-        "sudo"
-    };
-    let question = format!("ask for them now ({how})?");
+    let question = format!("ask for them now ({})?", prompt(os));
     if !confirm(need.what, &question, Strength::Normal, yes, console)? {
         let _ = writeln!(
             console.out,
@@ -225,6 +220,44 @@ fn this_binary() -> Result<std::path::PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))
 }
 
+/// Asks ahead of a step whether it may run with administrator rights, so nothing but the OS
+/// prompt is left for the step itself: `true` when the process has the rights or `yes` answers,
+/// `false` with `--no-elevate`, on a no, or without a terminal to ask on.
+pub fn agree(
+    need: &Need<'_>,
+    session: &Session,
+    os: Os,
+    yes: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    if session.elevated || session.child {
+        return true;
+    }
+    if session.no_elevate {
+        return false;
+    }
+    if yes {
+        return true;
+    }
+    if !console.terminal {
+        return false;
+    }
+    let _ = writeln!(
+        console.out,
+        "{} needs administrator rights: {}",
+        need.what, need.why
+    );
+    let question = format!("ask for them while the roles are stopped ({})?", prompt(os));
+    confirm(need.what, &question, Strength::Normal, yes, console).unwrap_or(false)
+}
+
+fn prompt(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "a UAC prompt",
+        _ => "sudo",
+    }
+}
+
 /// Runs `run` in this process when it can, otherwise as the elevated re-run of `args`; the
 /// exit code is the step's. A user who says no gets exit code 1.
 pub fn run_with_rights(
@@ -233,11 +266,23 @@ pub fn run_with_rights(
     args: &[String],
     run: impl FnOnce() -> Result<i32, String>,
 ) -> Result<i32, String> {
+    run_with_rights_consent(need, session, args, false, run)
+}
+
+/// [`run_with_rights`] where `yes` says the user has already agreed: nothing is asked but the
+/// rights themselves by the OS.
+pub fn run_with_rights_consent(
+    need: &Need<'_>,
+    session: &Session,
+    args: &[String],
+    yes: bool,
+    run: impl FnOnce() -> Result<i32, String>,
+) -> Result<i32, String> {
     let exe = this_binary()?;
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
     let mut err = std::io::stderr();
-    let outcome = ask_for_rights(
+    let outcome = ask_for_rights_consent(
         need,
         session,
         args,
@@ -245,6 +290,8 @@ pub fn run_with_rights(
         &OsElevator,
         Os::current(),
         &exe,
+        None,
+        yes,
         &mut err,
     )?;
     match outcome {
@@ -258,23 +305,11 @@ pub fn run_with_rights(
 /// `args` elevated and returns its exit code; without one, with `--no-elevate` or on a no
 /// it returns `None` and the command keeps the hint it already printed.
 pub fn offer(need: &Need<'_>, session: &Session, args: &[String]) -> Option<i32> {
-    offer_consent(need, session, args, false)
-}
-
-/// [`offer`] where `yes` says the user has already agreed (`--yes` of the command that left
-/// the step): nothing is asked, and a session without a terminal elevates all the same (a UAC
-/// prompt or `sudo`) instead of printing the command; `--no-elevate` still wins.
-pub fn offer_consent(
-    need: &Need<'_>,
-    session: &Session,
-    args: &[String],
-    yes: bool,
-) -> Option<i32> {
     let exe = this_binary().ok()?;
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
     let mut err = std::io::stderr();
-    match ask_for_rights_consent(
+    match ask_for_rights(
         need,
         session,
         args,
@@ -282,8 +317,6 @@ pub fn offer_consent(
         &OsElevator,
         Os::current(),
         &exe,
-        None,
-        yes,
         &mut err,
     ) {
         Ok(Outcome::Elevated(code)) => Some(code),

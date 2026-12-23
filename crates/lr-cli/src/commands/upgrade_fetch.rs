@@ -246,7 +246,8 @@ pub type Probe<'a> = dyn Fn(&Path) -> Option<Version> + 'a;
 
 /// [`fetch_and_relaunch`] with the way the version of an `--offline` binary is read. A release
 /// that cannot take `--plugins` as given is refused: before the download when the version is
-/// asked for, before the binary is started when it comes from `--offline`.
+/// asked for, before the binary is started when it comes from `--offline`; so is an `--offline`
+/// binary whose version cannot be read.
 pub fn fetch_and_relaunch_with(
     layout: &Layout,
     args: &UpgradeArgs,
@@ -262,7 +263,14 @@ pub fn fetch_and_relaunch_with(
                 println!("verifying {}", source.display());
                 let binary = from_offline(keys, source, &dir)?;
                 println!("the signature and the SHA-256 match");
-                let args = for_release(args, probe(&binary).as_ref())?;
+                let version = probe(&binary);
+                if version.is_none() && args.plugins.is_some() {
+                    return Err(format!(
+                        "the version of the binary in {} cannot be read, so it is not known whether it takes `--plugins`: nothing changed; run without `--plugins`",
+                        source.display()
+                    ));
+                }
+                let args = for_release(args, version.as_ref())?;
                 (binary, args)
             }
             None => {

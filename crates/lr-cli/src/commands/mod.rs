@@ -1185,21 +1185,13 @@ pub async fn run(cli: Cli) -> i32 {
                     }
                 }
             }
-            let offered =
+            let checked =
                 upgrade_cmd::offers_service_update(relay, dry_run, layout.broker_is_service())
                     && upgrade_cmd::offers_service_update_after(&code);
-            if !offered {
+            if !checked {
                 code
             } else {
-                let need = rights::Need {
-                    what: "broker update-service",
-                    why: "replace the broker service's copy of the binary and restart the service",
-                };
-                let mut args = rights::layout_args(&layout);
-                args.extend(["broker".into(), "update-service".into()]);
-                let session = rights::session(false, no_elevate, elevated_child);
                 let upgraded = code.unwrap_or(0);
-                let updated = rights::offer_consent(&need, &session, &args, yes);
                 let os = crate::os_service::Os::current();
                 let read = upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
                     .map(|v| v.text);
@@ -1219,7 +1211,7 @@ pub async fn run(cli: Cli) -> i32 {
                 }
                 Ok(upgrade_cmd::exit_with_service(
                     upgraded,
-                    updated.unwrap_or(0),
+                    0,
                     warning.is_some(),
                 ))
             }
