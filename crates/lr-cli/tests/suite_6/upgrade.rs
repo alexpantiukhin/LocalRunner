@@ -1,4 +1,4 @@
-use crate::common::fake_roles::{with_runner, FakeRoles};
+use crate::common::fake_roles::{with_runner, FakeRoles, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::up_cmd::RunningRoles;
@@ -1638,6 +1638,12 @@ async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
         o.lived
             .iter()
             .any(|l| l.ends_with("waiting for the runners to stop")),
+        "{:?}",
+        o.lived
+    );
+    assert_eq!(
+        o.lived.last().map(String::as_str),
+        Some(LIVE_END),
         "{:?}",
         o.lived
     );

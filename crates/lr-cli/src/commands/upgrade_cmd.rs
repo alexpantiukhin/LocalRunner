@@ -987,7 +987,6 @@ impl Job<'_> {
     }
 }
 
-/// What the wait for the running jobs shows now.
 struct Shown {
     progress: WaitProgress,
     next: tokio::time::Instant,

@@ -404,7 +404,8 @@ pub fn offer_updates(
 /// `here`) are listed apart and left alone, and the person confirms (`yes`, or `yes` typed) the
 /// rest. Without a terminal and without `--yes`, or after a no, the lines say what is left and
 /// the commands to run. An agent with no older copy has one line that says why: it is not in
-/// `PATH`, its list command failed, it has no copy, or its copies are current.
+/// `PATH`, its list command failed, it has no copy, or its copies are current. With
+/// `--plugins none` no agent is asked and one line says that the step is skipped.
 pub fn offer_updates_for(
     agents: &dyn Agents,
     new: &str,
@@ -414,6 +415,9 @@ pub fn offer_updates_for(
     here: Option<&std::path::Path>,
     console: &mut super::confirm::Console<'_>,
 ) -> Vec<String> {
+    if let Some(Selection::None) = selection {
+        return vec!["note  plugins: skipped (--plugins none)".to_string()];
+    }
     let listings = survey(agents);
     let all_old = outdated(&copies(&listings), new);
     let status = listings
@@ -474,9 +478,6 @@ fn offer_copies(
         return lines;
     }
     if old.is_empty() {
-        return apart;
-    }
-    if let Some(Selection::None) = selection {
         return apart;
     }
     if selection.is_some() {

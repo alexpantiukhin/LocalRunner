@@ -17,7 +17,6 @@ const REPORT_EVERY: u64 = 8 * 1024 * 1024;
 /// silent.
 const REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The pause between two updates of a line rewritten in place.
 const REWRITE_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Decides which progress lines of a download are printed: one for every 8 MB, one every 2 s, and
@@ -141,6 +140,9 @@ pub fn relaunch_args(layout: &Layout, args: &UpgradeArgs) -> Vec<String> {
         if on {
             out.push(flag.to_string());
         }
+    }
+    if let Some(selection) = &args.plugins {
+        out.extend(["--plugins".to_string(), selection.to_string()]);
     }
     for file in &args.compose {
         out.extend(["--compose".to_string(), file.display().to_string()]);

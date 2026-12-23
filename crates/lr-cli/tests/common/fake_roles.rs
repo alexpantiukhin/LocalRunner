@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+/// What [`FakeRoles`] records when the live line is removed.
+pub const LIVE_END: &str = "<live end>";
+
 /// An installation in `dir` with runner `r1`.
 pub fn with_runner(dir: &super::TempDir) -> Layout {
     let root = dir.path().join("state");
@@ -179,6 +182,10 @@ impl Roles for FakeRoles {
 
     fn live(&self, line: &str) {
         self.lived.lock().unwrap().push(line.to_string());
+    }
+
+    fn live_end(&self) {
+        self.lived.lock().unwrap().push(LIVE_END.to_string());
     }
 
     async fn runner_answers(&self, _name: &str) -> bool {
