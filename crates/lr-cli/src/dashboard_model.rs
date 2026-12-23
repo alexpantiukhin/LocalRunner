@@ -207,7 +207,6 @@ pub async fn build_snapshot_page(
         HISTORY_LIMIT,
         HISTORY_LIMIT_MAX,
     );
-    let offset = window.as_ref().map_or(0, |w| w.offset);
     let (mut queue_shown, mut queue_all, mut queue_known) = (0u64, 0u64, true);
     let mut snap = DashboardSnapshot {
         taken_at: now(),
