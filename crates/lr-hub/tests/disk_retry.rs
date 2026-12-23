@@ -4,8 +4,9 @@ use common::broker::{caps, FakeBroker, Script};
 use common::*;
 use lr_core::{JobId, JobState, Zone};
 use lr_proto::{
-    BrokerToHub, CancelRequest, CancelTarget, CliReply, CliRequest, DiskRetry, HubToBroker, Order,
-    ReasonCode, Returned, RunnerCaps, SubmitRequest, TriedRunner,
+    BrokerToHub, CancelRequest, CancelTarget, CliReply, CliRequest, DiskRetry, HubToBroker,
+    JobDetail, JobSummary, NotWaiting, Order, ReadAnswer, ReadReply, ReadRequest, ReasonCode,
+    Returned, RunnerCaps, SubmitRequest, TriedRunner,
 };
 
 fn runners(zone: Zone, names: &[&str]) -> Script {
@@ -308,4 +309,187 @@ async fn a_cancelled_order_is_not_retried_after_a_disk_failure() {
     out_of_disk(&t.lan, &t.job, "r1").await;
     assert_eq!(exit(&t.cli).await.0, JobState::Cancelled);
     assert!(t.far.orders().is_empty());
+}
+
+fn resumed_from(broker: &FakeBroker, job: &JobId) -> Option<u64> {
+    broker.received().iter().rev().find_map(|m| match m {
+        HubToBroker::Resume(r) => Some(r.last_seq(job)),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn a_hub_that_dies_while_it_records_the_retry_makes_it_after_the_restart() {
+    for op in ["set_spec", "rebroker"] {
+        let mut rig = Rig::new();
+        rig.join("lan").await;
+        let lan = rig.broker("lan", Zone::Lan, runners(Zone::Lan, &["r1", "r2"]));
+        let hub = rig.start();
+        connected(&[&lan]).await;
+        let job = rig
+            .cli()
+            .await
+            .submit(submit("remote", Some("linux")))
+            .await;
+        until(&lan, "placed", || lan.orders().len() == 1).await;
+        settle().await;
+        let (entered, _release) = rig.store.hold(op);
+        out_of_disk(&lan, &job, "r1").await;
+        entered.await.expect("the hub records the retry");
+        let _hub = rig.restart(hub).await;
+        until(&lan, "reconnected", || lan.hellos() == 2).await;
+        settle().await;
+        assert_eq!(resumed_from(&lan, &job), Some(1), "{op}");
+        lan.send(BrokerToHub::Returned(Returned {
+            job: job.clone(),
+            seq: 2,
+            code: ReasonCode::DiskInsufficient,
+            detail: None,
+            runner: Some("r1".into()),
+        }))
+        .await;
+        until(&lan, "placed again", || lan.orders().len() == 2).await;
+        let retry = retry_of(&lan.orders()[1]);
+        assert_eq!(retry.tried, tried(&[("lan", "r1")]), "{op}");
+        assert_eq!(retry.avoid, ["r1"], "{op}");
+        assert!(lan.acks().contains(&(job.clone(), 2)), "{op}");
+    }
+}
+
+#[tokio::test]
+async fn a_silent_broker_that_may_have_an_untried_runner_is_waited_for() {
+    let t = Two::placed_at_lan(Script::linux(Zone::Remote)).await;
+    t.far.set(|s| s.answer_queries = false);
+    out_of_disk(&t.lan, &t.job, "r1").await;
+    t.rig.leap(120).await;
+    assert!(
+        t.rig.active(&t.job).await.is_some(),
+        "the order is not over"
+    );
+    assert_eq!((t.lan.orders().len(), t.far.orders().len()), (1, 0));
+    t.far.set(|s| s.answer_queries = true);
+    t.rig.leap(30).await;
+    until(&t.far, "placed again", || t.far.orders().len() == 1).await;
+    assert_eq!(retry_of(&t.far.orders()[0]).tried, tried(&[("lan", "r1")]));
+}
+
+#[tokio::test]
+async fn a_silent_broker_that_turns_out_to_have_no_suitable_runner_ends_the_order() {
+    let t = Two::placed_at_lan(Script::linux(Zone::Remote)).await;
+    t.far.set(|s| s.answer_queries = false);
+    out_of_disk(&t.lan, &t.job, "r1").await;
+    t.rig.leap(120).await;
+    assert!(
+        t.rig.active(&t.job).await.is_some(),
+        "the order is not over"
+    );
+    t.far.set(|s| {
+        s.answer_queries = true;
+        s.runners[0].caps = caps(&["windows"], None);
+    });
+    t.rig.leap(30).await;
+    assert_eq!(
+        exit(&t.cli).await,
+        (JobState::Failed, None, Some(ReasonCode::DiskInsufficient))
+    );
+    assert!(t.far.orders().is_empty());
+}
+
+fn record(job: &JobId, state: JobState, reason: Option<ReasonCode>) -> JobDetail {
+    JobDetail {
+        summary: JobSummary {
+            zone: None,
+            priority: None,
+            rule: None,
+            job: job.clone(),
+            client_label: String::new(),
+            state,
+            platform: None,
+            runner: None,
+            queued_at: Default::default(),
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+            reason,
+            project: None,
+            label: None,
+            profile: None,
+            source: None,
+            note: None,
+            cwd: None,
+            timeout_s: None,
+            github_run_url: None,
+            peak_mem_mb: None,
+            peak_disk_mb: None,
+            labels: Vec::new(),
+            cancelled_by: None,
+        },
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+        runner_os: None,
+    }
+}
+
+async fn answer_lookup(broker: &FakeBroker, detail: JobDetail) {
+    let asked = || {
+        broker.received().iter().find_map(|m| match m {
+            HubToBroker::Read(call) => match call.request {
+                ReadRequest::HistoryShow { .. } => Some(call.req),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    until(broker, "asked for its record", || asked().is_some()).await;
+    broker
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req: asked().unwrap(),
+            reply: ReadReply::Job(Box::new(detail)),
+        }))
+        .await;
+}
+
+#[tokio::test]
+async fn a_moved_record_of_another_broker_is_not_the_end_of_the_order() {
+    for state in [JobState::Failed, JobState::Cancelled] {
+        let mut rig = Rig::new();
+        let mut brokers = Vec::new();
+        for (name, zone) in [
+            ("lan-a", Zone::Remote),
+            ("lan-b", Zone::Remote),
+            ("lan-c", Zone::Lan),
+        ] {
+            rig.join(name).await;
+            brokers.push(rig.broker(name, zone, Script::linux(zone).start_now(false)));
+        }
+        rig.start();
+        connected(&brokers.iter().collect::<Vec<_>>()).await;
+        let job = rig
+            .cli()
+            .await
+            .submit(submit("remote", Some("linux")))
+            .await;
+        until(&brokers[2], "placed", || brokers[2].orders().len() == 1).await;
+        settle().await;
+        brokers[2]
+            .send(BrokerToHub::NotWaiting(NotWaiting {
+                job: job.clone(),
+                state: None,
+            }))
+            .await;
+        let moved = record(&job, state, Some(ReasonCode::Moved));
+        answer_lookup(&brokers[0], moved).await;
+        answer_lookup(&brokers[1], record(&job, JobState::Running, None)).await;
+        settle().await;
+        let active = rig.active(&job).await.expect("the order is not over");
+        assert_eq!(active.broker.as_deref(), Some("lan-b"), "{state:?}");
+    }
 }

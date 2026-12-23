@@ -1,5 +1,6 @@
 mod common;
 
+use common::faulty::FaultyStore;
 use common::harness::*;
 use lr_core::{JobId, JobState, StepState};
 use lr_proto::*;
@@ -420,4 +421,27 @@ async fn an_order_waiting_after_a_disk_failure_names_the_tried_runner_also_after
     back.send(&hello("r1", Some(linux()))).await;
     back.welcome().await;
     back.quiet().await;
+}
+
+#[tokio::test]
+async fn a_disk_failure_after_a_step_result_that_was_not_stored_is_final() {
+    let h = Harness::start("");
+    let mut r1 = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    alex.send(&retried("j1", retry(false, &[]))).await;
+    alex.accepted().await;
+    r1.assign().await;
+    r1.send(&started("j1", 1)).await;
+    r1.acked(1).await;
+    FaultyStore::set(&h.faults.fail_update_step);
+    r1.send(&step("j1", 2, StepState::Failed, 100)).await;
+    r1.acked(2).await;
+    FaultyStore::clear(&h.faults.fail_update_step);
+    r1.send(&out_of_disk("j1", 3)).await;
+    failed_for_good(&mut alex).await;
+    assert!(h
+        .log
+        .records()
+        .iter()
+        .any(|r| r.message.contains("record a step result")));
 }

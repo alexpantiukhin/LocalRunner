@@ -61,7 +61,7 @@ impl MemoryHubStore {
         self.state.lock().unwrap().failures.insert(op, times);
     }
 
-    /// Stops the next call of the operation `op` (`rebroker`) before it changes anything: the
+    /// Stops the next call of the operation `op` (`rebroker`, `set_spec`) before it changes anything: the
     /// first channel reports that the call is made, a send on the second one lets it go on.
     pub fn hold(&self, op: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (entered, on_entered) = oneshot::channel();
@@ -74,6 +74,16 @@ impl MemoryHubStore {
     /// Content of a log copy written with `append_log_copy`.
     pub fn file(&self, path: &Path) -> Option<Vec<u8>> {
         self.state.lock().unwrap().files.get(path).cloned()
+    }
+}
+
+impl MemoryHubStore {
+    async fn held(&self, op: &'static str) {
+        let held = self.state.lock().unwrap().holds.remove(op);
+        if let Some((entered, release)) = held {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
     }
 }
 
@@ -124,6 +134,7 @@ impl HubStore for MemoryHubStore {
     }
 
     async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError> {
+        self.held("set_spec").await;
         let mut s = self.state.lock().unwrap();
         s.injected("set_spec")?;
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
@@ -183,11 +194,7 @@ impl HubStore for MemoryHubStore {
         payload: String,
         at: Timestamp,
     ) -> Result<u64, StoreError> {
-        let held = self.state.lock().unwrap().holds.remove("rebroker");
-        if let Some((entered, release)) = held {
-            let _ = entered.send(());
-            let _ = release.await;
-        }
+        self.held("rebroker").await;
         let mut s = self.state.lock().unwrap();
         s.injected("rebroker")?;
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
