@@ -374,6 +374,27 @@ pub fn broker_address(dir: &Path, layout: &Layout) -> Result<BrokerAddress, Stri
     }
 }
 
+/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the disk of
+/// `job_root` with `free_mb` free ([`crate::doctor::cache_fit_note`]), or that this was not
+/// checked because the cache folder could not be measured.
+pub async fn cache_fit_start_warning(
+    files: &dyn Files,
+    job_root: &Path,
+    free_mb: u64,
+    max_gb: u64,
+) -> Option<String> {
+    match files.size(&job_root.join("cache")).await {
+        Ok(used) => crate::doctor::cache_fit_note(
+            free_mb,
+            used / (1024 * 1024),
+            max_gb.saturating_mul(1024),
+        ),
+        Err(e) => Some(format!(
+            "max_size_gb is not checked: the cache folder cannot be measured: {e}"
+        )),
+    }
+}
+
 /// The facts the assembly adds to a parsed `runner.toml` (home, temp, free disk, the disk
 /// ledger, the process, version and enforcement) and the `[programs]` checks; returns the
 /// problems the checks found.
@@ -443,15 +464,10 @@ pub async fn runner(
     }
     let problems = finish_settings(layout, &mut cfg);
     if let Some(max_gb) = cfg.settings.cache.max_size_gb {
-        let max = max_gb.saturating_mul(1024);
-        let note = StdFiles
-            .size(&cfg.settings.job_root.join("cache"))
-            .await
-            .ok()
-            .and_then(|used| {
-                crate::doctor::cache_fit_note(cfg.settings.disk_mb, used / (1024 * 1024), max)
-            });
-        if let Some(note) = note {
+        let root = &cfg.settings.job_root;
+        if let Some(note) =
+            cache_fit_start_warning(&StdFiles, root, cfg.settings.disk_mb, max_gb).await
+        {
             eprintln!("runner {name}: warning: {note}");
         }
     }
