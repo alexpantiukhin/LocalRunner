@@ -1,3 +1,4 @@
+use lr_cli::commands::progress::{erase, rewrite};
 use lr_cli::commands::service_cmd::jobs_line;
 use lr_cli::commands::upgrade_fetch::{compose_note, Progress};
 use std::time::Duration;
@@ -82,4 +83,39 @@ fn the_update_service_line_names_the_running_jobs() {
     assert_eq!(jobs_line(0), "no job runs now");
     assert!(jobs_line(1).starts_with("1 job runs now"));
     assert!(jobs_line(3).starts_with("3 jobs run now"));
+}
+
+#[test]
+fn on_a_terminal_the_line_is_due_every_200_ms_and_has_percent_rate_and_time_left() {
+    let ms = Duration::from_millis;
+    let mut p = Progress::in_place();
+    assert_eq!(p.observe("a.zip", 64 * 1024, Some(40 * MB), ms(0)), None);
+    assert_eq!(
+        p.observe("a.zip", MB, Some(40 * MB), ms(200)).as_deref(),
+        Some("  downloading: 1 of 40 MB (2%), 5.0 MB/s, about 8 s left")
+    );
+    assert_eq!(p.observe("a.zip", MB + 1, Some(40 * MB), ms(300)), None);
+    assert_eq!(
+        p.observe("a.zip", 2 * MB, Some(40 * MB), ms(400)).as_deref(),
+        Some("  downloading: 2 of 40 MB (5%), 5.0 MB/s, about 8 s left")
+    );
+}
+
+#[test]
+fn a_rewritten_line_covers_the_longer_one_before_it() {
+    assert_eq!(rewrite("ab"), format!("\r{:<79}", "ab"));
+    assert_eq!(rewrite(&"x".repeat(100)), format!("\r{}", "x".repeat(79)));
+    assert_eq!(erase(), format!("\r{:79}\r", ""));
+}
+
+#[test]
+fn the_progress_line_fits_80_columns() {
+    let name = "localrunner-0.34.0-x86_64-unknown-linux-gnu-with-a-very-long-suffix.tar.gz";
+    let total = 8 * 1024 * MB;
+    let mut p = Progress::in_place();
+    p.observe(name, MB, Some(total), Duration::ZERO);
+    let line = p
+        .observe(name, 3 * 1024 * MB, Some(total), Duration::from_secs(3600))
+        .expect("a line is due");
+    assert!(line.chars().count() <= 79, "{line}");
 }
