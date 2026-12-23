@@ -394,7 +394,6 @@ impl RunnerSettings {
         self.broker_lost_kill_s.map_or(base, |own| own.min(base))
     }
 
-    /// `[cache] min_free_gb` in MB.
     pub(crate) fn cache_min_free_mb(&self) -> Option<u64> {
         self.cache_min_free_gb
             .map(|gb| gb.saturating_mul(MB_PER_GB))

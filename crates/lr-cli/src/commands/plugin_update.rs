@@ -268,7 +268,6 @@ pub fn detect(agents: &dyn Agents) -> Vec<Installed> {
     copies(&survey(agents))
 }
 
-/// The line of an agent that has no copy older than `new`.
 fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
     let name = agent.program();
     Some(match listing {

@@ -739,8 +739,6 @@ pub fn runner_program_checks(
         .collect()
 }
 
-/// The setting that sets the disk floor `floor`, read from the `runner.toml` of a runner of
-/// this installation; both settings for a runner whose file is not here.
 fn floor_setting(floor: u64, own: Option<&lr_runner::RunnerSettings>) -> String {
     if let Some(s) = own {
         if s.accept_min_free_disk_mb == Some(floor) {

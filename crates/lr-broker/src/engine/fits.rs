@@ -153,9 +153,6 @@ impl Engine {
             .collect()
     }
 
-    /// The runners that do not suit the order `entry`, long offline ones included, as `name: reasons`,
-    /// sorted. The virtual runners of unmanaged registrations are left out: they take only
-    /// their own slot, never an order, and a held slot is named by the wait itself.
     pub(crate) fn refused(&self, entry: &QueueEntry) -> Vec<String> {
         let order = &entry.order;
         let mut refused: Vec<String> = self

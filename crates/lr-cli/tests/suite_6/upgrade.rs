@@ -1822,8 +1822,6 @@ async fn the_wait_promises_the_service_update_only_when_it_was_agreed() {
     }
 }
 
-/// The broker service as the elevated step sees it: it tells when it is stopped and stays so
-/// until `go_on` says otherwise.
 struct SlowService {
     events: Arc<Mutex<Vec<String>>>,
     steps: std::sync::atomic::AtomicUsize,
@@ -1857,8 +1855,6 @@ struct Prompt {
     root: TempDir,
 }
 
-/// The update `upgrade` runs, with the rights prompt and the service in the hands of the test;
-/// the command line of the elevated process is parsed as that process does.
 fn prompted_update() -> (Update, Prompt) {
     use lr_cli::commands::args::BrokerAction;
     use lr_cli::commands::down_cmd::{update_service_args, update_service_within};

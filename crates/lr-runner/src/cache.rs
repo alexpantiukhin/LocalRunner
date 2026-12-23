@@ -171,8 +171,6 @@ impl Caches<'_> {
         self.used_mb().await;
     }
 
-    /// Whether `path` lies inside the cache folder by its components and no component below
-    /// the folder is a link, so that removing it cannot reach anything outside.
     async fn owned(&self, path: &Path) -> Result<bool, FilesError> {
         let Ok(below) = path.strip_prefix(&self.layout.root) else {
             return Ok(false);
@@ -210,7 +208,6 @@ impl Caches<'_> {
         );
     }
 
-    /// Whether the entry no longer counts: its files are removed, or it is forgotten.
     async fn evict_entry(&self, e: &CacheEntry, why: Eviction) -> bool {
         let path = Path::new(&e.path);
         match self.owned(path).await {
@@ -242,7 +239,6 @@ impl Caches<'_> {
         true
     }
 
-    /// Whether the cache folder itself is a link or cannot be told apart from one.
     async fn linked(&self) -> bool {
         match self.files.is_link(&self.layout.root).await {
             Ok(linked) => linked,
@@ -270,8 +266,6 @@ impl Caches<'_> {
             .is_some_and(|(floor, free)| free < floor)
     }
 
-    /// Removes unindexed content, then the least recently used entries, while the volume of
-    /// the job root has less than `min_free_gb` free; an unmeasurable volume removes nothing.
     async fn free_up(&self, in_use: &[CacheKey]) {
         if !self.short_of_space() {
             return;
@@ -311,11 +305,6 @@ impl Caches<'_> {
         );
     }
 
-    /// What lies in the cache folder and belongs to no index entry and to no cache in use: the
-    /// highest such directories and the files beside them, with their sizes, in path order. A
-    /// cache folder that is a link has none.
-    /// Nothing outside the cache folder is
-    /// ever named and links below it are not followed.
     pub(crate) async fn unindexed(
         &self,
         entries: &[CacheEntry],
@@ -404,8 +393,6 @@ impl Caches<'_> {
         true
     }
 
-    /// Removes unindexed content while the folder is above `max` bytes; gives the unindexed
-    /// bytes left.
     async fn trim_unindexed(&self, entries: &[CacheEntry], in_use: &[CacheKey], max: u64) -> u64 {
         let strays = self.unindexed(entries, in_use).await;
         let indexed = entries.iter().fold(0u64, |t, e| t.saturating_add(e.bytes));

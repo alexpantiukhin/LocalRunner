@@ -134,7 +134,6 @@ async fn load_of(hub: &mut Conn, req: u64, window_s: Option<u64>) -> Option<Brok
     }
 }
 
-/// Lets `seconds` pass in steps the connections survive.
 async fn pass(h: &Harness, runner: &Conn, hubs: &mut [&mut Conn], seconds: u64) {
     for _ in 0..seconds / 10 {
         h.clock.advance(Duration::from_secs(10));

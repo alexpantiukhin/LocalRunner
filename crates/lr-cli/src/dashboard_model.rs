@@ -366,8 +366,6 @@ pub async fn build_snapshot_page(
     Ok(snap)
 }
 
-/// The latest finished runs of every runner the brokers answered with, each with its broker:
-/// what the runner cards list, whatever part of the history the grid shows.
 async fn finished_on_runners(
     client: &IpcClient,
     filter: &StatusFilter,

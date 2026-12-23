@@ -335,8 +335,6 @@ impl Engine {
         self.runners.get(name).and_then(|s| s.conn)
     }
 
-    /// Counts the runner `name` as having no free disk until its next heartbeat reports the
-    /// real figure.
     pub(crate) fn distrust_free_disk(&mut self, name: &str) {
         if let Some(load) = self.runners.get_mut(name).and_then(|s| s.load.as_mut()) {
             load.free_disk_mb = Some(0);

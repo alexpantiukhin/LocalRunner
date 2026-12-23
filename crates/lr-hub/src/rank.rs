@@ -1,6 +1,3 @@
-//! The ranking of brokers behind [`BrokerRanker`]: which brokers are asked together and which of
-//! the fitting ones gets the order.
-
 use crate::policy::{BalanceMetric, BrokerStrategy, BrokersPolicy, ZoneOrder};
 use crate::select::ranked;
 use lr_core::{ClientView, Declared, Endpoint, JobId, Order, QueueEntry, Ranked, Zone};
@@ -136,8 +133,6 @@ impl BrokerRanker for PolicyRanker {
     }
 }
 
-/// The view of an order a ranker gets; the hub knows nothing of the client record of a broker,
-/// so the client is blank.
 pub(crate) fn queue_entry(job: JobId, spec: &OrderSpec) -> QueueEntry {
     QueueEntry {
         order: Order {

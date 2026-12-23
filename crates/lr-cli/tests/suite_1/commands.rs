@@ -1036,8 +1036,6 @@ fn a_finished_record_of_the_history_gives_the_end_and_the_place_of_a_forgotten_o
     );
 }
 
-/// What the fake hub of a `wait` knows: the orders it still holds end as `Failed`, the others are
-/// not known to it and are read from the history records `(broker, job, state, moved)`.
 #[derive(Clone)]
 struct WaitHub {
     held_failed: &'static str,
@@ -1137,7 +1135,6 @@ impl WaitHub {
     }
 }
 
-/// The exit code of `localrunner wait <jobs> --json` against `hub`.
 async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
     use clap::Parser;
     use lr_cli::commands::Cli;

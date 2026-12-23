@@ -198,14 +198,10 @@ pub fn fetch_and_relaunch(
     )
 }
 
-/// The first release that has the plugin step of `upgrade`.
 const PLUGIN_STEP_SINCE: (u64, u64, u64) = (0, 13, 0);
 
 const PLUGINS_FLAG_SINCE: (u64, u64, u64) = (0, 21, 0);
 
-/// `args` as the release `target` understands them. A release older than `--plugins` gets no
-/// flag when what it does by itself is what was chosen (every copy, or nothing before it had a
-/// plugin step) and is refused otherwise; an unreadable version changes nothing.
 fn for_release(args: &UpgradeArgs, target: Option<&Version>) -> Result<UpgradeArgs, String> {
     let mut out = args.clone();
     let (Some(selection), Some(target)) = (&args.plugins, target) else {
