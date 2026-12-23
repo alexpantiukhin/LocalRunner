@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -676,6 +676,7 @@
     return el("div", { cls: "bar view-switch" }, [mk("graph", "Graph"), mk("table", "Table")]);
   }
   function sizeView(box) {
+    if (S.full) { box.style.height = ""; return; }
     if (!box.getBoundingClientRect || !window.innerHeight) return;
     box.style.height = "0px";
     var top = box.getBoundingClientRect().top + (window.scrollY || 0);
@@ -689,7 +690,7 @@
     if (!g || !g.stage) return;
     sizeView(g.box);
     var size = graphViewSize(g.box);
-    g.shown = S.view || graphFit(g.width, g.height, size.w, size.h);
+    g.shown = (S.full && S.view) || graphFit(g.width, g.height, size.w, size.h);
     g.stage.style.transform = "translate(" + g.shown.x + "px, " + g.shown.y + "px) scale(" + g.shown.k + ")";
   }
   function moveView(next) {
@@ -711,13 +712,14 @@
       setTimeout(function () { dragged = false; }, 0);
     };
     box.addEventListener("wheel", function (e) {
+      if (!S.full) return;
       e.preventDefault();
       if (!e.deltaY) return;
       var p = spot(e);
       zoomView(e.deltaY < 0 ? 1.15 : 1 / 1.15, p.x, p.y);
     }, { passive: false });
     box.addEventListener("pointerdown", function (e) {
-      if (e.button) return;
+      if (e.button || !S.full) return;
       if (e.isPrimary) pointers = {};
       dragged = false;
       var p = spot(e);
@@ -752,6 +754,17 @@
       e.preventDefault();
     }, true);
   }
+  function setFull(on) {
+    var g = S.graph, title = on ? "Exit full screen" : "Expand to full screen";
+    S.full = on;
+    S.view = null;
+    g.box.className = on ? "graph-view full" : "graph-view";
+    g.full.textContent = on ? "Collapse" : "Expand";
+    g.full.setAttribute("title", title);
+    g.full.setAttribute("aria-label", title);
+    g.moves.forEach(function (b) { b.hidden = !on; });
+    applyView();
+  }
   function graphBox() {
     if (S.graph) return S.graph;
     var box = el("div", { cls: "graph-view" });
@@ -761,15 +774,18 @@
       return b;
     };
     var around = function (factor) { var size = graphViewSize(box); zoomView(factor, size.w / 2, size.h / 2); };
-    var tools = el("div", { cls: "graph-tools" }, [
+    var moves = [
       button("g-in", "+", "Zoom in", function () { around(1.25); }),
       button("g-out", "−", "Zoom out", function () { around(1 / 1.25); }),
       button("g-fit", "Fit", "Fit the graph to the window", function () { moveView(null); })
-    ]);
+    ];
+    var full = button("g-full", "", "", function () { setFull(!S.full); });
+    var tools = el("div", { cls: "graph-tools" }, moves.concat([full]));
     tools.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
     graphPointers(box);
     window.addEventListener("resize", applyView);
-    S.graph = { box: box, tools: tools, stage: null, width: 0, height: 0, shown: null };
+    S.graph = { box: box, tools: tools, moves: moves, full: full, stage: null, width: 0, height: 0, shown: null };
+    setFull(S.full);
     return S.graph;
   }
   function renderNodes() {
@@ -1111,7 +1127,7 @@
   var pendingG = false;
   document.addEventListener("keydown", function (e) {
     var typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
-    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else closeCard(); return; }
+    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else if (S.full && !S.open && !S.node && !S.cur) setFull(false); else closeCard(); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (pendingG) {
       pendingG = false;
