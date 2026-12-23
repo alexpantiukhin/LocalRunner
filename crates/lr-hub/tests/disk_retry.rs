@@ -318,42 +318,49 @@ fn resumed_from(broker: &FakeBroker, job: &JobId) -> Option<u64> {
     })
 }
 
-#[tokio::test]
-async fn a_hub_that_dies_while_it_records_the_retry_makes_it_after_the_restart() {
-    for op in ["set_spec", "rebroker"] {
-        let mut rig = Rig::new();
-        rig.join("lan").await;
-        let lan = rig.broker("lan", Zone::Lan, runners(Zone::Lan, &["r1", "r2"]));
-        let hub = rig.start();
-        connected(&[&lan]).await;
-        let job = rig
-            .cli()
-            .await
-            .submit(submit("remote", Some("linux")))
-            .await;
-        until(&lan, "placed", || lan.orders().len() == 1).await;
-        settle().await;
-        let (entered, _release) = rig.store.hold(op);
-        out_of_disk(&lan, &job, "r1").await;
-        entered.await.expect("the hub records the retry");
-        let _hub = rig.restart(hub).await;
-        until(&lan, "reconnected", || lan.hellos() == 2).await;
-        settle().await;
-        assert_eq!(resumed_from(&lan, &job), Some(1), "{op}");
-        lan.send(BrokerToHub::Returned(Returned {
-            job: job.clone(),
-            seq: 2,
-            code: ReasonCode::DiskInsufficient,
-            detail: None,
-            runner: Some("r1".into()),
-        }))
+async fn retried_after_the_hub_died_in(op: &'static str) {
+    let mut rig = Rig::new();
+    rig.join("lan").await;
+    let lan = rig.broker("lan", Zone::Lan, runners(Zone::Lan, &["r1", "r2"]));
+    let hub = rig.start();
+    connected(&[&lan]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
         .await;
-        until(&lan, "placed again", || lan.orders().len() == 2).await;
-        let retry = retry_of(&lan.orders()[1]);
-        assert_eq!(retry.tried, tried(&[("lan", "r1")]), "{op}");
-        assert_eq!(retry.avoid, ["r1"], "{op}");
-        assert!(lan.acks().contains(&(job.clone(), 2)), "{op}");
-    }
+    until(&lan, "placed", || lan.orders().len() == 1).await;
+    settle().await;
+    let (entered, _release) = rig.store.hold(op);
+    out_of_disk(&lan, &job, "r1").await;
+    entered.await.expect("the hub records the retry");
+    let _hub = rig.restart(hub).await;
+    until(&lan, "reconnected", || lan.hellos() == 2).await;
+    settle().await;
+    assert_eq!(resumed_from(&lan, &job), Some(1), "{op}");
+    lan.send(BrokerToHub::Returned(Returned {
+        job: job.clone(),
+        seq: 2,
+        code: ReasonCode::DiskInsufficient,
+        detail: None,
+        runner: Some("r1".into()),
+    }))
+    .await;
+    until(&lan, "placed again", || lan.orders().len() == 2).await;
+    let retry = retry_of(&lan.orders()[1]);
+    assert_eq!(retry.tried, tried(&[("lan", "r1")]), "{op}");
+    assert_eq!(retry.avoid, ["r1"], "{op}");
+    assert!(lan.acks().contains(&(job.clone(), 2)), "{op}");
+}
+
+#[tokio::test]
+async fn a_hub_that_dies_while_it_records_the_tried_runner_retries_after_the_restart() {
+    retried_after_the_hub_died_in("set_spec").await;
+}
+
+#[tokio::test]
+async fn a_hub_that_dies_while_it_places_the_order_again_retries_after_the_restart() {
+    retried_after_the_hub_died_in("rebroker").await;
 }
 
 #[tokio::test]
@@ -457,39 +464,46 @@ async fn answer_lookup(broker: &FakeBroker, detail: JobDetail) {
         .await;
 }
 
-#[tokio::test]
-async fn a_moved_record_of_another_broker_is_not_the_end_of_the_order() {
-    for state in [JobState::Failed, JobState::Cancelled] {
-        let mut rig = Rig::new();
-        let mut brokers = Vec::new();
-        for (name, zone) in [
-            ("lan-a", Zone::Remote),
-            ("lan-b", Zone::Remote),
-            ("lan-c", Zone::Lan),
-        ] {
-            rig.join(name).await;
-            brokers.push(rig.broker(name, zone, Script::linux(zone).start_now(false)));
-        }
-        rig.start();
-        connected(&brokers.iter().collect::<Vec<_>>()).await;
-        let job = rig
-            .cli()
-            .await
-            .submit(submit("remote", Some("linux")))
-            .await;
-        until(&brokers[2], "placed", || brokers[2].orders().len() == 1).await;
-        settle().await;
-        brokers[2]
-            .send(BrokerToHub::NotWaiting(NotWaiting {
-                job: job.clone(),
-                state: None,
-            }))
-            .await;
-        let moved = record(&job, state, Some(ReasonCode::Moved));
-        answer_lookup(&brokers[0], moved).await;
-        answer_lookup(&brokers[1], record(&job, JobState::Running, None)).await;
-        settle().await;
-        let active = rig.active(&job).await.expect("the order is not over");
-        assert_eq!(active.broker.as_deref(), Some("lan-b"), "{state:?}");
+async fn a_moved_record_is_not_the_end(state: JobState) {
+    let mut rig = Rig::new();
+    let mut brokers = Vec::new();
+    for (name, zone) in [
+        ("lan-a", Zone::Remote),
+        ("lan-b", Zone::Remote),
+        ("lan-c", Zone::Lan),
+    ] {
+        rig.join(name).await;
+        brokers.push(rig.broker(name, zone, Script::linux(zone).start_now(false)));
     }
+    rig.start();
+    connected(&brokers.iter().collect::<Vec<_>>()).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&brokers[2], "placed", || brokers[2].orders().len() == 1).await;
+    settle().await;
+    brokers[2]
+        .send(BrokerToHub::NotWaiting(NotWaiting {
+            job: job.clone(),
+            state: None,
+        }))
+        .await;
+    let moved = record(&job, state, Some(ReasonCode::Moved));
+    answer_lookup(&brokers[0], moved).await;
+    answer_lookup(&brokers[1], record(&job, JobState::Running, None)).await;
+    settle().await;
+    let active = rig.active(&job).await.expect("the order is not over");
+    assert_eq!(active.broker.as_deref(), Some("lan-b"), "{state:?}");
+}
+
+#[tokio::test]
+async fn a_failed_and_moved_record_of_another_broker_is_not_the_end_of_the_order() {
+    a_moved_record_is_not_the_end(JobState::Failed).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_and_moved_record_of_another_broker_is_not_the_end_of_the_order() {
+    a_moved_record_is_not_the_end(JobState::Cancelled).await;
 }

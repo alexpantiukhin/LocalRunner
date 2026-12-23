@@ -6,8 +6,8 @@ use lr_core::{JobId, JobState, Zone};
 use lr_hub::{parse_hub_policy, BalanceMetric, BrokerStrategy, HubPolicy};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest,
-    DryRunVerdict, HubToBroker, JobDetail, JobSummary, ReadAnswer, ReadReply, ReadRequest,
-    ReasonCode, SubmitRequest,
+    DryRunVerdict, HubToBroker, JobDetail, JobSummary, NotWaiting, ReadAnswer, ReadReply,
+    ReadRequest, ReasonCode, SubmitRequest,
 };
 
 fn load(running: u32, fill_bp: u32) -> BrokerLoad {
@@ -254,6 +254,68 @@ async fn an_order_placed_before_a_hub_restart_still_counts() {
 }
 
 #[tokio::test]
+async fn an_order_found_at_another_broker_counts_there() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+    lan.brokers[0]
+        .send(BrokerToHub::NotWaiting(NotWaiting {
+            job: job.clone(),
+            state: None,
+        }))
+        .await;
+    let other = &lan.brokers[1];
+    let looked_up = || {
+        other.received().into_iter().find_map(|m| match m {
+            HubToBroker::Read(c) => match c.request {
+                ReadRequest::HistoryShow { .. } => Some(c.req),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    until(other, "asked for the record", || looked_up().is_some()).await;
+    other
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req: looked_up().unwrap(),
+            reply: ReadReply::Job(Box::new(elsewhere(&job, JobState::Running))),
+        }))
+        .await;
+    settle().await;
+    let active = lan.rig.active(&job).await.expect("the order is not over");
+    assert_eq!(active.broker.as_deref(), Some("lan-b"));
+    lan.place().await;
+    assert_eq!(lan.placed(), [2, 0]);
+}
+
+#[tokio::test]
+async fn a_choice_that_is_not_stored_does_not_count() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    lan.rig.store.fail("set_broker", 1);
+    lan.rig.cli().await.submit(order()).await;
+    settle().await;
+    assert_eq!(lan.placed(), [0, 0]);
+    assert!(lan.rig.log_text().contains("broker choice not recorded"));
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+}
+
+#[tokio::test]
+async fn brokers_whose_runners_are_offline_are_balanced_too() {
+    let offline = |load| {
+        let mut script = lan(Some(load)).start_now(false);
+        script.runners[0].online = false;
+        script
+    };
+    let lan = Lan::fill(vec![offline(load(2, 0)), offline(load(0, 9000))]).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+    lan.place().await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 2]);
+}
+
+#[tokio::test]
 async fn a_dry_run_claims_nothing() {
     let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
     let cli = lan.rig.cli().await;
@@ -491,7 +553,7 @@ async fn a_job_that_ended_at_another_broker_has_no_routing_from_the_old_one() {
     other
         .send(BrokerToHub::ReadReply(ReadAnswer {
             req: looked_up().unwrap(),
-            reply: ReadReply::Job(Box::new(passed_elsewhere(&job))),
+            reply: ReadReply::Job(Box::new(elsewhere(&job, JobState::Passed))),
         }))
         .await;
     settle().await;
@@ -501,7 +563,7 @@ async fn a_job_that_ended_at_another_broker_has_no_routing_from_the_old_one() {
     );
 }
 
-fn passed_elsewhere(job: &JobId) -> JobDetail {
+fn elsewhere(job: &JobId, state: JobState) -> JobDetail {
     JobDetail {
         summary: JobSummary {
             zone: None,
@@ -509,7 +571,7 @@ fn passed_elsewhere(job: &JobId) -> JobDetail {
             rule: None,
             job: job.clone(),
             client_label: "bob".into(),
-            state: JobState::Passed,
+            state,
             platform: None,
             runner: None,
             queued_at: Default::default(),
