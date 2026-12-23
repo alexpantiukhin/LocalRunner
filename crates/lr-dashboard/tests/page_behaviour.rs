@@ -1426,7 +1426,7 @@ fn the_graph_is_fixed_until_it_is_expanded_to_the_full_screen() {
   button("g-full").fire("click");
   out.closed = state(); out.after = shown();
   button("g-full").fire("click");
-  handlers.keydown({{ key: "Escape", target: {{ tagName: "BODY" }} }});
+  handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "BODY" }} }});
   out.escaped = state();
 "##
     );
