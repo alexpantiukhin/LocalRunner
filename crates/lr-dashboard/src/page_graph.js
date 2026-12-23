@@ -215,6 +215,20 @@ function graphPlace(list, sizes, angles, rx) {
   });
 }
 
+function graphFit(w, h, vw, vh) {
+  var k = Math.min(1, vw / w, vh / h);
+  return { k: k, x: (vw - w * k) / 2, y: (vh - h * k) / 2 };
+}
+
+function graphZoom(view, factor, cx, cy) {
+  var k = Math.min(3, Math.max(0.05, view.k * factor)), r = k / view.k;
+  return { k: k, x: cx - (cx - view.x) * r, y: cy - (cy - view.y) * r };
+}
+
+function graphPan(view, dx, dy) {
+  return { k: view.k, x: view.x + dx, y: view.y + dy };
+}
+
 function layoutGraph(model, open) {
   var sizes = {}, boxes = {}, placed = [], rings = [], angles = {}, rx = 0;
   model.machines.forEach(function (m) { sizes[m.broker] = graphSize(m, !!(open && open[m.broker])); });

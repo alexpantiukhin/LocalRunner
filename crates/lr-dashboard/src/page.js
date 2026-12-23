@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, view: null, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -612,6 +612,96 @@
     };
     return el("div", { cls: "bar view-switch" }, [mk("graph", "Graph"), mk("table", "Table")]);
   }
+  function graphViewSize(box) {
+    return { w: box.clientWidth || window.innerWidth || 1024, h: box.clientHeight || 640 };
+  }
+  function applyView() {
+    var g = S.graph;
+    if (!g || !g.stage) return;
+    var size = graphViewSize(g.box);
+    g.shown = S.view || graphFit(g.width, g.height, size.w, size.h);
+    g.stage.style.transform = "translate(" + g.shown.x + "px, " + g.shown.y + "px) scale(" + g.shown.k + ")";
+  }
+  function moveView(next) {
+    S.view = next;
+    applyView();
+  }
+  function zoomView(factor, x, y) {
+    if (S.graph.shown) moveView(graphZoom(S.graph.shown, factor, x, y));
+  }
+  function graphPointers(box) {
+    var pointers = {}, dragged = false;
+    var spot = function (e) {
+      var r = box.getBoundingClientRect ? box.getBoundingClientRect() : { left: 0, top: 0 };
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    var others = function (id) { return Object.keys(pointers).filter(function (k) { return k !== String(id); }).map(function (k) { return pointers[k]; }); };
+    var drop = function (e) {
+      delete pointers[e.pointerId];
+      setTimeout(function () { dragged = false; }, 0);
+    };
+    box.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      if (!e.deltaY) return;
+      var p = spot(e);
+      zoomView(e.deltaY < 0 ? 1.15 : 1 / 1.15, p.x, p.y);
+    }, { passive: false });
+    box.addEventListener("pointerdown", function (e) {
+      if (e.button) return;
+      if (e.isPrimary) pointers = {};
+      dragged = false;
+      var p = spot(e);
+      pointers[e.pointerId] = { x: p.x, y: p.y, fromX: p.x, fromY: p.y, held: false };
+    });
+    box.addEventListener("pointermove", function (e) {
+      var mine = pointers[e.pointerId];
+      if (!mine) return;
+      if (e.buttons === 0) { drop(e); return; }
+      var p = spot(e), other = others(e.pointerId)[0];
+      if (!mine.held && !other && Math.abs(p.x - mine.fromX) <= 4 && Math.abs(p.y - mine.fromY) <= 4) return;
+      if (!mine.held) {
+        mine.held = true;
+        if (box.setPointerCapture) box.setPointerCapture(e.pointerId);
+      }
+      dragged = true;
+      if (other) {
+        var before = Math.hypot(mine.x - other.x, mine.y - other.y), after = Math.hypot(p.x - other.x, p.y - other.y);
+        if (before && after) zoomView(after / before, (p.x + other.x) / 2, (p.y + other.y) / 2);
+      } else if (S.graph.shown) {
+        moveView(graphPan(S.graph.shown, p.x - mine.x, p.y - mine.y));
+      }
+      mine.x = p.x;
+      mine.y = p.y;
+    });
+    box.addEventListener("pointerup", drop);
+    box.addEventListener("pointercancel", drop);
+    box.addEventListener("click", function (e) {
+      if (!dragged) return;
+      dragged = false;
+      e.stopPropagation();
+      e.preventDefault();
+    }, true);
+  }
+  function graphBox() {
+    if (S.graph) return S.graph;
+    var box = el("div", { cls: "graph-view" });
+    var button = function (id, text, title, act) {
+      var b = el("button", { type: "button", id: id, text: text, title: title, "aria-label": title });
+      b.addEventListener("click", act);
+      return b;
+    };
+    var around = function (factor) { var size = graphViewSize(box); zoomView(factor, size.w / 2, size.h / 2); };
+    var tools = el("div", { cls: "graph-tools" }, [
+      button("g-in", "+", "Zoom in", function () { around(1.25); }),
+      button("g-out", "−", "Zoom out", function () { around(1 / 1.25); }),
+      button("g-fit", "Fit", "Fit the graph to the window", function () { moveView(null); })
+    ]);
+    tools.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    graphPointers(box);
+    window.addEventListener("resize", function () { if (S.view === null) applyView(); });
+    S.graph = { box: box, tools: tools, stage: null, width: 0, height: 0, shown: null };
+    return S.graph;
+  }
   function renderNodes() {
     var root = $("tab-nodes"), model = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery, brokers: S.nodeBrokers, zone: S.nodeZone, state: S.nodeState });
     var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
@@ -646,8 +736,18 @@
     var toggle = oldToggle(t.hiddenOffline);
     if (toggle) parts.push(toggle);
     if (model.centre === null) parts.push(el("p", { cls: "note", text: "No local broker: machines are placed by their zone." }));
-    parts.push(el("div", { cls: "scroll" }, [tableView ? nodeTable(model) : stage]));
+    if (tableView) {
+      parts.push(el("div", { cls: "scroll" }, [nodeTable(model)]));
+    } else {
+      var view = graphBox();
+      view.stage = stage;
+      view.width = lay.width;
+      view.height = lay.height;
+      view.box.replaceChildren(stage, view.tools);
+      parts.push(view.box);
+    }
     root.replaceChildren.apply(root, parts);
+    if (!tableView) applyView();
     if (typing) {
       box.focus();
       if (from != null && box.setSelectionRange) box.setSelectionRange(from, to);

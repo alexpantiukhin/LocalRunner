@@ -101,7 +101,10 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .tiles { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
 .tile { display: grid; gap: 2px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 9em; }
 .tile-label { color: var(--muted); font-size: 12px; }
-.graph { position: relative; }
+.graph-view { position: relative; overflow: hidden; overflow: clip; touch-action: none; user-select: none; height: calc(100vh - 260px); min-height: 320px; cursor: grab; }
+.graph-view:active { cursor: grabbing; }
+.graph-tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
+.graph { position: relative; transform-origin: 0 0; }
 .graph-lines { position: absolute; left: 0; top: 0; pointer-events: none; }
 .graph-lines .ring { fill: none; stroke: var(--line); stroke-dasharray: 4 6; }
 .graph-lines .ring-label { fill: var(--muted); font-size: 11px; }
