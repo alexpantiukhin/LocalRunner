@@ -114,10 +114,14 @@ fn on_a_terminal_only_yes_in_any_case_confirms() {
 
 #[test]
 fn proceed_says_aborted_when_not_confirmed() {
-    let (answer, out) = run(&NO, |c| proceed("x deletes y", "delete y?", Strength::Destructive, false, c));
+    let (answer, out) = run(&NO, |c| {
+        proceed("x deletes y", "delete y?", Strength::Destructive, false, c)
+    });
     assert_eq!(answer, Ok(false));
     assert!(out.ends_with("aborted\n"), "{out}");
-    let (answer, out) = run(&YES, |c| proceed("x deletes y", "delete y?", Strength::Destructive, false, c));
+    let (answer, out) = run(&YES, |c| {
+        proceed("x deletes y", "delete y?", Strength::Destructive, false, c)
+    });
     assert_eq!(answer, Ok(true));
     assert!(!out.contains("aborted"), "{out}");
 }
@@ -160,10 +164,7 @@ fn a_choice_takes_the_key_or_the_word_and_aborts_otherwise() {
     };
     assert_eq!(ask(true, "w\n"), (Ok(Some(0)), "go? [w/c/N]: ".into()));
     assert_eq!(ask(true, "Cancel\n").0, Ok(Some(1)));
-    assert_eq!(
-        ask(true, "\n"),
-        (Ok(None), "go? [w/c/N]: aborted\n".into())
-    );
+    assert_eq!(ask(true, "\n"), (Ok(None), "go? [w/c/N]: aborted\n".into()));
     assert_eq!(
         ask(false, "w\n"),
         (Err("confirm with --yes".into()), String::new())

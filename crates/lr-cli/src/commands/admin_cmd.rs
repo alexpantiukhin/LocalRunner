@@ -1,7 +1,7 @@
 //! Broker administration from the CLI: over the broker's local admin channel only
 //! (spec 3.9); `policy check` reads the file itself and needs no broker.
 
-use super::confirm::{proceed, Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Level, Out, Report, Table};
@@ -214,7 +214,7 @@ pub async fn remove_asked(
     };
     let action = format!("{kind} remove revokes the key of {kind} {name}");
     let question = format!("remove {kind} {name} and revoke its key? It needs a new join code.");
-    if !proceed(&action, &question, yes, console)? {
+    if !proceed(&action, &question, Strength::Destructive, yes, console)? {
         return Ok(1);
     }
     simple(layout, req).await

@@ -387,6 +387,7 @@ pub fn offer_updates_for(
     let go = super::confirm::confirm(
         "the plugins are older than the binary",
         "update the plugins now?",
+        super::confirm::Strength::Normal,
         yes,
         console,
     );

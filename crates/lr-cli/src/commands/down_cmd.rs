@@ -5,7 +5,7 @@
 //! wait: the draining runners and the broker keep running. With `--cancel` the wait is at
 //! most 30 s, also before a broker run by the OS service manager, which answers that it stays.
 
-use super::confirm::{proceed, Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
 use crate::os_service::{service_installed, Os};
@@ -729,6 +729,7 @@ fn cancel_confirmed(cancel: bool, yes: bool, console: &mut Console<'_>) -> Resul
     proceed(
         "down --cancel kills the running jobs",
         "cancel the running jobs and stop the roles? The jobs are lost.",
+        Strength::Destructive,
         yes,
         console,
     )

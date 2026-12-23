@@ -1,6 +1,6 @@
 //! `init`, `install` and `uninstall` (spec 10.1, 10.2, 10.5, 11.1).
 
-use super::confirm::{confirm, Console};
+use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::RoleArg;
 use crate::init::{self, NodeRole};
@@ -192,6 +192,7 @@ pub fn purge_confirmed(
     confirm(
         "--purge deletes the state directory",
         &question,
+        Strength::Destructive,
         yes,
         &mut console,
     )

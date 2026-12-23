@@ -1,7 +1,7 @@
 //! `submit`, `run`, `wait`, `jobs` and `cancel` (spec 7, 11.1): the CLI collects the identity
 //! and talks to its hub over the local CLI channel.
 
-use super::confirm::{proceed, Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use super::log_cmd::{cli_redactor, LogPrinter};
 use super::wait_events::Place;
 use super::OrderArgs;
@@ -1161,6 +1161,7 @@ pub async fn cancel_asked(
         && !proceed(
             "cancel --mine cancels all your active jobs",
             &format!("cancel all active jobs of label {label}?"),
+            Strength::Destructive,
             yes,
             console,
         )?
