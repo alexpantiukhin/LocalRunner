@@ -3,12 +3,12 @@ use crate::common::TempDir;
 use lr_broker::policy::{check, load, HostResources, PolicyFile};
 use lr_cli::commands::down_cmd::Target as Role;
 use lr_cli::commands::policy_edit_cmd::{edit_with, Record, RecordArgs};
-use lr_cli::init::HUB_POLICY_TEMPLATE;
-use lr_hub::policy::{parse_hub_policy, ZoneOrder};
 use lr_cli::config_edit::{
     add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared, ConfigDoc,
 };
+use lr_cli::init::HUB_POLICY_TEMPLATE;
 use lr_cli::paths::Layout;
+use lr_hub::policy::{parse_hub_policy, ZoneOrder};
 use std::path::PathBuf;
 
 struct Run {
@@ -691,7 +691,7 @@ async fn add_and_remove_broker_rule_edits_hub_policy() {
     let r = run(&layout, heavy_rule("{ mem_mb = { ge = 4096 } }"), &roles).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     let text = read();
-    assert!(text.starts_with(HUB_POLICY_TEMPLATE), "{text}");
+    assert!(text.contains(HUB_POLICY_TEMPLATE), "{text}");
     let parsed = parse_hub_policy(&text).unwrap();
     assert_eq!(parsed.brokers.rules.len(), 1);
     assert_eq!(parsed.brokers.rules[0].name.as_deref(), Some("heavy"));
@@ -712,6 +712,7 @@ async fn add_and_remove_broker_rule_edits_hub_policy() {
     let r = run(&layout, remove_heavy(), &roles).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     assert!(parse_hub_policy(&read()).unwrap().brokers.rules.is_empty());
+    assert_eq!(read(), HUB_POLICY_TEMPLATE);
     let missing = run(&layout, remove_heavy(), &roles).await.code.unwrap_err();
     assert!(
         missing.contains(&hub_policy(&layout).display().to_string()),

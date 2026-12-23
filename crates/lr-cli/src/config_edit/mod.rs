@@ -26,7 +26,8 @@ pub use elevate::{
     NOT_AFTER, WINDOW,
 };
 pub use records::{
-    add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared,
+    add_local_user, add_name, add_rule, add_shared, remove_local_user, remove_name, remove_rule,
+    remove_shared,
 };
 pub use target::{resolve, resolve_with, Target};
 pub use validate::validate;

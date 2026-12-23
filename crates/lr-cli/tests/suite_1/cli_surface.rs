@@ -347,7 +347,9 @@ fn cli_surface_lists_preference_rules() {
         &["add-runner-rule", "n", "--when", "{}", "--runners", "a,b"],
         &["remove-runner-rule", "n"],
     ] {
-        let words = ["localrunner", "policy"].into_iter().chain(line.iter().copied());
+        let words = ["localrunner", "policy"]
+            .into_iter()
+            .chain(line.iter().copied());
         Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line:?}: {e}"));
     }
     assert!(Cli::try_parse_from([

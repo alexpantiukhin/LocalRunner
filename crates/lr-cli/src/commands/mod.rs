@@ -668,6 +668,42 @@ async fn policy(
         PolicyAction::RemoveLocalUser { name, flags } => (Record::RemoveLocalUser { name }, flags),
         PolicyAction::AddShared { members, flags } => (Record::AddShared { members }, flags),
         PolicyAction::RemoveShared { members, flags } => (Record::RemoveShared { members }, flags),
+        PolicyAction::AddBrokerRule {
+            name,
+            when,
+            order,
+            zone_order,
+            strategy,
+            flags,
+        } => (
+            Record::AddBrokerRule {
+                name,
+                when,
+                order,
+                zone_order,
+                strategy,
+            },
+            flags,
+        ),
+        PolicyAction::RemoveBrokerRule { name, flags } => {
+            (Record::RemoveBrokerRule { name }, flags)
+        }
+        PolicyAction::AddRunnerRule {
+            name,
+            when,
+            runners,
+            flags,
+        } => (
+            Record::AddRunnerRule {
+                name,
+                when,
+                runners,
+            },
+            flags,
+        ),
+        PolicyAction::RemoveRunnerRule { name, flags } => {
+            (Record::RemoveRunnerRule { name }, flags)
+        }
     };
     let args = RecordArgs {
         record,

@@ -128,6 +128,58 @@ pub enum PolicyAction {
         #[command(flatten)]
         flags: RecordFlags,
     },
+    /// Append a `[[brokers.rule]]` to `hub-policy.toml` and reload the hub: what the orders
+    /// matching `--when` choose differently from `[brokers]`; the first matching rule wins. A
+    /// rule sets at least one of `--order`, `--zone-order` and `--strategy`. The defaults are
+    /// set with `config set hub brokers.order|brokers.broker_zone_order|brokers.strategy`.
+    AddBrokerRule {
+        /// Name of the rule.
+        name: String,
+        /// The condition as a TOML inline table, such as `{ project = "x" }`; it names no
+        /// attribute a broker supplies.
+        #[arg(long)]
+        when: String,
+        /// Broker names, the most preferred first.
+        #[arg(long, value_delimiter = ',', value_name = "BROKER")]
+        order: Vec<String>,
+        /// `any` (zones have no priority) or `remote,lan,local` in the order of preference.
+        #[arg(long, value_name = "ZONES")]
+        zone_order: Option<String>,
+        /// `first` or `least_loaded`.
+        #[arg(long)]
+        strategy: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Remove the `[[brokers.rule]]` of this name from `hub-policy.toml`.
+    RemoveBrokerRule {
+        /// Name of the rule.
+        name: String,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Append a `[[routing.rule]]` to `policy.toml`: the runner order of the orders matching
+    /// `--when`; the first matching rule wins. The default order is set with
+    /// `config set broker routing.runner_order`.
+    AddRunnerRule {
+        /// Name of the rule.
+        name: String,
+        /// The condition as a TOML inline table, such as `{ project = "x" }`.
+        #[arg(long)]
+        when: String,
+        /// Runner names as `runners` prints them, the most preferred first.
+        #[arg(long, required = true, value_delimiter = ',', value_name = "RUNNER")]
+        runners: Vec<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Remove the `[[routing.rule]]` of this name from `policy.toml`.
+    RemoveRunnerRule {
+        /// Name of the rule.
+        name: String,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
 }
 
 /// The flags of every `policy` command that changes a record.
