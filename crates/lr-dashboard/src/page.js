@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, view: null, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -291,13 +291,25 @@
   function nodeColumn(m, title, list) {
     return el("div", { cls: "col" }, [el("div", { cls: "col-title", text: title })].concat(list.map(function (r) { return nodeRunner(m, r); })));
   }
+  function searched(m) {
+    var q = S.nodeQuery.toLowerCase();
+    return !!q && m.host.concat(m.container).some(function (r) { return r.kind === "unmanaged" && r.name.toLowerCase().indexOf(q) >= 0; });
+  }
+  function othersOpen(m) {
+    return searched(m) ? !S.closedInSearch[m.broker] : !!S.openUnmanaged[m.broker];
+  }
   function nodeOthers(m) {
     var list = m.host.concat(m.container).filter(graphUnmanaged);
     if (!list.length) return [];
-    var open = !!S.openUnmanaged[m.broker];
+    var open = othersOpen(m);
     var busy = list.filter(function (r) { return r.working; }).length;
     var more = el("button", { type: "button", cls: "rn-more", "aria-expanded": String(open), text: "unmanaged: " + list.length + " · " + busy + " busy" });
-    more.addEventListener("click", function (e) { e.stopPropagation(); S.openUnmanaged[m.broker] = !open; renderNodes(); });
+    more.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (searched(m)) S.closedInSearch[m.broker] = open; else S.openUnmanaged[m.broker] = !open;
+      renderNodes();
+    });
+    S.toggles[m.broker] = more;
     more.addEventListener("keydown", function (e) { e.stopPropagation(); });
     return open ? [more, el("div", { cls: "col others" }, list.map(function (r) { return nodeRunner(m, r); }))] : [more];
   }
@@ -534,7 +546,7 @@
     if (S.nodeSearch) return S.nodeSearch;
     var box = el("input", { type: "search", id: "node-search", placeholder: "runner or machine", "aria-label": "Find a runner or a machine" });
     box.value = S.nodeQuery;
-    box.addEventListener("input", function () { S.nodeQuery = box.value; renderNodes(); });
+    box.addEventListener("input", function () { S.nodeQuery = box.value; S.closedInSearch = {}; renderNodes(); });
     S.nodeSearch = box;
     return box;
   }
@@ -612,12 +624,19 @@
     };
     return el("div", { cls: "bar view-switch" }, [mk("graph", "Graph"), mk("table", "Table")]);
   }
+  function sizeView(box) {
+    if (!box.getBoundingClientRect || !window.innerHeight) return;
+    box.style.height = "0px";
+    var top = box.getBoundingClientRect().top + (window.scrollY || 0);
+    box.style.height = Math.max(160, Math.floor(window.innerHeight - top - 12)) + "px";
+  }
   function graphViewSize(box) {
     return { w: box.clientWidth || window.innerWidth || 1024, h: box.clientHeight || 640 };
   }
   function applyView() {
     var g = S.graph;
     if (!g || !g.stage) return;
+    sizeView(g.box);
     var size = graphViewSize(g.box);
     g.shown = S.view || graphFit(g.width, g.height, size.w, size.h);
     g.stage.style.transform = "translate(" + g.shown.x + "px, " + g.shown.y + "px) scale(" + g.shown.k + ")";
@@ -698,7 +717,7 @@
     ]);
     tools.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
     graphPointers(box);
-    window.addEventListener("resize", function () { if (S.view === null) applyView(); });
+    window.addEventListener("resize", applyView);
     S.graph = { box: box, tools: tools, stage: null, width: 0, height: 0, shown: null };
     return S.graph;
   }
@@ -707,7 +726,11 @@
     var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
     var tableView = (S.nodeView || load("nodeView") || "graph") === "table";
     if (!all.machines.length) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
-    var lay = layoutGraph(model, S.openUnmanaged), t = model.totals;
+    var opened = {};
+    model.machines.forEach(function (m) { opened[m.broker] = othersOpen(m); });
+    var lay = layoutGraph(model, opened), t = model.totals;
+    var focused = Object.keys(S.toggles).filter(function (b) { return S.toggles[b] === document.activeElement; })[0];
+    S.toggles = {};
     var tiles = [
       ["Runners online", t.runnersOnline + " of " + t.runnersAll + (t.hiddenOffline ? " (+" + t.hiddenOffline + " long offline)" : "")], ["Machines online", t.machinesOnline + " of " + t.machinesAll],
       ["Cores free", t.cpuFree + " of " + t.cpuTotal], ["Memory free", gb(t.memFreeMb) + " of " + gb(t.memTotalMb)],
@@ -748,6 +771,7 @@
     }
     root.replaceChildren.apply(root, parts);
     if (!tableView) applyView();
+    if (!tableView && focused && S.toggles[focused]) S.toggles[focused].focus({ preventScroll: true });
     if (typing) {
       box.focus();
       if (from != null && box.setSelectionRange) box.setSelectionRange(from, to);
