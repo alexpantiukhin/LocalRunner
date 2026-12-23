@@ -9,7 +9,9 @@ use super::confirm::{Console, Stdio};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::up_cmd::{running_roles, starter, up_with, up_with_services, RunningRoles, Spawn};
-use super::upgrade_jobs::{activity, choose, Activity, Mode, WaitProgress};
+use super::upgrade_jobs::{
+    activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
+};
 use super::upgrade_pool::{
     plan_lines, pool, reconnected, report_lines, unset_secret_lines, PoolRunner, Reconnected,
 };
@@ -824,10 +826,20 @@ impl Job<'_> {
             let (progress, first) = WaitProgress::start(blocking);
             if watching {
                 for line in first {
-                    println!("{line}");
+                    roles.say(&line);
+                }
+                if roles.is_live() {
+                    let service = self.layout.broker_is_service();
+                    let restart = restart_summary(self.running, service);
+                    roles.say(&after_wait_line(service, &restart));
                 }
             }
-            let shown = Mutex::new((progress, started + JOBS_REFRESH));
+            let shown = Mutex::new(Shown {
+                progress,
+                next: started + JOBS_REFRESH,
+                jobs: blocking.running_jobs.clone(),
+                frame: 0,
+            });
             let (names, shown) = (&runners, &shown);
             let local = &self.running.runners;
             let any_answers = move || async move {
@@ -844,10 +856,19 @@ impl Job<'_> {
                 }
                 if any && watching {
                     refresh_jobs(roles, shown, started, local, &answering).await;
+                    if roles.is_live() {
+                        let mut shown = shown.lock().unwrap();
+                        roles.live(&spinner_line(shown.frame, &shown.jobs));
+                        shown.frame += 1;
+                    }
                 }
                 any
             };
-            match wait_for_runners(any_answers, cancel, self.wait_timeout, interrupt).await {
+            let waited = wait_for_runners(any_answers, cancel, self.wait_timeout, interrupt).await;
+            if watching && roles.is_live() {
+                roles.live_end();
+            }
+            match waited {
                 Waited::Gone => {
                     if watching && !self.jobs_ended(roles, blocking).await {
                         return Ok(false);
@@ -966,25 +987,37 @@ impl Job<'_> {
     }
 }
 
+/// What the wait for the running jobs shows now.
+struct Shown {
+    progress: WaitProgress,
+    next: tokio::time::Instant,
+    jobs: Vec<RunningJob>,
+    frame: usize,
+}
+
 /// Asks for the running jobs every [`JOBS_REFRESH`] and prints the progress line when they
 /// changed or a minute passed.
 async fn refresh_jobs(
     roles: &dyn Roles,
-    shown: &Mutex<(WaitProgress, tokio::time::Instant)>,
+    shown: &Mutex<Shown>,
     started: tokio::time::Instant,
     local: &std::collections::BTreeSet<String>,
     answering: &[String],
 ) {
     let now = tokio::time::Instant::now();
-    if now < shown.lock().unwrap().1 {
+    if now < shown.lock().unwrap().next {
         return;
     }
     let jobs = roles.running_job_list().await;
     let mut shown = shown.lock().unwrap();
-    shown.1 = now + JOBS_REFRESH;
+    shown.next = now + JOBS_REFRESH;
     let Some(jobs) = jobs else { return };
-    let jobs = super::upgrade_jobs::own(jobs, local);
-    if let Some(line) = shown.0.observe_with(&jobs, now - started, answering) {
-        println!("{line}");
+    shown.jobs = super::upgrade_jobs::own(jobs, local);
+    let Shown { progress, jobs, .. } = &mut *shown;
+    if let Some(line) = progress.observe_with(jobs, now - started, answering) {
+        if roles.is_live() {
+            roles.live_end();
+        }
+        roles.say(&line);
     }
 }

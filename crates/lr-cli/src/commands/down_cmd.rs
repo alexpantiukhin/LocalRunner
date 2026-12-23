@@ -16,6 +16,7 @@ use lr_proto::{
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -365,6 +366,14 @@ pub trait Roles: Send + Sync {
     fn say(&self, line: &str) {
         println!("{line}");
     }
+    /// Whether a line can be rewritten in place, so a wait is shown live.
+    fn is_live(&self) -> bool {
+        false
+    }
+    /// Shows `line` in place of the previous live line.
+    fn live(&self, _line: &str) {}
+    /// Removes the live line before other output.
+    fn live_end(&self) {}
     /// Whether runner `name` still answers on its control channel.
     async fn runner_answers(&self, name: &str) -> bool;
     /// Stops the hub; `false` when it does not run.
@@ -473,6 +482,20 @@ pub struct IpcRoles<'a> {
 
 #[async_trait]
 impl Roles for IpcRoles<'_> {
+    fn is_live(&self) -> bool {
+        std::io::stdout().is_terminal()
+    }
+
+    fn live(&self, line: &str) {
+        print!("{}", super::progress::rewrite(line));
+        let _ = std::io::stdout().flush();
+    }
+
+    fn live_end(&self) {
+        print!("{}", super::progress::erase());
+        let _ = std::io::stdout().flush();
+    }
+
     async fn stop_runner(
         &self,
         name: &str,

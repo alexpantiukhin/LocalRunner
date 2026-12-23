@@ -388,6 +388,31 @@ impl WaitProgress {
     }
 }
 
+/// The live line of a wait, turned by one step per `frame`: the jobs still waited for, or the
+/// runners once no job is left.
+pub fn spinner_line(frame: usize, jobs: &[RunningJob]) -> String {
+    let turn = ['|', '/', '-', '\\'][frame % 4];
+    if jobs.is_empty() {
+        return format!("{turn} waiting for the runners to stop");
+    }
+    let ids: Vec<&str> = jobs.iter().map(|j| j.job.as_str()).collect();
+    format!(
+        "{turn} waiting for {}: {}",
+        jobs_word(jobs.len()),
+        ids.join(", ")
+    )
+}
+
+/// What follows the jobs that `upgrade` waits for: the replacement, the update of the broker
+/// OS service when `service`, and the roles `restart` started again.
+pub fn after_wait_line(service: bool, restart: &str) -> String {
+    let service = match service {
+        true => " and the broker service updated",
+        false => "",
+    };
+    format!("after the jobs: the binary is replaced{service}, then these start again: {restart}")
+}
+
 fn jobs_word(n: usize) -> String {
     match n {
         1 => "1 job".into(),
