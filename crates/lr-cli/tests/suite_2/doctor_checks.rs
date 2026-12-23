@@ -800,6 +800,29 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
     assert!(runner_disk_checks(&skipped, &[]).is_empty());
 }
 
+#[tokio::test]
+async fn the_start_warning_measures_the_cache_folder_and_names_a_failed_measurement() {
+    use lr_abstractions::fakes::MemoryFiles;
+    use lr_cli::build::cache_fit_start_warning;
+    let root = std::path::Path::new("/jobs");
+    let files = MemoryFiles::new();
+    files.put(&root.join("cache/c/f"), &vec![0; 3 * 1024 * 1024]);
+    files.put(&root.join("workspace/f"), &vec![0; 5 * 1024 * 1024]);
+    let note = cache_fit_start_warning(&files, root, 1_000, 1)
+        .await
+        .unwrap();
+    assert!(note.contains("1000 MB free and 3 MB of cache"), "{note}");
+    assert!(cache_fit_start_warning(&files, root, 1_021, 1)
+        .await
+        .is_none());
+    files.fail(Some("access denied"));
+    let failed = cache_fit_start_warning(&files, root, 1_000, 1)
+        .await
+        .unwrap();
+    assert!(failed.contains("max_size_gb is not checked"), "{failed}");
+    assert!(failed.contains("access denied"), "{failed}");
+}
+
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
