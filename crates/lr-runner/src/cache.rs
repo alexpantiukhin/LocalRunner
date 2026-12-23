@@ -6,7 +6,7 @@ use lr_abstractions::{
     CacheEntry, CacheKey, DiskSpace, Files, FilesError, Level, Meter, RunnerStore, StoreError,
 };
 use lr_core::{cache_env_var, Timestamp};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const DAY_MS: u64 = 86_400_000;
 const MB: u64 = 1024 * 1024;
@@ -65,19 +65,6 @@ pub fn plan_sweep(
     limits: &Retention,
     in_use: &[CacheKey],
 ) -> Vec<CacheKey> {
-    plan_evictions(entries, now, limits, in_use, 0)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect()
-}
-
-fn plan_evictions(
-    entries: &[CacheEntry],
-    now: Timestamp,
-    limits: &Retention,
-    in_use: &[CacheKey],
-    other_bytes: u64,
-) -> Vec<(CacheKey, Eviction)> {
     let mut doomed = Vec::new();
     let mut kept: Vec<&CacheEntry> = Vec::new();
     for e in entries {
@@ -85,15 +72,13 @@ fn plan_evictions(
             .retention_days
             .is_some_and(|d| now.millis_since(e.last_used) > d.saturating_mul(DAY_MS));
         if stale && !in_use.contains(&e.key) {
-            doomed.push((e.key.clone(), Eviction::Age));
+            doomed.push(e.key.clone());
         } else {
             kept.push(e);
         }
     }
     if let Some(max) = limits.max_bytes() {
-        let mut total = kept
-            .iter()
-            .fold(other_bytes, |t, e| t.saturating_add(e.bytes));
+        let mut total = kept.iter().fold(0u64, |t, e| t.saturating_add(e.bytes));
         kept.sort_by_key(|e| (e.last_used, e.key.clone()));
         for e in kept {
             if total <= max {
@@ -101,7 +86,7 @@ fn plan_evictions(
             }
             if !in_use.contains(&e.key) {
                 total = total.saturating_sub(e.bytes);
-                doomed.push((e.key.clone(), Eviction::Size));
+                doomed.push(e.key.clone());
             }
         }
     }
@@ -146,29 +131,104 @@ impl Caches<'_> {
     }
 
     pub(crate) async fn sweep(&self, now: Timestamp, in_use: &[CacheKey]) {
-        let entries = match self.store.cache_entries().await {
+        let mut left = match self.store.cache_entries().await {
             Ok(e) => e,
             Err(e) => return self.store_err("cache index unreadable", &e),
         };
-        let other = self.trim_unindexed(&entries, now, in_use).await;
-        let doomed = plan_evictions(&entries, now, &self.cache, in_use, other);
-        for (key, why) in doomed {
-            if let Some(e) = entries.iter().find(|e| e.key == key) {
-                self.evict_entry(e, why).await;
+        self.warn_if_linked().await;
+        let age_only = Retention {
+            max_size_gb: None,
+            ..self.cache
+        };
+        let mut stuck = Vec::new();
+        for key in plan_sweep(&left, now, &age_only, in_use) {
+            let Some(i) = left.iter().position(|e| e.key == key) else {
+                continue;
+            };
+            if self.evict_entry(&left[i], Eviction::Age).await {
+                left.remove(i);
+            } else {
+                stuck.push(key);
+            }
+        }
+        if let Some(max) = self.cache.max_bytes() {
+            let other = self.trim_unindexed(&left, in_use, max).await;
+            let mut total = left.iter().fold(other, |t, e| t.saturating_add(e.bytes));
+            left.sort_by_key(|e| (e.last_used, e.key.clone()));
+            for e in &left {
+                if total <= max {
+                    break;
+                }
+                if in_use.contains(&e.key) || stuck.contains(&e.key) {
+                    continue;
+                }
+                if self.evict_entry(e, Eviction::Size).await {
+                    total = total.saturating_sub(e.bytes);
+                }
             }
         }
         self.free_up(in_use).await;
         self.used_mb().await;
     }
 
-    async fn evict_entry(&self, e: &CacheEntry, why: Eviction) {
-        if let Err(err) = self.files.remove_dir_all(Path::new(&e.path)).await {
-            self.diag.event(
-                Level::Error,
-                "cache directory not removed",
-                &[("path", &e.path), ("error", &err.to_string())],
-            );
-            return;
+    /// Whether `path` lies inside the cache folder by its components and no component below
+    /// the folder is a link, so that removing it cannot reach anything outside.
+    async fn owned(&self, path: &Path) -> Result<bool, FilesError> {
+        let Ok(below) = path.strip_prefix(&self.layout.root) else {
+            return Ok(false);
+        };
+        let plain = below
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if !plain || below.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let mut at = self.layout.root.clone();
+        for part in below.components() {
+            at.push(part);
+            if self.files.is_link(&at).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn forget(&self, e: &CacheEntry) -> Result<(), StoreError> {
+        self.diag.event(
+            Level::Warn,
+            "cache entry forgotten, its files stay: the path is not inside the cache folder",
+            &[("path", &e.path)],
+        );
+        self.store.remove_cache(&e.key).await
+    }
+
+    fn not_removed(&self, path: &str, e: &FilesError) {
+        self.diag.event(
+            Level::Error,
+            "cache directory not removed",
+            &[("path", path), ("error", &e.to_string())],
+        );
+    }
+
+    /// Whether the entry no longer counts: its files are removed, or it is forgotten.
+    async fn evict_entry(&self, e: &CacheEntry, why: Eviction) -> bool {
+        let path = Path::new(&e.path);
+        match self.owned(path).await {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(err) = self.forget(e).await {
+                    self.store_err("cache entry not removed", &err);
+                }
+                return true;
+            }
+            Err(err) => {
+                self.not_removed(&e.path, &err);
+                return false;
+            }
+        }
+        if let Err(err) = self.files.remove_dir_all(path).await {
+            self.not_removed(&e.path, &err);
+            return false;
         }
         if let Err(err) = self.store.remove_cache(&e.key).await {
             self.store_err("cache entry not removed", &err);
@@ -176,6 +236,28 @@ impl Caches<'_> {
         self.diag
             .event(Level::Info, "cache entry removed", &[("path", &e.path)]);
         self.count(why.label());
+        true
+    }
+
+    /// Whether the cache folder itself is a link or cannot be told apart from one.
+    async fn linked(&self) -> bool {
+        match self.files.is_link(&self.layout.root).await {
+            Ok(linked) => linked,
+            Err(e) => {
+                self.unreadable(&self.layout.root, &e);
+                true
+            }
+        }
+    }
+
+    async fn warn_if_linked(&self) {
+        if self.linked().await {
+            self.diag.event(
+                Level::Warn,
+                "the cache folder is a link: what is not in the index is neither measured nor removed",
+                &[("path", &self.layout.root.display().to_string())],
+            );
+        }
     }
 
     fn short_of_space(&self) -> bool {
@@ -227,14 +309,18 @@ impl Caches<'_> {
     }
 
     /// What lies in the cache folder and belongs to no index entry and to no cache in use: the
-    /// highest such directories and the files beside them, with their sizes, in path order.
-    /// Nothing outside the cache folder is ever named, symbolic links are not followed, and
-    /// empty leftovers are left alone.
+    /// highest such directories and the files beside them, with their sizes, in path order. A
+    /// cache folder that is a link has none.
+    /// Nothing outside the cache folder is
+    /// ever named and links below it are not followed.
     pub(crate) async fn unindexed(
         &self,
         entries: &[CacheEntry],
         in_use: &[CacheKey],
     ) -> Vec<(PathBuf, u64)> {
+        if self.linked().await {
+            return Vec::new();
+        }
         let keep: Vec<PathBuf> = entries
             .iter()
             .flat_map(|e| [PathBuf::from(&e.path), self.layout.path(&e.key)])
@@ -275,14 +361,11 @@ impl Caches<'_> {
         found.sort();
         let mut sized = Vec::new();
         for path in found {
-            match self.files.size(&path).await {
-                Ok(0) => {}
-                Ok(bytes) => sized.push((path, bytes)),
-                Err(e) => {
-                    self.unreadable(&path, &e);
-                    sized.push((path, 0));
-                }
-            }
+            let bytes = self.files.size(&path).await.unwrap_or_else(|e| {
+                self.unreadable(&path, &e);
+                0
+            });
+            sized.push((path, bytes));
         }
         sized
     }
@@ -318,27 +401,11 @@ impl Caches<'_> {
         true
     }
 
-    /// Removes unindexed content while the folder is above `max_size_gb`, counting out the
-    /// entries the age limit is about to remove; gives the unindexed bytes left.
-    async fn trim_unindexed(
-        &self,
-        entries: &[CacheEntry],
-        now: Timestamp,
-        in_use: &[CacheKey],
-    ) -> u64 {
-        let Some(max) = self.cache.max_bytes() else {
-            return 0;
-        };
+    /// Removes unindexed content while the folder is above `max` bytes; gives the unindexed
+    /// bytes left.
+    async fn trim_unindexed(&self, entries: &[CacheEntry], in_use: &[CacheKey], max: u64) -> u64 {
         let strays = self.unindexed(entries, in_use).await;
-        let age_only = Retention {
-            max_size_gb: None,
-            ..self.cache
-        };
-        let stale = plan_sweep(entries, now, &age_only, in_use);
-        let indexed = entries
-            .iter()
-            .filter(|e| !stale.contains(&e.key))
-            .fold(0u64, |t, e| t.saturating_add(e.bytes));
+        let indexed = entries.iter().fold(0u64, |t, e| t.saturating_add(e.bytes));
         let mut other = strays.iter().fold(0u64, |t, s| t.saturating_add(s.1));
         for (path, bytes) in strays {
             if indexed.saturating_add(other) <= max {
@@ -365,11 +432,20 @@ impl Caches<'_> {
             .cache_entries()
             .await
             .map_err(|e| e.to_string())?;
+        self.warn_if_linked().await;
         let (mut count, mut bytes) = (0u64, 0u64);
         for e in plan_clean(&entries, now, older_than_days, in_use) {
+            let path = Path::new(&e.path);
+            let owned = self.owned(path).await.map_err(|err| err.to_string())?;
+            if !owned {
+                if !dry_run {
+                    self.forget(&e).await.map_err(|err| err.to_string())?;
+                }
+                continue;
+            }
             if !dry_run {
                 self.files
-                    .remove_dir_all(Path::new(&e.path))
+                    .remove_dir_all(path)
                     .await
                     .map_err(|err| format!("{} not removed: {err}", e.path))?;
                 self.store
