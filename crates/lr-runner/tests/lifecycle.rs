@@ -943,3 +943,25 @@ fn min_free_gb_is_read_raises_the_floor_and_zero_is_refused() {
         e.0
     );
 }
+
+#[tokio::test]
+async fn a_cancel_stops_the_job_also_when_the_store_cannot_record_it() {
+    let rig = Rig::new();
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.script("job-1", JobScript::new(vec![StepScript::new(600 * SEC, 0)]));
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign(
+        "job-1",
+        1,
+        worktree_spec("/w/tree", vec![step("b", "make", 600)], 600),
+    )
+    .await;
+    b.next_job_msg().await.unwrap();
+    rig.fail_accept_seq
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel("job-1", 2, ReasonCode::CancelledByUser).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.state, JobState::Cancelled);
+    assert_eq!(r.reason, Some(ReasonCode::CancelledByUser));
+}

@@ -128,6 +128,7 @@ pub struct CountingStore {
     pub reads: Arc<AtomicUsize>,
     pub fail_push: Arc<AtomicBool>,
     pub fail_last_seq: Arc<AtomicBool>,
+    pub fail_accept_seq: Arc<AtomicBool>,
     pub fail_remove_cache: Arc<AtomicBool>,
 }
 
@@ -162,6 +163,9 @@ impl RunnerStore for CountingStore {
         self.inner.clear_outbox().await
     }
     async fn accept_seq(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
+        if self.fail_accept_seq.load(Ordering::SeqCst) {
+            return Err(StoreError::Io("disk full".into()));
+        }
         self.inner.accept_seq(job, seq).await
     }
     async fn last_seq(&self, job: &JobId) -> Result<u64, StoreError> {

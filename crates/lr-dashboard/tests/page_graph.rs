@@ -620,3 +620,37 @@ fn the_view_fits_zooms_and_pans() {
     assert_eq!(v["top"].as_f64(), Some(3.0), "{v}");
     assert_eq!(v["bottom"].as_f64(), Some(0.05), "{v}");
 }
+
+#[test]
+fn a_machine_takes_its_os_and_disk_from_managed_runners_only() {
+    let v = run(
+        "unmanaged-host",
+        r#"var held = runner("gh", { kind: "unmanaged", noPlatforms: true, disk: 0 });
+        var g = buildGraph(data([{ name: "home", zone: "local", runners: [
+          held, runner("a", { env: "container", os: "Debian GNU/Linux 12 (bookworm)", disk: 4096 })] }]));
+        var m = g.machines[0];
+        console.log(JSON.stringify({ os: m.os, disk: m.diskFreeMb }));"#,
+    );
+    assert_eq!(
+        v,
+        serde_json::json!({"os": "Debian GNU/Linux 12 (bookworm)", "disk": 4096}),
+        "{v}"
+    );
+}
+
+#[test]
+fn ring_labels_do_not_lie_on_each_other() {
+    let v = run(
+        "ring-labels",
+        r#"var box = [runner("a", { env: "container" }), runner("b", { env: "container" })];
+        var g = buildGraph(data([{ name: "local", zone: "local", runners: box },
+          { name: "vps1", zone: "lan", runners: box.slice() }, { name: "vps2", zone: "remote", runners: box.slice() }]));
+        var r = layoutGraph(g).rings;
+        console.log(JSON.stringify({ n: r.length, dx: Math.abs(r[0].lx - r[1].lx), dy: Math.abs(r[0].ly - r[1].ly) }));"#,
+    );
+    assert_eq!(v["n"], 2, "{v}");
+    assert!(
+        v["dx"].as_f64().unwrap() >= 50.0 || v["dy"].as_f64().unwrap() >= 14.0,
+        "{v}"
+    );
+}
