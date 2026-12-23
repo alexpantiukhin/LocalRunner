@@ -79,7 +79,7 @@ pub struct BrokerRunners {
 }
 
 /// Everything the dashboard page shows at one moment (spec 9.1, 9.3); one model feeds the
-/// live page, the HTML snapshot and the JSON export.
+/// live page and the HTML snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     /// When the snapshot was taken.

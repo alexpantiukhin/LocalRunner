@@ -16,6 +16,7 @@ Only `[profile.<name>]` and `[needs.<name>]` are read at the top level; any othe
 - `tags`: resources held for the run; `exclusive`: tags nobody else may hold meanwhile.
 - `labels`: free-form names the broker policy can match (a rule with `label`); not requirements, so no runner has to declare them. Only the machine owner gives priority by a label, in `policy.toml`.
 - `cache`: named caches kept on the runner between runs.
+- `retry_on_disk`: `true` or `false` (default). An order that ran out of disk before its first step is placed on another runner by itself; `true` allows it after a step has run too, so propose it only when running the steps twice does no harm (tests, builds, never a deploy or a migration). It needs 0.34.0 on every machine that reads the profile.
 - `services`: runner services the job needs.
 - `secrets`: secret names, never values.
 - `zones`: required in a profile with `command` or `steps` (the common block): the allowed runner zones as a list, `zones = ["local", "shared"]` (every zone: `["local", "shared", "lan", "remote"]`); write it in every profile you create, there is no default. The list is always intersected with the zones that have steps: the common block gives only `local` and `shared`, and `lan` and `remote` come only from their own `[profile.<name>.zone.<zone>]` block or from a variant matched by a filter, so listing all four without such steps still limits the profile to `local` and `shared`. `zone = "<farthest>"` (one of `local`, `shared`, `lan`, `remote`) also satisfies the rule and means every zone up to it; `zone` and `zones` together are an error. A profile with only `[profile.<name>.zone.<zone>]` blocks (no `command`, no `steps`) needs neither key, and a profile that inherits `zone` or `zones` from its `[needs.<name>]` set needs none either. A profile with a common block and neither key is refused, and only that profile, with the error `` a profile with `command` or `steps` must name its zones, for example zones = ["local", "shared"] (every zone: ["local", "shared", "lan", "remote"]) ``; the other profiles still run.
@@ -51,7 +52,7 @@ Step keys: `name`, `command`, `timeout_s`, `continue_on_failure`; also `mem_mb`,
 
 `[needs.<name>]` takes the shared requirement keys: `timeout_s`, `mem_mb`, `cpu`, `disk_mb`, `programs`, `tags`, `exclusive`, `cache`, `services`, `secrets`, `zone`, `zones`, `platforms`.
 
-There is no `env`, no working directory, no `matrix` and no retry. Several commands in one environment are `steps` or one script called from `command`.
+There is no `env`, no working directory, no `matrix` and no retry of a failed step or job (only `retry_on_disk`, above). Several commands in one environment are `steps` or one script called from `command`.
 
 ## Pitfalls
 
@@ -74,6 +75,10 @@ Runner keys, `localrunner config set runner:<name> <key> <value>` (the value is 
 - `service.<name>.<key>` with the keys `start`, `ready_check`, `stop`, `ready_timeout_s`, `memory_mb`, `lifetime`, `idle_timeout_s`, `max_lifetime_s`, `reuse`.
 
 Broker policy: `localrunner policy allow-secret <name> --label <label>` allows a secret for a client label (`[[secrets.allow]]`), `localrunner policy allow-service <name> --label <label>` a service (`[[services.allow]]`); `remove-secret` and `remove-service` take one back.
+
+Which runner gets an order first, on the machine of the broker: `localrunner policy add-runner-rule <name> --when '{ profile = "test-all" }' --runners big-box,box-2` for the orders the condition matches (`remove-runner-rule <name>` takes it back), `localrunner config set broker routing.runner_order '["box-1", "box-2"]'` for all the others.
+
+Which broker gets an order, on the machine of the hub: `localrunner policy add-broker-rule <name> --when '{ mem_mb = { ge = 16384 } }' --order <broker>,<broker> --strategy balanced` (at least one of `--order`, `--zone-order`, `--strategy`; `remove-broker-rule <name>` takes it back). `--zone-order any` gives the zones no priority. For all the others: `localrunner config set hub brokers.strategy <first|least_loaded|balanced>`; `balanced` takes the broker with the fewest jobs in work, then the lowest load over `brokers.balance_window` by `brokers.balance_metric` (`busy`, `runs`, `fill`). The first matching rule wins. The conditions are `project`, `profile`, `source`, `label`, `tag`, `platform`, `submitter_label`, `mem_mb`, `cpu`, `disk_mb`, `timeout_s`; a broker rule cannot use `client_label`. `localrunner explain <job>` shows which rule decided.
 
 `localrunner config show runner:<name>` prints the path and the text of the file a runner reads; `localrunner config show broker` the same for the broker policy.
 
