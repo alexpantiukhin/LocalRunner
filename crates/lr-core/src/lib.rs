@@ -14,6 +14,7 @@ mod profile_args;
 mod profile_bind;
 mod profile_parse;
 pub mod queue;
+pub mod ranking;
 pub mod requirements;
 pub mod routing;
 pub mod scheduler;
@@ -50,6 +51,7 @@ pub use queue::{
     Assignment, ClientView, Declared, GroupUsage, Order, QueueEntry, Reservation, RunnerView,
     RunningJob, ServeLog, SLOT_PREFIX,
 };
+pub use ranking::Ranked;
 pub use requirements::{cache_env_var, MachineRef, Requirements};
 pub use routing::{check_runners, sort_by_preference, suitable, suitable_for};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};

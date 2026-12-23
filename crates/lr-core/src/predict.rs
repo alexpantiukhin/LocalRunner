@@ -2,7 +2,7 @@ use crate::admission::{same_host, ForeignLoadMode};
 use crate::model::{JobId, Timestamp, Zone};
 use crate::policy::Policy;
 use crate::queue::{Assignment, QueueEntry, Reservation, RunnerView, RunningJob, ServeLog};
-use crate::routing::{sort_by_preference, suitable};
+use crate::routing::suitable;
 use crate::scheduler::{Scheduler, Wait};
 use crate::zone::Site;
 
@@ -101,8 +101,12 @@ impl<'a> Planner<'a> {
         sched.can_grant(&entry.order.job, &entry.order.requirements)?;
         let running: Vec<&QueueEntry> = slots.iter().map(|s| s.entry).collect();
         self.policy.gate(entry, &running)?;
-        sort_by_preference(&mut free, self.policy.runner_zone_order());
-        Ok(free)
+        Ok(self
+            .policy
+            .rank_runners(entry, free)
+            .into_iter()
+            .map(|r| r.candidate)
+            .collect())
     }
 
     fn admit_load(

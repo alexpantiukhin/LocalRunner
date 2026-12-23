@@ -1,7 +1,9 @@
 use crate::admission::Admission;
 use crate::condition::Condition;
 use crate::model::{Timestamp, Zone};
-use crate::queue::{ClientView, Order, QueueEntry, ServeLog};
+use crate::queue::{ClientView, Order, QueueEntry, RunnerView, ServeLog};
+use crate::ranking::Ranked;
+use crate::routing::sort_by_preference;
 use crate::scheduler::{PoolLimits, Reject, Scheduler, Wait};
 use crate::strategy::dispatch_order;
 use std::str::FromStr;
@@ -129,8 +131,12 @@ pub trait Policy {
     fn gate(&self, entry: &QueueEntry, running: &[&QueueEntry]) -> Result<(), Wait>;
     /// `[pool]` budget.
     fn pool(&self) -> &PoolLimits;
-    /// `[routing] runner_zone_order`: preference between suitable runners.
-    fn runner_zone_order(&self) -> &[Zone];
+    /// The suitable runners of `entry`, the most preferred first.
+    fn rank_runners<'a>(
+        &self,
+        entry: &QueueEntry,
+        candidates: Vec<(&'a RunnerView, Zone)>,
+    ) -> Vec<Ranked<(&'a RunnerView, Zone)>>;
     /// Group key of a client by `[clients] group_by`.
     fn group_of(&self, client: &ClientView) -> String;
     /// `[admission]`: how the real load of a runner machine gates a start.
@@ -371,8 +377,19 @@ impl Policy for RulePolicy {
         &self.pool
     }
 
-    fn runner_zone_order(&self) -> &[Zone] {
-        &self.runner_zone_order
+    fn rank_runners<'a>(
+        &self,
+        _entry: &QueueEntry,
+        mut candidates: Vec<(&'a RunnerView, Zone)>,
+    ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
+        sort_by_preference(&mut candidates, &self.runner_zone_order);
+        candidates
+            .into_iter()
+            .map(|candidate| Ranked {
+                candidate,
+                reason: "zone, memory, cores, name".to_string(),
+            })
+            .collect()
     }
 
     fn group_of(&self, client: &ClientView) -> String {

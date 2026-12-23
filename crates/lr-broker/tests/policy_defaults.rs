@@ -132,7 +132,6 @@ fn default_runner_zone_order_is_local_shared_lan_remote() {
     let f = ok("");
     let want = [Zone::Local, Zone::Shared, Zone::Lan, Zone::Remote];
     assert_eq!(f.routing.runner_zone_order, want);
-    assert_eq!(into_policy(&f, &HOST).runner_zone_order(), want);
 }
 
 #[test]

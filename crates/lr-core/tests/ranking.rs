@@ -27,5 +27,7 @@ fn default_runner_ranking_is_zone_then_memory_cores_name() {
     let ranked = policy(8192, 8).rank_runners(&entry("j", "agent", 0), candidates);
     let names: Vec<&str> = ranked.iter().map(|r| r.candidate.0.name.as_str()).collect();
     assert_eq!(names, ["d", "a", "b", "c"]);
-    assert!(ranked.iter().all(|r| r.reason == "zone, memory, cores, name"));
+    assert!(ranked
+        .iter()
+        .all(|r| r.reason == "zone, memory, cores, name"));
 }
