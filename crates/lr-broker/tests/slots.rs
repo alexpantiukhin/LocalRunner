@@ -1624,7 +1624,7 @@ async fn a_filtered_status_keeps_the_slot_that_blocks_a_matching_order() {
 
 #[tokio::test]
 async fn a_released_slot_counts_the_whole_pool() {
-    let h = Harness::start("[pool]\nmem_mb = 8192\ncpu = 8\n");
+    let h = Harness::start("");
     let mut hook = h.local_slot("alex").await;
     added(&mut hook, "u1", 3600).await;
     hook.send(&acquire("u1")).await;
@@ -1636,6 +1636,6 @@ async fn a_released_slot_counts_the_whole_pool() {
         panic!("load")
     };
     let row = view.runners.iter().find(|r| r.runner == "u1").expect("u1");
-    assert_eq!(row.load.mem_mb_ms, 8192 * 60_000);
+    assert_eq!(row.load.mem_mb_ms, 16384 * 60_000);
     assert_eq!(row.load.cpu_ms, 8 * 60_000);
 }
