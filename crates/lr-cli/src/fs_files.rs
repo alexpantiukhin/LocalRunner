@@ -150,6 +150,15 @@ impl Files for StdFiles {
         blocking(dir, |p| names_in(&p, std::fs::FileType::is_file)).await
     }
 
+    async fn is_link(&self, path: &Path) -> Result<bool, FilesError> {
+        blocking(path, |p| match std::fs::symlink_metadata(&p) {
+            Ok(m) => Ok(m.file_type().is_symlink()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(err(&p, e)),
+        })
+        .await
+    }
+
     async fn list_dirs(&self, dir: &Path) -> Result<Vec<String>, FilesError> {
         blocking(dir, |p| names_in(&p, std::fs::FileType::is_dir)).await
     }

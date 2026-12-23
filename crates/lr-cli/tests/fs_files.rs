@@ -52,4 +52,12 @@ async fn directories_are_listed_without_files_and_links() {
         .success());
     assert_eq!(StdFiles.list_dirs(&root).await.unwrap(), ["a", "b"]);
     assert_eq!(StdFiles.list_files(&root).await.unwrap(), ["file"]);
+    #[cfg(any(unix, windows))]
+    assert!(StdFiles.is_link(&root.join("link")).await.unwrap());
+    for plain in ["a", "file", "missing"] {
+        assert!(
+            !StdFiles.is_link(&root.join(plain)).await.unwrap(),
+            "{plain}"
+        );
+    }
 }

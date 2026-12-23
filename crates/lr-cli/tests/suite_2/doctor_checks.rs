@@ -700,17 +700,38 @@ fn without_a_unit_the_text_names_this_shell_not_the_runner_process() {
 #[test]
 fn the_disk_warning_comes_before_the_runner_stops_taking_orders() {
     use lr_cli::doctor::disk_note;
-    assert!(disk_note(50_000, Some(10_000)).is_none());
-    assert!(disk_note(15_000, Some(10_000))
+    assert!(disk_note(50_000, Some(10_000), None).is_none());
+    let mut own = lr_runner::RunnerSettings::new("r", "/s".into());
+    own.accept_min_free_disk_mb = Some(10_000);
+    assert!(disk_note(15_000, Some(10_000), Some(&own))
         .unwrap()
         .contains("close to min_free_disk_mb 10000"));
-    let stopped = disk_note(0, Some(10_000)).unwrap();
+    let stopped = disk_note(0, Some(10_000), Some(&own)).unwrap();
     assert!(stopped.contains("takes no orders"), "{stopped}");
     assert!(stopped.contains("runner cache clean"), "{stopped}");
-    assert!(disk_note(1_000, None)
+    assert!(disk_note(1_000, None, None)
         .unwrap()
         .contains("no [accept] min_free_disk_mb"));
-    assert!(disk_note(100_000, None).is_none());
+    assert!(disk_note(100_000, None, None).is_none());
+}
+
+#[test]
+fn the_disk_warning_names_the_setting_that_sets_the_floor() {
+    use lr_cli::doctor::disk_note;
+    let mut own = lr_runner::RunnerSettings::new("r", "/s".into());
+    own.accept_min_free_disk_mb = Some(1000);
+    own.cache_min_free_gb = Some(20);
+    let text = disk_note(0, Some(20_480), Some(&own)).unwrap();
+    assert!(
+        text.contains("below [cache] min_free_gb (20480 MB)"),
+        "{text}"
+    );
+    assert!(!text.contains("min_free_disk_mb"), "{text}");
+    let unknown = disk_note(0, Some(20_480), None).unwrap();
+    assert!(
+        unknown.contains("min_free_disk_mb or [cache] min_free_gb"),
+        "{unknown}"
+    );
 }
 
 mod unmanaged_doctor {

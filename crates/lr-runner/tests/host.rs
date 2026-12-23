@@ -191,6 +191,10 @@ impl lr_abstractions::Files for Yielding {
         tokio::task::yield_now().await;
         self.0.list_files(p).await
     }
+    async fn is_link(&self, p: &Path) -> Result<bool, lr_abstractions::FilesError> {
+        tokio::task::yield_now().await;
+        self.0.is_link(p).await
+    }
     async fn list_dirs(&self, p: &Path) -> Result<Vec<String>, lr_abstractions::FilesError> {
         tokio::task::yield_now().await;
         self.0.list_dirs(p).await

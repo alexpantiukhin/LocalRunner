@@ -801,3 +801,108 @@ async fn low_free_space_eviction_stops_once_enough_is_free() {
     run_one_job(&b, job(0, 0)).await;
     assert_eq!(indexed(&rig).await, ["newer"]);
 }
+
+#[tokio::test]
+async fn a_linked_cache_folder_keeps_its_unindexed_content() {
+    let rig = limited_to_one_gb();
+    rig.files.link(&state_dir().join("cache"));
+    index(&rig, "big", 2 * GB, START).await;
+    put_stray(&rig);
+    let (c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(rig.files.exists(&stray()).await.unwrap());
+    assert!(!rig.files.exists(&cache_dir("big")).await.unwrap());
+    assert!(indexed(&rig).await.is_empty());
+    assert_eq!(c.clean_cache(None, false).await.unwrap(), (0, 0));
+    assert!(rig.files.exists(&stray()).await.unwrap());
+    assert!(rig.logs_text().contains("cache folder is a link"));
+}
+
+async fn foreign_entries(rig: &Rig) -> Vec<PathBuf> {
+    let root = state_dir().join("cache");
+    rig.files.link(&root.join("linked"));
+    let paths = [
+        PathBuf::from("/old-root/cache/c/p/n"),
+        root.join("x").join("..").join("..").join("workspace"),
+        root.join("linked").join("p").join("n"),
+        root.clone(),
+    ];
+    for (i, path) in paths.iter().enumerate() {
+        rig.files.put(&path.join("f"), b"keep");
+        rig.store
+            .upsert_cache(CacheEntry {
+                key: key(&format!("foreign-{i}")),
+                path: path.display().to_string(),
+                bytes: 4,
+                last_used: Timestamp(START - 15 * DAY),
+            })
+            .await
+            .unwrap();
+    }
+    paths.iter().map(|p| p.join("f")).collect()
+}
+
+#[tokio::test]
+async fn an_entry_not_inside_the_cache_folder_is_forgotten_and_its_files_stay() {
+    let mut rig = Rig::new();
+    rig.settings.cache = Retention {
+        max_size_gb: None,
+        retention_days: Some(14),
+    };
+    let files = foreign_entries(&rig).await;
+    let (_c, _h) = rig.start();
+    let _b = Broker::accept(&rig).await;
+    rig.settle().await;
+    assert!(indexed(&rig).await.is_empty());
+    for path in &files {
+        assert!(rig.files.file(path).is_some(), "{path:?}");
+    }
+    assert!(rig.logs_text().contains("cache entry forgotten"));
+}
+
+#[tokio::test]
+async fn cache_clean_forgets_an_entry_not_inside_the_cache_folder() {
+    let rig = Rig::new();
+    let (c, _h) = rig.start();
+    let _b = Broker::accept(&rig).await;
+    rig.settle().await;
+    let files = foreign_entries(&rig).await;
+    assert_eq!(c.clean_cache(Some(1), true).await.unwrap(), (0, 0));
+    assert_eq!(c.clean_cache(Some(1), false).await.unwrap(), (0, 0));
+    assert!(indexed(&rig).await.is_empty());
+    for path in &files {
+        assert!(rig.files.file(path).is_some(), "{path:?}");
+    }
+}
+
+#[tokio::test]
+async fn empty_unindexed_leftovers_are_counted_and_removed() {
+    let rig = Rig::new();
+    let (c, _h) = rig.start();
+    let _b = Broker::accept(&rig).await;
+    rig.settle().await;
+    let dir = state_dir().join("cache").join("empty");
+    let note = state_dir().join("cache").join("note");
+    rig.files.mkdir(&dir);
+    rig.files.put(&note, b"");
+    assert_eq!(c.clean_cache(None, true).await.unwrap(), (2, 0));
+    assert_eq!(c.clean_cache(None, false).await.unwrap(), (2, 0));
+    assert!(!rig.files.exists(&dir).await.unwrap());
+    assert!(!rig.files.exists(&note).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_stale_entry_that_cannot_be_removed_still_counts_against_the_limit() {
+    let mut rig = limited_to_one_gb();
+    rig.settings.cache.retention_days = Some(14);
+    index(&rig, "stale", 2 * GB, START - 15 * DAY).await;
+    rig.files.refuse_removal(&cache_dir("stale"));
+    index(&rig, "fresh", 5, START).await;
+    put_stray(&rig);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    assert_eq!(indexed(&rig).await, ["stale"]);
+}
