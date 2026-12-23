@@ -308,19 +308,11 @@ async fn describe(client: &IpcClient, broker: Option<&str>, job: &JobId) -> Desc
     }
 }
 
-fn masked_value(
-    redactor: &Redactor,
-    name: &str,
-    value: &str,
-    mask: fn(&Redactor, &str) -> String,
-) -> String {
-    if value.is_empty() || !redactor.is_sensitive_field(name) {
-        return mask(redactor, value);
+fn masked_value(redactor: &Redactor, name: &str, value: &str) -> String {
+    if !value.is_empty() && redactor.is_sensitive_field(name) {
+        return "***".to_string();
     }
-    let probe = mask(redactor, &format!("{name}=x"));
-    probe
-        .split_once('=')
-        .map_or_else(|| probe.clone(), |(_, v)| v.to_string())
+    redactor.redact_text(value)
 }
 
 /// `log <job>` over an open hub channel; `out` receives exactly what goes to stdout.
@@ -344,12 +336,9 @@ pub async fn log_on(
         let args: Vec<(String, String)> = d
             .args
             .iter()
-            .map(|(n, v)| {
-                let masked = masked_value(redactor, n, v, Redactor::redact_job_text);
-                (n.clone(), masked)
-            })
+            .map(|(n, v)| (n.clone(), masked_value(redactor, n, v)))
             .collect();
-        log_header(&q.job, d.profile.as_deref(), &args)
+        redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &args))
     });
     let mut print = |text: &str| {
         let filtered;
@@ -385,10 +374,7 @@ pub async fn log_on(
             let args: serde_json::Map<String, serde_json::Value> = d
                 .args
                 .iter()
-                .map(|(n, v)| {
-                    let masked = masked_value(redactor, n, v, Redactor::redact_text);
-                    (n.clone(), masked.into())
-                })
+                .map(|(n, v)| (n.clone(), masked_value(redactor, n, v).into()))
                 .collect();
             last["profile"] = d.profile.into();
             last["args"] = args.into();
