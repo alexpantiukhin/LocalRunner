@@ -17,7 +17,7 @@ use lr_cli::commands::RoleArg;
 use lr_cli::os_service::{Action, System};
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 fn v(text: &str) -> lr_cli::commands::upgrade_cmd::Version {
     parse_version(text).expect(text)
@@ -107,11 +107,13 @@ fn the_plan_names_the_runners_that_start_again() {
 struct Recorder {
     applied: Mutex<Vec<String>>,
     fail: bool,
+    events: Arc<Mutex<Vec<String>>>,
 }
 
 impl System for Recorder {
     fn apply(&self, action: &Action) -> Result<(), String> {
         self.applied.lock().unwrap().push(action.to_string());
+        self.events.lock().unwrap().push("replace".into());
         match self.fail {
             true => Err("the file is busy".into()),
             false => Ok(()),
@@ -145,6 +147,9 @@ struct Case {
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
     live: bool,
+    broker_service: bool,
+    agrees: bool,
+    update_fails: bool,
 }
 
 struct Outcome {
@@ -163,12 +168,15 @@ struct Outcome {
     service_starts: Vec<Vec<String>>,
     dashboard_starts: usize,
     lived: Vec<String>,
+    events: Vec<String>,
 }
 
 async fn run(case: Case) -> Outcome {
     let dir = TempDir::new("upgrade");
     let layout = with_runner(&dir);
-    let mut roles = FakeRoles::new(false, case.answers);
+    let mut roles = FakeRoles::new(case.broker_service, case.answers);
+    roles.agrees = case.agrees;
+    roles.update_fails = case.update_fails;
     roles.service_runner = case.service_runner;
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
@@ -188,11 +196,14 @@ async fn run(case: Case) -> Outcome {
     *roles.after_restart.lock().unwrap() = case.after_restart.clone();
     let system = Recorder {
         fail: case.copy_fails,
+        events: roles.events.clone(),
         ..Recorder::default()
     };
     let started = Mutex::new(Vec::new());
     let start = |argv: &[String]| -> std::io::Result<u32> {
         started.lock().unwrap().push(argv.to_vec());
+        let mut events = roles.events.lock().unwrap();
+        events.push(format!("start {}", argv[0]));
         Ok(1)
     };
     let (old, new) = (case.old.map(v), v(case.new));
@@ -236,6 +247,8 @@ async fn run(case: Case) -> Outcome {
     let out = String::from_utf8_lossy(&out).into_owned();
     let service_starts = roles.service_starts.lock().unwrap().clone();
     let lived = roles.lived.lock().unwrap().clone();
+    let mut events = roles.events.lock().unwrap().clone();
+    events.dedup();
     Outcome {
         result,
         copies,
@@ -249,6 +262,7 @@ async fn run(case: Case) -> Outcome {
         out,
         said: roles.said(),
         lived,
+        events,
         said_err: roles.said_err(),
         service_starts,
         dashboard_starts: roles
@@ -284,6 +298,9 @@ fn case(old: &'static str, new: &'static str) -> Case {
         unreadable: Vec::new(),
         outcomes: Vec::new(),
         live: false,
+        broker_service: false,
+        agrees: true,
+        update_fails: false,
     }
 }
 
@@ -1512,7 +1529,7 @@ fn the_plan_says_the_service_update_follows_and_what_agrees_to_it() {
     use lr_cli::commands::upgrade_cmd::BROKER_SERVICE_PLAN as plan;
     assert!(plan.contains("broker update-service"), "{plan}");
     assert!(
-        plan.contains("at the end this command updates it"),
+        plan.contains("while the roles are stopped this command updates it"),
         "{plan}"
     );
     assert!(
@@ -1668,4 +1685,117 @@ async fn on_a_terminal_the_wait_without_a_terminal_has_no_spinner() {
         "{:?}",
         o.said
     );
+}
+
+fn service_case() -> Case {
+    let mut c = busy_case();
+    c.running = running(true, true, &["r1"]);
+    c.broker_service = true;
+    c.answers = 3;
+    c.listed = Some(Vec::new());
+    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
+    c
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
+    let o = run(service_case()).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(
+        o.events,
+        [
+            "agree service",
+            "drain r1",
+            "stop hub",
+            "replace",
+            "update service",
+            "start hub",
+            "start runner"
+        ]
+    );
+    assert_eq!((o.hub_stops, o.broker_stops), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_service_update_still_starts_the_node() {
+    let mut c = service_case();
+    c.update_fails = true;
+    let o = run(c).await;
+    assert!(
+        o.said
+            .iter()
+            .any(|l| l.starts_with("warn  broker service not updated")),
+        "{:?}",
+        o.said
+    );
+    assert!(
+        o.events
+            .ends_with(&["start hub".into(), "start runner".into()]),
+        "{:?}",
+        o.events
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_service_update_when_the_wait_is_interrupted_or_nobody_agreed() {
+    let update = "update service".to_string();
+    let mut c = service_case();
+    c.answers = usize::MAX;
+    c.interrupted = true;
+    let o = run(c).await;
+    assert!(!o.events.contains(&update), "{:?}", o.events);
+    let mut c = service_case();
+    c.agrees = false;
+    let o = run(c).await;
+    assert!(!o.copies.is_empty(), "the node itself is upgraded");
+    assert!(!o.events.contains(&update), "{:?}", o.events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_copy_leaves_the_service_alone_and_starts_the_node() {
+    let mut c = service_case();
+    c.copy_fails = true;
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert!(
+        !o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+    assert!(
+        o.events
+            .ends_with(&["start hub".into(), "start runner".into()]),
+        "{:?}",
+        o.events
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_up_to_date_node_still_updates_an_old_service() {
+    let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.broker_service = true;
+    assert_eq!(run(c).await.events, ["agree service", "update service"]);
+    let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.broker_service = true;
+    c.dry_run = true;
+    let o = run(c).await;
+    assert!(o.events.is_empty(), "{:?}", o.events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_promises_the_service_update_only_when_it_was_agreed() {
+    for (agrees, promised) in [(true, true), (false, false)] {
+        let mut c = service_case();
+        c.live = true;
+        c.agrees = agrees;
+        c.answers = 60;
+        let o = run(c).await;
+        let line = o
+            .said
+            .iter()
+            .find(|l| l.starts_with("after the jobs"))
+            .unwrap_or_else(|| panic!("{:?}", o.said));
+        assert_eq!(line.contains("the broker service updated"), promised);
+        assert!(line.ends_with("hub, runner (r1)"), "{line}");
+    }
 }

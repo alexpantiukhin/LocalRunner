@@ -1,6 +1,6 @@
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::rights::{
-    ask_for_rights, ask_for_rights_consent, retry_if_denied, Need, Outcome, Session,
+    agree, ask_for_rights, ask_for_rights_consent, retry_if_denied, Need, Outcome, Session,
 };
 use lr_cli::config_edit::Elevator;
 use lr_cli::os_service::Os;
@@ -309,4 +309,41 @@ fn a_user_who_already_said_yes_is_not_asked_again_and_nothing_waits_for_an_answe
     assert_eq!(input.position(), 0, "the input was not read");
     assert!(!String::from_utf8_lossy(&shown).contains("[y/N]"));
     assert_eq!(e.calls.borrow().len(), 1);
+}
+
+#[test]
+fn consent_is_asked_ahead_of_the_step_only_when_the_rights_are_needed() {
+    let said = |session: Session, terminal: bool, yes: bool, answer: &str| {
+        let mut input = Cursor::new(answer.as_bytes().to_vec());
+        let mut shown = Vec::new();
+        let mut console = Console {
+            terminal,
+            input: &mut input,
+            out: &mut shown,
+        };
+        let agreed = agree(&NEED, &session, Os::Windows, yes, &mut console);
+        (agreed, String::from_utf8(shown).unwrap())
+    };
+    let (agreed, shown) = said(plain(), true, false, "y\n");
+    assert!(agreed);
+    assert!(
+        shown.contains("needs administrator rights: replace the service binary")
+            && shown.contains("UAC")
+            && shown.contains("[y/N]"),
+        "{shown}"
+    );
+    assert!(!said(plain(), true, false, "n\n").0);
+    assert!(said(plain(), false, true, "").0, "--yes answers it");
+    assert!(!said(plain(), false, false, "").0, "nobody can answer");
+    let never = Session {
+        no_elevate: true,
+        ..plain()
+    };
+    assert_eq!(said(never, true, true, "y\n"), (false, String::new()));
+    let elevated = Session {
+        elevated: true,
+        no_elevate: true,
+        ..plain()
+    };
+    assert_eq!(said(elevated, true, false, ""), (true, String::new()));
 }

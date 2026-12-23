@@ -1,11 +1,12 @@
 use async_trait::async_trait;
+use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
 use lr_cli::commands::upgrade_pool::PoolRunner;
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// What [`FakeRoles`] records when the live line is removed.
 pub const LIVE_END: &str = "<live end>";
@@ -52,6 +53,10 @@ pub struct FakeRoles {
     pub dashboard: bool,
     pub dashboard_fails: bool,
     pub dashboard_starts: AtomicUsize,
+    /// What the roles were told, in order; shared with the other fakes of a test.
+    pub events: Arc<Mutex<Vec<String>>>,
+    pub agrees: bool,
+    pub update_fails: bool,
 }
 
 impl FakeRoles {
@@ -86,6 +91,9 @@ impl FakeRoles {
             dashboard: false,
             dashboard_fails: false,
             dashboard_starts: AtomicUsize::new(0),
+            events: Arc::default(),
+            agrees: true,
+            update_fails: false,
         }
     }
 
@@ -109,6 +117,10 @@ impl FakeRoles {
     pub fn broker_stops(&self) -> usize {
         self.broker_stops.load(Ordering::SeqCst)
     }
+
+    fn event(&self, line: impl Into<String>) {
+        self.events.lock().unwrap().push(line.into());
+    }
 }
 
 #[async_trait]
@@ -119,6 +131,7 @@ impl Roles for FakeRoles {
         mode: DownMode,
         reason: Option<DrainReason>,
     ) -> Result<bool, String> {
+        self.event(format!("drain {name}"));
         self.told.lock().unwrap().push((name.to_string(), mode));
         self.reasons.lock().unwrap().push(reason);
         if let Some(path) = self.lock_file.lock().unwrap().as_ref() {
@@ -201,6 +214,7 @@ impl Roles for FakeRoles {
     }
 
     async fn stop_hub(&self) -> Result<bool, String> {
+        self.event("stop hub");
         self.hub_stops.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
@@ -218,6 +232,19 @@ impl Roles for FakeRoles {
 
     fn broker_is_service(&self) -> bool {
         self.service
+    }
+
+    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+        self.event("agree service");
+        self.agrees
+    }
+
+    async fn update_broker_service(&self) -> Result<(), String> {
+        self.event("update service");
+        match self.update_fails {
+            true => Err("administrator rights were not granted".into()),
+            false => Ok(()),
+        }
     }
 
     fn say_err(&self, line: &str) {

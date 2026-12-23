@@ -418,6 +418,16 @@ pub trait Roles: Send + Sync {
     async fn start_runner_services(&self, _names: &[String]) -> Vec<String> {
         Vec::new()
     }
+    /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
+    /// stopped; asked before anything stops. `false` also when the service needs no update.
+    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+        false
+    }
+    /// Replaces the binary of the broker OS service with this one and restarts the service,
+    /// asking the OS for administrator rights; why the service was not updated as an error.
+    async fn update_broker_service(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The broker service as seen without administrator rights.

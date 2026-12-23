@@ -454,6 +454,44 @@ fn the_version_of_an_offline_binary_decides_about_the_plugins_flag() {
 }
 
 #[test]
+fn an_offline_binary_without_a_readable_version_is_refused_with_the_plugins_flag() {
+    let source = TempDir::new("handover_unread_source");
+    let dir = TempDir::new("handover_unread");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let r = good("0.30.0");
+    for (url, bytes) in &r.fetch.files {
+        let name = url.rsplit('/').next().unwrap();
+        std::fs::write(source.path().join(name), bytes).unwrap();
+    }
+    let probe = |_: &Path| None;
+    let mut args = upgrade_args();
+    args.version = None;
+    args.offline = Some(source.path().to_path_buf());
+    let calls = Mutex::new(Vec::new());
+    let spawn = |_: &Path, argv: &[String]| {
+        calls.lock().unwrap().push(argv.to_vec());
+        Ok(0)
+    };
+    args.plugins = selection("none");
+    let result = fetch_and_relaunch_with(&layout, &args, &r.fetch, &r.keys, &probe, &spawn);
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("version")
+            && err.contains("cannot be read")
+            && err.contains("run without `--plugins`"),
+        "{err}"
+    );
+    assert!(calls.lock().unwrap().is_empty(), "nothing is started");
+    args.plugins = None;
+    let result = fetch_and_relaunch_with(&layout, &args, &r.fetch, &r.keys, &probe, &spawn);
+    assert_eq!(
+        result,
+        Ok(0),
+        "without the flag the version does not matter"
+    );
+}
+
+#[test]
 fn the_installed_version_is_not_downloaded_again() {
     let dir = TempDir::new("relaunch_same");
     let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
