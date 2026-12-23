@@ -3,7 +3,7 @@
 //! queried in parallel, the choice among suitable ones by its strategy.
 
 use crate::engine::Shared;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, Placement};
 use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneQuery};
 use crate::rank::BrokerCandidate;
 use crate::LOCAL_BROKER;
@@ -222,7 +222,8 @@ impl Choice {
         answers: &BTreeMap<String, Answer>,
         fit: Fit,
     ) -> Option<String> {
-        self.first(&self.shared.ledger(), group, answers, fit)
+        let first = self.first(&self.shared.ledger(), group, answers, fit)?;
+        Some(first.0)
     }
 
     fn place(
@@ -232,9 +233,11 @@ impl Choice {
         fit: Fit,
     ) -> Option<String> {
         let mut ledger = self.shared.ledger();
-        let name = self.first(&ledger, group, answers, fit)?;
+        let (name, ranked) = self.first(&ledger, group, answers, fit)?;
         if let Some((job, gen)) = &self.job {
-            ledger.claim(job, *gen, name.clone());
+            let rule = self.policy.preference(&self.entry).rule;
+            let placement = Placement { rule, ranked };
+            ledger.claim(job, *gen, name.clone(), placement);
         }
         Some(name)
     }
@@ -245,7 +248,7 @@ impl Choice {
         group: &[Candidate],
         answers: &BTreeMap<String, Answer>,
         fit: Fit,
-    ) -> Option<String> {
+    ) -> Option<(String, Vec<(String, String)>)> {
         let fitting: Vec<BrokerCandidate> = group
             .iter()
             .filter_map(|c| {
@@ -273,12 +276,16 @@ impl Choice {
             return None;
         }
         let names: Vec<String> = fitting.iter().map(|c| c.name.clone()).collect();
-        self.shared
+        let ranked: Vec<(String, String)> = self
+            .shared
             .ranker
             .rank(&self.policy, &self.entry, fitting)
             .into_iter()
-            .map(|r| r.candidate.name)
-            .find(|n| names.contains(n))
+            .map(|r| (r.candidate.name, r.reason))
+            .filter(|(name, _)| names.contains(name))
+            .collect();
+        let chosen = ranked.first()?.0.clone();
+        Some((chosen, ranked))
     }
 
     async fn pass(&self) -> Pass {

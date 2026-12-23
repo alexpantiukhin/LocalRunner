@@ -31,20 +31,22 @@ fn figure(metric: BalanceMetric, load: &BrokerLoad) -> u64 {
     }
 }
 
-fn balance_reason(metric: BalanceMetric, candidate: &BrokerCandidate) -> String {
+fn balance_reason(metric: BalanceMetric, window_s: u64, candidate: &BrokerCandidate) -> String {
     let in_work = candidate.in_work;
     let Some(load) = &candidate.load else {
-        return format!("{in_work} in work, no load report");
+        return "no load report".to_string();
     };
-    match metric {
-        BalanceMetric::Busy => format!("{in_work} in work, busy {} s", load.busy_ms / 1000),
-        BalanceMetric::Runs => format!("{in_work} in work, {} runs", load.runs),
-        BalanceMetric::Fill => format!(
-            "{in_work} in work, fill {}.{:02}%",
-            load.fill_bp / 100,
-            load.fill_bp % 100
-        ),
-    }
+    let compared = match metric {
+        BalanceMetric::Busy => format!("busy {}s", load.busy_ms / 1000),
+        BalanceMetric::Runs => format!("runs {}", load.runs),
+        BalanceMetric::Fill => format!("fill {}%", load.fill_bp / 100),
+    };
+    let history = if load.covered_s < window_s {
+        format!(", history {}s of {window_s}s", load.covered_s)
+    } else {
+        String::new()
+    };
+    format!("in work {in_work}, {compared}{history}")
 }
 
 /// How the hub ranks brokers. The hub applies the zone boundary of the order and the fit of the
@@ -124,7 +126,9 @@ impl BrokerRanker for PolicyRanker {
                     BrokerStrategy::LeastLoaded => {
                         format!("{} suitable runners", candidate.runners)
                     }
-                    BrokerStrategy::Balanced => balance_reason(metric, &candidate),
+                    BrokerStrategy::Balanced => {
+                        balance_reason(metric, policy.balance_window_s, &candidate)
+                    }
                 };
                 Ranked { candidate, reason }
             })

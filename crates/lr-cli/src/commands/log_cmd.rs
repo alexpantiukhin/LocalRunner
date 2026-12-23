@@ -217,7 +217,10 @@ fn warn_unreachable(problems: &[String]) {
 /// The error for an order the brokers recorded but that has no log (a refused order never ran):
 /// the order exists, and the answer of `explain` says why there is nothing to read.
 pub fn no_log_error(job: &JobId, explained: &str) -> String {
-    let why = explained
+    let said = explained
+        .split_once("\nrouting: ")
+        .map_or(explained, |(said, _)| said);
+    let why = said
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())

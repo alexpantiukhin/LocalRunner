@@ -351,6 +351,7 @@ strategy = "balanced"
 [[brokers.rule]]
 name = "heavy"
 when = { submitter_label = "agent" }
+order = ["lan-a"]
 "#,
     )
     .unwrap()
@@ -383,9 +384,7 @@ async fn explain_shows_the_rule_and_the_candidates_load() {
 async fn explain_of_a_finished_job_keeps_the_routing() {
     let lan = Lan::with_policy(short_history(), heavy_rule()).await;
     let job = lan.place().await;
-    lan.brokers[1]
-        .result(&job, JobState::Passed, Some(0))
-        .await;
+    lan.brokers[1].result(&job, JobState::Passed, Some(0)).await;
     until_acked(&lan.brokers[1], &job, 1).await;
     assert_eq!(explained(&lan, 1, &job).await, HEAVY_BLOCK);
 }
