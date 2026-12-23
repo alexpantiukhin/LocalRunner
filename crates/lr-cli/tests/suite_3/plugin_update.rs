@@ -93,14 +93,23 @@ fn the_steps_refresh_the_marketplace_then_update_the_plugin_in_its_own_scope() {
 struct Fake {
     calls: RefCell<Vec<String>>,
     fail_on: Option<&'static str>,
+    missing: Option<&'static str>,
+    empty: Option<&'static str>,
 }
 
 impl Agents for Fake {
+    fn present(&self, program: &str) -> bool {
+        self.missing != Some(program)
+    }
+
     fn run(&self, step: &Step) -> Result<String, String> {
         let line = format!("{} {}", step.program, step.args.join(" "));
         self.calls.borrow_mut().push(line.clone());
         if self.fail_on.is_some_and(|f| line.contains(f)) {
             return Err("exit 1".into());
+        }
+        if self.empty == Some(step.program.as_str()) {
+            return Ok(String::new());
         }
         Ok(match line.as_str() {
             "claude plugin list --json" => CLAUDE.to_string(),
@@ -115,11 +124,15 @@ fn detection_asks_both_agents_and_an_agent_that_is_not_installed_is_skipped() {
     let both = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     assert_eq!(detect(&both).len(), 3);
     let none = Fake {
         calls: RefCell::new(vec![]),
         fail_on: Some("list"),
+        missing: None,
+        empty: None,
     };
     assert!(detect(&none).is_empty());
 }
@@ -130,6 +143,8 @@ fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_comm
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let report = run_updates(&fake, &found[1..]);
     assert!(report[0].starts_with("ok"), "{report:?}");
@@ -137,6 +152,8 @@ fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_comm
     let failing = Fake {
         calls: RefCell::new(vec![]),
         fail_on: Some("plugin update"),
+        missing: None,
+        empty: None,
     };
     let report = run_updates(&failing, &found[1..]);
     assert!(report[0].starts_with("warn"), "{report:?}");
@@ -163,6 +180,8 @@ fn the_offer_lists_the_old_copies_and_updates_them_after_a_yes() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(b"yes\n".to_vec()), Vec::new());
     let lines = offer_updates(
@@ -184,6 +203,8 @@ fn without_a_yes_nothing_is_changed_and_the_lines_name_the_commands() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(b"no\n".to_vec()), Vec::new());
     let lines = offer_updates(
@@ -219,10 +240,12 @@ fn without_a_yes_nothing_is_changed_and_the_lines_name_the_commands() {
 }
 
 #[test]
-fn dry_run_lists_and_current_plugins_say_nothing() {
+fn dry_run_lists_and_current_plugins_say_they_are_current() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
     let lines = offer_updates(
@@ -234,14 +257,79 @@ fn dry_run_lists_and_current_plugins_say_nothing() {
     );
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(out.is_empty());
-    assert!(offer_updates(
+    let lines = offer_updates(
         &fake,
         "0.5.0",
         true,
         false,
-        &mut console(true, &mut input, &mut out)
-    )
-    .is_empty());
+        &mut console(true, &mut input, &mut out),
+    );
+    assert_eq!(
+        lines,
+        [
+            "ok    plugins in claude: already current (0.12.0, 0.5.0)",
+            "ok    plugins in codex: already current (0.5.0)"
+        ]
+    );
+}
+
+#[test]
+fn a_failed_list_command_is_reported_and_not_skipped_silently() {
+    let fake = Fake {
+        fail_on: Some("codex plugin list"),
+        ..fresh()
+    };
+    let lines = quiet(&fake, Some(&Selection::All), None);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("warn  plugins in codex: failed: `codex plugin list`: exit 1")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_agent_without_work_still_gets_its_line() {
+    let fake = Fake {
+        missing: Some("codex"),
+        ..fresh()
+    };
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    let lines = offer_updates(
+        &fake,
+        "0.5.0",
+        true,
+        false,
+        &mut console(true, &mut input, &mut out),
+    );
+    assert!(
+        lines.contains(&"ok    plugins in claude: already current (0.12.0, 0.5.0)".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"note  plugins in codex: skipped: codex is not in PATH".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        !fake.calls.borrow().iter().any(|c| c.starts_with("codex")),
+        "{:?}",
+        fake.calls
+    );
+}
+
+#[test]
+fn an_agent_without_the_plugin_says_so() {
+    let fake = Fake {
+        empty: Some("codex"),
+        ..fresh()
+    };
+    let lines = quiet(&fake, Some(&Selection::All), None);
+    assert!(
+        lines.contains(
+            &"note  plugins in codex: skipped: no localrunner plugin is installed".to_string()
+        ),
+        "{lines:?}"
+    );
 }
 
 fn quiet(fake: &Fake, selection: Option<&Selection>, here: Option<&str>) -> Vec<String> {
@@ -262,6 +350,8 @@ fn fresh() -> Fake {
     Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     }
 }
 

@@ -75,6 +75,11 @@ pub trait Agents {
     /// Runs `step` and gives its standard output, or the reason it failed (the program is not
     /// installed, it exited with an error).
     fn run(&self, step: &Step) -> Result<String, String>;
+
+    /// Whether `program` is installed.
+    fn present(&self, _program: &str) -> bool {
+        true
+    }
 }
 
 /// The agents of this machine.
