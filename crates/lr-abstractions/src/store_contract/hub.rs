@@ -138,6 +138,21 @@ pub async fn broker_of_active_order_set_and_cleared(store: &dyn HubStore) {
     assert_eq!(store.active(&id("j1")).await.unwrap().unwrap().broker, None);
 }
 
+/// The stored order is replaced as a whole, and only that of an active order.
+pub async fn set_spec_replaces_the_stored_order(store: &dyn HubStore) {
+    submitted(store, "j1", 1).await;
+    submitted(store, "j2", 1).await;
+    store.set_spec(&id("j1"), "{}").await.unwrap();
+    let a = store.active(&id("j1")).await.unwrap().unwrap();
+    assert_eq!(a.spec_json.as_deref(), Some("{}"));
+    let other = store.active(&id("j2")).await.unwrap().unwrap();
+    assert_eq!(other.spec_json, None);
+    assert!(matches!(
+        store.set_spec(&id("ghost"), "{}").await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
 /// Re-brokering starts both streams of the job over: broker and `last_seq` cleared, old
 /// entries gone, the new order is seq 1 (spec 3.1, 3.9).
 pub async fn rebroker_restarts_both_streams_at_one(store: &dyn HubStore) {
