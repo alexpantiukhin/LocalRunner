@@ -1,4 +1,4 @@
-use lr_cli::commands::dry_run::{claims_line, document, exit_code, lines};
+use lr_cli::commands::dry_run::{claims_line, document, exit_code, lines, masked};
 use lr_core::{Identity, Requirements, Source, StepSpec, Timestamp};
 use lr_obs::Redactor;
 use lr_proto::{DryRunRunner, DryRunVerdict, OrderSpec, ReasonCode, RejectReason, WireCode};
@@ -135,4 +135,14 @@ fn the_json_document_says_whether_the_order_would_be_accepted() {
     assert_eq!(doc["runners"][1]["fits"], false);
     assert_eq!(doc["verdict"]["verdict"], "accepted");
     assert!(claims_line(&requirements()).contains("timeout 600 s"));
+}
+
+#[test]
+fn an_argument_with_a_sensitive_name_is_not_printed_back() {
+    let mut given = spec();
+    given.args = vec![("token".into(), "very secret 123".into())];
+    given.steps[0].command = "deploy --with 'very secret 123'".into();
+    let shown = masked(&given, &Redactor::new(&[]));
+    assert_eq!(shown.args, [("token".to_string(), "***".to_string())]);
+    assert_eq!(shown.steps[0].command, "deploy --with '***'");
 }

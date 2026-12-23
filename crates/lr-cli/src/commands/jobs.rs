@@ -552,6 +552,7 @@ pub async fn submit_on(
             runners,
             warnings,
         } => {
+            let spec = super::dry_run::masked(&spec, redactor);
             let text = match json {
                 true => format!(
                     "{}\n",
