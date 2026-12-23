@@ -56,7 +56,7 @@ impl MemoryHubStore {
     }
 
     /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`, `set_spec`,
-    /// `rebroker`) fail with [`StoreError::Io`] and change nothing.
+    /// `rebroker`, `finish`) fail with [`StoreError::Io`] and change nothing.
     pub fn fail(&self, op: &'static str, times: usize) {
         self.state.lock().unwrap().failures.insert(op, times);
     }
@@ -150,6 +150,7 @@ impl HubStore for MemoryHubStore {
 
     async fn finish(&self, job: &JobId) -> Result<(), StoreError> {
         let mut s = self.state.lock().unwrap();
+        s.injected("finish")?;
         s.active.remove(job).ok_or_else(|| missing(job))?;
         s.outbox.discard("", job);
         Ok(())
