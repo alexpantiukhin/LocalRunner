@@ -1,6 +1,7 @@
 mod common;
 
 use common::harness::*;
+use lr_core::{JobId, JobState};
 use lr_proto::*;
 
 fn disk(free_disk_mb: Option<u64>) -> RunnerToBroker {
@@ -148,4 +149,34 @@ async fn runners_names_the_low_disk_and_says_the_runner_cannot_start_an_order() 
     let info = runners.iter().find(|i| i.name == "r1").unwrap();
     assert!(info.unmet.is_empty());
     assert_eq!(info.can_start_now, Some(true));
+}
+
+#[tokio::test]
+async fn a_runner_that_failed_on_disk_takes_no_order_until_it_reports_free_space() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", guarded(1024)).await;
+    let mut alex = h.local_hub("alex").await;
+    r.send(&disk(Some(5_000))).await;
+    alex.send(&order("j1", req(1024, 1, 60))).await;
+    alex.accepted().await;
+    r.assign().await;
+    r.send(&started("j1", 1)).await;
+    r.send(&RunnerToBroker::JobResult(JobResult {
+        job: JobId("j1".into()),
+        seq: 2,
+        state: JobState::Failed,
+        exit_code: Some(1),
+        reason: Some(ReasonCode::DiskInsufficient),
+        detail: None,
+        peak_disk_mb: None,
+        peak_mem_mb: None,
+        finished_at: None,
+    }))
+    .await;
+    r.acked(2).await;
+    alex.send(&order("j2", req(1024, 1, 60))).await;
+    alex.accepted().await;
+    r.quiet().await;
+    r.send(&disk(Some(5_000))).await;
+    assert_eq!(r.assign().await.job.0, "j2");
 }

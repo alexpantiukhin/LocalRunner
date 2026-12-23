@@ -769,6 +769,29 @@ async fn low_free_space_is_not_assumed_when_enough_is_free_or_unmeasured() {
     }
 }
 
+#[tokio::test]
+async fn a_disk_failure_cleans_the_cache_before_the_result_is_sent() {
+    let mut rig = Rig::new();
+    rig.settings.accept_min_free_disk_mb = Some(1000);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.disk.set(Path::new("/"), 100);
+    rig.script(
+        "job-1",
+        JobScript::new(vec![
+            StepScript::new(Duration::ZERO, 1).output(b"write: No space left on device\n")
+        ]),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    b.assign("job-1", 1, job(0, 0)).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::DiskInsufficient));
+    assert!(!rig.files.exists(&cache_dir("unused")).await.unwrap());
+    assert!(indexed(&rig).await.is_empty());
+}
+
 struct FreeWhileThere {
     files: MemoryFiles,
     watched: PathBuf,
