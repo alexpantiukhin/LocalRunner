@@ -463,7 +463,9 @@ async fn a_reply_that_arrives_after_the_order_moved_has_no_routing() {
 
 #[tokio::test]
 async fn a_job_that_ended_at_another_broker_has_no_routing_from_the_old_one() {
-    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let mut policy = heavy_rule();
+    policy.brokers.query_timeout_s = 600;
+    let lan = Lan::with_policy(short_history(), policy).await;
     let job = lan.place().await;
     assert_eq!(lan.placed(), [0, 1]);
     let asked = ask_explain(&lan, 1, &job).await;
