@@ -5,7 +5,8 @@ use lr_cli::load_model::{build_load, load_report};
 use lr_core::{Dist, Endpoint, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, ClientLoad, FitCount, IpcChannel, IpcOpenReply, LoadFilter,
-    LoadView, PoolCapacity, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad, PROTOCOL_VERSION,
+    LoadView, PoolCapacity, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad,
+    PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 

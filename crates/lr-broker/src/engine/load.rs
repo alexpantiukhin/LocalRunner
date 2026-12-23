@@ -4,7 +4,7 @@ use crate::api::Viewer;
 use crate::load::{compute_load, count_rejected, read_is_cut, window_start};
 use lr_abstractions::JobFilter;
 use lr_core::{ClientView, JobState, Requirements};
-use lr_proto::{LoadFilter, ReadReply};
+use lr_proto::{LoadFilter, PoolCapacity, ReadReply};
 use std::collections::BTreeMap;
 
 impl Engine {
@@ -67,6 +67,13 @@ impl Engine {
                 };
                 let mut view = compute_load(&jobs, &f, now, &capacity, truncated, &mut fitting);
                 view.rejected = rejected;
+                view.pool = f.runner.is_none().then(|| {
+                    let pool = self.policy.policy().pool();
+                    PoolCapacity {
+                        mem_mb: pool.mem_mb,
+                        cpu: pool.cpu,
+                    }
+                });
                 ReadReply::Load(Box::new(view))
             }
             Err(e) => ReadReply::Failed {

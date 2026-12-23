@@ -189,6 +189,7 @@ pub fn read_replies() -> Vec<ReadReply> {
                 load: RunLoad::default(),
             }],
             rejected: None,
+            pool: None,
         })),
         ReadReply::Runners {
             runners: vec![runner_info()],

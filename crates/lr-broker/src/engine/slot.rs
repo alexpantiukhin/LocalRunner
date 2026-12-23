@@ -382,11 +382,18 @@ impl Engine {
             rule: None,
             runner_os: None,
         };
+        let resolved = serde_json::json!({
+            "requirements": {
+                "mem_mb": row.mem_mb,
+                "cpu": row.cpu,
+                "timeout_s": row.expires_at.millis_since(row.taken_at) / 1000,
+            }
+        });
         let record = lr_abstractions::JobRecord {
             job,
             steps: Vec::new(),
             spec: lr_abstractions::JobSpecRow {
-                resolved_json: "{}".into(),
+                resolved_json: resolved.to_string(),
             },
             github: None,
             log: None,

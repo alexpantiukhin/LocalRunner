@@ -117,6 +117,28 @@ pub struct RejectedCount {
     pub clients: Vec<String>,
 }
 
+/// Memory and cores of the pool that all runners of a broker share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolCapacity {
+    /// Memory of the pool, MB.
+    pub mem_mb: u64,
+    /// Cores of the pool.
+    pub cpu: u32,
+}
+
+/// The figures of one broker over the window of a load answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BrokerFigures {
+    /// Time the runs held a runner, ms.
+    pub busy_ms: u64,
+    /// Runs counted.
+    pub runs: u64,
+    /// Memory fill in hundredths of a percent; `None` without capacity.
+    pub mem_fill_bp: Option<u32>,
+    /// CPU fill in hundredths of a percent; `None` without capacity.
+    pub cpu_fill_bp: Option<u32>,
+}
+
 /// Answer to `load`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadView {
@@ -140,4 +162,45 @@ pub struct LoadView {
     /// Absent from older brokers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejected: Option<Vec<RejectedCount>>,
+    /// The pool of the broker; absent from older brokers and from an answer for one runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<PoolCapacity>,
+}
+
+impl LoadView {
+    /// Busy time, runs and fill of the broker as a whole. The capacity is the pool over the
+    /// window and every used time counts against it; without a pool it is the sum of the runner
+    /// capacities, and the used time of a runner without capacity is left out.
+    pub fn broker_figures(&self) -> BrokerFigures {
+        let period_ms = u128::from(self.now.0.saturating_sub(self.since.0));
+        let mut figures = BrokerFigures::default();
+        let (mut mem_used, mut cpu_used) = (0u128, 0u128);
+        let (mut mem_capacity, mut cpu_capacity) = (0u128, 0u128);
+        for r in &self.runners {
+            figures.busy_ms = figures.busy_ms.saturating_add(r.load.busy_ms);
+            figures.runs = figures.runs.saturating_add(r.load.runs);
+            if self.pool.is_none() && r.mem_mb == 0 && r.cpu == 0 {
+                continue;
+            }
+            mem_used += u128::from(r.load.mem_mb_ms);
+            cpu_used += u128::from(r.load.cpu_ms);
+            mem_capacity += u128::from(r.mem_mb) * period_ms;
+            cpu_capacity += u128::from(r.cpu) * period_ms;
+        }
+        if let Some(pool) = self.pool {
+            mem_capacity = u128::from(pool.mem_mb) * period_ms;
+            cpu_capacity = u128::from(pool.cpu) * period_ms;
+        }
+        figures.mem_fill_bp = fill_bp(mem_used, mem_capacity);
+        figures.cpu_fill_bp = fill_bp(cpu_used, cpu_capacity);
+        figures
+    }
+}
+
+/// Used time over capacity time in hundredths of a percent; `None` without capacity.
+pub fn fill_bp(used: u128, capacity: u128) -> Option<u32> {
+    if capacity == 0 {
+        return None;
+    }
+    Some(u32::try_from(used * 10_000 / capacity).unwrap_or(u32::MAX))
 }
