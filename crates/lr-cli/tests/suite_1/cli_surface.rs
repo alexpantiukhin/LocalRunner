@@ -297,3 +297,34 @@ async fn a_wait_that_cannot_reach_the_hub_exits_5_with_and_without_json() {
         );
     }
 }
+
+#[test]
+fn a_failed_wait_outranks_a_failed_job() {
+    use lr_cli::commands::jobs::{combined_code, wait_result, Ended};
+    use lr_core::{JobId, JobState};
+    let job = JobId("j-5".into());
+    let code = |ended| wait_result(&job, None, ended, true).1;
+    let failed = code(Ok(Ended::Exit {
+        state: JobState::Failed,
+        exit_code: Some(3),
+        reason: None,
+    }));
+    let lost = Ended::Lost {
+        why: "closed".into(),
+    };
+    for (other, expected) in [
+        (code(Err("not found".into())), 5),
+        (code(Ok(lost)), 3),
+        (code(Ok(Ended::TimedOut)), 4),
+    ] {
+        assert_eq!(
+            combined_code(combined_code(0, failed, true), other, true),
+            expected
+        );
+        assert_eq!(
+            combined_code(combined_code(0, other, true), failed, true),
+            expected
+        );
+    }
+    assert_eq!(combined_code(combined_code(0, 1, false), 5, false), 1);
+}

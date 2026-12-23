@@ -887,6 +887,15 @@ pub fn wait_result_at(
     }
 }
 
+/// The exit code of a `wait` over several jobs after one more of them: `so_far` of the jobs
+/// before it, `job_code` of this one.
+pub fn combined_code(so_far: i32, job_code: i32, _json: bool) -> i32 {
+    match so_far {
+        0 => job_code,
+        _ => so_far,
+    }
+}
+
 /// `wait [jobs...] [--as LABEL] [--json]`. One job: [`wait`] (its output, its exit code).
 /// Several: waits for all of them at once and prints a line per job when it ends, without the
 /// log (`log <job>` has it; `full` changes nothing there); the code is the first non-zero one,
@@ -975,9 +984,7 @@ pub async fn wait_jobs(
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
                     pulse.spoke();
-                    if code == 0 {
-                        code = job_code;
-                    }
+                    code = combined_code(code, job_code, json);
                 }
                 Ok(code)
             };
