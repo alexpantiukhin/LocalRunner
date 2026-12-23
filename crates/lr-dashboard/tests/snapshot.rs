@@ -44,45 +44,20 @@ fn assert_self_contained(html: &str) {
     }
 }
 
-fn csv_cell_source() -> &'static str {
-    let script = include_str!("../src/page.js");
-    let start = script.find("function csvCell(").unwrap();
-    let end = start + script[start..].find('\n').unwrap();
-    &script[start..end]
-}
-
 #[test]
-fn csv_export_defuses_formulas() {
-    let cases = [
-        "=HYPERLINK(\"http://x\")",
-        "+1",
-        "-2",
-        "@SUM(A1)",
-        "\tx",
-        "\rx",
-        "a,b",
-        "plain",
-    ];
-    let program = format!(
-        "{}\nconsole.log(JSON.stringify({}.map(csvCell)));",
-        csv_cell_source(),
-        serde_json::to_string(&cases).unwrap()
-    );
-    let out = common::node::run(&program, "csv_export_defuses_formulas");
-    let cells: Vec<String> = serde_json::from_value(out).unwrap();
-    assert_eq!(
-        cells,
-        [
-            "\"'=HYPERLINK(\"\"http://x\"\")\"",
-            "'+1",
-            "'-2",
-            "'@SUM(A1)",
-            "'\tx",
-            "\"'\rx\"",
-            "\"a,b\"",
-            "plain",
-        ]
-    );
+fn the_page_has_no_pause_export_or_save_controls() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    for gone in [
+        "id=\"pause\"",
+        "id=\"export-csv\"",
+        "id=\"export-json\"",
+        "id=\"save-snapshot\"",
+        "snapshot.html",
+        "exportRows",
+        "csvCell",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
 }
 
 #[test]

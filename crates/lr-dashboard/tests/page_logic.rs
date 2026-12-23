@@ -22,7 +22,7 @@ fn node(program: &str, test: &str) -> Value {
 #[test]
 fn the_functions_the_tests_run_are_found_whatever_the_line_ends() {
     let crlf = PAGE.replace("\r\n", "\n").replace('\n', "\r\n");
-    for name in ["row", "csvCell", "stepLog", "now", "showLog", "fillCard"] {
+    for name in ["row", "stepLog", "now", "showLog", "fillCard"] {
         let lf = function(name);
         assert!(
             lf.starts_with(&format!("function {name}(")) && lf.ends_with('}'),
@@ -38,7 +38,7 @@ fn the_functions_the_tests_run_are_found_whatever_the_line_ends() {
 }
 
 #[test]
-fn table_and_csv_rows_carry_source_directory_and_the_job_timeout() {
+fn table_rows_carry_source_directory_and_the_job_timeout() {
     let mut snap = common::snapshot();
     let run = &mut snap.jobs[0];
     run.detail.summary.started_at = Some(Timestamp(1_700_000_000_000));
@@ -57,19 +57,18 @@ fn table_and_csv_rows_carry_source_directory_and_the_job_timeout() {
         "var S = {{}}; var config = {{ live: false }};\n\
          function now() {{ return 1700000060000; }}\n\
          function dur(ms) {{ return ms == null ? '' : Math.round(ms / 1000) + 's'; }}\n\
-         {}\n{}\n{}\n{}\n{}\n{}\n{}\n\
+         {}\n{}\n{}\n{}\n{}\n{}\n\
          var rows = {jobs}.map(row);\n\
          console.log(JSON.stringify(rows.map(function (r) {{ return {{ source: r.source, cwd: r.cwd, \
-         wait: r.wait, csv: [r.source, r.cwd].map(csvCell).join(',') }}; }})));",
+         wait: r.wait }}; }})));",
         function("isRejected"),
         function("shown"),
         function("runnerOf"),
         function("shortDur"),
         function("shortWait"),
         function("row"),
-        function("csvCell"),
     );
-    let rows = node(&program, "table_and_csv_rows");
+    let rows = node(&program, "table_rows");
     assert_eq!(rows[0]["source"], "session");
     assert_eq!(rows[0]["cwd"], "D:/work/alpha");
     assert_eq!(
@@ -77,7 +76,6 @@ fn table_and_csv_rows_carry_source_directory_and_the_job_timeout() {
         "elapsed against the job timeout, not the sum of step timeouts"
     );
     assert_eq!(rows[1]["source"], "github");
-    assert_eq!(rows[1]["csv"], "github,D:/work/alpha");
 }
 
 #[test]

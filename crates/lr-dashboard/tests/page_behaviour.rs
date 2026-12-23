@@ -113,10 +113,6 @@ const CLOCK: &str = r#"
   clock += 5000;
   tickSecond();
   out.after = { grid: cell(), card: bar() };
-  $("pause").fire("click");
-  clock += 5000;
-  tickSecond();
-  out.paused = { grid: cell(), card: bar() };
 "#;
 
 #[test]
@@ -126,7 +122,6 @@ fn the_time_of_a_running_job_ticks_in_the_grid_and_in_the_card_without_a_new_sna
     assert_eq!(out["before"]["card"], "30s / 10m0s");
     assert_eq!(out["after"]["grid"], "35s / 20m0s", "{out}");
     assert_eq!(out["after"]["card"], "35s / 10m0s");
-    assert_eq!(out["paused"], out["after"], "a paused page stands still");
 }
 
 const RESTART: &str = r#"
