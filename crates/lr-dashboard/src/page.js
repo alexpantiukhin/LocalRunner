@@ -405,11 +405,16 @@
     var name = broker ? "The broker " + broker + (b && b.version ? " (version " + b.version + ")" : "") : "The broker";
     return name + " gives no runner verdicts for this job" + (b && b.version ? ": it may be older than this hub; upgrade it with `localrunner upgrade`." : ".");
   }
+  function isUnmanaged(broker, name) {
+    return (S.data.runners || []).some(function (g) {
+      return g.broker === broker && (g.runners || []).some(function (x) { return x.name === name && x.kind === "unmanaged"; });
+    });
+  }
   function renderFits(c) {
     var pane = $("card-runners"), note = el("p", { cls: "note", text: "The runners of every broker, as they are now." });
     if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
     if (c.fits === null) { pane.replaceChildren(el("p", { cls: "note", text: noVerdicts(c.broker) })); return; }
-    var rows = c.fits.map(function (f) {
+    var rows = c.fits.filter(function (f) { return !isUnmanaged(f.broker || c.broker, f.runner); }).map(function (f) {
       var broker = f.broker || c.broker;
       return el("tr", { "data-runner": f.runner }, [
         el("td", {}, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
