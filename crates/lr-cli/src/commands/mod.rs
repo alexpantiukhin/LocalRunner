@@ -183,7 +183,8 @@ pub enum Command {
     ///
     /// Exit code without `--json`: the job's own code. With `--json`: 0 passed, 1 did not pass
     /// (rejected included), 3 the connection to the hub was lost, 4 `--timeout` ran out, 5 the
-    /// wait itself failed (also without `--json`). Several jobs: the first non-zero code.
+    /// wait itself failed (also without `--json`). Several jobs: the first non-zero code; with
+    /// `--json` 3, 4 and 5 win over 1.
     Wait {
         /// The jobs; with none, the active jobs of `--as` (else its last job).
         #[arg(required_unless_present = "label")]

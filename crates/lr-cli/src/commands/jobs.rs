@@ -888,18 +888,20 @@ pub fn wait_result_at(
 }
 
 /// The exit code of a `wait` over several jobs after one more of them: `so_far` of the jobs
-/// before it, `job_code` of this one.
-pub fn combined_code(so_far: i32, job_code: i32, _json: bool) -> i32 {
-    match so_far {
-        0 => job_code,
+/// before it, `job_code` of this one. It is the first non-zero code, except that with `json` a
+/// wait that did not see the end ([`EXIT_LOST`], [`EXIT_TIMED_OUT`], [`EXIT_WAIT_FAILED`])
+/// replaces the 1 of a job that did not pass.
+pub fn combined_code(so_far: i32, job_code: i32, json: bool) -> i32 {
+    match (so_far, job_code) {
+        (0, _) => job_code,
+        (1, EXIT_LOST | EXIT_TIMED_OUT | EXIT_WAIT_FAILED) if json => job_code,
         _ => so_far,
     }
 }
 
 /// `wait [jobs...] [--as LABEL] [--json]`. One job: [`wait`] (its output, its exit code).
 /// Several: waits for all of them at once and prints a line per job when it ends, without the
-/// log (`log <job>` has it; `full` changes nothing there); the code is the first non-zero one,
-/// else 0.
+/// log (`log <job>` has it; `full` changes nothing there); the code is [`combined_code`] of all.
 pub async fn wait_jobs(
     layout: &Layout,
     ids: Vec<String>,
