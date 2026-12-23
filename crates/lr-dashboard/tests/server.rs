@@ -146,7 +146,7 @@ async fn queue_page_lists_jobs_with_project_source_label() {
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(
-        page.contains("<link rel=\"icon\" href=\"data:,\">")
+        page.contains("<link rel=\"icon\" href=\"data:image/svg+xml;base64,")
             && csp.contains("img-src 'self' data:"),
         "an inline icon, so the browser asks for no /favicon.ico"
     );

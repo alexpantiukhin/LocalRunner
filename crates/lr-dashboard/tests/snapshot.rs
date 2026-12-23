@@ -8,6 +8,11 @@ use sha2::Digest;
 fn assert_self_contained(html: &str) {
     assert!(html.starts_with("<!doctype html>"), "{}", &html[..40]);
     let lower = html.to_ascii_lowercase();
+    let lower = lower.replacen(
+        "<link rel=\"icon\" href=\"data:image/svg+xml;base64,",
+        "<icon ",
+        1,
+    );
     for external in [" src=", "<link", "<iframe", "<object", "<embed", "<img"] {
         assert!(!lower.contains(external), "external resource `{external}`");
     }
@@ -58,6 +63,18 @@ fn the_page_has_no_pause_export_or_save_controls() {
     ] {
         assert!(!html.contains(gone), "{gone}");
     }
+}
+
+#[test]
+fn the_logo_is_inline_in_the_header_and_is_the_favicon() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    assert!(html.contains("<link rel=\"icon\" href=\"data:image/svg+xml;base64,"));
+    let header = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
+    assert!(
+        header.contains("<svg") && header.contains("class=\"logo\""),
+        "{header}"
+    );
+    assert_self_contained(&html);
 }
 
 #[test]
