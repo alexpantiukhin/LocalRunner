@@ -2959,9 +2959,10 @@ fn the_sort_menu_sorts_like_a_header() {
     let scenario = r##"
   var ids = function () { return $("queue-body").children.map(function (r) { return r.attrs["data-job"]; }); };
   var options = function () { return $("sort-col").children.map(function (o) { return o.attrs.value; }); };
-  location.hash = "#tab=queue&sort=project";
-  handlers.hashchange();
+  var head = document.querySelectorAll("th[data-sort]").filter(function (th) { return th.dataset.sort === "project"; })[0];
+  head.fire("click");
   out.header = ids();
+  out.headerHash = location.hash;
   toQueue();
   out.unsorted = { rows: ids(), col: $("sort-col").value, locked: $("sort-dir").disabled };
   out.queueOptions = options();
@@ -2989,6 +2990,7 @@ fn the_sort_menu_sorts_like_a_header() {
 "##;
     let out = nav(scenario, "the_sort_menu_sorts_like_a_header");
     assert_eq!(out["picked"]["rows"], out["header"], "{out}");
+    assert_eq!(out["picked"]["hash"], out["headerHash"], "{out}");
     assert_ne!(out["unsorted"]["rows"], out["header"], "{out}");
     assert_eq!(out["unsorted"]["col"], "", "{out}");
     assert_eq!(out["unsorted"]["locked"], true, "{out}");
@@ -3018,4 +3020,71 @@ fn the_sort_menu_sorts_like_a_header() {
     down.reverse();
     assert_eq!(up, &down, "{out}");
     assert_eq!(out["byKind"], serde_json::json!(["Kind"]), "{out}");
+}
+
+const MENU: &str = r##"
+  var body = function () { return document.body.className.split(" ").indexOf("menu-open") >= 0; };
+  var open = function () { $("menu-toggle").fire("click"); };
+  var filtersIn = function (id) { return find($(id), function (n) { return n.className.indexOf("node-filters") >= 0; }).length; };
+  var placed = function () { return { menu: filtersIn("menu-nodes"), tab: filtersIn("tab-nodes") }; };
+"##;
+
+#[test]
+fn the_phone_menu_closes_on_its_button_outside_tap_and_escape() {
+    let scenario = format!(
+        r##"{MENU}
+  open(); out.opened = body();
+  $("menu").listeners.click[0]({{ target: $("filters") }});
+  out.inside = body();
+  $("menu").fire("click");
+  out.outside = body();
+  open(); $("menu-close").fire("click");
+  out.button = body();
+  open(); handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "INPUT", blur: function () {{}} }} }});
+  out.escape = body();
+  open(); narrow.matches = false; narrow.listeners.forEach(function (f) {{ f(narrow); }});
+  out.widened = body();
+  handlers["doc:keydown"]({{ key: "/", target: {{ tagName: "BODY" }}, preventDefault: function () {{}} }});
+  out.slashOnDesktop = body();
+"##
+    );
+    let out = nav(&scenario, "the_phone_menu_closes");
+    assert_eq!(out["opened"], true, "{out}");
+    assert_eq!(out["inside"], true, "{out}");
+    for closed in ["outside", "button", "escape", "widened", "slashOnDesktop"] {
+        assert_eq!(out[closed], false, "{closed}: {out}");
+    }
+}
+
+#[test]
+fn the_controls_of_the_current_tab_are_in_the_phone_menu() {
+    let scenario = format!(
+        r##"{MENU}
+  out.queue = $("ld-controls").hidden;
+  toNodes();
+  out.closed = placed();
+  open();
+  out.opened = placed();
+  var select = find($("menu-nodes"), function (n) {{ return n.tagName === "SELECT" && n.attrs["aria-label"] === "State"; }})[0];
+  select.value = "busy"; select.fire("change");
+  out.changed = placed();
+  $("menu-close").fire("click");
+  out.shut = placed();
+  open();
+  toQueue();
+  out.left = placed();
+  location.hash = "#tab=stats"; handlers.hashchange();
+  out.stats = $("ld-controls").hidden;
+"##
+    );
+    let out = nav(&scenario, "the_controls_of_the_current_tab");
+    let inline = serde_json::json!({"menu": 0, "tab": 1});
+    let popped = serde_json::json!({"menu": 1, "tab": 0});
+    assert_eq!(out["closed"], inline, "{out}");
+    assert_eq!(out["opened"], popped, "{out}");
+    assert_eq!(out["changed"], popped, "{out}");
+    assert_eq!(out["shut"], inline, "{out}");
+    assert_eq!(out["left"]["menu"], 0, "{out}");
+    assert_eq!(out["queue"], true, "{out}");
+    assert_eq!(out["stats"], false, "{out}");
 }

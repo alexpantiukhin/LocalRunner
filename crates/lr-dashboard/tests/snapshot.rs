@@ -262,3 +262,19 @@ fn the_style_turns_rows_into_cards_on_narrow_screens() {
         assert!(html.contains(want), "{want}");
     }
 }
+
+#[test]
+fn the_phone_menu_is_one_popup_and_long_names_wrap() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let menu = &html[html.find("id=\"menu\"").unwrap()..html.find("<main>").unwrap()];
+    for id in ["menu-close", "filters", "sort-bar", "ld-controls", "menu-nodes"] {
+        assert!(menu.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+    let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
+    for want in [
+        "body.menu-open .menu { display: block; position: fixed;",
+        ".node-filters label, .ld-controls label { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }",
+    ] {
+        assert!(style.contains(want), "{want}");
+    }
+}

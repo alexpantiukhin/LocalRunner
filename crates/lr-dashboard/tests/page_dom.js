@@ -32,7 +32,10 @@ var TABS = ["queue", "history", "stats", "nodes"];
 globalThis.document = {
   getElementById: function (id) { return ids[id] || (ids[id] = new El("div", id)); },
   querySelector: function () { return new El("meta"); },
-  querySelectorAll: function (sel) { return sel === ".tab" ? TABS.map(function (t) { return document.getElementById("tab-" + t); }) : []; },
+  querySelectorAll: function (sel) {
+    if (sel === "th[data-sort]") return heads;
+    return sel === ".tab" ? TABS.map(function (t) { return document.getElementById("tab-" + t); }) : [];
+  },
   createElement: function (t) { return new El(t); },
   createElementNS: function (ns, t) { return new El(t); },
   createTextNode: function (s) { return { textContent: s }; },
@@ -41,6 +44,9 @@ globalThis.document = {
 };
 document.activeElement = document.body;
 globalThis.window = { addEventListener: function (t, f) { handlers[t] = f; } };
+var heads = ["project", "job"].map(function (c) { var th = new El("th"); th.dataset.sort = c; return th; });
+var narrow = { matches: true, listeners: [], addEventListener: function (t, f) { this.listeners.push(f); } };
+window.matchMedia = function () { return narrow; };
 globalThis.location = { search: "", hash: "" };
 globalThis.history = { replaceState: function (a, b, h) { location.hash = h; } };
 globalThis.localStorage = { getItem: function () { return null; }, setItem: function () {} };
