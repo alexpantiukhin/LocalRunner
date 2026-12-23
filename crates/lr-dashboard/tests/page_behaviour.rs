@@ -1428,6 +1428,16 @@ fn the_graph_is_fixed_until_it_is_expanded_to_the_full_screen() {
   button("g-full").fire("click");
   handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "BODY" }} }});
   out.escaped = state();
+  button("g-full").fire("click");
+  $("help-dialog").open = true;
+  handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "BODY" }} }});
+  out.underDialog = state();
+  $("help-dialog").open = false;
+  location.hash = "#tab=queue";
+  handlers.hashchange();
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.returned = state();
 "##
     );
     let out = run_snapshot(
@@ -1459,6 +1469,28 @@ fn the_graph_is_fixed_until_it_is_expanded_to_the_full_screen() {
     assert_eq!(out["closed"]["view"], "graph-view", "{out}");
     assert_eq!(out["after"], out["fit"], "{out}");
     assert_eq!(out["escaped"]["view"], "graph-view", "{out}");
+    assert_eq!(out["underDialog"]["view"], "graph-view full", "{out}");
+    assert_eq!(out["returned"]["view"], "graph-view", "{out}");
+}
+
+#[test]
+fn a_graph_far_down_the_page_takes_the_height_of_the_window() {
+    let scenario = format!(
+        r##"{WALK}
+  El.prototype.getBoundingClientRect = function () {{ return {{ left: 0, top: 700 }}; }};
+  window.innerHeight = 800;
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.height = find($("tab-nodes"), function (n) {{ return n.className === "graph-view"; }})[0].style.height;
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_graph_far_down_the_page",
+    );
+    assert_eq!(out["height"], "776px", "{out}");
 }
 
 #[test]
