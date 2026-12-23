@@ -63,7 +63,6 @@ impl Engine {
     }
 
     pub(crate) fn start_selection(&mut self, job: &JobId) {
-        self.s.ledger().release(job);
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };
@@ -75,6 +74,7 @@ impl Engine {
         track.next_select = None;
         track.expire_exclusions(self.s.clock.now());
         let gen = track.gen;
+        self.s.ledger().begin(job.clone(), gen);
         let candidates: Vec<Candidate> = self
             .links
             .iter()
@@ -100,7 +100,7 @@ impl Engine {
             return;
         }
         let choice = Choice {
-            job: Some(job.clone()),
+            job: Some((job.clone(), gen)),
             policy: self.policy.brokers.clone(),
             req: spec.requirements.clone(),
             entry: queue_entry(job.clone(), &spec),
@@ -234,17 +234,15 @@ impl Engine {
     pub(crate) async fn on_decision(&mut self, job: &JobId, gen: u64, decision: Decision) {
         let refused = self.locally_refused();
         let Some(track) = self.tracks.get_mut(job) else {
-            self.s.ledger().release(job);
             return;
         };
         if track.gen != gen || track.stage != Stage::Selecting {
-            self.s.ledger().release(job);
             return;
         }
         match decision {
             Decision::Chosen(name) => {
                 if let Err(e) = self.s.store.set_broker(job, Some(&name)).await {
-                    self.s.ledger().release(job);
+                    self.s.ledger().release(job, gen);
                     let pause = self.policy.brokers.query_retry_s.max(1);
                     track.stage = Stage::Waiting;
                     track.wait_reason = Some("the broker choice was not saved, retrying".into());
@@ -301,7 +299,7 @@ impl Engine {
         code: ReasonCode,
         detail: String,
     ) {
-        self.s.ledger().release(job);
+        self.s.ledger().forget(job);
         if code == ReasonCode::Moved {
             let line =
                 format!("=== moved: {from} gave the order back, it starts elsewhere now ===\n");
@@ -374,7 +372,7 @@ impl Engine {
     }
 
     async fn finish(&mut self, job: &JobId, line: String, reply: CliReply, state: JobState) {
-        self.s.ledger().release(job);
+        self.s.ledger().forget(job);
         self.log_copy(job, &line).await;
         let refusal = matches!(reply, CliReply::Rejected { .. }).then(|| reply.clone());
         self.release_intake(job, refusal);

@@ -459,7 +459,7 @@ impl Engine {
             if let Some(broker) = &track.order.broker {
                 self.s
                     .ledger()
-                    .claim(track.order.job.clone(), broker.clone());
+                    .hold(track.order.job.clone(), track.gen, broker.clone());
             }
             self.tracks.insert(track.order.job.clone(), track);
         }

@@ -130,7 +130,7 @@ enum Fit {
 }
 
 pub(crate) struct Choice {
-    pub(crate) job: Option<JobId>,
+    pub(crate) job: Option<(JobId, u64)>,
     pub(crate) policy: BrokersPolicy,
     pub(crate) req: Requirements,
     pub(crate) entry: QueueEntry,
@@ -233,8 +233,8 @@ impl Choice {
     ) -> Option<String> {
         let mut ledger = self.shared.ledger();
         let name = self.first(&ledger, group, answers, fit)?;
-        if let Some(job) = &self.job {
-            ledger.claim(job.clone(), name.clone());
+        if let Some((job, gen)) = &self.job {
+            ledger.claim(job, *gen, name.clone());
         }
         Some(name)
     }
