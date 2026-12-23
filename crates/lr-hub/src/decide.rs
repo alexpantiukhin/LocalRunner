@@ -156,6 +156,7 @@ impl Engine {
             let choice = Choice {
                 policy: self.policy.brokers.clone(),
                 req: spec.requirements.clone(),
+                entry: queue_entry(job.clone(), &spec),
                 probe: Some(Box::new(spec)),
                 candidates,
                 shared: self.s.clone(),
