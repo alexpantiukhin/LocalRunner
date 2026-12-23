@@ -1,6 +1,6 @@
-//! Broker choice (spec 3.1): the order's zone boundary first, then the zones in
-//! `broker_zone_order`, the brokers of a zone queried in parallel, the choice among suitable
-//! ones by `[brokers] strategy`.
+//! Broker choice (spec 3.1): the order's zone boundary first, then the zone groups of the
+//! order's preference (`[brokers]` with the matching `[[brokers.rule]]`), the brokers of a group
+//! queried in parallel, the choice among suitable ones by its strategy.
 
 use crate::engine::Shared;
 use crate::policy::{BrokersPolicy, ZoneQuery};
@@ -378,7 +378,7 @@ impl Choice {
         out
     }
 
-    /// The broker, other than `from`, that would start the order now, nearest zone first. Only
+    /// The broker, other than `from`, that would start the order now, the preferred zone group first. Only
     /// when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
     pub(crate) async fn move_target(&self, from: &str) -> Option<String> {
         let groups = self.groups();

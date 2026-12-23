@@ -37,7 +37,8 @@ pub trait BrokerRanker: Send + Sync {
     ) -> Vec<Ranked<BrokerCandidate>>;
 }
 
-/// The ranking of `[brokers]` in `hub-policy.toml`: `broker_zone_order`, `order` and `strategy`.
+/// The ranking of `[brokers]` in `hub-policy.toml`: `broker_zone_order`, `order` and `strategy`,
+/// each taken from the first `[[brokers.rule]]` that matches the order when the rule sets it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolicyRanker;
 
@@ -45,18 +46,19 @@ impl BrokerRanker for PolicyRanker {
     fn zone_groups(
         &self,
         policy: &BrokersPolicy,
-        _entry: &QueueEntry,
+        entry: &QueueEntry,
         brokers: &[(String, Zone)],
     ) -> Vec<Vec<String>> {
+        let preference = policy.preference(entry);
         let group = |wanted: Option<Zone>| {
             let names = brokers
                 .iter()
                 .filter(|(_, zone)| wanted.is_none_or(|w| *zone == w))
                 .map(|(n, _)| n.clone())
                 .collect();
-            ranked(names, &policy.order)
+            ranked(names, preference.order)
         };
-        let groups = match &policy.broker_zone_order {
+        let groups = match preference.zone_order {
             ZoneOrder::Ranked(zones) => zones.iter().map(|z| group(Some(*z))).collect(),
             ZoneOrder::Any => vec![group(None)],
         };
@@ -69,16 +71,17 @@ impl BrokerRanker for PolicyRanker {
     fn rank(
         &self,
         policy: &BrokersPolicy,
-        _entry: &QueueEntry,
+        entry: &QueueEntry,
         mut fitting: Vec<BrokerCandidate>,
     ) -> Vec<Ranked<BrokerCandidate>> {
-        if policy.strategy == BrokerStrategy::LeastLoaded {
+        let strategy = policy.preference(entry).strategy;
+        if strategy == BrokerStrategy::LeastLoaded {
             fitting.sort_by_key(|c| std::cmp::Reverse(c.runners));
         }
         fitting
             .into_iter()
             .map(|candidate| {
-                let reason = match policy.strategy {
+                let reason = match strategy {
                     BrokerStrategy::First => "configured order".to_string(),
                     BrokerStrategy::LeastLoaded => {
                         format!("{} suitable runners", candidate.runners)
