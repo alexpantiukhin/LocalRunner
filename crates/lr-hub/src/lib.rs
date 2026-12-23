@@ -22,6 +22,7 @@ mod orders;
 pub use orders::{order_needs, NotDerived, RunResources};
 mod outbox;
 pub mod policy;
+mod rank;
 pub mod reaper;
 mod relay;
 pub mod select;
@@ -33,3 +34,4 @@ pub use policy::{
     parse_hub_policy, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError, OnExpire,
     OutboxPolicy, ZoneQuery,
 };
+pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};

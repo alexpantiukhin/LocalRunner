@@ -35,6 +35,37 @@ impl BrokerRanker for ByNameDesc {
     }
 }
 
+struct Inventing;
+
+impl BrokerRanker for Inventing {
+    fn zone_groups(
+        &self,
+        policy: &BrokersPolicy,
+        entry: &QueueEntry,
+        brokers: &[(String, Zone)],
+    ) -> Vec<Vec<String>> {
+        let mut groups = PolicyRanker.zone_groups(policy, entry, brokers);
+        for g in &mut groups {
+            g.insert(0, "ghost".into());
+        }
+        groups
+    }
+
+    fn rank(
+        &self,
+        policy: &BrokersPolicy,
+        entry: &QueueEntry,
+        fitting: Vec<BrokerCandidate>,
+    ) -> Vec<Ranked<BrokerCandidate>> {
+        let mut ranked = PolicyRanker.rank(policy, entry, fitting);
+        if let Some(mut ghost) = ranked.first().cloned() {
+            ghost.candidate.name = "ghost".into();
+            ranked.insert(0, ghost);
+        }
+        ranked
+    }
+}
+
 #[derive(Default)]
 struct Recording {
     seen: Mutex<Vec<String>>,
@@ -103,4 +134,19 @@ async fn a_ranker_never_sees_a_broker_outside_the_order_zones() {
     let mut seen = ranker.seen.lock().unwrap().clone();
     seen.dedup();
     assert_eq!(seen, ["local"]);
+}
+
+#[tokio::test]
+async fn a_broker_name_a_ranker_invents_is_ignored() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    let lan_a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    let hub = Hub::new(rig.deps()).with_ranker(Arc::new(Inventing));
+    tokio::spawn(hub.run());
+    wait_connected(&[&lan_a]).await;
+    rig.cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan_a, "order placed", || lan_a.orders().len() == 1).await;
 }

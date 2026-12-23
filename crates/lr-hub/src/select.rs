@@ -3,10 +3,11 @@
 //! ones by `[brokers] strategy`.
 
 use crate::engine::Shared;
-use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneQuery};
+use crate::policy::{BrokersPolicy, ZoneQuery};
+use crate::rank::BrokerCandidate;
 use crate::LOCAL_BROKER;
 use lr_abstractions::Frame;
-use lr_core::{satisfies, Requirements, Zone};
+use lr_core::{satisfies, QueueEntry, Requirements, Zone};
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode, RejectReason,
     RunnerCaps,
@@ -122,6 +123,7 @@ pub(crate) struct Candidate {
 pub(crate) struct Choice {
     pub(crate) policy: BrokersPolicy,
     pub(crate) req: Requirements,
+    pub(crate) entry: QueueEntry,
     pub(crate) probe: Option<Box<OrderSpec>>,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) shared: Arc<Shared>,
@@ -138,23 +140,23 @@ enum Pass {
 impl Choice {
     fn groups(&self) -> Vec<Vec<Candidate>> {
         let allowed = allowed_zones(&self.req);
-        self.policy
-            .broker_zone_order
+        let within: Vec<&Candidate> = self
+            .candidates
             .iter()
-            .filter(|z| allowed.contains(z))
-            .map(|z| {
-                let names = self
-                    .candidates
-                    .iter()
-                    .filter(|c| c.zone == *z)
-                    .map(|c| c.name.clone())
-                    .collect();
-                ranked(names, &self.policy.order)
-                    .into_iter()
-                    .filter_map(|n| self.candidates.iter().find(|c| c.name == n).cloned())
+            .filter(|c| allowed.contains(&c.zone))
+            .collect();
+        let brokers: Vec<(String, Zone)> =
+            within.iter().map(|c| (c.name.clone(), c.zone)).collect();
+        self.shared
+            .ranker
+            .zone_groups(&self.policy, &self.entry, &brokers)
+            .into_iter()
+            .map(|g| {
+                g.into_iter()
+                    .filter_map(|n| within.iter().find(|c| c.name == n).map(|c| (*c).clone()))
                     .collect::<Vec<_>>()
             })
-            .filter(|g: &Vec<Candidate>| !g.is_empty())
+            .filter(|g| !g.is_empty())
             .collect()
     }
 
@@ -209,27 +211,29 @@ impl Choice {
         answers: &BTreeMap<String, Answer>,
         only_now: bool,
     ) -> Option<String> {
-        let fits: Vec<(&str, usize)> = group
+        let fitting: Vec<BrokerCandidate> = group
             .iter()
             .filter_map(|c| match answers.get(&c.name) {
                 Some(Answer::Runners(r, now)) if !only_now || *now == Some(true) => {
-                    suitable(r, &self.req).ok().map(|n| (c.name.as_str(), n))
+                    suitable(r, &self.req).ok().map(|n| BrokerCandidate {
+                        name: c.name.clone(),
+                        zone: c.zone,
+                        runners: n,
+                    })
                 }
                 _ => None,
             })
             .collect();
-        let best = match self.policy.strategy {
-            BrokerStrategy::First => fits.first().copied(),
-            BrokerStrategy::LeastLoaded => {
-                fits.iter()
-                    .copied()
-                    .fold(None, |acc: Option<(&str, usize)>, x| match acc {
-                        Some(a) if a.1 >= x.1 => Some(a),
-                        _ => Some(x),
-                    })
-            }
-        };
-        best.map(|(n, _)| n.to_string())
+        if fitting.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = fitting.iter().map(|c| c.name.clone()).collect();
+        self.shared
+            .ranker
+            .rank(&self.policy, &self.entry, fitting)
+            .into_iter()
+            .map(|r| r.candidate.name)
+            .find(|n| names.contains(n))
     }
 
     async fn pass(&self) -> Pass {

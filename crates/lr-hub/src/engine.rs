@@ -3,6 +3,7 @@ use crate::deps::HubDeps;
 use crate::limits::{Overflow, Overflows};
 use crate::orders::JobIds;
 use crate::policy::HubPolicy;
+use crate::rank::{BrokerRanker, PolicyRanker};
 use crate::reaper::{Reaper, Timing, Watched};
 use crate::select::Decision;
 use crate::track::{Finished, Link, Stage, Track};
@@ -53,6 +54,7 @@ pub(crate) struct Shared {
     pub(crate) name: String,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
+    pub(crate) ranker: Arc<dyn BrokerRanker>,
     pub(crate) pending: Pending,
     pub(crate) bus: broadcast::Sender<DashboardEvent>,
     next_req: AtomicU64,
@@ -153,6 +155,7 @@ pub struct Hub {
     reload_logging: Option<ReloadLogging>,
     reload_policy: Option<ReloadPolicy>,
     timing: Timing,
+    ranker: Arc<dyn BrokerRanker>,
 }
 
 impl Hub {
@@ -163,7 +166,14 @@ impl Hub {
             reload_logging: None,
             reload_policy: None,
             timing: Timing::default(),
+            ranker: Arc::new(PolicyRanker),
         }
+    }
+
+    /// Ranks brokers with `ranker` instead of [`PolicyRanker`].
+    pub fn with_ranker(mut self, ranker: Arc<dyn BrokerRanker>) -> Hub {
+        self.ranker = ranker;
+        self
     }
 
     /// Runs the dead-submitter rule on the given schedule instead of the production one.
@@ -193,9 +203,11 @@ impl Hub {
         let reload_logging = self.reload_logging;
         let reload_policy = self.reload_policy;
         let timing = self.timing;
+        let ranker = self.ranker;
         let shared = Arc::new(Shared {
             reload_logging,
             reload_policy,
+            ranker,
             clock: d.clock.clone(),
             store: d.store,
             dialer: d.dialer,

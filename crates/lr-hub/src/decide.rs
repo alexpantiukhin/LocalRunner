@@ -3,6 +3,7 @@ use crate::engine::{
 };
 use crate::limits::{Overflow, RECENT_MAX};
 use crate::orders::order_payload;
+use crate::rank::queue_entry;
 use crate::select::{allowed_zones, broker_zone, Candidate, Choice, Decision};
 use crate::track::{Finished, Stage};
 use lr_abstractions::{Frame, Level, OutboxKind};
@@ -37,6 +38,7 @@ impl Engine {
         let choice = Choice {
             policy: self.policy.brokers.clone(),
             req: spec.requirements.clone(),
+            entry: queue_entry(JobId(String::new()), &spec),
             probe: Some(Box::new(spec.clone())),
             candidates,
             shared: self.s.clone(),
@@ -98,6 +100,7 @@ impl Engine {
         let choice = Choice {
             policy: self.policy.brokers.clone(),
             req: spec.requirements.clone(),
+            entry: queue_entry(job.clone(), &spec),
             probe: Some(Box::new(spec)),
             candidates,
             shared: self.s.clone(),
