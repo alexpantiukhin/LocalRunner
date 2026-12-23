@@ -469,7 +469,7 @@ async fn a_broker_listening_in_a_container_still_knows_the_networks_it_stands_in
     let h = Harness::start(
         "[listen]\naddress = \"container\"\n\n[networks]\nlan = [\"127.0.0.0/8\"]\n",
     );
-    let _r1 = h.local_runner(ALEX, "r1", linux()).await;
+    let _r1 = h.local_runner("alex", "r1", linux()).await;
     let mut hub = h.member_hub("m1", "ci-box", "127.0.0.5").await;
     let reply = hub.read(ReadRequest::Runners).await;
     let ReadReply::Runners { runners, .. } = reply else {
