@@ -9,7 +9,7 @@ use crate::net::{MergedListener, NetAdmission, RoutingDialer};
 use crate::paths::Layout;
 use crate::runner_config::{check_runner_name, elevation_allowed, RunnerConfig};
 use crate::secrets::ConfigSecrets;
-use lr_abstractions::{Clock, Dialer, Listener, Role};
+use lr_abstractions::{Clock, Dialer, Files, Listener, Role};
 use lr_broker::policy::{ActivePolicy, HostResources};
 use lr_broker::{Broker, BrokerDeps, BrokerHandle};
 use lr_exec::{ExecRunner, OsProcessInspector, SystemClock};
@@ -442,6 +442,19 @@ pub async fn runner(
         eprintln!("runner {name}: warning: {risk}");
     }
     let problems = finish_settings(layout, &mut cfg);
+    if let Some(max_gb) = cfg.settings.cache.max_size_gb {
+        let max = max_gb.saturating_mul(1024);
+        let note = StdFiles
+            .size(&cfg.settings.job_root.join("cache"))
+            .await
+            .ok()
+            .and_then(|used| {
+                crate::doctor::cache_fit_note(cfg.settings.disk_mb, used / (1024 * 1024), max)
+            });
+        if let Some(note) = note {
+            eprintln!("runner {name}: warning: {note}");
+        }
+    }
     let clock = clock();
     let logger = logger(layout, &dir, Role::Runner, clock.clone(), foreground)?;
     let store =

@@ -778,6 +778,19 @@ pub fn disk_note(
     }
 }
 
+/// What `doctor` and a runner start say when the cache limit `max_mb` is more than the cache
+/// disk can hold: its free space `free_mb` and the `used_mb` of cache already on it. A free
+/// space of 0 counts as not measured.
+pub fn cache_fit_note(free_mb: u64, used_mb: u64, max_mb: u64) -> Option<String> {
+    let sum = free_mb.saturating_add(used_mb);
+    (free_mb != 0 && max_mb > sum).then(|| {
+        format!(
+            "max_size_gb {} does not fit on the cache disk: {free_mb} MB free and {used_mb} MB of cache make {sum} MB; lower it: localrunner config set runner:<name> cache.max_size_gb <GB>, or set cache.min_free_gb",
+            max_mb / 1024
+        )
+    })
+}
+
 /// The disk warnings of the runners in `per`; `own` holds the settings of the runners of this
 /// installation by name.
 pub fn runner_disk_checks(
@@ -789,14 +802,22 @@ pub fn runner_disk_checks(
             runners
                 .iter()
                 .filter(|r| r.online && !crate::commands::read_cmd::is_unmanaged(r))
-                .filter_map(move |r| {
+                .flat_map(move |r| {
                     let mine = own
                         .iter()
                         .find(|(n, _)| crate::commands::upgrade_pool::is_own_name(&r.name, n))
                         .map(|(_, s)| s);
-                    disk_note(r.caps.disk_mb, r.caps.accept_min_free_disk_mb, mine).map(|note| {
+                    let disk = disk_note(r.caps.disk_mb, r.caps.accept_min_free_disk_mb, mine)
+                        .map(|note| ("disk", note));
+                    let cache = r
+                        .caps
+                        .cache_used_mb
+                        .zip(r.caps.cache_max_mb)
+                        .and_then(|(used, max)| cache_fit_note(r.caps.disk_mb, used, max))
+                        .map(|note| ("cache", note));
+                    disk.into_iter().chain(cache).map(move |(what, note)| {
                         check(
-                            format!("broker {broker} runner {} disk", r.name),
+                            format!("broker {broker} runner {} {what}", r.name),
                             Status::Warn,
                             note,
                         )
