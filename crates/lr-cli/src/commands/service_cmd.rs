@@ -196,7 +196,12 @@ pub struct Deadline<'a> {
 
 impl Deadline<'_> {
     fn check(&self) -> Result<(), String> {
-        Ok(())
+        match self.not_after {
+            Some(limit) if self.clock.now() > limit => Err(format!(
+                "the service was not touched: the rights were given after {limit}, when `localrunner upgrade` no longer waits and has started or is about to start the roles again; update the service now with `localrunner broker update-service`"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

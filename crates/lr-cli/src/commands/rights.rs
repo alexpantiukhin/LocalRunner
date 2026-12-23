@@ -221,8 +221,9 @@ fn this_binary() -> Result<std::path::PathBuf, String> {
 }
 
 /// Asks ahead of a step whether it may run with administrator rights, so nothing but the OS
-/// prompt is left for the step itself: `true` when the process has the rights or `yes` answers,
-/// `false` with `--no-elevate`, on a no, or without a terminal to ask on.
+/// prompt is left for the step itself: `false` with `--no-elevate`, which leaves the step to the
+/// user also in a process that has the rights; `true` when the process has them or `yes`
+/// answers; `false` on a no or without a terminal to ask on.
 pub fn agree(
     need: &Need<'_>,
     session: &Session,
@@ -230,13 +231,10 @@ pub fn agree(
     yes: bool,
     console: &mut Console<'_>,
 ) -> bool {
-    if session.elevated || session.child {
-        return true;
-    }
     if session.no_elevate {
         return false;
     }
-    if yes {
+    if yes || session.elevated || session.child {
         return true;
     }
     if !console.terminal {

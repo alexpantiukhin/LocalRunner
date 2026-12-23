@@ -659,7 +659,7 @@ impl Job<'_> {
                     STARTED_WITHIN,
                     start,
                     false,
-                    || running_roles(self.layout),
+                    || roles.answering_roles(self.layout),
                 )
                 .await
                 .unwrap_or(1),
