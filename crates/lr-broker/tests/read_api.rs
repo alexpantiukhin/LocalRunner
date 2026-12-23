@@ -1748,3 +1748,20 @@ async fn the_run_keeps_the_system_the_runner_reported_when_it_was_assigned() {
         "a runner that reported none leaves the system unknown"
     );
 }
+
+#[tokio::test]
+async fn history_show_gives_the_bound_arguments_of_the_order() {
+    let h = Harness::start("");
+    let mut alex = h.local_hub("alex").await;
+    let mut placed = order("j1", req(512, 1, 60));
+    let bound = vec![("ref".to_string(), "main".to_string())];
+    if let HubToBroker::Order(o) = &mut placed {
+        o.spec.bound_args = bound.clone();
+    }
+    alex.send(&placed).await;
+    alex.accepted().await;
+    let ReadReply::Job(d) = alex.read(show("j1")).await else {
+        panic!("own order")
+    };
+    assert_eq!(d.needs.expect("own order has needs").bound_args, bound);
+}

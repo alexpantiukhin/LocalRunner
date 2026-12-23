@@ -165,3 +165,17 @@ fn an_order_without_disk_retry_still_reads() {
     let retry: DiskRetry = serde_json::from_value(json!({})).unwrap();
     assert_eq!(retry, DiskRetry::default());
 }
+
+#[test]
+fn bound_args_are_optional_on_the_wire() {
+    let v = serde_json::to_value(order_spec()).unwrap();
+    assert!(!keys(&v).contains(&"bound_args".to_string()), "{v}");
+    let old: OrderSpec = serde_json::from_value(v).unwrap();
+    assert!(old.bound_args.is_empty());
+
+    let mut newer = order_spec();
+    newer.bound_args = vec![("ref".into(), "main".into())];
+    let parsed: OrderSpec =
+        serde_json::from_value(serde_json::to_value(&newer).unwrap()).unwrap();
+    assert_eq!(parsed, newer);
+}

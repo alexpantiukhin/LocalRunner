@@ -1,4 +1,4 @@
-use lr_core::{bind_args, ArgSpec, ProfileError, StepSpec};
+use lr_core::{bind_args, bound_values, ArgSpec, ProfileError, StepSpec};
 
 fn spec(name: &str) -> ArgSpec {
     ArgSpec {
@@ -213,4 +213,24 @@ fn the_refusal_marks_an_argument_of_optional_segments_only_as_optional() {
     assert!(err.contains("pkg (required"), "{err}");
     assert!(err.contains("filter (optional"), "{err}");
     assert!(!err.contains("filter (required"), "{err}");
+}
+
+#[test]
+fn bound_values_are_the_given_and_default_values_in_declared_order() {
+    let specs = [
+        spec("pkg"),
+        ArgSpec {
+            default: Some("main".into()),
+            ..spec("ref")
+        },
+        ArgSpec {
+            many: true,
+            join: ",".into(),
+            ..spec("abis")
+        },
+    ];
+    assert_eq!(
+        bound_values(&specs, &given(&[("abis", "a"), ("abis", "b")])).unwrap(),
+        given(&[("ref", "main"), ("abis", "a,b")])
+    );
 }
