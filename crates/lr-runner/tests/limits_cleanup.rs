@@ -2,10 +2,12 @@ mod common;
 
 use common::*;
 use lr_abstractions::fakes::{JobScript, StepScript};
-use lr_abstractions::{Enforce, Exceeded, LimitedResource, Usage};
-use lr_core::JobState;
+use lr_abstractions::{
+    CacheEntry, CacheKey, Enforce, Exceeded, Files, LimitedResource, RunnerStore, Usage,
+};
+use lr_core::{JobState, Timestamp};
 use lr_proto::{AssignSpec, ReasonCode, WireEnforce, WireLimits};
-use lr_runner::{CleanupOn, RunnerSettings};
+use lr_runner::{CacheLayout, CleanupOn, Retention, RunnerSettings};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -565,4 +567,170 @@ async fn a_message_about_disk_in_a_passing_job_changes_nothing() {
     let r = result_of(&b.until_result().await);
     assert_eq!(r.state, JobState::Passed);
     assert_eq!(r.reason, None);
+}
+
+const GB: u64 = 1024 * 1024 * 1024;
+const DAY: u64 = 86_400_000;
+
+fn key(name: &str) -> CacheKey {
+    CacheKey {
+        client: "client-1".into(),
+        project: "acme/app".into(),
+        name: name.into(),
+    }
+}
+
+fn cache_dir(name: &str) -> PathBuf {
+    CacheLayout::new(state_dir()).path(&key(name))
+}
+
+fn stray() -> PathBuf {
+    state_dir().join("cache").join("stray")
+}
+
+fn put_stray(rig: &Rig) {
+    rig.files
+        .put(&stray().join("p").join("n").join("f"), b"0123456789");
+}
+
+async fn index(rig: &Rig, name: &str, bytes: u64, last_used: u64) {
+    let dir = cache_dir(name);
+    rig.files.put(&dir.join("f"), b"12345");
+    rig.store
+        .upsert_cache(CacheEntry {
+            key: key(name),
+            path: dir.display().to_string(),
+            bytes,
+            last_used: Timestamp(last_used),
+        })
+        .await
+        .unwrap();
+}
+
+async fn indexed(rig: &Rig) -> Vec<String> {
+    let entries = rig.store.cache_entries().await.unwrap();
+    entries.into_iter().map(|e| e.key.name).collect()
+}
+
+fn limited_to_one_gb() -> Rig {
+    let mut rig = Rig::new();
+    rig.settings.cache = Retention {
+        max_size_gb: Some(1),
+        retention_days: None,
+    };
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig
+}
+
+fn cached_job(cache: &str) -> AssignSpec {
+    let mut spec = worktree_spec("/w/tree", vec![step("b", "make", 600)], 600);
+    spec.requirements.cache = vec![cache.to_string()];
+    spec
+}
+
+async fn run_one_job(b: &Broker, spec: AssignSpec) {
+    b.assign("job-1", 1, spec).await;
+    assert_eq!(result_of(&b.until_result().await).state, JobState::Passed);
+}
+
+#[tokio::test]
+async fn unindexed_content_goes_before_an_indexed_entry() {
+    let rig = limited_to_one_gb();
+    index(&rig, "kept", GB, START - 15 * DAY).await;
+    put_stray(&rig);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    assert!(rig.files.is_dir(&cache_dir("kept")));
+    assert_eq!(indexed(&rig).await, ["kept"]);
+}
+
+#[tokio::test]
+async fn unindexed_content_stays_while_the_cache_is_within_the_limit() {
+    let rig = limited_to_one_gb();
+    put_stray(&rig);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(rig.files.file(&stray().join("p/n/f")).is_some());
+}
+
+#[tokio::test]
+async fn unindexed_content_of_a_cache_in_use_is_never_removed() {
+    let rig = limited_to_one_gb();
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "old", 2 * GB, START).await;
+    let used = cache_dir("target");
+    rig.files.put(&used.join("f"), b"in use");
+    let sibling = used.parent().unwrap().join("leftover");
+    rig.files.put(&sibling.join("f"), b"x");
+    let beside = used.parent().unwrap().join("note");
+    rig.files.put(&beside, b"x");
+    run_one_job(&b, cached_job("target")).await;
+    assert!(rig.files.file(&used.join("f")).is_some());
+    assert!(!rig.files.exists(&sibling).await.unwrap());
+    assert!(!rig.files.exists(&beside).await.unwrap());
+}
+
+#[tokio::test]
+async fn unindexed_content_is_removed_only_inside_the_cache_folder() {
+    let rig = limited_to_one_gb();
+    let outside = [
+        state_dir().join("runner.toml"),
+        state_dir().join("workspace/own/x/f"),
+        state_dir().join("cache-other/f"),
+        PathBuf::from("/w/tree/f"),
+    ];
+    for path in &outside {
+        rig.files.put(path, b"keep");
+    }
+    index(&rig, "big", 2 * GB, START).await;
+    put_stray(&rig);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    for path in &outside {
+        assert!(rig.files.file(path).is_some(), "{path:?}");
+    }
+}
+
+#[tokio::test]
+async fn unindexed_content_is_counted_and_cleaned_but_not_a_cache_in_use() {
+    let rig = Rig::new();
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.script("job-1", JobScript::new(vec![StepScript::new(600 * SEC, 0)]));
+    let (c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, cached_job("target")).await;
+    b.next_job_msg().await.unwrap();
+    rig.settle().await;
+    let used = cache_dir("target");
+    rig.files.put(&used.join("f"), b"in use");
+    put_stray(&rig);
+    assert_eq!(c.clean_cache(Some(1), false).await.unwrap(), (0, 0));
+    assert_eq!(c.clean_cache(None, true).await.unwrap(), (1, 10));
+    assert!(rig.files.exists(&stray()).await.unwrap());
+    assert_eq!(c.clean_cache(None, false).await.unwrap(), (1, 10));
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    assert!(rig.files.file(&used.join("f")).is_some());
+}
+
+#[tokio::test]
+async fn an_undeletable_directory_does_not_stop_the_sweep() {
+    let rig = limited_to_one_gb();
+    index(&rig, "big", 2 * GB, START).await;
+    let locked = state_dir().join("cache").join("a-locked");
+    rig.files.put(&locked.join("f"), b"x");
+    rig.files.refuse_removal(&locked);
+    put_stray(&rig);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    run_one_job(&b, job(0, 0)).await;
+    assert!(rig.files.is_dir(&locked));
+    assert!(!rig.files.exists(&stray()).await.unwrap());
+    assert!(indexed(&rig).await.is_empty());
 }

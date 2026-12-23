@@ -14,6 +14,7 @@ enum Node {
 struct State {
     nodes: BTreeMap<PathBuf, Node>,
     failing: Option<String>,
+    stuck: Vec<PathBuf>,
 }
 
 /// A file system in memory: directories and files by path. Clones share the same tree.
@@ -61,6 +62,11 @@ impl MemoryFiles {
         self.state.lock().unwrap().failing = reason.map(str::to_string);
     }
 
+    /// Makes [`Files::remove_dir_all`] of `path` fail and leave it in place.
+    pub fn refuse_removal(&self, path: &Path) {
+        self.state.lock().unwrap().stuck.push(path.to_path_buf());
+    }
+
     fn check(&self) -> Result<std::sync::MutexGuard<'_, State>, FilesError> {
         let s = self.state.lock().unwrap();
         match &s.failing {
@@ -99,6 +105,9 @@ impl Files for MemoryFiles {
 
     async fn remove_dir_all(&self, path: &Path) -> Result<(), FilesError> {
         let mut s = self.check()?;
+        if s.stuck.iter().any(|p| p == path) {
+            return Err(FilesError(format!("{} is locked", path.display())));
+        }
         s.nodes.retain(|p, _| !p.starts_with(path));
         Ok(())
     }
