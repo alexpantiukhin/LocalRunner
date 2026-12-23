@@ -458,7 +458,7 @@ async fn at_a_terminal_the_user_picks_wait_cancel_or_abort() {
         c.typed = typed;
         let o = run(c).await;
         assert_eq!(o.told.first().map(|t| t.1), told, "{typed:?}: {:?}", o.out);
-        assert!(o.out.contains("[w]ait"), "{}", o.out);
+        assert!(o.out.contains("[w/c/N]: "), "{}", o.out);
         if told.is_none() {
             assert_eq!(o.result, Ok(1));
             assert!(o.out.ends_with("aborted\n"), "{}", o.out);

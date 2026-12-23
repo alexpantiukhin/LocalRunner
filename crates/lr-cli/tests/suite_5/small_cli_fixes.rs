@@ -1,6 +1,5 @@
 use clap::Parser;
 use lr_cli::commands::args::{label_flag_hint, newer_release_hint};
-use lr_cli::commands::confirm::{confirm_short, Console};
 use lr_cli::commands::Cli;
 
 fn words(args: &[&str]) -> Vec<String> {
@@ -39,38 +38,6 @@ fn other_commands_keep_their_own_label_flag() {
 fn an_empty_value_is_accepted_in_the_equals_form() {
     assert!(Cli::try_parse_from(["localrunner", "wait", "j1", "--as="]).is_ok());
     assert!(Cli::try_parse_from(["localrunner", "jobs", "--as="]).is_ok());
-}
-
-fn ask(answer: &str, terminal: bool) -> (Result<bool, String>, String) {
-    let mut input = std::io::Cursor::new(answer.as_bytes().to_vec());
-    let mut out = Vec::new();
-    let result = confirm_short(
-        "x needs rights",
-        "ask now?",
-        false,
-        &mut Console {
-            terminal,
-            input: &mut input,
-            out: &mut out,
-        },
-    );
-    (result, String::from_utf8(out).unwrap())
-}
-
-#[test]
-fn the_short_question_takes_y_and_yes_and_shows_the_default() {
-    for yes in ["y\n", "Y\n", "yes\n", "YES\n"] {
-        let (r, out) = ask(yes, true);
-        assert_eq!(r, Ok(true), "{yes:?}");
-        assert_eq!(out, "ask now? [y/N]: ");
-    }
-    for no in ["\n", "n\n", "no\n", "ye\n"] {
-        assert_eq!(ask(no, true).0, Ok(false), "{no:?}");
-    }
-    assert_eq!(
-        ask("y\n", false).0,
-        Err("x needs rights; confirm with --yes".into())
-    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
 use lr_cli::commands::admin_cmd::remove_asked;
-use lr_cli::commands::confirm::{confirm, proceed, Console};
+use lr_cli::commands::confirm::{confirm, pick, proceed, Console, Strength};
 use lr_cli::commands::down_cmd::down_asked;
 use lr_cli::commands::jobs::cancel_asked;
 use lr_proto::{AdminRequest, DownMode};
@@ -78,7 +78,7 @@ fn the_upgrade_cancel_prompt_counts_only_the_jobs_of_this_installation() {
 #[test]
 fn yes_flag_confirms_without_a_prompt() {
     let (answer, out) = run(&NO_TERMINAL, |c| {
-        confirm("x deletes y", "delete y?", true, c)
+        confirm("x deletes y", "delete y?", Strength::Destructive, true, c)
     });
     assert_eq!((answer, out), (Ok(true), String::new()));
 }
@@ -86,7 +86,7 @@ fn yes_flag_confirms_without_a_prompt() {
 #[test]
 fn without_a_terminal_nothing_is_read_and_the_action_is_refused() {
     let (answer, out) = run(&NO_TERMINAL, |c| {
-        confirm("x deletes y", "delete y?", false, c)
+        confirm("x deletes y", "delete y?", Strength::Destructive, false, c)
     });
     assert_eq!(answer, Err(format!("x deletes y{NO_YES}")));
     assert!(out.is_empty(), "{out}");
@@ -100,7 +100,7 @@ fn on_a_terminal_only_yes_in_any_case_confirms() {
                 terminal: true,
                 input,
             },
-            |c| confirm("x deletes y", "delete y?", false, c),
+            |c| confirm("x deletes y", "delete y?", Strength::Destructive, false, c),
         )
     };
     let (answer, out) = ask("yes\n");
@@ -114,12 +114,60 @@ fn on_a_terminal_only_yes_in_any_case_confirms() {
 
 #[test]
 fn proceed_says_aborted_when_not_confirmed() {
-    let (answer, out) = run(&NO, |c| proceed("x deletes y", "delete y?", false, c));
+    let (answer, out) = run(&NO, |c| proceed("x deletes y", "delete y?", Strength::Destructive, false, c));
     assert_eq!(answer, Ok(false));
     assert!(out.ends_with("aborted\n"), "{out}");
-    let (answer, out) = run(&YES, |c| proceed("x deletes y", "delete y?", false, c));
+    let (answer, out) = run(&YES, |c| proceed("x deletes y", "delete y?", Strength::Destructive, false, c));
     assert_eq!(answer, Ok(true));
     assert!(!out.contains("aborted"), "{out}");
+}
+
+#[test]
+fn a_normal_question_takes_y_and_yes_and_a_destructive_one_only_yes() {
+    let ask = |strength, input| {
+        run(
+            &Typed {
+                terminal: true,
+                input,
+            },
+            |c| confirm("x deletes y", "delete y?", strength, false, c),
+        )
+    };
+    assert_eq!(
+        ask(Strength::Normal, "y\n"),
+        (Ok(true), "delete y? [y/N]: ".into())
+    );
+    assert_eq!(ask(Strength::Normal, " YES \n").0, Ok(true));
+    assert_eq!(ask(Strength::Normal, "\n").0, Ok(false));
+    assert_eq!(
+        ask(Strength::Destructive, "y\n"),
+        (Ok(false), "delete y? type yes: ".into())
+    );
+    assert_eq!(ask(Strength::Destructive, "Yes\n").0, Ok(true));
+}
+
+#[test]
+fn a_choice_takes_the_key_or_the_word_and_aborts_otherwise() {
+    let ask = |terminal, input| {
+        run(&Typed { terminal, input }, |c| {
+            pick(
+                "confirm with --yes",
+                "go?",
+                &[('w', "wait"), ('c', "cancel")],
+                c,
+            )
+        })
+    };
+    assert_eq!(ask(true, "w\n"), (Ok(Some(0)), "go? [w/c/N]: ".into()));
+    assert_eq!(ask(true, "Cancel\n").0, Ok(Some(1)));
+    assert_eq!(
+        ask(true, "\n"),
+        (Ok(None), "go? [w/c/N]: aborted\n".into())
+    );
+    assert_eq!(
+        ask(false, "w\n"),
+        (Err("confirm with --yes".into()), String::new())
+    );
 }
 
 #[tokio::test]

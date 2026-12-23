@@ -177,7 +177,7 @@ fn the_offer_lists_the_old_copies_and_updates_them_after_a_yes() {
     let shown = String::from_utf8(out).unwrap();
     assert!(shown.contains("0.5.0 -> 0.12.0"), "{shown}");
     assert!(
-        shown.contains("update the plugins now? type yes"),
+        shown.contains("update the plugins now? [y/N]"),
         "{shown}"
     );
 }
