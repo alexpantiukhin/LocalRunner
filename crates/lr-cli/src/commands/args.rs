@@ -312,6 +312,10 @@ pub enum BrokerAction {
         /// Print what would be done and change nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Refuse to touch the service after this time (`upgrade` sets it for its elevated
+        /// step).
+        #[arg(long, hide = true, require_equals = true, value_name = "UNIX_MS")]
+        not_after: Option<u64>,
     },
     /// Print a join code.
     Add {

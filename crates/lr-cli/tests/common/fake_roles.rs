@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_pool::PoolRunner;
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
@@ -57,6 +58,8 @@ pub struct FakeRoles {
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
     pub update_fails: bool,
+    /// The roles that answer after they were started.
+    pub answering: Mutex<RunningRoles>,
 }
 
 impl FakeRoles {
@@ -94,6 +97,7 @@ impl FakeRoles {
             events: Arc::default(),
             agrees: true,
             update_fails: false,
+            answering: Mutex::default(),
         }
     }
 
@@ -232,6 +236,10 @@ impl Roles for FakeRoles {
 
     fn broker_is_service(&self) -> bool {
         self.service
+    }
+
+    async fn answering_roles(&self, _layout: &Layout) -> RunningRoles {
+        self.answering.lock().unwrap().clone()
     }
 
     fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {

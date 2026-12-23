@@ -424,25 +424,31 @@ pub async fn up_with(
     within: Duration,
     start: Spawn<'_>,
 ) -> Result<i32, String> {
-    up_with_services(layout, role, within, start, true).await
+    up_with_services(layout, role, within, start, true, || running_roles(layout)).await
 }
 
 /// [`up_with`]; a runner whose OS service is installed but does not run makes the exit code 1
 /// only when `stopped_service_fails` (`upgrade` names it itself and does not fail for it).
-pub async fn up_with_services(
+/// `probe` tells which roles answer.
+pub async fn up_with_services<P, Fut>(
     layout: &Layout,
     role: Option<RoleArg>,
     within: Duration,
     start: Spawn<'_>,
     stopped_service_fails: bool,
-) -> Result<i32, String> {
+    probe: P,
+) -> Result<i32, String>
+where
+    P: Fn() -> Fut,
+    Fut: std::future::Future<Output = RunningRoles>,
+{
     let select = || {
         Ok(Selection {
             roles: chosen_roles(layout, role)?,
             runners: None,
         })
     };
-    up_selected(layout, select, within, start, stopped_service_fails).await
+    up_probed(layout, select, within, start, stopped_service_fails, probe).await
 }
 
 /// [`up_with_services`] for a [`Selection`] that `select` makes once the upgrade lock has been
@@ -454,6 +460,24 @@ pub async fn up_selected(
     start: Spawn<'_>,
     stopped_service_fails: bool,
 ) -> Result<i32, String> {
+    up_probed(layout, select, within, start, stopped_service_fails, || {
+        running_roles(layout)
+    })
+    .await
+}
+
+async fn up_probed<P, Fut>(
+    layout: &Layout,
+    select: impl FnOnce() -> Result<Selection, String>,
+    within: Duration,
+    start: Spawn<'_>,
+    stopped_service_fails: bool,
+    probe: P,
+) -> Result<i32, String>
+where
+    P: Fn() -> Fut,
+    Fut: std::future::Future<Output = RunningRoles>,
+{
     if let Some(lock) = crate::upgrade_lock::blocking_here(layout) {
         eprintln!(
             "{}: nothing is started; wait for it to finish (`localrunner status`) instead of running `up` again",
@@ -470,7 +494,7 @@ pub async fn up_selected(
     let chosen = select.roles;
     let service = chosen.contains(&NodeRole::Broker) && layout.broker_is_service();
     let roles = startable(chosen, service);
-    let before = running_roles(layout).await;
+    let before = probe().await;
     let mut planned = before.clone();
     let mut code = 0;
     if roles.contains(&NodeRole::Runner) {
@@ -576,7 +600,7 @@ pub async fn up_selected(
         }
     }
     let late = poll_until(
-        || async { missing(&started, &running_roles(layout).await) },
+        || async { missing(&started, &probe().await) },
         |late: &Vec<String>| waited || late.is_empty(),
         within,
     )

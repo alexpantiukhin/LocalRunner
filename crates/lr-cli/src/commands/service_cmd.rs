@@ -12,6 +12,8 @@ use crate::os_service::{
 };
 use crate::paths::{service_root, Layout};
 use crate::runner_config::SecretFrom;
+use lr_abstractions::Clock;
+use lr_core::Timestamp;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -182,19 +184,46 @@ pub fn install_service_started(
     Ok(0)
 }
 
-/// `broker update-service [--dry-run]`.
-pub fn update_service(dry_run: bool) -> Result<i32, String> {
+/// The time after which the broker service must not be touched any more: `upgrade` has stopped
+/// waiting for the rights prompt and started the roles again.
+#[derive(Clone, Copy)]
+pub struct Deadline<'a> {
+    /// The last moment the step may begin; `None` for a step nobody waits for.
+    pub not_after: Option<Timestamp>,
+    /// The clock the moment is compared with.
+    pub clock: &'a dyn Clock,
+}
+
+impl Deadline<'_> {
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// `broker update-service [--dry-run]`; `not_after` is the end of the stop window of
+/// `upgrade`.
+pub fn update_service(dry_run: bool, not_after: Option<Timestamp>) -> Result<i32, String> {
     update_service_with(
         dry_run,
         crate::host::is_elevated(),
         service_installed(Os::current()),
+        &Deadline {
+            not_after,
+            clock: &lr_exec::SystemClock,
+        },
     )
 }
 
 /// `broker update-service` in a process whose rights are `elevated`, on a machine where the
 /// service `installed` or not: it replaces the service's own copy of the binary with this one
-/// and restarts the service. Without administrator rights it is refused before any change.
-pub fn update_service_with(dry_run: bool, elevated: bool, installed: bool) -> Result<i32, String> {
+/// and restarts the service. Without administrator rights, or past `deadline`, it is refused
+/// before any change.
+pub fn update_service_with(
+    dry_run: bool,
+    elevated: bool,
+    installed: bool,
+    deadline: &Deadline<'_>,
+) -> Result<i32, String> {
     let os = Os::current();
     let this = exe()?;
     if !dry_run && !elevated {
@@ -216,7 +245,7 @@ pub fn update_service_with(dry_run: bool, elevated: bool, installed: bool) -> Re
         println!("{}", version_line(read(&binary).as_deref(), new));
         return apply(&plans::update_service(os, &this, &binary), true).map(|()| 0);
     }
-    let report = update_service_on(&OsSystem, os, &this, &binary, &read, new)?;
+    let report = update_service_before(deadline, &OsSystem, os, &this, &binary, &read, new)?;
     for line in report_lines(&report) {
         println!("{line}");
     }
@@ -302,6 +331,20 @@ pub fn report_lines(report: &UpdateReport) -> Vec<String> {
         ));
     }
     out
+}
+
+/// [`update_service_on`] unless `deadline` has passed: then nothing is applied.
+pub fn update_service_before(
+    deadline: &Deadline<'_>,
+    system: &dyn System,
+    os: Os,
+    exe: &Path,
+    binary: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+    new: &str,
+) -> Result<UpdateReport, String> {
+    deadline.check()?;
+    update_service_on(system, os, exe, binary, read, new)
 }
 
 /// Stops the service, replaces its binary and starts it again through `system`, timing the

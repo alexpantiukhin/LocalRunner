@@ -534,3 +534,10 @@ mod windows {
         assert!(text.contains(ODD), "{text}");
     }
 }
+
+#[test]
+fn the_line_to_run_by_hand_has_no_deadline() {
+    let given = args(&["broker", "update-service", "--not-after=1795459151000"]);
+    let line = elevated_command_line(Os::Linux, Path::new("/bin/lr"), &given);
+    assert!(line.ends_with("'update-service'"), "{line}");
+}

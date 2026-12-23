@@ -345,5 +345,14 @@ fn consent_is_asked_ahead_of_the_step_only_when_the_rights_are_needed() {
         no_elevate: true,
         ..plain()
     };
+    assert_eq!(
+        said(elevated, true, true, "y\n"),
+        (false, String::new()),
+        "--no-elevate leaves the step to the user"
+    );
+    let elevated = Session {
+        elevated: true,
+        ..plain()
+    };
     assert_eq!(said(elevated, true, false, ""), (true, String::new()));
 }

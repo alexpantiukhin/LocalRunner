@@ -150,6 +150,7 @@ struct Case {
     broker_service: bool,
     agrees: bool,
     update_fails: bool,
+    starts_answer: bool,
 }
 
 struct Outcome {
@@ -204,6 +205,14 @@ async fn run(case: Case) -> Outcome {
         started.lock().unwrap().push(argv.to_vec());
         let mut events = roles.events.lock().unwrap();
         events.push(format!("start {}", argv[0]));
+        if case.starts_answer {
+            let mut now = roles.answering.lock().unwrap();
+            match argv[0].as_str() {
+                "broker" => now.broker = true,
+                "hub" => now.hub = true,
+                _ => now.runners.extend(argv.get(3).cloned()),
+            }
+        }
         Ok(1)
     };
     let (old, new) = (case.old.map(v), v(case.new));
@@ -301,6 +310,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         broker_service: false,
         agrees: true,
         update_fails: false,
+        starts_answer: false,
     }
 }
 
@@ -1691,6 +1701,7 @@ fn service_case() -> Case {
     let mut c = busy_case();
     c.running = running(true, true, &["r1"]);
     c.broker_service = true;
+    c.starts_answer = true;
     c.answers = 3;
     c.listed = Some(Vec::new());
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
@@ -1700,7 +1711,7 @@ fn service_case() -> Case {
 #[tokio::test(start_paused = true)]
 async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
     let o = run(service_case()).await;
-    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(o.result, Ok(0));
     assert_eq!(
         o.events,
         [
@@ -1721,6 +1732,11 @@ async fn a_refused_service_update_still_starts_the_node() {
     let mut c = service_case();
     c.update_fails = true;
     let o = run(c).await;
+    assert_eq!(
+        o.result,
+        Ok(0),
+        "the exit code 2 comes from the service version"
+    );
     assert!(
         o.said
             .iter()
@@ -1798,4 +1814,88 @@ async fn the_wait_promises_the_service_update_only_when_it_was_agreed() {
         assert_eq!(line.contains("the broker service updated"), promised);
         assert!(line.ends_with("hub, runner (r1)"), "{line}");
     }
+}
+
+type Answered = std::sync::mpsc::Receiver<Result<(), String>>;
+
+async fn service_prompt(
+    clock: &lr_abstractions::fakes::ManualClock,
+    events: &Arc<Mutex<Vec<String>>>,
+    prompt: impl FnOnce() + Send + 'static,
+) -> (Result<(), String>, Answered) {
+    use lr_cli::commands::args::BrokerAction;
+    use lr_cli::commands::down_cmd::{update_service_args, update_service_within};
+    use lr_cli::commands::service_cmd::{update_service_before, Deadline};
+    use lr_cli::commands::{Cli, Command};
+    let (tx, answered) = std::sync::mpsc::channel();
+    let system = Recorder {
+        events: events.clone(),
+        ..Recorder::default()
+    };
+    let elevated_clock = clock.clone();
+    let result = update_service_within(clock, move |not_after| {
+        prompt();
+        let layout = lr_cli::paths::Layout::new("state".into(), "config".into());
+        let argv = update_service_args(&layout, not_after);
+        let cli = <Cli as clap::Parser>::try_parse_from(
+            std::iter::once("localrunner".to_string()).chain(argv),
+        )
+        .map_err(|e| e.to_string())?;
+        let Command::Broker {
+            action: BrokerAction::UpdateService { not_after, .. },
+        } = cli.command
+        else {
+            return Err("another command".into());
+        };
+        let done = update_service_before(
+            &Deadline {
+                not_after: not_after.map(lr_core::Timestamp),
+                clock: &elevated_clock,
+            },
+            &system,
+            lr_cli::os_service::Os::Linux,
+            Path::new("new/localrunner"),
+            Path::new("service/localrunner"),
+            &|_| Some("0.1.0".into()),
+            "0.1.1",
+        )
+        .map(|_| ());
+        let _ = tx.send(done.clone());
+        done.map(|()| 0)
+    })
+    .await;
+    events.lock().unwrap().push("start hub".into());
+    (result, answered)
+}
+
+const ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_answered_after_the_roles_started_does_not_touch_the_service() {
+    use lr_cli::commands::down_cmd::SERVICES_WITHIN;
+    let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (answer, prompt) = std::sync::mpsc::channel::<()>();
+    let (result, answered) = service_prompt(&clock, &events, move || {
+        let _ = prompt.recv();
+    })
+    .await;
+    let waited = result.unwrap_err();
+    assert!(waited.contains("no answer within 300 s"), "{waited}");
+    clock.advance(SERVICES_WITHIN);
+    answer.send(()).unwrap();
+    let late = answered.recv_timeout(ANSWERED_WITHIN).unwrap();
+    assert_eq!(*events.lock().unwrap(), ["start hub"]);
+    assert!(late.unwrap_err().contains("the service was not touched"));
+}
+
+#[tokio::test]
+async fn a_prompt_answered_in_time_updates_the_service_before_the_roles_start() {
+    let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (result, _answered) = service_prompt(&clock, &events, || {}).await;
+    assert_eq!(result, Ok(()));
+    let mut events = events.lock().unwrap().clone();
+    events.dedup();
+    assert_eq!(events, ["replace", "start hub"]);
 }

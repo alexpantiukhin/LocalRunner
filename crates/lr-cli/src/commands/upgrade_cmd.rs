@@ -653,9 +653,16 @@ impl Job<'_> {
         let mut code = 0;
         for role in again {
             code = code.max(
-                up_with_services(self.layout, Some(role), STARTED_WITHIN, start, false)
-                    .await
-                    .unwrap_or(1),
+                up_with_services(
+                    self.layout,
+                    Some(role),
+                    STARTED_WITHIN,
+                    start,
+                    false,
+                    || running_roles(self.layout),
+                )
+                .await
+                .unwrap_or(1),
             );
         }
         replaced?;
