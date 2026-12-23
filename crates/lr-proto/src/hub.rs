@@ -21,6 +21,10 @@ pub struct CapabilitiesQuery {
     /// capabilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<Box<OrderSpec>>,
+    /// The window in seconds over which the broker is to report its load; absent when the hub
+    /// does not ask for it and from senders of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_window_s: Option<u64>,
 }
 
 /// One runner in a capabilities reply.
@@ -57,6 +61,28 @@ pub struct CapabilitiesReply {
     /// brokers of an earlier minor version, which refuse only when the order arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<IntakeRefusal>,
+    /// The broker's load, when the query named a window. Absent from brokers of an earlier
+    /// minor version and when the broker could not read its history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<BrokerLoad>,
+}
+
+/// What a broker is doing now and did over the window of the query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerLoad {
+    /// Running jobs and granted slots of the broker, of all clients.
+    pub running: u32,
+    /// The running jobs of the asking client.
+    pub own_running: Vec<JobId>,
+    /// Time the runs of the window held a runner, ms.
+    pub busy_ms: u64,
+    /// Runs of the window.
+    pub runs: u64,
+    /// The larger of memory and CPU fill over the window, hundredths of a percent; 0 when
+    /// unknown.
+    pub fill_bp: u32,
+    /// How much of the window the history of the broker covers, s.
+    pub covered_s: u64,
 }
 
 /// What a broker would answer to an order at intake, as it would send in `Rejected`.

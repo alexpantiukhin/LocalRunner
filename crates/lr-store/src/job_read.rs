@@ -9,7 +9,7 @@ use lr_abstractions::{
     GithubRunRow, JobFilter, JobKey, JobLogRow, JobRecord, JobRow, JobSpecRow, OrderRow, Stats,
     StatsQuery, StepRow,
 };
-use lr_core::JobId;
+use lr_core::{JobId, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 
@@ -131,6 +131,12 @@ pub(crate) fn job(conn: &Connection, key: &JobKey) -> R<Option<JobRecord>> {
         )
         .optional()?;
     row.map(|j| record(conn, j)).transpose()
+}
+
+pub(crate) fn oldest_run_start(conn: &Connection) -> R<Option<Timestamp>> {
+    Ok(conn.query_row("SELECT MIN(started_at) FROM job", [], |r| {
+        col_opt_time(r, 0)
+    })?)
 }
 
 pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {

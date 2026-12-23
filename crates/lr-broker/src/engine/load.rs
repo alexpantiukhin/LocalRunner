@@ -1,10 +1,10 @@
 use super::read::SCAN_LIMIT;
-use super::Engine;
+use super::{Client, Engine};
 use crate::api::Viewer;
 use crate::load::{compute_load, count_rejected, read_is_cut, window_start};
-use lr_abstractions::JobFilter;
-use lr_core::{ClientView, JobState, Requirements};
-use lr_proto::{LoadFilter, PoolCapacity, ReadReply};
+use lr_abstractions::{JobFilter, Level, StoreError};
+use lr_core::{ClientView, JobState, Requirements, Timestamp};
+use lr_proto::{BrokerLoad, LoadFilter, LoadView, PoolCapacity, ReadReply};
 use std::collections::BTreeMap;
 
 impl Engine {
@@ -21,15 +21,8 @@ impl Engine {
         } else {
             Some(viewer.key.clone())
         };
-        let query = JobFilter {
-            client: client.clone(),
-            runner: f.runner.clone(),
-            ran_since: Some(since),
-            limit: Some(SCAN_LIMIT),
-            ..JobFilter::default()
-        };
         let refused = JobFilter {
-            client,
+            client: client.clone(),
             state: Some(JobState::Cancelled),
             since: Some(since),
             limit: Some(SCAN_LIMIT),
@@ -50,35 +43,103 @@ impl Engine {
                 }
             }
         }
-        match self.store.jobs(&query).await {
-            Ok(jobs) => {
-                let capacity: BTreeMap<String, (u64, u32)> = self
-                    .runners
-                    .iter()
-                    .map(|(name, slot)| (name.clone(), (slot.caps.mem_mb, slot.caps.cpu)))
-                    .collect();
-                let truncated = read_is_cut(jobs.len(), SCAN_LIMIT) || refusals_cut;
-                let mut fitting = |req: &Requirements| -> Vec<String> {
-                    self.fit_list(asker, req)
-                        .into_iter()
-                        .filter(|fit| fit.fits)
-                        .map(|fit| fit.runner)
-                        .collect()
-                };
-                let mut view = compute_load(&jobs, &f, now, &capacity, truncated, &mut fitting);
+        match self.load_view(&f, client, now, asker).await {
+            Ok(mut view) => {
+                view.truncated |= refusals_cut;
                 view.rejected = rejected;
-                view.pool = f.runner.is_none().then(|| {
-                    let pool = self.policy.policy().pool();
-                    PoolCapacity {
-                        mem_mb: pool.mem_mb,
-                        cpu: pool.cpu,
-                    }
-                });
                 ReadReply::Load(Box::new(view))
             }
             Err(e) => ReadReply::Failed {
                 message: e.to_string(),
             },
         }
+    }
+
+    /// The load view of the runs of `client` (all clients when `None`) in the window of
+    /// `filter`; the fit counts are judged for `asker`.
+    async fn load_view(
+        &self,
+        filter: &LoadFilter,
+        client: Option<String>,
+        now: Timestamp,
+        asker: &ClientView,
+    ) -> Result<LoadView, StoreError> {
+        let query = JobFilter {
+            client,
+            runner: filter.runner.clone(),
+            ran_since: Some(window_start(filter, now)),
+            limit: Some(SCAN_LIMIT),
+            ..JobFilter::default()
+        };
+        let jobs = self.store.jobs(&query).await?;
+        let capacity: BTreeMap<String, (u64, u32)> = self
+            .runners
+            .iter()
+            .map(|(name, slot)| (name.clone(), (slot.caps.mem_mb, slot.caps.cpu)))
+            .collect();
+        let truncated = read_is_cut(jobs.len(), SCAN_LIMIT);
+        let mut fitting = |req: &Requirements| -> Vec<String> {
+            self.fit_list(asker, req)
+                .into_iter()
+                .filter(|fit| fit.fits)
+                .map(|fit| fit.runner)
+                .collect()
+        };
+        let mut view = compute_load(&jobs, filter, now, &capacity, truncated, &mut fitting);
+        view.pool = filter.runner.is_none().then(|| {
+            let pool = self.policy.policy().pool();
+            PoolCapacity {
+                mem_mb: pool.mem_mb,
+                cpu: pool.cpu,
+            }
+        });
+        Ok(view)
+    }
+
+    /// What the broker reports with its capabilities to `client` over the last `window_s`
+    /// seconds; `None` with a warning when the history cannot be read.
+    pub(super) async fn broker_load(&self, client: &Client, window_s: u64) -> Option<BrokerLoad> {
+        let now = self.now();
+        let filter = LoadFilter {
+            since: Some(Timestamp(
+                now.0.saturating_sub(window_s.saturating_mul(1000)),
+            )),
+            ..LoadFilter::default()
+        };
+        let asker = super::fits::client_view(client);
+        let read = async {
+            let view = self.load_view(&filter, None, now, &asker).await?;
+            let oldest = self.store.oldest_run_start().await?;
+            Ok::<_, StoreError>((view.broker_figures(), oldest))
+        };
+        let (figures, oldest) = match read.await {
+            Ok(read) => read,
+            Err(e) => {
+                self.diag(
+                    Level::Warn,
+                    "storage failed: the load was not reported",
+                    &[("error", &e.to_string())],
+                );
+                return None;
+            }
+        };
+        let slots = self
+            .reserves
+            .values()
+            .filter(|row| self.is_slot_row(&row.name))
+            .count();
+        Some(BrokerLoad {
+            running: u32::try_from(self.active.len() + slots).unwrap_or(u32::MAX),
+            own_running: self
+                .active
+                .iter()
+                .filter(|job| job.key.client == client.key)
+                .map(|job| job.key.job.clone())
+                .collect(),
+            busy_ms: figures.busy_ms,
+            runs: figures.runs,
+            fill_bp: figures.mem_fill_bp.max(figures.cpu_fill_bp).unwrap_or(0),
+            covered_s: oldest.map_or(0, |start| (now.millis_since(start) / 1000).min(window_s)),
+        })
     }
 }

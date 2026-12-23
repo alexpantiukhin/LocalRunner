@@ -198,6 +198,10 @@ impl BrokerStore for SqliteBrokerStore {
             .await
     }
 
+    async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
+        self.db.run(|c| read(c, job_read::oldest_run_start)).await
+    }
+
     async fn stats(&self, query: &StatsQuery) -> Result<Stats, StoreError> {
         let query = query.clone();
         self.db

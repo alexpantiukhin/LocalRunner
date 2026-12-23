@@ -317,6 +317,13 @@ impl BrokerState {
         Ok(self.run(key)?.log.clone())
     }
 
+    pub(crate) fn oldest_run_start(&self) -> Option<Timestamp> {
+        self.runs
+            .values()
+            .filter_map(|r| r.record.job.started_at)
+            .min()
+    }
+
     pub(crate) fn jobs(&self, filter: &JobFilter) -> Vec<JobRecord> {
         let mut out: Vec<JobRecord> = self
             .runs

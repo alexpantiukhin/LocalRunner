@@ -174,6 +174,7 @@ impl Choice {
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
                 req,
                 probe: self.probe.clone(),
+                load_window_s: None,
             }))
             .ok()
             .is_some_and(|f| tx.try_send(f).is_ok());

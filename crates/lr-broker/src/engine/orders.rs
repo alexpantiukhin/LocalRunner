@@ -212,7 +212,7 @@ impl Engine {
             }
             HubToBroker::Bye(_) => self.close(conn),
             HubToBroker::Read(call) => self.read(conn, &client, call).await,
-            HubToBroker::CapabilitiesQuery(q) => self.capabilities(conn, &client, q),
+            HubToBroker::CapabilitiesQuery(q) => self.capabilities(conn, &client, q).await,
             HubToBroker::Hello(_) | HubToBroker::Join(_) => self.error(
                 conn,
                 ProtocolErrorCode::Malformed,

@@ -217,7 +217,7 @@ impl Engine {
             .any(|a| a.job == id)
     }
 
-    pub(crate) fn capabilities(&self, conn: ConnId, client: &Client, q: CapabilitiesQuery) {
+    pub(crate) async fn capabilities(&self, conn: ConnId, client: &Client, q: CapabilitiesQuery) {
         let viewer = Self::viewer(client);
         let now = self.now();
         let refusal = q
@@ -239,6 +239,10 @@ impl Engine {
                 caps: hub_caps(&viewer, slot),
             })
             .collect();
+        let load = match q.load_window_s {
+            Some(window_s) => self.broker_load(client, window_s).await,
+            None => None,
+        };
         self.send(
             conn,
             &BrokerToHub::CapabilitiesReply(CapabilitiesReply {
@@ -247,6 +251,7 @@ impl Engine {
                 runners,
                 start_now,
                 refusal,
+                load,
             }),
         );
     }

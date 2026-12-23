@@ -185,6 +185,9 @@ impl BrokerStore for FaultyStore {
     async fn job(&self, key: &JobKey) -> Result<Option<JobRecord>, StoreError> {
         self.inner.job(key).await
     }
+    async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
+        self.inner.oldest_run_start().await
+    }
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError> {
         self.filters.lock().unwrap().push(filter.clone());
         self.inner.jobs(filter).await
