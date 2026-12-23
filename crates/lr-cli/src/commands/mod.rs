@@ -275,7 +275,8 @@ pub enum Command {
             conflicts_with_all = ["job", "html"]
         )]
         recent: Option<timefmt::Recent>,
-        /// Print JSON.
+        /// Print JSON; with `JOB` it has a top-level `state` and `finished` (both `null` when the
+        /// broker gave no record).
         #[arg(long)]
         json: bool,
         /// The HTML snapshot instead of text.

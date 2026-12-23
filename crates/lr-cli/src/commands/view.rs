@@ -715,6 +715,24 @@ pub fn job_lines(broker: &str, job: &JobId, text: &str, detail: Option<&JobDetai
     out
 }
 
+/// The JSON of `status <job> --json`: the `explain` text, the record of `history show` and, from
+/// that record, `state` and `finished` (both `null` without one).
+pub fn job_status_document(
+    broker: &str,
+    job: &str,
+    text: &str,
+    detail: Option<&JobDetail>,
+) -> Value {
+    json!({
+        "broker": broker,
+        "job": job,
+        "text": text,
+        "detail": detail,
+        "state": detail.map(|d| d.summary.state),
+        "finished": detail.map(|d| d.summary.state.is_final()),
+    })
+}
+
 /// `status <job>`: the answer of the first broker that has the job.
 pub async fn status_job(
     layout: &Layout,
@@ -728,7 +746,7 @@ pub async fn status_job(
     client.close().await;
     let (b, text, detail) = found?;
     if json_out {
-        print_json(&json!({ "broker": b, "job": job, "text": text, "detail": detail }))?;
+        print_json(&job_status_document(&b, &job, &text, detail.as_ref()))?;
     } else {
         for l in job_lines(&b, &JobId(job), &text, detail.as_ref()) {
             println!("{l}");
