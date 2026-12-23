@@ -2,8 +2,6 @@ use crate::limits::RECENT_MAX;
 use lr_core::JobId;
 use std::collections::{BTreeMap, VecDeque};
 
-/// How the hub chose the broker of an order: the rule that applied and the candidates of the
-/// group the choice was made in, the most preferred first, each with what was compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Placement {
     pub(crate) rule: Option<String>,
@@ -11,7 +9,6 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-    /// The block `explain` appends for an order the hub placed.
     pub(crate) fn text(&self) -> String {
         let preference = self
             .rule
@@ -65,7 +62,15 @@ impl Ledger {
         }
     }
 
-    /// The broker the hub chose for the order and how, kept after the claim is gone.
+    pub(crate) fn routing(&self, job: &JobId, broker: &str) -> Option<String> {
+        let claim = self.claims.get(job);
+        if claim.is_some_and(|c| c.broker.as_deref() != Some(broker)) {
+            return None;
+        }
+        let (chosen, placement) = self.placement(job)?;
+        (chosen == broker).then(|| placement.text())
+    }
+
     pub(crate) fn placement(&self, job: &JobId) -> Option<(&str, &Placement)> {
         self.placements
             .get(job)

@@ -127,6 +127,7 @@ impl Engine {
         );
         self.log_copy(job, &line).await;
         if found.state.is_final() {
+            self.s.ledger().hold(job.clone(), gen, found.broker.clone());
             return self
                 .final_result(job, found.state, found.exit_code, found.reason)
                 .await;

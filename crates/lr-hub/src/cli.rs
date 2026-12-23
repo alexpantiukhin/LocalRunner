@@ -489,7 +489,6 @@ impl Engine {
             return None;
         }
         for (name, out) in targets {
-            let routing = self.routing_of(&r.request, &name);
             let s = self.s.clone();
             let (reply, request) = (reply.clone(), r.request.clone());
             tokio::spawn(async move {
@@ -510,8 +509,8 @@ impl Engine {
                 s.pending.forget(req, &name);
                 let msg = match answer {
                     Some(lr_proto::BrokerToHub::ReadReply(a)) => CliReply::Read {
+                        reply: with_routing(&s, &name, a.reply),
                         broker: name,
-                        reply: with_routing(a.reply, routing),
                     },
                     _ => error(
                         ProtocolErrorCode::Unavailable,
@@ -522,19 +521,6 @@ impl Engine {
             });
         }
         None
-    }
-
-    fn routing_of(&self, request: &ReadRequest, broker: &str) -> Option<String> {
-        let ReadRequest::Explain { job, .. } = request else {
-            return None;
-        };
-        let held = self.tracks.get(job).map(|t| t.order.broker.as_deref());
-        if held.is_some_and(|h| h != Some(broker)) {
-            return None;
-        }
-        let ledger = self.s.ledger();
-        let (chosen, placement) = ledger.placement(job)?;
-        (chosen == broker).then(|| placement.text())
     }
 
     async fn brokers(&mut self) -> CliReply {
@@ -614,10 +600,12 @@ impl Engine {
     }
 }
 
-fn with_routing(mut reply: lr_proto::ReadReply, routing: Option<String>) -> lr_proto::ReadReply {
-    if let (lr_proto::ReadReply::Explain { text, .. }, Some(routing)) = (&mut reply, routing) {
-        text.push('\n');
-        text.push_str(&routing);
+fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_proto::ReadReply {
+    if let lr_proto::ReadReply::Explain { job, text, .. } = &mut reply {
+        if let Some(routing) = s.ledger().routing(job, broker) {
+            text.push('\n');
+            text.push_str(&routing);
+        }
     }
     reply
 }
