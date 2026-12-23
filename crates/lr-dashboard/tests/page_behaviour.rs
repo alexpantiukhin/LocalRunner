@@ -585,6 +585,77 @@ fn an_answer_that_arrives_after_a_newer_one_is_dropped() {
     );
 }
 
+const HELD: &str = r##"
+  var answers = [], asked = [];
+  globalThis.fetch = function (u) {
+    asked.push(String(u));
+    return new Promise(function (done) { answers.push(function (d) { done({ ok: true, json: function () { return Promise.resolve(d); } }); }); });
+  };
+  var note = function () { return $("queue-note").textContent; };
+"##;
+
+fn counted(total: u64) -> String {
+    let base = running(StepState::Queued, StepState::Queued, JobState::Running);
+    let mut v: Value = serde_json::from_str(&base).unwrap();
+    v["queue_count"] = serde_json::json!({"shown": 3, "total": total});
+    v.to_string()
+}
+
+fn cut(total: u64) -> String {
+    format!("shown 3 of {total} queued orders; the broker's list limit cut the rest")
+}
+
+#[test]
+fn a_slow_answer_is_shown_although_a_newer_request_is_already_on_its_way() {
+    let scenario = format!(
+        r##"{LATER}{HELD}
+  sources[0].onopen();
+  sources[0].listeners.update(); await run_later();
+  out.requests = asked.length;
+  answers[0]({first}); await tick();
+  out.first = note();
+  answers[1]({second}); await tick();
+  out.second = note();
+"##,
+        first = counted(8),
+        second = counted(9),
+    );
+    let out = run(&scenario, "a_slow_snapshot_answer_is_shown");
+    assert_eq!(out["requests"], 2, "{out}");
+    assert_eq!(out["first"], cut(8), "{out}");
+    assert_eq!(out["second"], cut(9), "{out}");
+}
+
+#[test]
+fn an_answer_for_filters_or_a_page_that_changed_is_dropped_before_the_next_request() {
+    let scenario = format!(
+        r##"{LATER}{HELD}
+  sources[0].onopen();
+  set("f-project", "a");
+  out.requests = asked.length;
+  answers[0]({stale}); await tick();
+  out.typed = note();
+  await run_later();
+  answers[1]({fresh}); await tick();
+  out.fresh = note();
+  sources[0].onopen();
+  $("hp-next").fire("click");
+  answers[2]({stale}); await tick();
+  out.paged = note();
+"##,
+        stale = counted(8),
+        fresh = counted(9),
+    );
+    let out = run(&scenario, "a_snapshot_answer_for_old_parameters_is_dropped");
+    assert_eq!(
+        out["requests"], 1,
+        "the new request waits for the timer: {out}"
+    );
+    assert_eq!(out["typed"], "", "{out}");
+    assert_eq!(out["fresh"], cut(9), "{out}");
+    assert_eq!(out["paged"], cut(9), "{out}");
+}
+
 #[test]
 fn without_a_total_the_history_cannot_page_and_a_complete_queue_has_no_note() {
     let mut v: Value = serde_json::from_str(&running(
