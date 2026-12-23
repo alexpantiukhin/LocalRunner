@@ -758,3 +758,10 @@ fn one_bad_profile_leaves_the_others_usable() {
     assert_eq!(file.profiles.len(), 1);
     assert_eq!(file.profiles[0].name, "good");
 }
+
+#[test]
+fn retry_on_disk_is_read_from_the_profile() {
+    let text = "[profile.a]\nzones = [\"local\"]\ncommand = \"make\"\n";
+    assert!(!one(text).retry_on_disk);
+    assert!(one(&format!("{text}retry_on_disk = true\n")).retry_on_disk);
+}

@@ -16,5 +16,6 @@ fn an_unknown_field_says_it_may_come_from_a_newer_release() {
 #[test]
 fn the_table_names_the_release_of_a_known_field() {
     assert_eq!(lr_core::field_since("variant"), Some("0.12.0"));
+    assert_eq!(lr_core::field_since("retry_on_disk"), Some("0.34.0"));
     assert_eq!(lr_core::field_since("nothing"), None);
 }
