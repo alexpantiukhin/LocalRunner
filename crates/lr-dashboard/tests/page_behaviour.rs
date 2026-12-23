@@ -1366,6 +1366,7 @@ fn the_graph_takes_the_height_left_below_it_in_the_window() {
   var top = 260;
   El.prototype.getBoundingClientRect = function () {{ return {{ left: 0, top: top }}; }};
   window.innerHeight = 800;
+  Object.defineProperty(El.prototype, "clientHeight", {{ get: function () {{ return parseInt(this.style.height, 10) || 0; }} }});
   location.hash = "#tab=nodes";
   handlers.hashchange();
   var one = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.className === name; }})[0]; }};
