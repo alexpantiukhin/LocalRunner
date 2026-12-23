@@ -505,7 +505,7 @@ fn passed_elsewhere(job: &JobId) -> JobDetail {
             zone: None,
             priority: None,
             rule: None,
-            job: JobId(job.into()),
+            job: job.clone(),
             client_label: "bob".into(),
             state: JobState::Passed,
             platform: None,
