@@ -231,6 +231,7 @@ async fn an_untried_busy_runner_is_waited_for() {
     let t = Two::placed_at_lan(Script::linux(Zone::Remote).start_now(false)).await;
     out_of_disk(&t.lan, &t.job, "r1").await;
     until(&t.far, "placed again", || t.far.orders().len() == 1).await;
+    assert_eq!(retry_of(&t.far.orders()[0]).tried, tried(&[("lan", "r1")]));
     settle().await;
     let active = t.rig.active(&t.job).await.expect("the order is not over");
     assert_eq!(active.broker.as_deref(), Some("far"));
@@ -243,6 +244,7 @@ async fn an_untried_offline_runner_is_waited_for() {
     let t = Two::placed_at_lan(script).await;
     out_of_disk(&t.lan, &t.job, "r1").await;
     until(&t.far, "placed again", || t.far.orders().len() == 1).await;
+    assert_eq!(retry_of(&t.far.orders()[0]).tried, tried(&[("lan", "r1")]));
     settle().await;
     let active = t.rig.active(&t.job).await.expect("the order is not over");
     assert_eq!(active.broker.as_deref(), Some("far"));

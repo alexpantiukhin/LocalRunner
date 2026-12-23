@@ -354,7 +354,17 @@ impl Engine {
             }
             BrokerToHub::Returned(r) => {
                 let detail = r.detail.unwrap_or_else(|| r.code.to_string());
-                self.rebroker(job, name, r.code, detail).await;
+                let retried = self
+                    .tracks
+                    .get(job)
+                    .and_then(|t| t.spec.as_ref())
+                    .is_some_and(|s| s.disk_retry.is_some());
+                match r.runner {
+                    Some(runner) if retried && r.code == ReasonCode::DiskInsufficient => {
+                        self.retry_after_disk(job, name, &runner, detail).await
+                    }
+                    _ => self.rebroker(job, name, r.code, detail).await,
+                }
             }
             BrokerToHub::CancelAck(c) => {
                 self.cancel_answered(name, job, c.cancel_seq, c.outcome, c.denial.as_deref())

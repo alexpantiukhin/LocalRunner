@@ -138,6 +138,13 @@ impl Track {
             .is_some_and(|s| crate::select::local_only(&s.requirements))
     }
 
+    pub(crate) fn tried_on_disk(&self) -> bool {
+        self.spec
+            .as_ref()
+            .and_then(|s| s.disk_retry.as_ref())
+            .is_some_and(|r| !r.tried.is_empty())
+    }
+
     pub(crate) fn owned_by(&self, os_user: &str, label: &str) -> bool {
         self.order.os_user == os_user && self.order.label == label
     }

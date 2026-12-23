@@ -170,6 +170,21 @@ impl Choice {
             .collect()
     }
 
+    fn tried_at(&self, broker: &str) -> Vec<String> {
+        self.probe
+            .as_ref()
+            .and_then(|spec| spec.disk_retry.as_ref())
+            .map_or_else(Vec::new, |r| r.tried_at(broker))
+    }
+
+    fn probe_for(&self, broker: &str) -> Option<Box<OrderSpec>> {
+        let mut probe = self.probe.clone()?;
+        if let Some(retry) = &mut probe.disk_retry {
+            retry.avoid = retry.tried_at(broker);
+        }
+        Some(probe)
+    }
+
     async fn query(&self, brokers: &[Candidate]) -> BTreeMap<String, Answer> {
         let s = &self.shared;
         let balanced = self.policy.preference(&self.entry).strategy == BrokerStrategy::Balanced;
@@ -185,7 +200,7 @@ impl Choice {
             let rx = s.pending.register(req, &b.name);
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
                 req,
-                probe: self.probe.clone(),
+                probe: self.probe_for(&b.name),
                 load_window_s,
             }))
             .ok()
@@ -204,7 +219,12 @@ impl Choice {
                 r = rx => match r {
                     Ok(BrokerToHub::CapabilitiesReply(reply)) => match reply.refusal {
                         Some(r) => Answer::Refused(r.code, r.detail),
-                        None => Answer::Runners(reply.runners, reply.start_now, reply.load),
+                        None => {
+                            let tried = self.tried_at(&name);
+                            let mut runners = reply.runners;
+                            runners.retain(|r| !tried.contains(&r.name));
+                            Answer::Runners(runners, reply.start_now, reply.load)
+                        }
                     },
                     _ => Answer::Unavailable,
                 },

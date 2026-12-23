@@ -55,8 +55,8 @@ impl MemoryHubStore {
         }
     }
 
-    /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`) fail with
-    /// [`StoreError::Io`] and change nothing.
+    /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`, `set_spec`,
+    /// `rebroker`) fail with [`StoreError::Io`] and change nothing.
     pub fn fail(&self, op: &'static str, times: usize) {
         self.state.lock().unwrap().failures.insert(op, times);
     }
@@ -123,6 +123,14 @@ impl HubStore for MemoryHubStore {
         Ok(())
     }
 
+    async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError> {
+        let mut s = self.state.lock().unwrap();
+        s.injected("set_spec")?;
+        let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
+        order.spec_json = Some(spec_json.to_string());
+        Ok(())
+    }
+
     async fn accept_seq(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
         let mut s = self.state.lock().unwrap();
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
@@ -181,6 +189,7 @@ impl HubStore for MemoryHubStore {
             let _ = release.await;
         }
         let mut s = self.state.lock().unwrap();
+        s.injected("rebroker")?;
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
         order.broker = None;
         order.last_seq = 0;

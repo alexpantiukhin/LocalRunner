@@ -9,12 +9,18 @@ use crate::track::{Finished, Stage};
 use lr_abstractions::{Frame, Level, OutboxKind};
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{
-    CliReply, DryRunVerdict, HubToBroker, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
-    Withdraw,
+    CliReply, DiskRetry, DryRunVerdict, HubToBroker, OrderSpec, ProtocolErrorCode, ReasonCode,
+    RejectReason, TriedRunner, Withdraw,
 };
 use tokio::sync::mpsc;
 
 pub(crate) const UP_HINT: &str = "no runner on your installation, start it: localrunner up";
+
+fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
+    let retry = spec.disk_retry.as_mut()?;
+    retry.avoid = retry.tried_at(broker);
+    serde_json::to_string(&order_payload(job, spec)).ok()
+}
 
 impl Engine {
     /// `submit --dry-run`: asks the brokers of the order's zones what they would do with it and
@@ -241,7 +247,22 @@ impl Engine {
         }
         match decision {
             Decision::Chosen(name) => {
-                if let Err(e) = self.s.store.set_broker(job, Some(&name)).await {
+                let mut saved = Ok(());
+                if track.tried_on_disk() {
+                    if let Some(payload) = track.spec.as_mut().and_then(|s| aimed_at(job, s, &name))
+                    {
+                        let now = self.s.clock.now();
+                        let store = &self.s.store;
+                        saved = store
+                            .rebroker(job, OutboxKind::Order, payload, now)
+                            .await
+                            .map(|_| ());
+                    }
+                }
+                if saved.is_ok() {
+                    saved = self.s.store.set_broker(job, Some(&name)).await;
+                }
+                if let Err(e) = saved {
                     self.s.ledger().release(job, gen);
                     let pause = self.policy.brokers.query_retry_s.max(1);
                     track.stage = Stage::Waiting;
@@ -271,6 +292,12 @@ impl Engine {
                     .tracks
                     .get(job)
                     .map_or(detail.clone(), |t| t.rejection_detail(detail));
+                if self.tracks.get(job).is_some_and(|t| t.tried_on_disk()) {
+                    let line = format!("=== no other runner takes the order: {detail} ===\n");
+                    self.log_copy(job, &line).await;
+                    let reason = Some(ReasonCode::DiskInsufficient);
+                    return self.final_result(job, JobState::Failed, None, reason).await;
+                }
                 self.final_reject(job, code, detail).await
             }
         }
@@ -290,6 +317,84 @@ impl Engine {
             let code = ReasonCode::Rejected(RejectReason::LocalUserUnknown);
             self.final_reject(&job, code, why.clone()).await;
         }
+    }
+
+    /// The runner `runner` of the broker `from` ran out of disk for the order: it is placed
+    /// again on a runner that has not had it yet. A retry that cannot be stored ends the order,
+    /// so that no runner gets it twice after a restart of the hub.
+    pub(crate) async fn retry_after_disk(
+        &mut self,
+        job: &JobId,
+        from: &str,
+        runner: &str,
+        detail: String,
+    ) {
+        self.s.ledger().give_back(job);
+        let Some(track) = self.tracks.get(job) else {
+            return;
+        };
+        if track.cancelled {
+            let reason = Some(ReasonCode::CancelledByUser);
+            return self
+                .final_result(job, JobState::Cancelled, None, reason)
+                .await;
+        }
+        let Some(mut spec) = track.spec.clone() else {
+            return;
+        };
+        let retry = spec.disk_retry.get_or_insert_with(DiskRetry::default);
+        retry.tried.push(TriedRunner {
+            broker: from.to_string(),
+            runner: runner.to_string(),
+        });
+        retry.avoid.clear();
+        if let Err(e) = self.store_retry(job, &spec).await {
+            self.s.diag(
+                Level::Error,
+                "storage failed: the retry after a disk failure is not recorded, the order ends",
+                &[("job", &job.0), ("error", &e)],
+            );
+            let reason = Some(ReasonCode::DiskInsufficient);
+            return self.final_result(job, JobState::Failed, None, reason).await;
+        }
+        if let Some(l) = self.links.get_mut(from) {
+            l.forget(job);
+        }
+        if let Some(track) = self.tracks.get_mut(job) {
+            track.spec = Some(spec);
+            track.order.broker = None;
+            track.order.last_seq = 0;
+            track.runner = None;
+            track.started_at = None;
+            track.wait_reason = None;
+            track.last_output.clear();
+        }
+        let line = format!(
+            "=== retry: runner {runner} of broker {from} ran out of disk: {detail}; the order is placed again ===\n"
+        );
+        self.log_copy(job, &line).await;
+        let reply = CliReply::Output {
+            job: job.clone(),
+            text: line,
+        };
+        self.notify(job, &reply);
+        self.start_selection(job);
+    }
+
+    async fn store_retry(&self, job: &JobId, spec: &OrderSpec) -> Result<(), String> {
+        let json = serde_json::to_string(spec).map_err(|e| e.to_string())?;
+        let payload =
+            serde_json::to_string(&order_payload(job, spec)).map_err(|e| e.to_string())?;
+        let store = &self.s.store;
+        store
+            .set_spec(job, &json)
+            .await
+            .map_err(|e| e.to_string())?;
+        store
+            .rebroker(job, OutboxKind::Order, payload, self.now())
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) async fn rebroker(

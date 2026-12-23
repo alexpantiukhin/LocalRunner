@@ -92,6 +92,17 @@ pub struct DiskRetry {
     pub avoid: Vec<String>,
 }
 
+impl DiskRetry {
+    /// Names of the runners of `broker` the order was already tried on.
+    pub fn tried_at(&self, broker: &str) -> Vec<String> {
+        self.tried
+            .iter()
+            .filter(|t| t.broker == broker)
+            .map(|t| t.runner.clone())
+            .collect()
+    }
+}
+
 /// One variant of the profile as the order carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderVariant {
