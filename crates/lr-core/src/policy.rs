@@ -92,6 +92,17 @@ pub struct Rule {
     pub weight: Option<u32>,
 }
 
+/// One `[[routing.rule]]`: the runner order of the orders matching `when`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerRule {
+    /// Optional name; messages use the 1-based number without it.
+    pub name: Option<String>,
+    /// Condition.
+    pub when: Condition,
+    /// Runner names, the most preferred first.
+    pub runner_order: Vec<String>,
+}
+
 /// The rule that set the priority of an order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorityRule {
@@ -137,6 +148,12 @@ pub trait Policy {
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>>;
+    /// What set the runner order of `entry`: a rule or the default list; `None` when neither
+    /// applies.
+    fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
+        let _ = entry;
+        None
+    }
     /// Group key of a client by `[clients] group_by`.
     fn group_of(&self, client: &ClientView) -> String;
     /// `[admission]`: how the real load of a runner machine gates a start.
@@ -168,6 +185,10 @@ pub struct RulePolicy {
     pub max_job_timeout_s: Option<u64>,
     /// `[routing] runner_zone_order`.
     pub runner_zone_order: Vec<Zone>,
+    /// `[routing] runner_order`.
+    pub runner_order: Vec<String>,
+    /// `[[routing.rule]]` in file order; the first match replaces `runner_order`.
+    pub runner_rules: Vec<RunnerRule>,
     /// `[admission]`.
     pub admission: Admission,
 }
@@ -184,6 +205,26 @@ impl RulePolicy {
             max_job_timeout_s: None,
             runner_zone_order: vec![Zone::Local, Zone::Shared, Zone::Lan, Zone::Remote],
             admission: Admission::default(),
+            runner_order: Vec::new(),
+            runner_rules: Vec::new(),
+        }
+    }
+
+    fn chosen_runner_order(&self, entry: &QueueEntry) -> (&[String], Option<String>) {
+        let matched = self
+            .runner_rules
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.when.matches(&entry.order, &entry.client));
+        match matched {
+            Some((i, r)) => {
+                let name = r.name.clone().unwrap_or_else(|| (i + 1).to_string());
+                (&r.runner_order, Some(format!("runner rule `{name}`")))
+            }
+            None if !self.runner_order.is_empty() => {
+                (&self.runner_order, Some("runner order".to_string()))
+            }
+            None => (&[], None),
         }
     }
 
@@ -379,17 +420,29 @@ impl Policy for RulePolicy {
 
     fn rank_runners<'a>(
         &self,
-        _entry: &QueueEntry,
+        entry: &QueueEntry,
         mut candidates: Vec<(&'a RunnerView, Zone)>,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
+        let (order, reason) = self.chosen_runner_order(entry);
+        let reason = reason.unwrap_or_else(|| "zone, memory, cores, name".to_string());
         sort_by_preference(&mut candidates, &self.runner_zone_order);
+        candidates.sort_by_key(|(runner, _)| {
+            order
+                .iter()
+                .position(|name| *name == runner.name)
+                .unwrap_or(order.len())
+        });
         candidates
             .into_iter()
             .map(|candidate| Ranked {
                 candidate,
-                reason: "zone, memory, cores, name".to_string(),
+                reason: reason.clone(),
             })
             .collect()
+    }
+
+    fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
+        self.chosen_runner_order(entry).1
     }
 
     fn group_of(&self, client: &ClientView) -> String {

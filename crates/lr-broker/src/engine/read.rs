@@ -499,6 +499,14 @@ impl Engine {
             }
             _ => text,
         };
+        let preferred = self
+            .find(key)
+            .filter(|_| a.sees_fields())
+            .and_then(|j| self.policy.policy().runner_order_reason(&j.entry));
+        let text = match preferred {
+            Some(reason) => format!("{text}\nrunner order: {reason}"),
+            None => text,
+        };
         let detail = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => self.wait_detail(viewer, key),
             _ => None,

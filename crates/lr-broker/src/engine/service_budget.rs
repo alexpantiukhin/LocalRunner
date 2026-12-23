@@ -54,6 +54,10 @@ impl Policy for HeldPool<'_> {
         self.inner.rank_runners(entry, candidates)
     }
 
+    fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
+        self.inner.runner_order_reason(entry)
+    }
+
     fn group_of(&self, client: &ClientView) -> String {
         self.inner.group_of(client)
     }

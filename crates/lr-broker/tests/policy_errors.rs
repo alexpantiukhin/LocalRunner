@@ -223,15 +223,11 @@ fn allow_entry_needs_label_and_names() {
 fn a_repeated_name_in_runner_order_is_refused() {
     let e = err("[routing]\nrunner_order = [\"a\", \"a\"]\n");
     assert_eq!(e.key.as_deref(), Some("runner_order"));
-    let e = err(
-        "[[routing.rule]]\nwhen = { project = \"x\" }\nrunner_order = [\"a\", \"a\"]\n",
-    );
+    let e = err("[[routing.rule]]\nwhen = { project = \"x\" }\nrunner_order = [\"a\", \"a\"]\n");
     assert!(e.message.contains("listed twice"), "{e}");
     let e = err("[[routing.rule]]\nrunner_order = []\n");
     assert!(e.message.contains("no runner"), "{e}");
-    let e = err(
-        "[[routing.rule]]\nname = \"r\"\nrunner_order = [\"a\"]\n\
-         [[routing.rule]]\nname = \"r\"\nrunner_order = [\"b\"]\n",
-    );
+    let e = err("[[routing.rule]]\nname = \"r\"\nrunner_order = [\"a\"]\n\
+         [[routing.rule]]\nname = \"r\"\nrunner_order = [\"b\"]\n");
     assert!(e.message.contains("used by"), "{e}");
 }

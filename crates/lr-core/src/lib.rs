@@ -37,7 +37,8 @@ pub use identity::{
 pub use matching::{satisfies, Accept, Capabilities, Mismatch, MismatchReason, ServiceStatus};
 pub use model::{JobId, JobState, StepState, Timestamp, Zone, MAX_FRAME_BYTES};
 pub use policy::{
-    GroupBy, Policy, PriorityOrigin, PriorityRule, Quota, Reserve, Rule, RulePolicy, Strategy,
+    GroupBy, Policy, PriorityOrigin, PriorityRule, Quota, Reserve, Rule, RulePolicy, RunnerRule,
+    Strategy,
 };
 pub use predict::{earliest_start, pick_next, Plan, QueueState};
 pub use profile::{

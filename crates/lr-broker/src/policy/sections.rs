@@ -1,4 +1,4 @@
-use lr_core::{GroupBy, Strategy, Zone};
+use lr_core::{GroupBy, RawWhen, RunnerRule, Strategy, Zone};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeSet;
@@ -32,6 +32,59 @@ fn zone_order<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Zone>, D::Error> {
         zones.push(zone);
     }
     Ok(zones)
+}
+
+fn distinct_runners(names: Vec<String>) -> Result<Vec<String>, String> {
+    for (i, name) in names.iter().enumerate() {
+        if name.trim().is_empty() {
+            return Err("a runner name is empty".into());
+        }
+        if names[..i].contains(name) {
+            return Err(format!("runner `{name}` is listed twice"));
+        }
+    }
+    Ok(names)
+}
+
+fn runner_order<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    distinct_runners(Vec::deserialize(d)?).map_err(D::Error::custom)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRunnerRule {
+    name: Option<String>,
+    #[serde(default)]
+    when: RawWhen,
+    runner_order: Vec<String>,
+}
+
+fn runner_rules<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RunnerRule>, D::Error> {
+    let raw = Vec::<RawRunnerRule>::deserialize(d)?;
+    let mut rules: Vec<RunnerRule> = Vec::with_capacity(raw.len());
+    for (i, rule) in raw.into_iter().enumerate() {
+        let shown = rule.name.clone().unwrap_or_else(|| (i + 1).to_string());
+        let bad = |m: String| D::Error::custom(format!("runner rule {shown}: {m}"));
+        if let Some(name) = &rule.name {
+            if name.trim().is_empty() {
+                return Err(bad("the name must not be empty".into()));
+            }
+            if rules.iter().any(|r| r.name.as_ref() == Some(name)) {
+                return Err(bad(format!(
+                    "the name `{name}` is used by another runner rule"
+                )));
+            }
+        }
+        if rule.runner_order.is_empty() {
+            return Err(bad("runner_order names no runner".into()));
+        }
+        rules.push(RunnerRule {
+            when: rule.when.into_condition().map_err(&bad)?,
+            runner_order: distinct_runners(rule.runner_order).map_err(&bad)?,
+            name: rule.name,
+        });
+    }
+    Ok(rules)
 }
 
 /// `[queue]`: ordering strategy.
@@ -264,12 +317,20 @@ pub struct RoutingSection {
     /// `runner_zone_order`, default local, shared, lan, remote.
     #[serde(deserialize_with = "zone_order")]
     pub runner_zone_order: Vec<Zone>,
+    /// `runner_order`: runner names, the most preferred first; sorts before the zone.
+    #[serde(deserialize_with = "runner_order")]
+    pub runner_order: Vec<String>,
+    /// `[[routing.rule]]` in file order; the first match replaces `runner_order`.
+    #[serde(rename = "rule", deserialize_with = "runner_rules")]
+    pub rules: Vec<RunnerRule>,
 }
 
 impl Default for RoutingSection {
     fn default() -> Self {
         RoutingSection {
             runner_zone_order: vec![Zone::Local, Zone::Shared, Zone::Lan, Zone::Remote],
+            runner_order: Vec::new(),
+            rules: Vec::new(),
         }
     }
 }

@@ -56,7 +56,10 @@ fn runner_order_is_the_first_key_and_a_rule_replaces_it() {
     of_x.order.declared.project = Some("x".into());
     let other = entry("k", "agent", 0);
     assert_eq!(names(&p, &of_x), ["c", "d", "a", "b"]);
-    assert_eq!(p.rank_runners(&of_x, candidates())[0].reason, "runner order");
+    assert_eq!(
+        p.rank_runners(&of_x, candidates())[0].reason,
+        "runner order"
+    );
     p.runner_rules.push(RunnerRule {
         name: Some("x-first".into()),
         when: Condition {
