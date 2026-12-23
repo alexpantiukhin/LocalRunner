@@ -1145,7 +1145,7 @@
   $("menu-toggle").addEventListener("click", function () { setMenu(!menuOpen()); });
   $("menu-close").addEventListener("click", function () { setMenu(false); });
   $("menu").addEventListener("click", function (e) { if (e.target === $("menu")) setMenu(false); });
-  if (narrow.addEventListener) narrow.addEventListener("change", function () { if (!narrow.matches) setMenu(false); });
+  if (narrow.addEventListener) narrow.addEventListener("change", function () { if (!narrow.matches) setMenu(false); if (S.tab === "stats") renderLoad(); });
   $("sort-col").addEventListener("change", function (e) { sortBy(e.target.value, 1); });
   $("sort-dir").addEventListener("click", function () { var sort = sortChoice(); if (sort.col) sortBy(sort.col, -sort.dir); });
   document.querySelectorAll("th[data-sort]").forEach(function (th) {

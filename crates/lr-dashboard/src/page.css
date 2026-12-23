@@ -61,7 +61,7 @@ tr.slot td[data-col="job"] { font-style: italic; }
 .card .bar:has(> .back[hidden]) { display: none; }
 .card .tabs { margin-bottom: 8px; }
 .card table.fits td { white-space: normal; vertical-align: top; }
-.lnk { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.lnk { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; text-align: left; }
 .steps { padding: 8px 12px; display: grid; gap: 4px; }
 .step { display: grid; grid-template-columns: 10em 1fr 7em; gap: 8px; align-items: center; width: 100%; text-align: left; background: none; }
 .step.chosen { background: var(--sel); border-color: var(--accent); }
