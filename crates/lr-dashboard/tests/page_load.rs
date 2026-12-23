@@ -160,6 +160,21 @@ fn the_common_filter_bar_is_hidden_on_the_stats_tab_only() {
 }
 
 #[test]
+fn the_nodes_tab_has_no_job_filters() {
+    let out = run(
+        r##"
+  press("g"); press("n"); await tick();
+  out.nodes = $("filters").hidden;
+  press("g"); press("h"); await tick();
+  out.history = $("filters").hidden;
+"##,
+        "the_nodes_tab_has_no_job_filters",
+    );
+    assert_eq!(out["nodes"], true, "{out}");
+    assert_eq!(out["history"], false, "{out}");
+}
+
+#[test]
 fn the_ask_carries_period_and_filters() {
     let out = run(
         r##"

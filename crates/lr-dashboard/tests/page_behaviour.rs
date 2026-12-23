@@ -346,7 +346,7 @@ fn the_history_pager_shows_the_position_and_asks_the_server_for_the_page_wanted(
     let mut done = v["jobs"][0].clone();
     done["list"] = serde_json::json!("history");
     v["jobs"].as_array_mut().unwrap().push(done);
-    v["history_page"] = serde_json::json!({"offset": 0, "limit": 100, "total": 250});
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 250});
     v["queue_count"] = serde_json::json!({"shown": 1, "total": 7});
     let scenario = r##"
       var urls = [], plainFetch = globalThis.fetch;
@@ -377,16 +377,211 @@ fn the_history_pager_shows_the_position_and_asks_the_server_for_the_page_wanted(
         "{out}"
     );
     assert_eq!(out["noteHidden"], false, "{out}");
-    assert_eq!(out["text"], "shown 1 of 250 runs, page 1 of 3", "{out}");
+    assert_eq!(out["text"], "shown 1 of 250 runs, page 1 of 13", "{out}");
     assert_eq!(out["prevDisabled"], true, "{out}");
     assert_eq!(out["nextDisabled"], false, "{out}");
     assert_eq!(
-        out["next"][0], "/api/snapshot?history_offset=100&history_limit=100",
+        out["next"][0], "/api/snapshot?history_offset=20&history_limit=20",
         "{out}"
     );
     assert_eq!(
         out["size"][0], "/api/snapshot?history_offset=0&history_limit=50",
         "a new page size starts from the first page: {out}"
+    );
+}
+
+const LATER: &str = r##"
+  var later = [], plainTimeout = setTimeout;
+  globalThis.setTimeout = function (f, ms) { if (ms === 300) { later.push(f); return 0; } return plainTimeout(f, ms); };
+  var run_later = async function () { later.splice(0).forEach(function (f) { f(); }); await tick(); };
+  var set = function (id, value) { $(id).value = value; $(id).fire("input"); };
+  var jobs = function (id) { return $(id).children.map(function (r) { return r.attrs["data-job"]; }); };
+"##;
+
+#[test]
+fn history_asks_twenty_rows_and_sends_its_filters() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Passed,
+    ))
+    .unwrap();
+    let mut done = v["jobs"][0].clone();
+    done["list"] = serde_json::json!("history");
+    v["jobs"].as_array_mut().unwrap().push(done);
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 250});
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  sources[0].onopen(); await tick();
+  out.queueResult = $("f-result").hidden;
+  location.hash = "#tab=history";
+  handlers.hashchange(); await run_later();
+  out.historyResult = $("f-result").hidden;
+  out.first = urls[urls.length - 1];
+  $("hp-next").fire("click"); await tick();
+  set("f-result", "failed");
+  set("f-broker", "home");
+  set("f-zone", "lan");
+  await run_later();
+  out.filtered = urls[urls.length - 1];
+  out.rows = jobs("history-body").length;
+  set("f-text", "a b&c");
+  set("f-period", "3600");
+  await run_later();
+  out.encoded = urls[urls.length - 1];
+  location.hash = "#tab=history&project=alpha";
+  handlers.hashchange(); await run_later();
+  out.hashed = urls[urls.length - 1];
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "history_filters",
+    );
+    assert_eq!(out["queueResult"], true, "{out}");
+    assert_eq!(out["historyResult"], false, "{out}");
+    assert_eq!(
+        out["first"], "/api/snapshot?history_offset=0&history_limit=20",
+        "{out}"
+    );
+    assert_eq!(
+        out["filtered"],
+        "/api/snapshot?history_offset=0&history_limit=20&h_zone=lan&h_broker=home&h_result=failed",
+        "{out}"
+    );
+    assert_eq!(
+        out["rows"], 1,
+        "the server filtered the live history, the page does not filter it again: {out}"
+    );
+    assert_eq!(
+        out["encoded"],
+        "/api/snapshot?history_offset=0&history_limit=20&h_text=a%20b%26c&h_zone=lan&h_broker=home&h_period=3600&h_result=failed",
+        "{out}"
+    );
+    assert_eq!(
+        out["hashed"], "/api/snapshot?history_offset=0&history_limit=20&h_project=alpha",
+        "{out}"
+    );
+}
+
+#[test]
+fn queue_filters_by_zone_and_broker_and_has_no_state_or_profile() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Running,
+    ))
+    .unwrap();
+    v["jobs"][1]["broker"] = serde_json::json!("vps");
+    v["jobs"][1]["detail"]["summary"]["zone"] = serde_json::json!("remote");
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  var options = function () { return $("f-broker").children.map(function (o) { return o.attrs.value; }); };
+  out.all = jobs("queue-body");
+  out.brokers = options();
+  set("f-broker", "vps");
+  out.broker = jobs("queue-body");
+  out.chosen = { options: options(), value: $("f-broker").value };
+  set("f-broker", ""); set("f-zone", "remote");
+  out.zone = jobs("queue-body");
+  set("f-zone", ""); set("f-result", "passed");
+  out.result = jobs("queue-body");
+  location.hash = "#tab=queue&profile=zzz&state=zzz";
+  handlers.hashchange(); await run_later();
+  out.old = jobs("queue-body");
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "queue_filters",
+    );
+    let all = serde_json::json!(["j-run", "j-queued", "j-xss"]);
+    assert_eq!(out["all"], all, "{out}");
+    assert_eq!(out["brokers"], serde_json::json!(["", "home"]), "{out}");
+    assert_eq!(out["broker"], serde_json::json!(["j-queued"]), "{out}");
+    assert_eq!(
+        out["chosen"],
+        serde_json::json!({"options": ["", "home", "vps"], "value": "vps"}),
+        "a chosen broker the hub does not list stays: {out}"
+    );
+    assert_eq!(out["zone"], serde_json::json!(["j-queued"]), "{out}");
+    assert_eq!(out["result"], all, "the result filters history only: {out}");
+    assert_eq!(out["old"], all, "{out}");
+    let page = include_str!("../src/page.html");
+    assert!(!page.contains("f-profile") && !page.contains("f-state"));
+}
+
+#[test]
+fn a_saved_page_filters_its_history_by_zone_broker_and_result() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Running,
+    ))
+    .unwrap();
+    for (id, broker, zone, state) in [
+        ("ok", "home", "lan", "passed"),
+        ("bad", "home", "lan", "failed"),
+        ("far", "vps", "remote", "failed"),
+    ] {
+        let mut j = v["jobs"][0].clone();
+        j["list"] = serde_json::json!("history");
+        j["broker"] = serde_json::json!(broker);
+        j["detail"]["summary"]["job"] = serde_json::json!(id);
+        j["detail"]["summary"]["zone"] = serde_json::json!(zone);
+        j["detail"]["summary"]["state"] = serde_json::json!(state);
+        v["jobs"].as_array_mut().unwrap().push(j);
+    }
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  location.hash = "#tab=history&result=failed";
+  handlers.hashchange();
+  out.failed = jobs("history-body").sort();
+  set("f-zone", "lan");
+  out.lan = jobs("history-body");
+  set("f-zone", ""); set("f-broker", "vps");
+  out.vps = jobs("history-body");
+"##
+    );
+    let out = run_snapshot(
+        "{ live: false, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "saved_history_filters",
+    );
+    assert_eq!(out["failed"], serde_json::json!(["bad", "far"]), "{out}");
+    assert_eq!(out["lan"], serde_json::json!(["bad"]), "{out}");
+    assert_eq!(out["vps"], serde_json::json!(["far"]), "{out}");
+}
+
+#[test]
+fn an_answer_that_arrives_after_a_newer_one_is_dropped() {
+    let older = running(StepState::Queued, StepState::Queued, JobState::Running);
+    let mut newer: Value = serde_json::from_str(&older).unwrap();
+    newer["queue_count"] = serde_json::json!({"shown": 3, "total": 9});
+    let scenario = format!(
+        r##"
+  var answers = [];
+  globalThis.fetch = function () {{
+    return new Promise(function (done) {{ answers.push(function (d) {{ done({{ ok: true, json: function () {{ return Promise.resolve(d); }} }}); }}); }});
+  }};
+  sources[0].onopen(); sources[0].onopen();
+  answers[1]({newer}); await tick();
+  answers[0]({older}); await tick();
+  out.note = $("queue-note").textContent;
+"##
+    );
+    let out = run(&scenario, "a_late_snapshot_answer_is_dropped");
+    assert_eq!(
+        out["note"], "shown 3 of 9 queued orders; the broker's list limit cut the rest",
+        "{out}"
     );
 }
 
