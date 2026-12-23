@@ -10,9 +10,13 @@ use std::path::Path;
 /// On Windows it carries the output channel, `--elevated-child=<channel>`.
 pub const ELEVATED_CHILD: &str = "--elevated-child";
 
-/// The hidden last argument `--not-after=<unix ms>` of an elevated step that must not run once
-/// its caller has stopped waiting for it.
+/// The hidden argument `--not-after=<unix ms>` at the end of an elevated step that must not run
+/// once its caller has stopped waiting for it.
 pub const NOT_AFTER: &str = "--not-after";
+
+/// The hidden argument `--window=<dir>` that follows [`NOT_AFTER`]: where the step and its caller
+/// agree whether the step has begun.
+pub const WINDOW: &str = "--window";
 
 /// Runs a program with administrator rights.
 pub trait Elevator {
@@ -91,16 +95,12 @@ pub fn elevated_command_line(os: Os, exe: &Path, args: &[String]) -> String {
 }
 
 /// [`elevated_command_line`] that runs as the OS user `user` on Unix: `sudo -u user exe args`.
-/// A deadline ([`NOT_AFTER`]) is left out: whoever runs the line by hand does so later.
+/// A closing [`NOT_AFTER`] and [`WINDOW`] are left out: whoever runs the line by hand does so
+/// later.
 pub fn elevated_command_line_as(os: Os, exe: &Path, args: &[String], user: Option<&str>) -> String {
-    let args = match args.split_last() {
-        Some((last, rest))
-            if last
-                .strip_prefix(NOT_AFTER)
-                .is_some_and(|value| value.starts_with('=')) =>
-        {
-            rest
-        }
+    let is = |arg: &str, flag: &str| arg.strip_prefix(flag).is_some_and(|v| v.starts_with('='));
+    let args = match args {
+        [rest @ .., after, window] if is(after, NOT_AFTER) && is(window, WINDOW) => rest,
         _ => args,
     };
     let exe = exe.display().to_string();

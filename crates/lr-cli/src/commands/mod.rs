@@ -31,6 +31,7 @@ pub mod setup;
 pub mod slot_cmd;
 pub mod slow;
 pub mod snapshot_cmd;
+pub mod stop_window;
 pub mod timefmt;
 pub mod unmanaged_cmd;
 pub mod up_cmd;
@@ -928,21 +929,31 @@ pub async fn run(cli: Cli) -> i32 {
                     service_cmd::install_service_opts(&layout, dry_run, no_start)
                 })
             }
-            BrokerAction::UpdateService { dry_run, not_after } => {
+            BrokerAction::UpdateService {
+                dry_run,
+                not_after,
+                window,
+            } => {
+                let window = not_after
+                    .zip(window)
+                    .map(|(ms, dir)| stop_window::StopWindow {
+                        not_after: lr_core::Timestamp(ms),
+                        dir,
+                    });
                 let need = rights::Need {
                     what: "broker update-service",
                     why: "replace the broker service's copy of the binary and restart the service",
                 };
                 let mut args = rights::layout_args(&layout);
                 args.extend(["broker".into(), "update-service".into()]);
-                args.extend(not_after.map(|ms| format!("{}={ms}", crate::config_edit::NOT_AFTER)));
+                args.extend(window.iter().flat_map(stop_window::StopWindow::args));
                 if !dry_run && !elevated_child {
                     let running = upgrade_jobs::activity(&layout).await.running_jobs.len();
                     println!("{}", service_cmd::jobs_line(running));
                 }
                 let session = rights::session(dry_run, no_elevate, elevated_child);
                 rights::run_with_rights(&need, &session, &args, || {
-                    service_cmd::update_service(dry_run, not_after.map(lr_core::Timestamp))
+                    service_cmd::update_service(dry_run, window.as_ref())
                 })
             }
             BrokerAction::Add {

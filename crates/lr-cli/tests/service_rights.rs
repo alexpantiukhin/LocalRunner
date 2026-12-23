@@ -2,13 +2,13 @@ mod common;
 
 use common::TempDir;
 use lr_abstractions::fakes::ManualClock;
-use lr_abstractions::Clock;
 use lr_cli::commands::service_cmd::{
     admin_left, autostart, autostart_with, broker_left_for_admin, elevated_command,
     install_service, install_service_with, report_lines, runner_service_command,
     runner_service_for, runner_service_with, update_service_before, update_service_on,
     update_service_with, version_line, Deadline, ServiceContext, UpdateReport,
 };
+use lr_cli::commands::stop_window::StopWindow;
 use lr_cli::commands::{RoleArg, Switch};
 use lr_cli::doctor::same_user_risk_for;
 use lr_cli::os_service::runner_service::{
@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const NO_DEADLINE: Deadline<'static> = Deadline {
-    not_after: None,
+    window: None,
     clock: &lr_exec::SystemClock,
 };
 
@@ -825,12 +825,13 @@ fn autostart_status_lines_say_what_starts_how() {
 #[test]
 fn the_service_is_left_alone_once_the_deadline_has_passed() {
     let clock = ManualClock::new(Timestamp(1_795_459_151_000));
-    let not_after = clock.now().plus_secs(270);
-    let update = |not_after: Option<Timestamp>| {
+    let root = TempDir::new("deadline");
+    let open = || StopWindow::open(root.path(), &clock, Duration::from_secs(300)).unwrap();
+    let update = |window: Option<&StopWindow>| {
         let system = Recorder::default();
         let result = update_service_before(
             &Deadline {
-                not_after,
+                window,
                 clock: &clock,
             },
             &system,
@@ -843,10 +844,12 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
         let applied = system.0.lock().unwrap().len();
         (result, applied)
     };
-    clock.advance(Duration::from_secs(270));
-    assert_eq!(update(Some(not_after)).1, 3, "the last moment still counts");
-    clock.advance(Duration::from_millis(1));
-    let (late, applied) = update(Some(not_after));
+    let window = open();
+    clock.advance(Duration::from_secs(300));
+    assert_eq!(update(Some(&window)).1, 3, "the last moment still counts");
+    let window = open();
+    clock.advance(Duration::from_millis(300_001));
+    let (late, applied) = update(Some(&window));
     assert_eq!(applied, 0);
     let late = late.unwrap_err();
     assert!(

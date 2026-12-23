@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// A scripted update of the broker service.
+pub type Update = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
 /// What [`FakeRoles`] records when the live line is removed.
 pub const LIVE_END: &str = "<live end>";
 
@@ -58,6 +61,8 @@ pub struct FakeRoles {
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
     pub update_fails: bool,
+    /// The update of the broker service, run instead of the plain answer when set.
+    pub update: Mutex<Option<Update>>,
     /// The roles that answer after they were started.
     pub answering: Mutex<RunningRoles>,
 }
@@ -97,6 +102,7 @@ impl FakeRoles {
             events: Arc::default(),
             agrees: true,
             update_fails: false,
+            update: Mutex::new(None),
             answering: Mutex::default(),
         }
     }
@@ -249,6 +255,10 @@ impl Roles for FakeRoles {
 
     async fn update_broker_service(&self) -> Result<(), String> {
         self.event("update service");
+        let update = self.update.lock().unwrap().take();
+        if let Some(update) = update {
+            return update.await;
+        }
         match self.update_fails {
             true => Err("administrator rights were not granted".into()),
             false => Ok(()),

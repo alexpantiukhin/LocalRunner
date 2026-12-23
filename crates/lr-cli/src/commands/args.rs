@@ -314,8 +314,24 @@ pub enum BrokerAction {
         dry_run: bool,
         /// Refuse to touch the service after this time (`upgrade` sets it for its elevated
         /// step).
-        #[arg(long, hide = true, require_equals = true, value_name = "UNIX_MS")]
+        #[arg(
+            long,
+            hide = true,
+            require_equals = true,
+            requires = "window",
+            value_name = "UNIX_MS"
+        )]
         not_after: Option<u64>,
+        /// The directory in which `upgrade` and its elevated step agree whether the update has
+        /// begun.
+        #[arg(
+            long,
+            hide = true,
+            require_equals = true,
+            requires = "not_after",
+            value_name = "DIR"
+        )]
+        window: Option<PathBuf>,
     },
     /// Print a join code.
     Add {

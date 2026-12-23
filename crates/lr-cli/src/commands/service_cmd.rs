@@ -1,6 +1,7 @@
 //! `broker install-service` and `autostart on|off [role]` (spec 3.12, 10, 11.1). Everything the
 //! OS does goes through a plan of [`crate::os_service::Action`]s; `--dry-run` prints it.
 
+use super::stop_window::StopWindow;
 use super::{RoleArg, Switch};
 use crate::init::{self, NodeRole};
 use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
@@ -13,7 +14,6 @@ use crate::os_service::{
 use crate::paths::{service_root, Layout};
 use crate::runner_config::SecretFrom;
 use lr_abstractions::Clock;
-use lr_core::Timestamp;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -184,36 +184,23 @@ pub fn install_service_started(
     Ok(0)
 }
 
-/// The time after which the broker service must not be touched any more: `upgrade` has stopped
-/// waiting for the rights prompt and started the roles again.
+/// The stop window of the `upgrade` that runs this step, as the step sees it.
 #[derive(Clone, Copy)]
 pub struct Deadline<'a> {
-    /// The last moment the step may begin; `None` for a step nobody waits for.
-    pub not_after: Option<Timestamp>,
-    /// The clock the moment is compared with.
+    /// The window; `None` for a step nobody waits for.
+    pub window: Option<&'a StopWindow>,
+    /// The clock of the step.
     pub clock: &'a dyn Clock,
 }
 
-impl Deadline<'_> {
-    fn check(&self) -> Result<(), String> {
-        match self.not_after {
-            Some(limit) if self.clock.now() > limit => Err(format!(
-                "the service was not touched: the rights were given after {limit}, when `localrunner upgrade` no longer waits and has started or is about to start the roles again; update the service now with `localrunner broker update-service`"
-            )),
-            _ => Ok(()),
-        }
-    }
-}
-
-/// `broker update-service [--dry-run]`; `not_after` is the end of the stop window of
-/// `upgrade`.
-pub fn update_service(dry_run: bool, not_after: Option<Timestamp>) -> Result<i32, String> {
+/// `broker update-service [--dry-run]`; `window` is the stop window of `upgrade`.
+pub fn update_service(dry_run: bool, window: Option<&StopWindow>) -> Result<i32, String> {
     update_service_with(
         dry_run,
         crate::host::is_elevated(),
         service_installed(Os::current()),
         &Deadline {
-            not_after,
+            window,
             clock: &lr_exec::SystemClock,
         },
     )
@@ -338,7 +325,7 @@ pub fn report_lines(report: &UpdateReport) -> Vec<String> {
     out
 }
 
-/// [`update_service_on`] unless `deadline` has passed: then nothing is applied.
+/// [`update_service_on`] unless `upgrade` no longer waits for the step: then nothing is applied.
 pub fn update_service_before(
     deadline: &Deadline<'_>,
     system: &dyn System,
@@ -348,7 +335,9 @@ pub fn update_service_before(
     read: &dyn Fn(&Path) -> Option<String>,
     new: &str,
 ) -> Result<UpdateReport, String> {
-    deadline.check()?;
+    if let Some(window) = deadline.window {
+        window.begin(deadline.clock)?;
+    }
     update_service_on(system, os, exe, binary, read, new)
 }
 

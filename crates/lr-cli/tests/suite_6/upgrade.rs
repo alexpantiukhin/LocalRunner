@@ -1,4 +1,4 @@
-use crate::common::fake_roles::{with_runner, FakeRoles, LIVE_END};
+use crate::common::fake_roles::{with_runner, FakeRoles, Update, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::up_cmd::RunningRoles;
@@ -151,6 +151,8 @@ struct Case {
     agrees: bool,
     update_fails: bool,
     starts_answer: bool,
+    update: Option<Update>,
+    events: Arc<Mutex<Vec<String>>>,
 }
 
 struct Outcome {
@@ -177,6 +179,8 @@ async fn run(case: Case) -> Outcome {
     let layout = with_runner(&dir);
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.events = case.events.clone();
+    roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
     roles.service_runner = case.service_runner;
     roles.pool_hangs = case.pool_hangs;
@@ -311,6 +315,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         agrees: true,
         update_fails: false,
         starts_answer: false,
+        update: None,
+        events: Arc::default(),
     }
 }
 
@@ -1816,86 +1822,277 @@ async fn the_wait_promises_the_service_update_only_when_it_was_agreed() {
     }
 }
 
-type Answered = std::sync::mpsc::Receiver<Result<(), String>>;
+/// The broker service as the elevated step sees it: it tells when it is stopped and stays so
+/// until `go_on` says otherwise.
+struct SlowService {
+    events: Arc<Mutex<Vec<String>>>,
+    steps: std::sync::atomic::AtomicUsize,
+    stopped: tokio::sync::mpsc::UnboundedSender<()>,
+    go_on: Mutex<std::sync::mpsc::Receiver<()>>,
+}
 
-async fn service_prompt(
-    clock: &lr_abstractions::fakes::ManualClock,
-    events: &Arc<Mutex<Vec<String>>>,
-    prompt: impl FnOnce() + Send + 'static,
-) -> (Result<(), String>, Answered) {
+impl System for SlowService {
+    fn apply(&self, _action: &Action) -> Result<(), String> {
+        match self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => {
+                self.events.lock().unwrap().push("service stops".into());
+                let _ = self.stopped.send(());
+                let _ = self.go_on.lock().unwrap().recv();
+            }
+            1 => {}
+            _ => self.events.lock().unwrap().push("service runs".into()),
+        }
+        Ok(())
+    }
+}
+
+struct Prompt {
+    clock: lr_abstractions::fakes::ManualClock,
+    events: Arc<Mutex<Vec<String>>>,
+    asked: tokio::sync::mpsc::UnboundedReceiver<()>,
+    answer: std::sync::mpsc::Sender<()>,
+    stopped: tokio::sync::mpsc::UnboundedReceiver<()>,
+    go_on: std::sync::mpsc::Sender<()>,
+    elevated: std::sync::mpsc::Receiver<Result<(), String>>,
+    root: TempDir,
+}
+
+/// The update `upgrade` runs, with the rights prompt and the service in the hands of the test;
+/// the command line of the elevated process is parsed as that process does.
+fn prompted_update() -> (Update, Prompt) {
     use lr_cli::commands::args::BrokerAction;
     use lr_cli::commands::down_cmd::{update_service_args, update_service_within};
     use lr_cli::commands::service_cmd::{update_service_before, Deadline};
+    use lr_cli::commands::stop_window::StopWindow;
     use lr_cli::commands::{Cli, Command};
-    let (tx, answered) = std::sync::mpsc::channel();
-    let system = Recorder {
+    let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
+    let events: Arc<Mutex<Vec<String>>> = Arc::default();
+    let root = TempDir::new("stop-window");
+    let (asked_tx, asked) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, answered) = std::sync::mpsc::channel();
+    let (stopped_tx, stopped) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, wait) = std::sync::mpsc::channel();
+    let (elevated_tx, elevated) = std::sync::mpsc::channel();
+    let system = SlowService {
         events: events.clone(),
-        ..Recorder::default()
+        steps: Default::default(),
+        stopped: stopped_tx,
+        go_on: Mutex::new(wait),
     };
-    let elevated_clock = clock.clone();
-    let result = update_service_within(clock, move |not_after| {
-        prompt();
-        let layout = lr_cli::paths::Layout::new("state".into(), "config".into());
-        let argv = update_service_args(&layout, not_after);
-        let cli = <Cli as clap::Parser>::try_parse_from(
-            std::iter::once("localrunner".to_string()).chain(argv),
-        )
-        .map_err(|e| e.to_string())?;
-        let Command::Broker {
-            action: BrokerAction::UpdateService { not_after, .. },
-        } = cli.command
-        else {
-            return Err("another command".into());
-        };
-        let done = update_service_before(
-            &Deadline {
-                not_after: not_after.map(lr_core::Timestamp),
-                clock: &elevated_clock,
-            },
-            &system,
-            lr_cli::os_service::Os::Linux,
-            Path::new("new/localrunner"),
-            Path::new("service/localrunner"),
-            &|_| Some("0.1.0".into()),
-            "0.1.1",
-        )
-        .map(|_| ());
-        let _ = tx.send(done.clone());
-        done.map(|()| 0)
-    })
-    .await;
-    events.lock().unwrap().push("start hub".into());
-    (result, answered)
+    let (own, childs, dir) = (clock.clone(), clock.clone(), root.path().to_path_buf());
+    let update = Box::pin(async move {
+        update_service_within(&own, &dir, move |window| {
+            let _ = asked_tx.send(());
+            let _ = answered.recv();
+            let layout = lr_cli::paths::Layout::new("state".into(), "config".into());
+            let argv = update_service_args(&layout, window);
+            let cli = <Cli as clap::Parser>::try_parse_from(
+                std::iter::once("localrunner".to_string()).chain(argv),
+            )
+            .map_err(|e| e.to_string())?;
+            let Command::Broker {
+                action:
+                    BrokerAction::UpdateService {
+                        not_after: Some(not_after),
+                        window: Some(dir),
+                        ..
+                    },
+            } = cli.command
+            else {
+                return Err("another command".into());
+            };
+            let window = StopWindow {
+                not_after: lr_core::Timestamp(not_after),
+                dir,
+            };
+            let done = update_service_before(
+                &Deadline {
+                    window: Some(&window),
+                    clock: &childs,
+                },
+                &system,
+                lr_cli::os_service::Os::Linux,
+                Path::new("new/localrunner"),
+                Path::new("service/localrunner"),
+                &|_| Some("0.1.0".into()),
+                "0.1.1",
+            )
+            .map(|_| ());
+            let _ = elevated_tx.send(done.clone());
+            done.map(|()| 0)
+        })
+        .await
+    });
+    let prompt = Prompt {
+        clock,
+        events,
+        asked,
+        answer,
+        stopped,
+        go_on,
+        elevated,
+        root,
+    };
+    (update, prompt)
 }
 
-const ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+fn prompted_case() -> (Case, Prompt) {
+    let (update, prompt) = prompted_update();
+    let mut c = service_case();
+    c.events = prompt.events.clone();
+    c.update = Some(update);
+    (c, prompt)
+}
+
+fn after_replace(events: &[String]) -> Vec<&str> {
+    events
+        .iter()
+        .map(String::as_str)
+        .skip_while(|e| *e != "replace")
+        .skip(1)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_roles_wait_for_an_update_of_the_service_that_outlasts_the_window() {
+    use lr_cli::commands::down_cmd::SERVICES_WITHIN;
+    let (case, mut p) = prompted_case();
+    let (o, ()) = tokio::join!(run(case), async {
+        p.asked.recv().await.unwrap();
+        p.answer.send(()).unwrap();
+        p.stopped.recv().await.unwrap();
+        p.clock.wait_for_sleepers(1).await;
+        p.clock.advance(SERVICES_WITHIN);
+        p.clock.wait_for_sleepers(1).await;
+        let so_far = p.events.lock().unwrap().clone();
+        assert_eq!(after_replace(&so_far), ["update service", "service stops"]);
+        p.go_on.send(()).unwrap();
+    });
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(
+        after_replace(&o.events),
+        [
+            "update service",
+            "service stops",
+            "service runs",
+            "start hub",
+            "start runner"
+        ]
+    );
+    assert!(
+        !o.said.iter().any(|l| l.contains("service not updated")),
+        "{:?}",
+        o.said
+    );
+    assert_eq!(std::fs::read_dir(p.root.path()).unwrap().count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_that_never_ends_is_reported_and_the_roles_start() {
+    use lr_cli::commands::down_cmd::{SERVICES_WITHIN, SERVICE_UPDATE_WITHIN};
+    let (case, mut p) = prompted_case();
+    let (o, ()) = tokio::join!(run(case), async {
+        p.asked.recv().await.unwrap();
+        p.answer.send(()).unwrap();
+        p.stopped.recv().await.unwrap();
+        p.clock.wait_for_sleepers(1).await;
+        p.clock.advance(SERVICES_WITHIN);
+        p.clock.wait_for_sleepers(1).await;
+        p.clock.advance(SERVICE_UPDATE_WITHIN);
+    });
+    assert_eq!(
+        after_replace(&o.events),
+        [
+            "update service",
+            "service stops",
+            "start hub",
+            "start runner"
+        ]
+    );
+    assert!(
+        o.said.iter().any(
+            |l| l.contains("service not updated") && l.contains("did not finish within 1200 s")
+        ),
+        "{:?}",
+        o.said
+    );
+    p.go_on.send(()).unwrap();
+}
 
 #[tokio::test(start_paused = true)]
 async fn a_prompt_answered_after_the_roles_started_does_not_touch_the_service() {
     use lr_cli::commands::down_cmd::SERVICES_WITHIN;
-    let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let (answer, prompt) = std::sync::mpsc::channel::<()>();
-    let (result, answered) = service_prompt(&clock, &events, move || {
-        let _ = prompt.recv();
-    })
-    .await;
-    let waited = result.unwrap_err();
-    assert!(waited.contains("no answer within 300 s"), "{waited}");
-    clock.advance(SERVICES_WITHIN);
-    answer.send(()).unwrap();
-    let late = answered.recv_timeout(ANSWERED_WITHIN).unwrap();
-    assert_eq!(*events.lock().unwrap(), ["start hub"]);
+    let (case, mut p) = prompted_case();
+    let (o, ()) = tokio::join!(run(case), async {
+        p.asked.recv().await.unwrap();
+        p.clock.wait_for_sleepers(1).await;
+        p.clock.advance(SERVICES_WITHIN);
+    });
+    let started = ["update service", "start hub", "start runner"];
+    assert_eq!(after_replace(&o.events), started);
+    assert!(
+        o.said.iter().any(|l| l.contains("no answer within 300 s")),
+        "{:?}",
+        o.said
+    );
+    p.answer.send(()).unwrap();
+    let late = p
+        .elevated
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap();
     assert!(late.unwrap_err().contains("the service was not touched"));
+    assert_eq!(after_replace(&p.events.lock().unwrap()), started);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_prompt_answered_in_time_updates_the_service_before_the_roles_start() {
+    let (case, p) = prompted_case();
+    p.answer.send(()).unwrap();
+    p.go_on.send(()).unwrap();
+    let o = run(case).await;
+    assert_eq!(
+        after_replace(&o.events),
+        [
+            "update service",
+            "service stops",
+            "service runs",
+            "start hub",
+            "start runner"
+        ]
+    );
+}
+
+#[test]
+fn only_one_side_gets_the_stop_window() {
+    use lr_cli::commands::stop_window::StopWindow;
     let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let (result, _answered) = service_prompt(&clock, &events, || {}).await;
-    assert_eq!(result, Ok(()));
-    let mut events = events.lock().unwrap().clone();
-    events.dedup();
-    assert_eq!(events, ["replace", "start hub"]);
+    let root = TempDir::new("stop-window-sides");
+    let open =
+        || StopWindow::open(root.path(), &clock, std::time::Duration::from_secs(300)).unwrap();
+    let begun = open();
+    assert_eq!(begun.begin(&clock), Ok(()));
+    assert!(!begun.close(), "an update has begun");
+    begun.remove();
+    let closed = open();
+    assert!(closed.close());
+    let refused = closed.begin(&clock).unwrap_err();
+    assert!(refused.contains("the service was not touched"), "{refused}");
+    let removed = open();
+    removed.clone().remove();
+    assert!(removed.begin(&clock).is_err(), "no window, no update");
+    for _ in 0..200 {
+        let window = open();
+        let gate = std::sync::Barrier::new(2);
+        let (begins, closes) = std::thread::scope(|s| {
+            let step = s.spawn(|| {
+                gate.wait();
+                window.begin(&clock).is_ok()
+            });
+            gate.wait();
+            let closes = window.close();
+            (step.join().unwrap(), closes)
+        });
+        assert!(begins != closes, "begins {begins}, closes {closes}");
+        window.remove();
+    }
 }

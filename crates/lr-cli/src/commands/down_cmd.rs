@@ -6,19 +6,20 @@
 //! most 30 s, also before a broker run by the OS service manager, which answers that it stays.
 
 use super::confirm::{proceed, Console, Stdio, Strength};
+use super::stop_window::StopWindow;
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
 use crate::os_service::{service_binary, service_installed, Os};
 use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::Clock;
-use lr_core::Timestamp;
 use lr_proto::{
     AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason,
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -31,37 +32,67 @@ const CANCELLED_EXIT_WITHIN: Duration = Duration::from_secs(30);
 /// together).
 pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
 
-/// The part of [`SERVICES_WITHIN`] kept for the update of the broker service itself: it does not
-/// begin later than this long before `upgrade` stops waiting and starts the roles.
-pub const SERVICE_UPDATE_TAKES: Duration = Duration::from_secs(30);
+/// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
+/// has begun: the roles do not start while the service is being replaced.
+pub const SERVICE_UPDATE_WITHIN: Duration = Duration::from_secs(900);
 
-/// The command line, after the program, of the elevated update of the broker service, which
-/// refuses to touch the service after `not_after`.
-pub fn update_service_args(layout: &Layout, not_after: Timestamp) -> Vec<String> {
+/// The command line, after the program, of the elevated update of the broker service in
+/// `window`.
+pub fn update_service_args(layout: &Layout, window: &StopWindow) -> Vec<String> {
     let mut args = super::rights::layout_args(layout);
     args.extend(["broker".into(), "update-service".into()]);
-    args.push(format!("{}={}", crate::config_edit::NOT_AFTER, not_after.0));
+    args.extend(window.args());
     args
 }
 
 /// Runs the update of the broker service, which asks for the rights and may wait for an answer
-/// for as long as nobody gives one, and waits at most [`SERVICES_WITHIN`] for it. `run` gets the
-/// time after which the service must be left alone, because a prompt can be answered after
-/// `upgrade` has gone on.
+/// for as long as nobody gives one. `run` gets the [`StopWindow`] in which the update may begin.
+/// After [`SERVICES_WITHIN`] the window is closed: an update that has not begun never will, and
+/// one that has is waited for up to [`SERVICE_UPDATE_WITHIN`] more.
 pub async fn update_service_within(
     clock: &dyn Clock,
-    run: impl FnOnce(Timestamp) -> Result<i32, String> + Send + 'static,
+    root: &Path,
+    run: impl FnOnce(&StopWindow) -> Result<i32, String> + Send + 'static,
 ) -> Result<(), String> {
-    let window = SERVICES_WITHIN.saturating_sub(SERVICE_UPDATE_TAKES);
-    let not_after = clock.now().plus_secs(window.as_secs());
-    match within(SERVICES_WITHIN, move || run(not_after)).await {
-        Some(Ok(0)) => Ok(()),
-        Some(Ok(code)) => Err(format!("`broker update-service` ended with code {code}")),
-        Some(Err(e)) => Err(e),
-        None => Err(format!(
-            "no answer within {} s from the rights prompt or the service manager; a prompt answered now changes nothing",
-            SERVICES_WITHIN.as_secs()
-        )),
+    let window = StopWindow::open(root, clock, SERVICES_WITHIN)?;
+    let (tx, mut ended) = tokio::sync::oneshot::channel();
+    let given = window.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(run(&given));
+    });
+    let mut done = tokio::select! {
+        done = &mut ended => Some(done),
+        _ = clock.sleep(SERVICES_WITHIN) => None,
+    };
+    if done.is_none() {
+        if window.close() {
+            window.remove();
+            return Err(format!(
+                "no answer within {} s from the rights prompt; a prompt answered now changes nothing",
+                SERVICES_WITHIN.as_secs()
+            ));
+        }
+        eprintln!(
+            "the update of the broker service has begun and is not finished: the roles start after it (waiting up to {} s more)",
+            SERVICE_UPDATE_WITHIN.as_secs()
+        );
+        done = tokio::select! {
+            done = &mut ended => Some(done),
+            _ = clock.sleep(SERVICE_UPDATE_WITHIN) => None,
+        };
+    }
+    let Some(done) = done else {
+        return Err(format!(
+            "its update began and did not finish within {} s: the roles start while it may still run; check `localrunner doctor`",
+            (SERVICES_WITHIN + SERVICE_UPDATE_WITHIN).as_secs()
+        ));
+    };
+    window.remove();
+    match done {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(code)) => Err(format!("`broker update-service` ended with code {code}")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("`broker update-service` ended without a result".into()),
     }
 }
 
@@ -694,10 +725,10 @@ impl Roles for IpcRoles<'_> {
     async fn update_broker_service(&self) -> Result<(), String> {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let layout = self.layout.clone();
-        update_service_within(&lr_exec::SystemClock, move |not_after| {
-            let args = update_service_args(&layout, not_after);
+        update_service_within(&lr_exec::SystemClock, &self.layout.root, move |window| {
+            let args = update_service_args(&layout, window);
             super::rights::run_with_rights_consent(&UPDATE_SERVICE, &session, &args, true, || {
-                super::service_cmd::update_service(false, Some(not_after))
+                super::service_cmd::update_service(false, Some(window))
             })
         })
         .await
