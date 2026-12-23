@@ -1,0 +1,12 @@
+<svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-2 -2 104 104">
+  <g stroke="#f29a3a" stroke-width="3">
+    <line x1="50" y1="50" x2="15.36" y2="30"/>
+    <line x1="50" y1="50" x2="84.64" y2="30"/>
+    <line x1="50" y1="50" x2="50" y2="90"/>
+  </g>
+  <circle cx="15.36" cy="30" r="9" fill="#161b22" stroke="#f29a3a" stroke-width="3"/>
+  <circle cx="84.64" cy="30" r="9" fill="#161b22" stroke="#f29a3a" stroke-width="3"/>
+  <circle cx="50" cy="90" r="9" fill="#161b22" stroke="#f29a3a" stroke-width="3"/>
+  <circle cx="50" cy="50" r="26" fill="#f29a3a"/>
+  <polygon points="42,38 42,62 64,50" fill="#0d1117"/>
+</svg>
