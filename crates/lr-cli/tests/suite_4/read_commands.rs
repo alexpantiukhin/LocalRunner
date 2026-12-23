@@ -2280,16 +2280,25 @@ async fn a_log_starts_with_the_job_the_profile_and_the_arguments() {
 
 #[tokio::test]
 async fn the_header_masks_secrets_and_stays_one_line() {
-    let bound = [("token", "abc123"), ("note", "a\nb")];
+    let bound = [
+        ("token", "abc def"),
+        ("password", "first\nsecond third"),
+        ("note", "a\nb"),
+    ];
     let printed = printed_log(record(&[], &bound), &[]).await;
-    let first = printed.lines().next().unwrap();
-    assert!(!printed.contains("abc123"), "{printed}");
-    assert!(
-        first.contains("token=") && first.contains("note=a b") && first.ends_with("==="),
-        "{first}"
+    assert_eq!(
+        printed,
+        "=== job j1 | profile unit | args token=***(name: token) password=***(name: password) note=a b ===\n=== step build ===\nb1\n"
     );
     let json = printed_log(record(&[], &bound), &["--json"]).await;
-    assert!(!json.contains("abc123"), "{json}");
+    let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        last["args"],
+        serde_json::json!({"token": "***", "password": "***", "note": "a\nb"})
+    );
+    for leaked in ["abc", "def", "first", "second", "third"] {
+        assert!(!json.contains(leaked), "{leaked}: {json}");
+    }
 }
 
 #[tokio::test]
