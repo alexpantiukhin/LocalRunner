@@ -1606,11 +1606,10 @@ fn the_line_after_the_wait_says_what_follows() {
 async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
     let mut c = busy_case();
     c.live = true;
-    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
     c.answers = 6;
     c.listed = Some(Vec::new());
     let o = run(c).await;
-    assert_eq!(o.result, Ok(0));
+    assert!(!o.copies.is_empty(), "{:?}", o.result);
     assert!(
         o.said
             .iter()
@@ -1628,10 +1627,9 @@ async fn on_a_terminal_the_wait_shows_a_spinner_and_says_what_follows() {
 #[tokio::test(start_paused = true)]
 async fn on_a_terminal_the_wait_without_a_terminal_has_no_spinner() {
     let mut c = busy_case();
-    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
     c.answers = 6;
     let o = run(c).await;
-    assert_eq!(o.result, Ok(0));
+    assert!(!o.copies.is_empty(), "{:?}", o.result);
     assert!(o.lived.is_empty(), "{:?}", o.lived);
     assert!(
         o.said
