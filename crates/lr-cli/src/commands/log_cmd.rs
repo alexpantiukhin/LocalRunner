@@ -3,19 +3,22 @@
 //! visibility policy does not give this client, and every line passes the secret redactor
 //! before it is printed.
 
+use super::history_cmd::{find_job, is_moved, is_over};
 use super::jobs::hub;
-use super::view::{problem, reachable};
+use super::view::{problem, reachable, read};
 use super::LogArgs;
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use lr_core::JobId;
 use lr_obs::{LoggingConfig, Redactor};
-use lr_proto::{CliRead, CliReply, CliRequest, ReadReply, ReadRequest};
+use lr_proto::{CliRead, CliReply, CliRequest, JobSummary, ReadReply, ReadRequest};
 use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 const MAX_PENDING: usize = 64 * 1024;
+const OWNER_POLL: Duration = Duration::from_secs(1);
 
 /// Turns log text into redacted output: only whole lines pass, so a secret split across two
 /// chunks is still masked; a line longer than 64 KiB passes in parts.
@@ -110,6 +113,8 @@ pub struct LogQuery {
 
 /// Reads the log of `q.job` from the first broker that has it and hands the redacted text to
 /// `out` as it comes; the result is the broker's name. A refusal of the broker ends it.
+/// Without `broker` a followed log is the one of the broker that holds the order now, and it
+/// goes on at the next broker when the order is given back.
 pub async fn find_log(
     client: &IpcClient,
     broker: Option<&str>,
@@ -120,6 +125,110 @@ pub async fn find_log(
     find_log_with(client, broker, q, LogPrinter::new(redactor.clone()), out).await
 }
 
+enum LogEnd {
+    Ended,
+    Refused(ReadReply),
+    Broken(String),
+}
+
+async fn read_log(
+    client: &IpcClient,
+    broker: &str,
+    q: &LogQuery,
+    mut printer: LogPrinter,
+    out: &mut dyn FnMut(&str),
+) -> Result<LogEnd, String> {
+    let req = CliRequest::Read(CliRead {
+        broker: Some(broker.to_string()),
+        request: ReadRequest::Log {
+            job: q.job.clone(),
+            step: q.step.clone(),
+            tail: q.tail,
+            follow: q.follow,
+            client: None,
+        },
+    });
+    client.send(&req).await?;
+    loop {
+        match client.recv::<CliReply>().await? {
+            CliReply::LogChunk { text, end, .. } => {
+                out(&printer.push(&text));
+                if end {
+                    out(&printer.finish());
+                    return Ok(LogEnd::Ended);
+                }
+            }
+            CliReply::Read { reply, .. } => return Ok(LogEnd::Refused(reply)),
+            CliReply::Error(e) => {
+                out(&printer.finish());
+                return Ok(LogEnd::Broken(format!("broker {broker}: {}", e.message)));
+            }
+            _ => continue,
+        }
+    }
+}
+
+async fn hub_holds(client: &IpcClient, job: &JobId) -> Result<bool, String> {
+    match client.call::<_, CliReply>(&CliRequest::Orders).await? {
+        CliReply::Orders { orders, truncated } => {
+            Ok(truncated || orders.iter().any(|o| o.summary.job == *job))
+        }
+        CliReply::Error(e) => Err(e.message),
+        other => Err(format!("unexpected answer: {other:?}")),
+    }
+}
+
+async fn runs_again(client: &IpcClient, broker: &str, job: &JobId, before: &JobSummary) -> bool {
+    let req = ReadRequest::HistoryShow {
+        job: job.clone(),
+        client: None,
+    };
+    let Ok(ReadReply::Job(d)) = read(client, broker, req).await else {
+        return false;
+    };
+    let now = &d.summary;
+    let another = (&now.runner, now.started_at) != (&before.runner, before.started_at);
+    is_moved(now) || (another && !is_over(now.state, now.reason.as_ref()))
+}
+
+async fn follow_owner(
+    client: &IpcClient,
+    q: &LogQuery,
+    printer: &LogPrinter,
+    out: &mut dyn FnMut(&str),
+) -> Result<Option<String>, String> {
+    let mut q = q.clone();
+    let mut shown: Option<String> = None;
+    let mut held = true;
+    loop {
+        match find_job(client, None, &q.job).await {
+            Ok((b, d)) if !is_moved(&d.summary) || (!held && shown.is_none()) => {
+                match read_log(client, &b, &q, printer.fresh(), out).await? {
+                    LogEnd::Ended => {}
+                    LogEnd::Refused(_) if shown.is_none() => return Ok(None),
+                    LogEnd::Refused(reply) => return Err(problem(&b, &reply)),
+                    LogEnd::Broken(e) => return Err(e),
+                }
+                let over = !held || !runs_again(client, &b, &q.job, &d.summary).await;
+                shown = Some(b);
+                if over {
+                    return Ok(shown);
+                }
+                q.tail = None;
+                held = true;
+            }
+            Err(_) if shown.is_none() => return Ok(None),
+            _ if !held => return Ok(shown),
+            _ => {
+                held = hub_holds(client, &q.job).await?;
+                if held {
+                    tokio::time::sleep(OWNER_POLL).await;
+                }
+            }
+        }
+    }
+}
+
 /// [`find_log`] with the printer that masks the text.
 pub async fn find_log_with(
     client: &IpcClient,
@@ -128,65 +237,40 @@ pub async fn find_log_with(
     printer: LogPrinter,
     out: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
+    if q.follow && broker.is_none() {
+        if let Some(b) = follow_owner(client, q, &printer, out).await? {
+            let (_, problems) = reachable(client, None).await?;
+            warn_unreachable(&problems);
+            return Ok(b);
+        }
+    }
     let (names, mut problems) = reachable(client, broker).await?;
     let mut found: Vec<(String, String)> = Vec::new();
     for b in names {
-        let req = CliRequest::Read(CliRead {
-            broker: Some(b.clone()),
-            request: ReadRequest::Log {
-                job: q.job.clone(),
-                step: q.step.clone(),
-                tail: q.tail,
-                follow: q.follow,
-                client: None,
-            },
-        });
-        client.send(&req).await?;
-        let mut printer = printer.fresh();
         let mut held = String::new();
-        loop {
-            match client.recv::<CliReply>().await? {
-                CliReply::LogChunk { text, end, .. } => {
-                    let shown = printer.push(&text);
-                    if q.follow {
-                        out(&shown);
-                    } else {
-                        held.push_str(&shown);
-                    }
-                    if end {
-                        let rest = printer.finish();
-                        if q.follow {
-                            out(&rest);
-                            warn_unreachable(&problems);
-                            return Ok(b);
-                        }
-                        held.push_str(&rest);
-                        found.push((b, held));
-                        break;
-                    }
-                }
-                CliReply::Read {
-                    reply: ReadReply::NotFound { .. },
-                    ..
-                } => break,
-                CliReply::Read { reply, .. } => {
-                    if broker.is_some() {
-                        return Err(problem(&b, &reply));
-                    }
-                    problems.push(problem(&b, &reply));
-                    break;
-                }
-                CliReply::Error(e) => {
-                    out(&printer.finish());
-                    if broker.is_some() {
-                        return Err(format!("broker {b}: {}", e.message));
-                    }
-                    problems.push(format!("broker {b}: {}", e.message));
-                    break;
-                }
-                _ => continue,
+        let end = if q.follow {
+            read_log(client, &b, q, printer.fresh(), out).await?
+        } else {
+            let mut hold = |text: &str| held.push_str(text);
+            read_log(client, &b, q, printer.fresh(), &mut hold).await?
+        };
+        let refused = match end {
+            LogEnd::Ended if q.follow => {
+                warn_unreachable(&problems);
+                return Ok(b);
             }
+            LogEnd::Ended => {
+                found.push((b, held));
+                continue;
+            }
+            LogEnd::Refused(ReadReply::NotFound { .. }) => continue,
+            LogEnd::Refused(reply) => problem(&b, &reply),
+            LogEnd::Broken(text) => text,
+        };
+        if broker.is_some() {
+            return Err(refused);
         }
+        problems.push(refused);
     }
     if let Some((b, text)) = choose_log(found) {
         out(&text);
