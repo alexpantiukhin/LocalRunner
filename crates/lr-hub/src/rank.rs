@@ -1,7 +1,7 @@
 //! The ranking of brokers behind [`BrokerRanker`]: which brokers are asked together and which of
 //! the fitting ones gets the order.
 
-use crate::policy::{BrokerStrategy, BrokersPolicy};
+use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneOrder};
 use crate::select::ranked;
 use lr_core::{ClientView, Declared, Endpoint, JobId, Order, QueueEntry, Ranked, Zone};
 use lr_proto::OrderSpec;
@@ -48,18 +48,21 @@ impl BrokerRanker for PolicyRanker {
         _entry: &QueueEntry,
         brokers: &[(String, Zone)],
     ) -> Vec<Vec<String>> {
-        policy
-            .broker_zone_order
-            .iter()
-            .map(|z| {
-                let names = brokers
-                    .iter()
-                    .filter(|(_, zone)| zone == z)
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                ranked(names, &policy.order)
-            })
-            .filter(|g| !g.is_empty())
+        let group = |wanted: Option<Zone>| {
+            let names = brokers
+                .iter()
+                .filter(|(_, zone)| wanted.is_none_or(|w| *zone == w))
+                .map(|(n, _)| n.clone())
+                .collect();
+            ranked(names, &policy.order)
+        };
+        let groups = match &policy.broker_zone_order {
+            ZoneOrder::Ranked(zones) => zones.iter().map(|z| group(Some(*z))).collect(),
+            ZoneOrder::Any => vec![group(None)],
+        };
+        groups
+            .into_iter()
+            .filter(|g: &Vec<String>| !g.is_empty())
             .collect()
     }
 

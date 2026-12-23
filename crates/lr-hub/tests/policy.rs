@@ -204,7 +204,10 @@ fn a_hub_rule_refuses_broker_judged_attributes() {
     for (name, when) in [
         ("client_label", r#"{ client_label = "ci" }"#),
         ("client_key", r#"{ not = { client_key = "k" } }"#),
-        ("machine_id", r#"{ any = [{ machine_id = { prefix = "m" } }] }"#),
+        (
+            "machine_id",
+            r#"{ any = [{ machine_id = { prefix = "m" } }] }"#,
+        ),
     ] {
         let text = format!("[[brokers.rule]]\nwhen = {when}\nstrategy = \"first\"");
         let e = parse_hub_policy(&text).unwrap_err().to_string();

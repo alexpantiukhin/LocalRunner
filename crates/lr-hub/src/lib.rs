@@ -31,7 +31,7 @@ mod track;
 pub use deps::HubDeps;
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};
 pub use policy::{
-    parse_hub_policy, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError, OnExpire,
-    OutboxPolicy, ZoneQuery,
+    parse_hub_policy, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError, HubRule, OnExpire,
+    OutboxPolicy, Preference, ZoneOrder, ZoneQuery,
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};
