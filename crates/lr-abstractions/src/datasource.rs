@@ -19,14 +19,41 @@ pub struct CancelRequest {
     pub reason: Option<String>,
 }
 
+/// Which finished runs the history shows; an unset field does not narrow it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HistorySearch {
+    /// Substring, in any case, of the job, project, labels, profile, directory, runner, broker,
+    /// wait reason or note of a run.
+    pub text: Option<String>,
+    /// Substring of the project.
+    pub project: Option<String>,
+    /// Source kind: `session` or `github`.
+    pub source: Option<String>,
+    /// Substring of the `--as` label.
+    pub label: Option<String>,
+    /// Substring of the runner name as it is shown.
+    pub runner: Option<String>,
+    /// Exactly this zone: `local`, `shared`, `lan` or `remote`.
+    pub zone: Option<String>,
+    /// Exactly this broker.
+    pub broker: Option<String>,
+    /// Exactly this result: `passed`, `failed`, `timeout`, `cancelled`, `rejected` or `lost`.
+    pub result: Option<String>,
+    /// Only runs queued within this many seconds before now.
+    pub period_s: Option<u64>,
+}
+
 /// Which part of the history a snapshot carries: `limit` runs from run number `offset` (from 0,
-/// newest first). The default is the first page of the source's own size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// newest first) of the runs `search` matches. The default is the first page of the source's
+/// own size of all runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryWindow {
     /// Runs to skip.
     pub offset: u64,
     /// Runs to carry; the source's default size when `None`.
     pub limit: Option<u64>,
+    /// Which runs the history shows.
+    pub search: HistorySearch,
 }
 
 /// What the load tab asks for: the last `period_s` seconds, optionally of one broker, one runner

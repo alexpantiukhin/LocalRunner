@@ -194,11 +194,11 @@ pub async fn build_snapshot_page(
 ) -> Result<DashboardSnapshot, String> {
     let brokers = known_brokers(client).await?;
     let limit = effective_limit(
-        window.and_then(|w| w.limit),
+        window.as_ref().and_then(|w| w.limit),
         HISTORY_LIMIT,
         HISTORY_LIMIT_MAX,
     );
-    let offset = window.map_or(0, |w| w.offset);
+    let offset = window.as_ref().map_or(0, |w| w.offset);
     let (mut queue_shown, mut queue_all, mut queue_known) = (0u64, 0u64, true);
     let (mut history_all, mut history_known, mut history_asked) = (0u64, true, false);
     let mut snap = DashboardSnapshot {

@@ -396,6 +396,7 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
     let window = HistoryWindow {
         offset: 100,
         limit: Some(50),
+        ..Default::default()
     };
     let snap = build_snapshot_page(
         &client,
@@ -452,6 +453,7 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
     let huge = HistoryWindow {
         offset: 0,
         limit: Some(1_000_000),
+        ..Default::default()
     };
     build_snapshot_page(
         &client,
@@ -491,6 +493,7 @@ async fn a_broker_that_does_not_report_totals_gives_its_first_page_and_no_paging
         Some(HistoryWindow {
             offset: 100,
             limit: None,
+            ..Default::default()
         }),
         &Redactor::new(&[]),
     )
