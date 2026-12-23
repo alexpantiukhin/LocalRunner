@@ -299,7 +299,7 @@ impl Engine {
         code: ReasonCode,
         detail: String,
     ) {
-        self.s.ledger().forget(job);
+        self.s.ledger().give_back(job);
         if code == ReasonCode::Moved {
             let line =
                 format!("=== moved: {from} gave the order back, it starts elsewhere now ===\n");

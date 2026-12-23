@@ -95,6 +95,11 @@ impl Ledger {
         self.claims.remove(job);
     }
 
+    pub(crate) fn give_back(&mut self, job: &JobId) {
+        self.forget(job);
+        self.unplace(job);
+    }
+
     pub(crate) fn unreported(&self, broker: &str, own_running: &[JobId]) -> u32 {
         let count = self
             .claims
