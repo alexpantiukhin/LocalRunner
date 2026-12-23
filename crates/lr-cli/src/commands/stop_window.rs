@@ -6,6 +6,7 @@
 
 use lr_abstractions::Clock;
 use lr_core::Timestamp;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,13 +59,23 @@ impl StopWindow {
                 self.not_after
             ));
         }
-        Ok(())
+        let taken = "the service was not touched: `localrunner upgrade` has stopped waiting and starts the roles; update the service now with `localrunner broker update-service`";
+        match self.claim() {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => {
+                Err(taken.into())
+            }
+            Err(e) => Err(format!(
+                "the service was not touched: {}: {e}",
+                self.dir.display()
+            )),
+        }
     }
 
     /// Called by `upgrade` when it stops waiting: `true` when no update has begun, and none will
     /// begin after this; `false` when one has.
     pub fn close(&self) -> bool {
-        true
+        self.claim().is_ok()
     }
 
     /// Removes the window. The directory is renamed first, so an update that begins meanwhile
@@ -76,7 +87,6 @@ impl StopWindow {
         }
     }
 
-    #[allow(dead_code)]
     fn claim(&self) -> std::io::Result<()> {
         std::fs::OpenOptions::new()
             .write(true)
