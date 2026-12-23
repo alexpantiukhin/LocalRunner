@@ -9,8 +9,9 @@ use lr_cli::commands::read_cmd::{
 };
 use lr_cli::commands::timefmt::{format_ms, format_time, parse_since, parse_time, Since};
 use lr_cli::commands::view::{
-    add_runners, is_plain_missing, job_lines, missing_job_error, not_serving_lines,
-    runner_note_lines, runner_note_lines_for, runners_of, runners_up_lines, unknown_queue_lines,
+    add_runners, is_plain_missing, job_lines, job_status_document, missing_job_error,
+    not_serving_lines, runner_note_lines, runner_note_lines_for, runners_of, runners_up_lines,
+    unknown_queue_lines,
 };
 use lr_cli::commands::{Cli, Command, HistoryAction, OutboxAction, RunnerAction};
 use lr_cli::render::Out;
@@ -1036,6 +1037,45 @@ fn status_with_a_job_id_parses_and_prints_its_state_and_reason() {
     }
     let bare = job_lines("office", &JobId("j2".into()), "waits in the queue", None).join("\n");
     assert!(bare.contains("waits in the queue"), "{bare}");
+}
+
+#[test]
+fn status_of_a_job_has_a_top_level_state_and_finished() {
+    let mut detail = JobDetail {
+        runner_os: None,
+        summary: summary("j2", H),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: Some(WireSource::Session),
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+    };
+    for (state, name, finished) in [
+        (JobState::Queued, "queued", false),
+        (JobState::Running, "running", false),
+        (JobState::Cancelling, "cancelling", false),
+        (JobState::Passed, "passed", true),
+        (JobState::Failed, "failed", true),
+    ] {
+        detail.summary.state = state;
+        let v = job_status_document("office", "j2", "any text", Some(&detail));
+        assert_eq!(
+            (v["state"].as_str(), v["finished"].as_bool()),
+            (Some(name), Some(finished))
+        );
+        assert_eq!(
+            (v["broker"].as_str(), v["job"].as_str(), v["text"].as_str()),
+            (Some("office"), Some("j2"), Some("any text"))
+        );
+        assert!(v["detail"].is_object());
+    }
+    let bare = job_status_document("office", "j2", "any text", None);
+    assert!(bare["state"].is_null() && bare["finished"].is_null() && bare["detail"].is_null());
 }
 
 #[test]
