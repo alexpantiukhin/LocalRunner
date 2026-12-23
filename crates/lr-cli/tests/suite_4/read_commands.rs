@@ -2,6 +2,7 @@ use clap::Parser;
 use lr_cli::commands::history_cmd::{
     history_filter, history_lines, newest_first, overlaps, show_lines,
 };
+use lr_cli::commands::jobs::{ended_json, Ended};
 use lr_cli::commands::log_cmd::LogPrinter;
 use lr_cli::commands::read_cmd::{
     hidden_long_offline_text, pool_runner_lines, runner_card, runner_lines, runners_document,
@@ -11,15 +12,15 @@ use lr_cli::commands::timefmt::{format_ms, format_time, parse_since, parse_time,
 use lr_cli::commands::view::{
     add_runners, is_plain_missing, job_lines, job_status_document, missing_job_error,
     not_serving_lines, runner_note_lines, runner_note_lines_for, runners_of, runners_up_lines,
-    unknown_queue_lines,
+    status_json, unknown_queue_lines,
 };
 use lr_cli::commands::{Cli, Command, HistoryAction, OutboxAction, RunnerAction};
 use lr_cli::render::Out;
 use lr_core::{JobId, JobState, StepState, Timestamp};
 use lr_proto::{
-    HistoryFilter, JobDetail, JobSummary, PoolInfo, ProfileStatsView, ReadReply, RunnerInfo,
-    RunnerKind, RunnerLiveness, SpreadView, StatsView, StepView, UnmanagedInfo, UnmanagedKind,
-    UnmanagedState, WireCapabilities, WireSource,
+    HistoryFilter, JobDetail, JobSummary, PoolInfo, PoolLoad, ProfileStatsView, ReadReply,
+    RunnerInfo, RunnerKind, RunnerLiveness, SpreadView, StatsView, StatusView, StepView,
+    UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities, WireSource,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1076,6 +1077,58 @@ fn status_of_a_job_has_a_top_level_state_and_finished() {
     }
     let bare = job_status_document("office", "j2", "any text", None);
     assert!(bare["state"].is_null() && bare["finished"].is_null() && bare["detail"].is_null());
+}
+
+#[test]
+fn a_record_moved_for_a_disk_retry_is_not_finished() {
+    let mut moved = summary("j2", H);
+    moved.state = JobState::Failed;
+    moved.reason = Some(lr_proto::ReasonCode::Moved);
+    let detail = JobDetail {
+        runner_os: None,
+        summary: moved.clone(),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: Some(WireSource::Session),
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+    };
+    let one = job_status_document("office", "j2", "any text", Some(&detail));
+    assert_eq!(one["finished"], false, "status <job> --json: {one}");
+
+    let view = StatusView {
+        slots: Vec::new(),
+        waiting_slots: Vec::new(),
+        running: Vec::new(),
+        queue: Vec::new(),
+        recent: vec![moved],
+        pool: PoolLoad {
+            used_mem_mb: 0,
+            total_mem_mb: 1024,
+            used_cpu: 0,
+            total_cpu: 1,
+        },
+        next: None,
+        queue_total: None,
+    };
+    let all = status_json(&[("office".to_string(), view)]);
+    assert_eq!(
+        all["brokers"][0]["recent"][0]["finished"], false,
+        "status --json: {all}"
+    );
+
+    let ended = Ended::Exit {
+        state: JobState::Failed,
+        exit_code: None,
+        reason: Some(lr_proto::ReasonCode::Moved),
+    };
+    let waited = ended_json(&JobId("j2".into()), &ended);
+    assert_eq!(waited["finished"], false, "wait --json: {waited}");
 }
 
 #[test]
