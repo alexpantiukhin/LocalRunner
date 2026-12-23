@@ -91,6 +91,7 @@ function graphMachine(name, entry, jobs, showAll) {
     containerOs: null,
     roles: ["broker"],
     hidden: 0,
+    matched: true,
     host: [],
     container: []
   };
@@ -150,7 +151,26 @@ function buildGraph(data, opts) {
   machines.forEach(function (m) { if (centre === null && m.zone === "local") centre = m.broker; });
   machines.forEach(function (m) { if (m.broker === centre) m.roles.push("hub"); });
   var totals = graphTotals(machines, data.jobs || []);
-  return { centre: centre, machines: graphFilter(machines, centre, opts && opts.query), totals: totals };
+  var narrowed = graphNarrow(machines, centre, opts || {});
+  return { centre: centre, machines: graphFilter(narrowed.machines, centre, opts && opts.query), totals: totals, hidden: narrowed.hidden };
+}
+
+function graphNarrow(machines, centre, opts) {
+  var brokers = opts.brokers || [], zone = opts.zone || "", state = opts.state || "", hidden = 0;
+  var kept = machines.filter(function (m) {
+    var chosen = !brokers.length || brokers.indexOf(m.broker) >= 0;
+    var keep = function (r) {
+      var passes = chosen && (!zone || (r.zone || m.zone) === zone) && (!state || r.state === state);
+      if (!passes) hidden += 1;
+      return passes;
+    };
+    m.matched = chosen && (!zone || m.zone === zone) && (!state || m.state === state);
+    if (!m.matched) hidden += 1;
+    m.host = m.host.filter(keep);
+    m.container = m.container.filter(keep);
+    return m.matched || m.broker === centre || m.host.length + m.container.length > 0;
+  });
+  return { machines: kept, hidden: hidden };
 }
 
 function graphFilter(machines, centre, query) {

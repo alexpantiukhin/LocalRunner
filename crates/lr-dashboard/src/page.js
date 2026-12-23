@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -531,7 +531,7 @@
   function nodeRows(model) {
     var rows = [];
     model.machines.forEach(function (m) {
-      rows.push({ name: m.broker, kind: m.roles.join("+"), zone: m.zone || "", state: m.state, version: m.version || "", tags: "", free: m.pool ? m.pool.freeCpu + "/" + m.pool.totalCpu + " cores · " + gb(m.pool.freeMemMb) + "/" + gb(m.pool.totalMemMb) : "", queue: m.queue, open: function () { openMachine(m, false); } });
+      if (m.matched) rows.push({ name: m.broker, kind: m.roles.join("+"), zone: m.zone || "", state: m.state, version: m.version || "", tags: "", free: m.pool ? m.pool.freeCpu + "/" + m.pool.totalCpu + " cores · " + gb(m.pool.freeMemMb) + "/" + gb(m.pool.totalMemMb) : "", queue: m.queue, open: function () { openMachine(m, false); } });
       m.host.concat(m.container).forEach(function (r) {
         rows.push({ name: r.name, kind: r.unmanaged ? "unmanaged runner" : "runner", zone: r.zone || m.zone || "", state: r.state, version: r.version || "", tags: r.tags.join(", "), free: r.unmanaged ? "" : capacity(r), queue: "", open: function () { openRunner(m.broker, r.name, false); } });
       });
@@ -540,16 +540,37 @@
   }
   var NODE_COLS = [["name", "Name"], ["kind", "Kind"], ["zone", "Zone"], ["state", "State"], ["version", "Version"], ["tags", "Tags"], ["free", "Free resources"], ["queue", "Queue"]];
   function nodeSelect(label, key, values) {
+    if (S[key] && values.indexOf(S[key]) < 0) values = values.concat(S[key]);
     var sel = el("select", { "aria-label": label });
     sel.appendChild(el("option", { value: "", text: label + ": all" }));
     values.forEach(function (v) { sel.appendChild(el("option", { value: v, text: v })); });
     sel.value = S[key] || "";
-    sel.addEventListener("change", function () { S[key] = sel.value; renderNodes(); });
+    sel.addEventListener("change", function () { S[key] = sel.value; saveState(); renderNodes(); });
     return sel;
+  }
+  function brokerCheck(names, name) {
+    var box = el("input", { type: "checkbox", "data-broker": name });
+    box.checked = !S.nodeBrokers.length || S.nodeBrokers.indexOf(name) >= 0;
+    box.addEventListener("change", function () {
+      var chosen = (S.nodeBrokers.length ? S.nodeBrokers : names).filter(function (n) { return n !== name; });
+      if (box.checked) chosen = chosen.concat(name);
+      S.nodeBrokers = names.every(function (n) { return chosen.indexOf(n) >= 0; }) ? [] : chosen;
+      saveState();
+      renderNodes();
+    });
+    return el("label", {}, [box, " " + name]);
+  }
+  function nodeFilters(all) {
+    var names = (S.data.brokers || []).map(function (b) { return b.name; });
+    var zones = {}, states = {};
+    nodeRows(all).forEach(function (r) { if (r.zone) zones[r.zone] = 1; states[r.state] = 1; });
+    return el("div", { cls: "bar node-filters menu-item" }, [el("span", { text: "Broker" })].concat(
+      names.map(function (name) { return brokerCheck(names, name); }),
+      [nodeSelect("Zone", "nodeZone", Object.keys(zones).sort()), nodeSelect("State", "nodeState", Object.keys(states).sort())]));
   }
   function nodeTable(model) {
     var sort = S.nodeSort || { col: "name", dir: 1 };
-    var rows = nodeRows(model).filter(function (r) { return (!S.nodeZone || r.zone === S.nodeZone) && (!S.nodeState || r.state === S.nodeState); });
+    var rows = nodeRows(model);
     rows.sort(function (a, b) {
       var x = a[sort.col], y = b[sort.col];
       if (typeof x === "number" || typeof y === "number") return ((x === "" ? -1 : x) - (y === "" ? -1 : y)) * sort.dir;
@@ -569,10 +590,7 @@
       tr.addEventListener("keydown", function (e) { if (e.key === "Enter") r.open(); });
       return tr;
     });
-    var zones = {}, states = {};
-    nodeRows(model).forEach(function (r) { if (r.zone) zones[r.zone] = 1; states[r.state] = 1; });
-    var bar = el("div", { cls: "bar" }, [nodeSelect("Zone", "nodeZone", Object.keys(zones).sort()), nodeSelect("State", "nodeState", Object.keys(states).sort())]);
-    return el("div", { cls: "node-table" }, [bar, el("table", { cls: "grid", id: "node-table" }, [el("thead", {}, [head]), el("tbody", {}, body)])]);
+    return el("div", { cls: "node-table" }, [el("table", { cls: "grid", id: "node-table" }, [el("thead", {}, [head]), el("tbody", {}, body)])]);
   }
   function nodeSwitch() {
     var view = S.nodeView || load("nodeView") || "graph";
@@ -585,9 +603,10 @@
     return el("div", { cls: "bar view-switch" }, [mk("graph", "Graph"), mk("table", "Table")]);
   }
   function renderNodes() {
-    var root = $("tab-nodes"), model = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery });
+    var root = $("tab-nodes"), model = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery, brokers: S.nodeBrokers, zone: S.nodeZone, state: S.nodeState });
+    var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
     var tableView = (S.nodeView || load("nodeView") || "graph") === "table";
-    if (!model.machines.length && !S.nodeQuery) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
+    if (!all.machines.length) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
     var lay = layoutGraph(model), t = model.totals;
     var tiles = [
       ["Runners online", t.runnersOnline + " of " + t.runnersAll + (t.hiddenOffline ? " (+" + t.hiddenOffline + " long offline)" : "")], ["Machines online", t.machinesOnline + " of " + t.machinesAll],
@@ -611,7 +630,8 @@
     var box = nodeSearch(), typing = document.activeElement === box, from = box.selectionStart, to = box.selectionEnd;
     var q = S.nodeQuery.toLowerCase();
     var found = model.machines.some(function (m) { return m.broker !== model.centre || m.host.length + m.container.length > 0 || m.broker.toLowerCase().indexOf(q) >= 0; });
-    var parts = [el("div", { cls: "tiles" }, tiles), nodeSwitch(), el("div", { cls: "bar node-search" }, [box])];
+    var parts = [el("div", { cls: "tiles" }, tiles), nodeSwitch(), el("div", { cls: "bar node-search" }, [box]), nodeFilters(all)];
+    if (model.hidden) parts.push(el("p", { cls: "note", text: "hidden by filter: " + model.hidden }));
     if (!found) parts.push(el("p", { cls: "note", text: "No runner or machine matches." }));
     var toggle = oldToggle(t.hiddenOffline);
     if (toggle) parts.push(toggle);
@@ -622,7 +642,7 @@
       box.focus();
       if (from != null && box.setSelectionRange) box.setSelectionRange(from, to);
     }
-    var open = model.machines.filter(function (m) { return m.broker === S.node; })[0];
+    var open = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery }).machines.filter(function (m) { return m.broker === S.node; })[0];
     if (open) fillNode(open); else $("node-card").hidden = true;
   }
   function renderPager() {
@@ -683,6 +703,9 @@
     FILTERS.forEach(function (k) { if (S.filters[k]) h.set(k, S.filters[k]); });
     if (S.sort.col) h.set("sort", (S.sort.dir < 0 ? "-" : "") + S.sort.col);
     LD_KEYS.forEach(function (k) { if (S.load[k] !== LD_DEFAULT[k]) h.set("ld_" + k, S.load[k]); });
+    S.nodeBrokers.forEach(function (name) { h.append("n_broker", name); });
+    if (S.nodeZone) h.set("n_zone", S.nodeZone);
+    if (S.nodeState) h.set("n_state", S.nodeState);
     history.replaceState(null, "", "#" + h.toString());
     store("filters", JSON.stringify(S.filters));
     var keep = { show: S.load.show };
@@ -697,6 +720,9 @@
     FILTERS.forEach(function (k) { S.filters[k] = (fromHash ? h.get(k) : saved[k]) || ""; $("f-" + k).value = S.filters[k]; });
     var tab = h.get("tab") || "queue";
     S.tab = tab === "runners" || tab === "brokers" ? "nodes" : TABS.indexOf(tab) >= 0 ? tab : "queue";
+    S.nodeBrokers = h.getAll("n_broker");
+    S.nodeZone = h.get("n_zone") || "";
+    S.nodeState = h.get("n_state") || "";
     var savedLoad = {};
     try { savedLoad = JSON.parse(load("load") || "{}") || {}; } catch (e) { savedLoad = {}; }
     var ldHash = LD_KEYS.some(function (k) { return h.has("ld_" + k); }), choice = {};
