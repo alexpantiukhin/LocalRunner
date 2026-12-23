@@ -87,7 +87,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .chart .p { fill: var(--warn); }
 .chart .bg { fill: var(--panel); }
 .group { margin: 12px 0; }
-.ld-controls { margin: 8px 0; border: 1px solid var(--line); border-radius: 6px; }
+.ld-controls { margin: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
 .ld-controls label { white-space: nowrap; }
 #ld-hours { width: 6em; }
 .ld-block { padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
@@ -141,11 +141,20 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .dot.stale { background: var(--warn); }
 .dot.offline { background: var(--skip); }
 .hidden-mode { display: none !important; }
+.menu, .menu-box { display: contents; }
+.menu-head { display: none; }
 #menu-toggle, #sort-bar { display: none; }
 @media (max-width: 640px) {
   #menu-toggle { display: inline-block; }
   body:not(.menu-open) .menu-item { display: none !important; }
   body.menu-open #sort-bar { display: flex; }
+  .menu { display: none; }
+  body.menu-open .menu { display: block; position: fixed; inset: 0; z-index: 10; padding: 8px; background: rgba(0,0,0,.4); }
+  .menu-box { display: block; max-height: 100%; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .menu-head { display: flex; }
+  .menu select, .menu input { max-width: 100%; }
+  #menu-nodes .node-filters { padding: 8px 12px; }
+  .node-filters label, .ld-controls label { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
   .filters input, .filters select, .filters #f-text { width: 100%; }
   table, tbody, tr, td, .ld-block table.ld-table { display: block; width: 100%; }
   thead { display: none; }

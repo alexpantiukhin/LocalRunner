@@ -168,10 +168,15 @@
     return S.sort.col || S.tab !== "history" ? S.sort : { col: "finished", dir: -1 };
   }
   function nodeViewName() { return S.nodeView || load("nodeView") || "graph"; }
+  var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : { matches: true };
+  function menuOpen() { return document.body.classList.contains("menu-open"); }
   function renderMenu() {
     var n = filtersOn(), toggle = $("menu-toggle");
+    $("ld-controls").hidden = S.tab !== "stats" || !config.live;
+    if (S.tab !== "nodes") $("menu-nodes").replaceChildren();
+    toggle.hidden = S.tab === "stats" && !config.live;
     toggle.textContent = n ? "Filters (" + n + ")" : "Filters";
-    toggle.setAttribute("aria-expanded", String(document.body.classList.contains("menu-open")));
+    toggle.setAttribute("aria-expanded", String(menuOpen()));
     var sortable = S.tab === "nodes" ? nodeViewName() === "table" : S.tab !== "stats";
     $("sort-bar").hidden = !sortable;
     if (!sortable) return;
@@ -193,9 +198,11 @@
     render();
   }
   function setMenu(open) {
-    document.body.classList.toggle("menu-open", open);
-    renderMenu();
-    if (S.tab === "nodes") applyView();
+    var next = !!(open && narrow.matches);
+    if (next === menuOpen()) return;
+    document.body.classList.toggle("menu-open", next);
+    if (S.tab === "nodes") renderNodes(); else renderMenu();
+    $(next ? "menu-close" : "menu-toggle").focus();
   }
 
   var LD_DEFAULT = { group: "broker", metric: "busy", period: "86400", hours: "24", broker: "", runner: "", client: "" };
@@ -262,7 +269,6 @@
   function renderLoad() {
     var L = S.load, note = $("ld-note"), blocks = $("ld-blocks");
     L.drawn = L.v;
-    $("ld-controls").hidden = !config.live;
     if (!config.live) {
       note.textContent = "Statistics are shown by the live dashboard.";
       note.hidden = false;
@@ -771,7 +777,7 @@
     var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
     var tableView = nodeViewName() === "table";
     renderMenu();
-    if (!all.machines.length) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
+    if (!all.machines.length) { $("menu-nodes").replaceChildren(); root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
     var opened = {};
     model.machines.forEach(function (m) { opened[m.broker] = othersOpen(m); });
     var lay = layoutGraph(model, opened), t = model.totals;
@@ -799,7 +805,10 @@
     var box = nodeSearch(), typing = document.activeElement === box, from = box.selectionStart, to = box.selectionEnd;
     var q = S.nodeQuery.toLowerCase();
     var found = model.machines.some(function (m) { return m.broker !== model.centre || m.host.length + m.container.length > 0 || m.broker.toLowerCase().indexOf(q) >= 0; });
-    var parts = [el("div", { cls: "tiles" }, tiles), nodeSwitch(), el("div", { cls: "bar node-search" }, [box]), nodeFilters(all)];
+    var parts = [el("div", { cls: "tiles" }, tiles), nodeSwitch(), el("div", { cls: "bar node-search" }, [box])];
+    var controls = nodeFilters(all), popped = menuOpen();
+    $("menu-nodes").replaceChildren.apply($("menu-nodes"), popped ? [controls] : []);
+    if (!popped) parts.push(controls);
     if (model.hidden) parts.push(el("p", { cls: "note", text: "hidden by filter: " + model.hidden }));
     if (!found) parts.push(el("p", { cls: "note", text: "No runner or machine matches." }));
     var toggle = oldToggle(t.hiddenOffline);
@@ -1102,7 +1111,7 @@
   var pendingG = false;
   document.addEventListener("keydown", function (e) {
     var typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
-    if (e.key === "Escape") { if (typing) e.target.blur(); closeCard(); return; }
+    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else closeCard(); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (pendingG) {
       pendingG = false;
@@ -1133,7 +1142,10 @@
     $("ld-show-" + k).addEventListener("change", function (e) { S.load.show[k] = !!e.target.checked; saveState(); renderLoad(); });
   });
   $("ld-refresh").addEventListener("click", askLoad);
-  $("menu-toggle").addEventListener("click", function () { setMenu(!document.body.classList.contains("menu-open")); });
+  $("menu-toggle").addEventListener("click", function () { setMenu(!menuOpen()); });
+  $("menu-close").addEventListener("click", function () { setMenu(false); });
+  $("menu").addEventListener("click", function (e) { if (e.target === $("menu")) setMenu(false); });
+  if (narrow.addEventListener) narrow.addEventListener("change", function () { if (!narrow.matches) setMenu(false); });
   $("sort-col").addEventListener("change", function (e) { sortBy(e.target.value, 1); });
   $("sort-dir").addEventListener("click", function () { var sort = sortChoice(); if (sort.col) sortBy(sort.col, -sort.dir); });
   document.querySelectorAll("th[data-sort]").forEach(function (th) {
