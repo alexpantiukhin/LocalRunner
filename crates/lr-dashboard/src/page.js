@@ -680,7 +680,8 @@
     if (!box.getBoundingClientRect || !window.innerHeight) return;
     box.style.height = "0px";
     var top = box.getBoundingClientRect().top + (window.scrollY || 0);
-    box.style.height = Math.max(160, Math.floor(window.innerHeight - top - 12)) + "px";
+    var left = window.innerHeight - top - 12;
+    box.style.height = Math.max(160, Math.floor(left < 240 ? window.innerHeight - 24 : left)) + "px";
   }
   function graphViewSize(box) {
     return { w: box.clientWidth || window.innerWidth || 1024, h: box.clientHeight || 640 };
@@ -885,6 +886,7 @@
     document.querySelectorAll(".tab").forEach(function (t) { t.hidden = t.id !== "tab-" + S.tab; });
     $("filters").hidden = S.tab === "stats" || S.tab === "nodes";
     $("f-result").hidden = S.tab !== "history";
+    if (S.full && (S.tab !== "nodes" || nodeViewName() === "table")) setFull(false);
     brokerOptions();
     var shownSort = sortChoice();
     document.querySelectorAll("th[data-sort]").forEach(function (th) {
@@ -1127,7 +1129,7 @@
   var pendingG = false;
   document.addEventListener("keydown", function (e) {
     var typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
-    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else if (S.full && !S.open && !S.node && !S.cur) setFull(false); else closeCard(); return; }
+    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else if (!S.full || S.open || S.node || S.cur) closeCard(); else if (!$("help-dialog").open && !$("cancel-dialog").open) setFull(false); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (pendingG) {
       pendingG = false;
