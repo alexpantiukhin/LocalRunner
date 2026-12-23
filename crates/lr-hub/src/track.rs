@@ -220,6 +220,7 @@ pub(crate) struct Link {
     pub(crate) kill: Option<Arc<Notify>>,
     pub(crate) sent: BTreeSet<(JobId, u64)>,
     pub(crate) resend_at: Option<Timestamp>,
+    pub(crate) resume_at: Option<Timestamp>,
     pub(crate) flush_later: bool,
     pub(crate) refused: Option<ProtocolError>,
     pub(crate) since: Option<Timestamp>,

@@ -6,13 +6,45 @@ use crate::orders::order_payload;
 use crate::rank::queue_entry;
 use crate::select::{allowed_zones, broker_zone, Candidate, Choice, Decision};
 use crate::track::{Finished, Stage};
-use lr_abstractions::{Frame, Level, OutboxKind};
+use lr_abstractions::{Frame, Level, OutboxKind, StoreError};
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, HubToBroker, OrderSpec, ProtocolErrorCode, ReasonCode,
     RejectReason, TriedRunner, Withdraw,
 };
 use tokio::sync::mpsc;
+
+struct End {
+    line: String,
+    reply: CliReply,
+    state: JobState,
+}
+
+fn refused_end(code: ReasonCode, detail: String) -> End {
+    End {
+        line: crate::logs::rejected_line(&code, &detail),
+        reply: CliReply::Rejected { code, detail },
+        state: JobState::Cancelled,
+    }
+}
+
+fn result_end(
+    job: &JobId,
+    state: JobState,
+    exit_code: Option<i32>,
+    reason: Option<ReasonCode>,
+) -> End {
+    End {
+        line: crate::logs::result_line(state, exit_code, reason.as_ref()),
+        reply: CliReply::Exit {
+            job: job.clone(),
+            state,
+            exit_code,
+            reason,
+        },
+        state,
+    }
+}
 
 pub(crate) const UP_HINT: &str = "no runner on your installation, start it: localrunner up";
 
@@ -326,28 +358,24 @@ impl Engine {
         }
     }
 
-    /// The runner `runner` of the broker `from` ran out of disk for the order: it is placed
-    /// again on a runner that has not had it yet. A retry that cannot be stored ends the order,
-    /// so that no runner gets it twice after a restart of the hub.
     pub(crate) async fn retry_after_disk(
         &mut self,
         job: &JobId,
         from: &str,
         runner: &str,
         detail: String,
-    ) {
+    ) -> bool {
         self.s.ledger().give_back(job);
         let Some(track) = self.tracks.get(job) else {
-            return;
+            return true;
         };
         if track.cancelled {
             let reason = Some(ReasonCode::CancelledByUser);
-            return self
-                .final_result(job, JobState::Cancelled, None, reason)
-                .await;
+            let end = result_end(job, JobState::Cancelled, None, reason);
+            return self.finish_stored(job, end).await;
         }
         let Some(mut spec) = track.spec.clone() else {
-            return;
+            return true;
         };
         let retry = spec.disk_retry.get_or_insert_with(DiskRetry::default);
         let tried = TriedRunner {
@@ -365,7 +393,8 @@ impl Engine {
                 &[("job", &job.0), ("error", &e)],
             );
             let reason = Some(ReasonCode::DiskInsufficient);
-            return self.final_result(job, JobState::Failed, None, reason).await;
+            let end = result_end(job, JobState::Failed, None, reason);
+            return self.finish_stored(job, end).await;
         }
         if let Some(l) = self.links.get_mut(from) {
             l.forget(job);
@@ -389,6 +418,7 @@ impl Engine {
         };
         self.notify(job, &reply);
         self.start_selection(job);
+        true
     }
 
     async fn store_retry(&self, job: &JobId, spec: &OrderSpec) -> Result<(), String> {
@@ -413,21 +443,15 @@ impl Engine {
         from: &str,
         code: ReasonCode,
         detail: String,
-    ) {
+    ) -> bool {
         self.s.ledger().give_back(job);
-        if code == ReasonCode::Moved {
-            let line =
-                format!("=== moved: {from} gave the order back, it starts elsewhere now ===\n");
-            self.log_copy(job, &line).await;
-        }
         let Some(track) = self.tracks.get_mut(job) else {
-            return;
+            return true;
         };
         if track.cancelled {
             let reason = Some(ReasonCode::CancelledByUser);
-            return self
-                .final_result(job, JobState::Cancelled, None, reason)
-                .await;
+            let end = result_end(job, JobState::Cancelled, None, reason);
+            return self.finish_stored(job, end).await;
         }
         let Some(spec) = track.spec.clone().filter(|_| !track.local_only()) else {
             let detail = if track.local_only() {
@@ -435,7 +459,7 @@ impl Engine {
             } else {
                 detail
             };
-            return self.final_reject(job, code, detail).await;
+            return self.finish_stored(job, refused_end(code, detail)).await;
         };
         let payload = match serde_json::to_string(&order_payload(job, &spec)) {
             Ok(p) => p,
@@ -445,7 +469,7 @@ impl Engine {
                     "order not serialisable",
                     &[("job", &job.0), ("error", &e.to_string())],
                 );
-                return;
+                return false;
             }
         };
         let now = self.s.clock.now();
@@ -456,12 +480,13 @@ impl Engine {
             .await
         {
             self.store_failed("storage failed: order not re-brokered", job, &e);
-            return;
+            return false;
         }
         if let Some(l) = self.links.get_mut(from) {
             l.forget(job);
         }
-        let refused = (code != ReasonCode::Moved).then(|| {
+        let moved = code == ReasonCode::Moved;
+        let refused = (!moved).then(|| {
             track
                 .excluded
                 .insert(from.to_string(), now.plus_secs(EXCLUDE_S));
@@ -475,6 +500,11 @@ impl Engine {
         track.order.broker = None;
         track.order.last_seq = 0;
         track.runner = None;
+        if moved {
+            let line =
+                format!("=== moved: {from} gave the order back, it starts elsewhere now ===\n");
+            self.log_copy(job, &line).await;
+        }
         self.start_selection(job);
         if let Some(line) = refused {
             self.s.diag(
@@ -484,17 +514,44 @@ impl Engine {
             );
             self.log_copy(job, &line).await;
         }
+        true
     }
 
-    async fn finish(&mut self, job: &JobId, line: String, reply: CliReply, state: JobState) {
-        self.s.ledger().forget(job);
-        self.log_copy(job, &line).await;
-        let refusal = matches!(reply, CliReply::Rejected { .. }).then(|| reply.clone());
-        self.release_intake(job, refusal);
-        self.notify(job, &reply);
+    async fn finish(&mut self, job: &JobId, end: End) {
+        self.announce(job, &end).await;
         if let Err(e) = self.s.store.finish(job).await {
             self.store_failed("storage failed: finished job stays in hub.db", job, &e);
         }
+        self.close_track(job, end);
+    }
+
+    async fn finish_stored(&mut self, job: &JobId, end: End) -> bool {
+        match self.s.store.finish(job).await {
+            Ok(()) | Err(StoreError::NotFound(_)) => {}
+            Err(e) => {
+                self.store_failed(
+                    "storage failed: the order given back is not over yet",
+                    job,
+                    &e,
+                );
+                return false;
+            }
+        }
+        self.announce(job, &end).await;
+        self.close_track(job, end);
+        true
+    }
+
+    async fn announce(&mut self, job: &JobId, end: &End) {
+        self.s.ledger().forget(job);
+        self.log_copy(job, &end.line).await;
+        let refusal = matches!(end.reply, CliReply::Rejected { .. }).then(|| end.reply.clone());
+        self.release_intake(job, refusal);
+        self.notify(job, &end.reply);
+    }
+
+    fn close_track(&mut self, job: &JobId, end: End) {
+        let End { reply, state, .. } = end;
         for l in self.links.values_mut() {
             l.forget(job);
         }
@@ -534,9 +591,7 @@ impl Engine {
     }
 
     pub(crate) async fn final_reject(&mut self, job: &JobId, code: ReasonCode, detail: String) {
-        let line = crate::logs::rejected_line(&code, &detail);
-        let reply = CliReply::Rejected { code, detail };
-        self.finish(job, line, reply, JobState::Cancelled).await;
+        self.finish(job, refused_end(code, detail)).await;
     }
 
     pub(crate) async fn final_result(
@@ -546,13 +601,7 @@ impl Engine {
         exit_code: Option<i32>,
         reason: Option<ReasonCode>,
     ) {
-        let line = crate::logs::result_line(state, exit_code, reason.as_ref());
-        let reply = CliReply::Exit {
-            job: job.clone(),
-            state,
-            exit_code,
-            reason,
-        };
-        self.finish(job, line, reply, state).await;
+        self.finish(job, result_end(job, state, exit_code, reason))
+            .await;
     }
 }

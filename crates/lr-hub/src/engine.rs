@@ -558,8 +558,12 @@ impl Engine {
                 link.sent.clear();
                 link.flush_later = true;
             }
+            let resume = link.resume_at.take_if(|at| *at <= now).is_some();
             if link.flush_later {
                 self.flush(&name).await;
+            }
+            if resume {
+                self.send_resume(&name);
             }
         }
     }

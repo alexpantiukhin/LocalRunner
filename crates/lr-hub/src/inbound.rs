@@ -1,11 +1,11 @@
-use crate::engine::{refusal, BrokerEvent, Engine, LOCAL_BROKER};
+use crate::engine::{refusal, BrokerEvent, Engine, LOCAL_BROKER, MOVE_PAUSE_S};
 use crate::limits::Overflow;
 use crate::track::Stage;
 use lr_abstractions::{Frame, Level, StoreError};
 use lr_core::{JobId, JobState};
 use lr_proto::{
     Ack, BrokerToHub, CancelOutcome, CliReply, HubToBroker, ProtocolErrorCode, ReasonCode, Resume,
-    ResumePoint,
+    ResumePoint, Returned,
 };
 
 const RESEND_AFTER_S: u64 = 5;
@@ -43,6 +43,23 @@ impl Engine {
         }
     }
 
+    pub(crate) fn send_resume(&mut self, name: &str) {
+        let points = self
+            .tracks
+            .values()
+            .filter(|t| t.order.broker.as_deref() == Some(name))
+            .map(|t| ResumePoint {
+                job: t.order.job.clone(),
+                last_seq: t.order.last_seq,
+            })
+            .collect();
+        let resume = Resume {
+            points,
+            incomplete: false,
+        };
+        self.send_now(name, &HubToBroker::Resume(resume));
+    }
+
     fn is_current(&self, job: &JobId, name: &str) -> bool {
         self.tracks
             .get(job)
@@ -61,6 +78,7 @@ impl Engine {
                 link.out = Some(out);
                 link.kill = Some(kill);
                 link.sent.clear();
+                link.resume_at = None;
                 link.refused = None;
                 link.since = Some(self.s.clock.now());
                 link.version = version;
@@ -76,22 +94,7 @@ impl Engine {
                         }
                     }
                 }
-                let points = self
-                    .tracks
-                    .values()
-                    .filter(|t| t.order.broker.as_deref() == Some(name))
-                    .map(|t| ResumePoint {
-                        job: t.order.job.clone(),
-                        last_seq: t.order.last_seq,
-                    })
-                    .collect();
-                self.send_now(
-                    name,
-                    &HubToBroker::Resume(Resume {
-                        points,
-                        incomplete: false,
-                    }),
-                );
+                self.send_resume(name);
                 self.flush(name).await;
                 let waiting: Vec<JobId> = self
                     .tracks
@@ -156,7 +159,9 @@ impl Engine {
                 self.on_not_waiting(name, &n.job);
             }
             BrokerToHub::Rejected(r) if self.is_current(&r.job, name) => {
-                self.rebroker(&r.job, name, r.code, r.detail).await;
+                if !self.rebroker(&r.job, name, r.code, r.detail).await {
+                    self.resend_later(name);
+                }
             }
             BrokerToHub::CancelAck(c) if self.is_current(&c.job, name) => {
                 let never_accepted = self
@@ -193,13 +198,17 @@ impl Engine {
                     &[("broker", name), ("error", &e.message)],
                 );
                 if e.code == ProtocolErrorCode::Unavailable {
-                    let at = self.now().plus_secs(RESEND_AFTER_S);
-                    if let Some(link) = self.links.get_mut(name) {
-                        link.resend_at = Some(at);
-                    }
+                    self.resend_later(name);
                 }
             }
             _ => {}
+        }
+    }
+
+    fn resend_later(&mut self, name: &str) {
+        let at = self.now().plus_secs(RESEND_AFTER_S);
+        if let Some(link) = self.links.get_mut(name) {
+            link.resend_at = Some(at);
         }
     }
 
@@ -234,9 +243,6 @@ impl Engine {
         self.ack_sent(name, job, cancel_seq).await;
     }
 
-    /// Whether `seq` is the next message of the job, without recording it: a returned order starts
-    /// its streams over in the same write that places it again, so a hub that dies before that
-    /// write gets the message once more.
     async fn is_next(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
         let order = self.s.store.active(job).await?;
         let Some(last) = order.map(|o| o.last_seq) else {
@@ -266,10 +272,18 @@ impl Engine {
         match accepted {
             Ok(true) => {
                 if let Some(t) = self.tracks.get_mut(&job) {
-                    t.order.last_seq = seq;
                     t.gap = None;
                 }
-                self.apply(name, &job, m).await;
+                if let BrokerToHub::Returned(r) = m {
+                    if !self.on_returned(name, &job, r).await {
+                        return self.await_redelivery(name, &job);
+                    }
+                } else {
+                    if let Some(t) = self.tracks.get_mut(&job) {
+                        t.order.last_seq = seq;
+                    }
+                    self.apply(name, &job, m).await;
+                }
                 self.send_now(name, &ack);
             }
             Ok(false) | Err(StoreError::NotFound(_)) => self.send_now(name, &ack),
@@ -315,6 +329,31 @@ impl Engine {
                 }
             }
             Err(e) => self.store_failed("storage failed: broker message not recorded", &job, &e),
+        }
+    }
+
+    async fn on_returned(&mut self, name: &str, job: &JobId, r: Returned) -> bool {
+        let detail = r.detail.unwrap_or_else(|| r.code.to_string());
+        let retried = self
+            .tracks
+            .get(job)
+            .and_then(|t| t.spec.as_ref())
+            .is_some_and(|s| s.disk_retry.is_some());
+        match r.runner {
+            Some(runner) if retried && r.code == ReasonCode::DiskInsufficient => {
+                self.retry_after_disk(job, name, &runner, detail).await
+            }
+            _ => self.rebroker(job, name, r.code, detail).await,
+        }
+    }
+
+    fn await_redelivery(&mut self, name: &str, job: &JobId) {
+        let now = self.now();
+        if let Some(link) = self.links.get_mut(name) {
+            link.resume_at = Some(now.plus_secs(RESEND_AFTER_S));
+        }
+        if let Some(t) = self.tracks.get_mut(job) {
+            t.moved_until = Some(now.plus_secs(MOVE_PAUSE_S));
         }
     }
 
@@ -372,20 +411,6 @@ impl Engine {
                     t.finished_at = r.finished_at;
                 }
                 self.final_result(job, r.state, r.exit_code, r.reason).await;
-            }
-            BrokerToHub::Returned(r) => {
-                let detail = r.detail.unwrap_or_else(|| r.code.to_string());
-                let retried = self
-                    .tracks
-                    .get(job)
-                    .and_then(|t| t.spec.as_ref())
-                    .is_some_and(|s| s.disk_retry.is_some());
-                match r.runner {
-                    Some(runner) if retried && r.code == ReasonCode::DiskInsufficient => {
-                        self.retry_after_disk(job, name, &runner, detail).await
-                    }
-                    _ => self.rebroker(job, name, r.code, detail).await,
-                }
             }
             BrokerToHub::CancelAck(c) => {
                 self.cancel_answered(name, job, c.cancel_seq, c.outcome, c.denial.as_deref())
