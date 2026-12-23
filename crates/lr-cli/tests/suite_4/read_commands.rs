@@ -1,10 +1,11 @@
 use clap::Parser;
+use lr_abstractions::fakes::{channel_pair, ManualClock};
+use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::history_cmd::{
     history_filter, history_lines, newest_first, overlaps, show_lines,
 };
 use lr_cli::commands::jobs::{ended_json, Ended};
 use lr_cli::commands::log_cmd::{log_header, log_on, LogPrinter};
-use lr_cli::ipc_client::IpcClient;
 use lr_cli::commands::read_cmd::{
     hidden_long_offline_text, pool_runner_lines, runner_card, runner_lines, runners_document,
     stats_lines, without_long_offline,
@@ -16,16 +17,14 @@ use lr_cli::commands::view::{
     status_json, unknown_queue_lines,
 };
 use lr_cli::commands::{Cli, Command, HistoryAction, OutboxAction, RunnerAction};
+use lr_cli::ipc_client::IpcClient;
 use lr_cli::render::Out;
-use lr_abstractions::fakes::{channel_pair, ManualClock};
-use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_core::{Endpoint, JobId, JobState, Requirements, StepState, Timestamp, Zone};
 use lr_proto::{
-    BrokerStatus, CliRead, CliReply, CliRequest, HistoryFilter, IpcChannel, IpcOpenReply, JobDetail,
-    JobNeeds, JobSummary, PoolInfo, PoolLoad, ProfileStatsView, ReadReply, ReadRequest,
+    BrokerStatus, CliRead, CliReply, CliRequest, HistoryFilter, IpcChannel, IpcOpenReply,
+    JobDetail, JobNeeds, JobSummary, PoolInfo, PoolLoad, ProfileStatsView, ReadReply, ReadRequest,
     RunnerInfo, RunnerKind, RunnerLiveness, SpreadView, StatsView, StatusView, StepView,
-    UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities, WireSource,
-    PROTOCOL_VERSION,
+    UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities, WireSource, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

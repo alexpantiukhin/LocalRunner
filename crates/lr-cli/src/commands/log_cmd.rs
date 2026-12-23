@@ -332,9 +332,10 @@ pub async fn log_on(
         Some(_) => None,
         None => Some(describe(client, a.broker.as_deref(), &q.job).await),
     };
-    let mut header = described.as_ref().filter(|_| !a.json).map(|d| {
-        redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &d.args))
-    });
+    let mut header = described
+        .as_ref()
+        .filter(|_| !a.json)
+        .map(|d| redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &d.args)));
     let mut print = |text: &str| {
         let filtered;
         let text = match &a.grep {
