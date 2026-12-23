@@ -284,3 +284,11 @@ fn the_phone_menu_is_one_popup_and_long_names_wrap() {
         assert!(style.contains(want), "{want}");
     }
 }
+
+#[test]
+fn a_wrapped_link_in_a_card_starts_at_the_left() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let rule = &html[html.find(".lnk {").unwrap()..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    assert!(rule.contains("text-align: left"), "{rule}");
+}

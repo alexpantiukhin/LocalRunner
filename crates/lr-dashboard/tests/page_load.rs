@@ -789,3 +789,25 @@ fn load_table_cells_name_their_column() {
         "{out}"
     );
 }
+
+#[test]
+fn a_phone_chart_stacks_label_bar_and_value_and_a_wider_window_redraws_it_in_a_row() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  var chart = function () { return find($("ld-blocks"), function (n) { return n.tagName === "SVG"; })[0]; };
+  var y = function (tag, i) { return Number(find(chart(), function (n) { return n.tagName === tag; })[i].attrs.y); };
+  out.phone = Number(chart().attrs.width);
+  out.order = [y("TEXT", 0), y("RECT", 0), y("TEXT", 1)];
+  narrow.matches = false; narrow.listeners.forEach(function (f) { f(); }); await tick();
+  out.wide = Number(chart().attrs.width);
+  out.asks = asks().length;
+"##,
+        "a_phone_chart_stacks",
+    );
+    assert_eq!(out["phone"], 320, "{out}");
+    let order: Vec<f64> = serde_json::from_value(out["order"].clone()).unwrap();
+    assert!(order[0] < order[1] && order[1] < order[2], "{out}");
+    assert_eq!(out["wide"], 640, "{out}");
+    assert_eq!(out["asks"], 1, "a redraw does not ask again: {out}");
+}
