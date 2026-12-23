@@ -70,7 +70,7 @@ async fn arg_fills_the_command_and_is_recorded() {
     };
     assert_eq!(
         first.bound_args,
-        pairs(&[("target", "alpha"), ("pkg", "core")])
+        pairs(&[("pkg", "core"), ("target", "alpha")])
     );
     let second = &local.orders()[1].spec;
     assert_eq!(second.steps[0].command, "cargo test all");

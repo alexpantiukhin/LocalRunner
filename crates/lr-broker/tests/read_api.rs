@@ -1753,6 +1753,7 @@ async fn the_run_keeps_the_system_the_runner_reported_when_it_was_assigned() {
 #[tokio::test]
 async fn history_show_gives_the_bound_arguments_of_the_order() {
     let h = Harness::start("");
+    let _r = h.member_runner("r1", "10.0.0.7", linux()).await;
     let mut alex = h.local_hub("alex").await;
     let mut placed = order("j1", req(512, 1, 60));
     let bound = vec![("ref".to_string(), "main".to_string())];
