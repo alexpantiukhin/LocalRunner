@@ -60,6 +60,7 @@ fn spec() -> OrderSpec {
         args: vec![("ref".into(), "main".into())],
         labels: Vec::new(),
         zones_default: false,
+        disk_retry: None,
     }
 }
 

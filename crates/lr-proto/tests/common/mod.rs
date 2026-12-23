@@ -118,6 +118,7 @@ pub fn order_spec() -> OrderSpec {
         args: Vec::new(),
         labels: Vec::new(),
         zones_default: false,
+        disk_retry: None,
         zone_steps: Default::default(),
         variants: Default::default(),
     }
@@ -519,6 +520,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             seq: 6,
             code: ReasonCode::RunnerRemoved,
             detail: Some("runner removed".into()),
+            runner: None,
         }),
         BrokerToHub::NotWaiting(NotWaiting {
             job: job(1),

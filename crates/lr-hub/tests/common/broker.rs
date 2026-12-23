@@ -288,6 +288,7 @@ impl FakeBroker {
                         seq,
                         code: ReasonCode::Moved,
                         detail: Some("given back".into()),
+                        runner: None,
                     });
                     Self::reply(&t, &back).await;
                 }
@@ -464,6 +465,7 @@ impl FakeBroker {
             seq,
             code,
             detail: Some("runner gone".into()),
+            runner: None,
         }))
         .await;
     }

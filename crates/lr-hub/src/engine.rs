@@ -710,6 +710,7 @@ mod tests {
             args: Vec::new(),
             labels: Vec::new(),
             zones_default: true,
+            disk_retry: None,
         }
     }
 

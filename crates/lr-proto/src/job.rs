@@ -63,6 +63,33 @@ pub struct OrderSpec {
     /// senders and when `--zones` was given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zones_default: bool,
+    /// Set by a sender that can retry the order on another runner after a disk failure.
+    /// Absent from older senders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_retry: Option<DiskRetry>,
+}
+
+/// A runner that already failed an order on a full disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriedRunner {
+    /// The broker, by the name the sender knows it.
+    pub broker: String,
+    /// The runner of that broker.
+    pub runner: String,
+}
+
+/// How an order is retried after a disk failure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskRetry {
+    /// Whether the order may be retried after a step has started (`retry_on_disk` of the profile).
+    #[serde(default)]
+    pub after_start: bool,
+    /// The runners already tried, with the broker names of the hub, which keeps the list.
+    #[serde(default)]
+    pub tried: Vec<TriedRunner>,
+    /// The runners of the receiving broker that must not get the order.
+    #[serde(default)]
+    pub avoid: Vec<String>,
 }
 
 /// One variant of the profile as the order carries it.
@@ -446,4 +473,7 @@ pub struct Returned {
     pub code: ReasonCode,
     /// Text.
     pub detail: Option<String>,
+    /// The runner that had the job, when one did. Absent from older senders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
 }
