@@ -176,7 +176,8 @@ impl Harness {
         let log = Arc::new(MemoryLogSink::new());
         let meter = Arc::new(MemoryMeter::new());
         let (active, _) =
-            ActivePolicy::start(&policy(extra), HOST_RES, false).expect("policy loads");
+            ActivePolicy::start(&policy(extra), HOST_RES, extra.contains("\"container\""))
+                .expect("policy loads");
         let broker = Broker::new(BrokerDeps {
             clock: Arc::new(clock.clone()),
             store: faults.clone(),
