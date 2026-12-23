@@ -268,7 +268,7 @@ pub fn ended_of(s: &lr_proto::JobSummary) -> Option<Ended> {
     if super::history_cmd::is_rejected(s) {
         return Some(Ended::Rejected);
     }
-    s.state.is_final().then(|| Ended::Exit {
+    super::history_cmd::is_over(s.state, s.reason.as_ref()).then(|| Ended::Exit {
         state: s.state,
         exit_code: s.exit_code,
         reason: s.reason.clone(),
@@ -293,6 +293,9 @@ async fn from_history(
                 place.runner_os = os;
                 Ok((ended, place))
             }
+            None if super::history_cmd::is_moved(&s) => Err(format!(
+                "job {job} is not known to this hub; broker {broker} gave it back to be placed at another broker and no broker lists its end: see: localrunner history show {job}"
+            )),
             None => Err(format!(
                 "job {job} is not known to this hub, but broker {broker} lists it as {:?}: see: localrunner history show {job}",
                 s.state
@@ -992,9 +995,7 @@ pub async fn wait_jobs(
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
                     pulse.spoke();
-                    if code == 0 {
-                        code = job_code;
-                    }
+                    code = combined_code(code, job_code, json);
                 }
                 Ok(code)
             };

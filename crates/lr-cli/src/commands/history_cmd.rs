@@ -53,7 +53,7 @@ pub fn is_rejected(s: &JobSummary) -> bool {
 /// Whether the record is the one a broker closed when it gave the order back: the order was not
 /// cancelled, it continues at another broker.
 pub fn is_moved(s: &JobSummary) -> bool {
-    s.state == JobState::Cancelled && s.reason == Some(ReasonCode::Moved)
+    matches!(s.state, JobState::Cancelled | JobState::Failed) && s.reason == Some(ReasonCode::Moved)
 }
 
 /// The `finished` of every JSON: the state is final and the record is not one of an order that
