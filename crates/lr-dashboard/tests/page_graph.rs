@@ -591,3 +591,23 @@ fn unmanaged_runners_take_one_line_until_opened() {
     assert_eq!(at("closed"), at("plain") + 24.0, "{v}");
     assert_eq!(at("opened"), at("closed") + 9.0 * 60.0, "{v}");
 }
+
+#[test]
+fn the_view_fits_zooms_and_pans() {
+    let v = run(
+        "view",
+        r#"console.log(JSON.stringify({ big: graphFit(2000, 1000, 1000, 800), small: graphFit(400, 300, 1000, 800),
+          zoom: graphZoom({ k: 0.5, x: 0, y: 150 }, 2, 500, 400), top: graphZoom({ k: 2, x: 0, y: 0 }, 10, 0, 0).k,
+          bottom: graphZoom({ k: 0.1, x: 0, y: 0 }, 0.1, 0, 0).k, pan: graphPan({ k: 1, x: 5, y: 5 }, 10, -5) }));"#,
+    );
+    let view = |name: &str| {
+        let at = |key: &str| v[name][key].as_f64().unwrap();
+        (at("k"), at("x"), at("y"))
+    };
+    assert_eq!(view("big"), (0.5, 0.0, 150.0), "{v}");
+    assert_eq!(view("small"), (1.0, 300.0, 250.0), "{v}");
+    assert_eq!(view("zoom"), (1.0, -500.0, -100.0), "{v}");
+    assert_eq!(view("pan"), (1.0, 15.0, 0.0), "{v}");
+    assert_eq!(v["top"].as_f64(), Some(3.0), "{v}");
+    assert_eq!(v["bottom"].as_f64(), Some(0.05), "{v}");
+}

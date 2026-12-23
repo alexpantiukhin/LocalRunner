@@ -1274,6 +1274,92 @@ fn the_nodes_tab_follows_a_live_event_that_changes_a_runner() {
 }
 
 #[test]
+fn a_live_update_keeps_the_zoomed_view() {
+    let mut after: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    after["runners"][0]["runners"][1]["busy"] = false.into();
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (pred) {{ return find($("tab-nodes"), pred)[0]; }};
+  var shown = function () {{ return one(function (n) {{ return n.className === "graph"; }}).style.transform; }};
+  var press = function (id) {{ one(function (n) {{ return n.attrs && n.attrs.id === id; }}).fire("click"); }};
+  out.fit = shown();
+  press("g-in");
+  out.zoomed = shown();
+  nextData = {after}; sources[0].onopen(); await tick();
+  out.live = shown();
+  out.text = $("tab-nodes").text();
+  press("g-out");
+  out.back = shown();
+  press("g-in");
+  press("g-fit");
+  out.again = shown();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_live_update_keeps_the_zoomed_view",
+    );
+    let fit = out["fit"].as_str().unwrap();
+    assert!(
+        fit.starts_with("translate(") && fit.contains("scale("),
+        "{out}"
+    );
+    assert_ne!(out["zoomed"], out["fit"], "{out}");
+    assert_eq!(out["live"], out["zoomed"], "{out}");
+    assert!(
+        out["text"].as_str().unwrap().contains("Runners working0"),
+        "{out}"
+    );
+    assert_ne!(out["back"], out["live"], "{out}");
+    assert_eq!(out["again"], out["fit"], "{out}");
+}
+
+#[test]
+fn a_drag_pans_the_graph_and_swallows_the_click_after_it() {
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.className === name; }})[0]; }};
+  var view = one("graph-view"), shown = function () {{ return one("graph").style.transform; }};
+  var send = function (type, e) {{
+    var seen = {{ stopped: false }};
+    e.preventDefault = function () {{}};
+    e.stopPropagation = function () {{ seen.stopped = true; }};
+    (view.listeners[type] || []).forEach(function (f) {{ f(e); }});
+    return seen.stopped;
+  }};
+  var at = function (x, y) {{ return {{ pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }}; }};
+  out.start = shown();
+  send("pointerdown", at(100, 100)); send("pointermove", at(102, 101));
+  out.nudged = shown();
+  send("pointerup", at(102, 101));
+  out.clickAfterNudge = send("click", {{}});
+  send("pointerdown", at(100, 100)); send("pointermove", at(150, 130));
+  out.dragged = shown();
+  send("pointerup", at(150, 130));
+  out.clickAfterDrag = send("click", {{}});
+  out.nextClick = send("click", {{}});
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_drag_pans_the_graph",
+    );
+    assert_eq!(out["nudged"], out["start"], "{out}");
+    assert_ne!(out["dragged"], out["start"], "{out}");
+    assert_eq!(out["clickAfterNudge"], false, "{out}");
+    assert_eq!(out["clickAfterDrag"], true, "{out}");
+    assert_eq!(out["nextClick"], false, "{out}");
+}
+
+#[test]
 fn the_nodes_tab_shows_names_as_text_not_html() {
     let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
     v["runners"][0]["runners"][0]["name"] = "<b>x</b>".into();
