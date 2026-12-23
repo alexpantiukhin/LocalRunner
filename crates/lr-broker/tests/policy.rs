@@ -68,7 +68,10 @@ fn spec_example_policy_parses() {
     assert_eq!(f.routing.rules.len(), 1);
     let big = &f.routing.rules[0];
     assert_eq!(big.name.as_deref(), Some("big-box"));
-    assert_eq!(big.when.profile.as_deref(), Some("rust-unit"));
+    assert_eq!(
+        big.when.terms,
+        [Term::Str(StrAttr::Profile, StrTest::Eq("rust-unit".into()))]
+    );
     assert_eq!(big.runner_order, ["box-big"]);
     assert_eq!(f.clients.group_by, GroupBy::Label);
     assert_eq!(f.join.code_ttl_min.get(), 60);
