@@ -31,9 +31,10 @@
   <select id="f-source" aria-label="Source"><option value="">any source</option><option>session</option><option>github</option></select>
   <input id="f-label" placeholder="client label" aria-label="Client label (--as)">
   <input id="f-runner" placeholder="runner" aria-label="Runner">
-  <input id="f-profile" placeholder="profile" aria-label="Profile">
-  <input id="f-state" placeholder="state" aria-label="State or result">
+  <select id="f-zone" aria-label="Zone"><option value="">any zone</option><option>local</option><option>shared</option><option>lan</option><option>remote</option></select>
+  <select id="f-broker" aria-label="Broker"><option value="">any broker</option></select>
   <select id="f-period" aria-label="Period"><option value="">any time</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option></select>
+  <select id="f-result" aria-label="Result" hidden><option value="">any result</option><option>passed</option><option>failed</option><option>timeout</option><option>cancelled</option><option>rejected</option><option>lost</option></select>
 </section>
 <main>
   <section id="tab-queue" class="tab">
@@ -47,7 +48,7 @@
     <div id="history-pager" class="bar">
       <button type="button" id="hp-prev" class="live-only">Previous</button>
       <button type="button" id="hp-next" class="live-only">Next</button>
-      <label class="live-only">Runs per page <select id="hp-size"><option>50</option><option selected>100</option><option>250</option></select></label>
+      <label class="live-only">Runs per page <select id="hp-size"><option selected>20</option><option>50</option><option>100</option></select></label>
       <span id="hp-text" role="status"></span>
     </div>
     <div class="scroll"><table id="history-table">

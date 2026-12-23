@@ -6,10 +6,10 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 100 }, open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, brokerKey: "", open: null, nodeQuery: "", log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
-  var FILTERS = ["text", "project", "source", "label", "runner", "profile", "state", "period"];
+  var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
   var FINAL = ["passed", "failed", "timeout", "cancelled", "lost"];
   var TABS = ["queue", "history", "stats", "nodes"];
   function isRejected(s) { return s.state === "cancelled" && typeof s.reason === "string" && s.reason.indexOf("rejected_") === 0; }
@@ -77,7 +77,8 @@
     if (f.source && r.source !== f.source) return false;
     if (f.period && r.queued < t - Number(f.period) * 1000) return false;
     if (!has(r.project, f.project) || !has(r.client_label, f.label) || !has(r.runner, f.runner)) return false;
-    if (!has(r.profile, f.profile) || !has(r.state, f.state)) return false;
+    if ((f.zone && r.zone !== f.zone) || (f.broker && r.broker !== f.broker)) return false;
+    if (S.tab === "history" && f.result && r.state !== f.result) return false;
     if (f.text) {
       var all = [r.job, r.project, r.client_label, r.labels, r.profile, r.cwd, r.runner, r.broker, r.wait, r.j.detail.note || ""].join(" ");
       if (!has(all, f.text)) return false;
@@ -99,7 +100,8 @@
   }
   function visible() {
     var lists = S.tab === "history" ? ["history"] : ["running", "queued", "outbox"];
-    var rows = S.data.jobs.filter(function (j) { return lists.indexOf(j.list) >= 0; }).map(row).filter(matches);
+    var rows = S.data.jobs.filter(function (j) { return lists.indexOf(j.list) >= 0; }).map(row);
+    if (!(S.tab === "history" && config.live)) rows = rows.filter(matches);
     if (S.tab === "queue" && !S.sort.col) {
       var place = function (r) { return r.j.waiting_slot ? 1e9 : r.position || 0; };
       rows.sort(function (a, b) { return lists.indexOf(a.list) - lists.indexOf(b.list) || place(a) - place(b); });
@@ -204,10 +206,10 @@
       renderLoad();
     });
   }
-  function loadOptions(id, seen, chosen) {
+  function loadOptions(id, seen, chosen, any) {
     var box = $(id), known = seen.some(function (s) { return s.v === chosen; });
     var all = !known && chosen ? seen.concat([{ v: chosen, t: chosen }]) : seen;
-    box.replaceChildren.apply(box, [el("option", { value: "", text: "all" })].concat(all.map(function (s) { return el("option", { value: s.v, text: s.t }); })));
+    box.replaceChildren.apply(box, [el("option", { value: "", text: any || "all" })].concat(all.map(function (s) { return el("option", { value: s.v, text: s.t }); })));
     box.value = chosen;
   }
   function clockOf(ms) {
@@ -633,6 +635,15 @@
     note.hidden = !cut;
     note.textContent = cut ? "shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest" : "";
   }
+  function brokerOptions() {
+    var names = (S.data.brokers || []).map(function (b) { return b.name; }), chosen = S.filters.broker;
+    var key = JSON.stringify([names, chosen && names.indexOf(chosen) < 0 ? chosen : ""]);
+    if (key !== S.brokerKey) {
+      S.brokerKey = key;
+      loadOptions("f-broker", names.map(function (n) { return { v: n, t: n }; }), chosen, "any broker");
+    }
+    $("f-broker").value = chosen;
+  }
   function pageTo(offset, limit) {
     S.hp = { offset: Math.max(0, offset), limit: limit };
     setSel(-1);
@@ -642,7 +653,9 @@
   function render() {
     document.querySelectorAll(".tabs button[data-tab]").forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)); });
     document.querySelectorAll(".tab").forEach(function (t) { t.hidden = t.id !== "tab-" + S.tab; });
-    $("filters").hidden = S.tab === "stats";
+    $("filters").hidden = S.tab === "stats" || S.tab === "nodes";
+    $("f-result").hidden = S.tab !== "history";
+    brokerOptions();
     var shownSort = S.sort.col || S.tab !== "history" ? S.sort : { col: "finished", dir: -1 };
     document.querySelectorAll("th[data-sort]").forEach(function (th) {
       th.classList.toggle("asc", th.dataset.sort === shownSort.col && shownSort.dir > 0);
@@ -839,10 +852,14 @@
   }
 
   var timer = null;
+  function historyQuery() {
+    return FILTERS.map(function (k) { return S.filters[k] ? "&h_" + k + "=" + encodeURIComponent(S.filters[k]) : ""; }).join("");
+  }
   function refresh() {
     if (!config.live) return;
-    fetch("/api/snapshot?history_offset=" + S.hp.offset + "&history_limit=" + S.hp.limit, { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d) { S.data = d; render(); } }).catch(function () { return; });
+    var n = ++S.snapN;
+    fetch("/api/snapshot?history_offset=" + S.hp.offset + "&history_limit=" + S.hp.limit + historyQuery(), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && n === S.snapN) { S.data = d; render(); } }).catch(function () { return; });
     if (S.open && $("log-follow").checked) loadLog();
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
@@ -906,10 +923,10 @@
   document.querySelectorAll("th[data-sort]").forEach(function (th) {
     th.addEventListener("click", function () { var c = th.dataset.sort; S.sort = { col: c, dir: S.sort.col === c ? -S.sort.dir : 1 }; saveState(); render(); });
   });
-  FILTERS.forEach(function (k) { $("f-" + k).addEventListener("input", function (e) { S.filters[k] = e.target.value; setSel(-1); saveState(); render(); }); });
+  FILTERS.forEach(function (k) { $("f-" + k).addEventListener("input", function (e) { S.filters[k] = e.target.value; S.hp.offset = 0; setSel(-1); saveState(); render(); if (config.live) schedule(); }); });
   $("hp-prev").addEventListener("click", function () { pageTo(S.hp.offset - S.hp.limit, S.hp.limit); });
   $("hp-next").addEventListener("click", function () { pageTo(S.hp.offset + S.hp.limit, S.hp.limit); });
-  $("hp-size").addEventListener("change", function (e) { pageTo(0, Number(e.target.value) || 100); });
+  $("hp-size").addEventListener("change", function (e) { pageTo(0, Number(e.target.value) || 20); });
   $("card-close").addEventListener("click", closeCard);
   $("node-card-close").addEventListener("click", closeCard);
   $("card-back").addEventListener("click", back);
@@ -929,7 +946,15 @@
   $("log-copy").addEventListener("click", function () { if (navigator.clipboard) navigator.clipboard.writeText($("log").textContent); });
   $("log-download").addEventListener("click", function () { if (S.open) download(S.open.detail.summary.job + ".log", S.log, "text/plain"); });
 
-  window.addEventListener("hashchange", function () { restoreState(); setSel(-1); render(); if (S.tab === "stats") askLoad(); });
+  window.addEventListener("hashchange", function () {
+    var before = historyQuery();
+    restoreState();
+    if (historyQuery() !== before) S.hp.offset = 0;
+    setSel(-1);
+    render();
+    if (config.live) schedule();
+    if (S.tab === "stats") askLoad();
+  });
   if (!config.live) document.querySelectorAll(".live-only").forEach(function (n) { n.classList.add("hidden-mode"); });
   restoreState();
   render();
