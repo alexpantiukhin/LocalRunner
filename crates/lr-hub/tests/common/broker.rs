@@ -2,7 +2,7 @@ use lr_abstractions::fakes::FakeNetwork;
 use lr_abstractions::{Frame, Listener, Peer, PeerAccess, Transport};
 use lr_core::{Endpoint, JobId, JobState, MachineRef, Timestamp, Zone};
 use lr_proto::{
-    decode, Accepted, BrokerToHub, CapabilitiesReply, Chunk, HubCancel, HubToBroker, IntakeRefusal,
+    decode, Accepted, BrokerLoad, BrokerToHub, CapabilitiesReply, Chunk, HubCancel, HubToBroker, IntakeRefusal,
     JobResult, NotWaiting, Order, ProtocolError, ReasonCode, Rejected, Returned, RunnerCaps,
     StartedNotice, Welcome, WireCapabilities, PROTOCOL_VERSION,
 };
@@ -33,6 +33,7 @@ pub struct Script {
     pub start_now: Option<bool>,
     pub refusal: Option<IntakeRefusal>,
     pub on_withdraw: OnWithdraw,
+    pub load: Option<BrokerLoad>,
 }
 
 pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
@@ -78,6 +79,7 @@ impl Script {
             start_now: None,
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
+            load: None,
         }
     }
 
@@ -95,6 +97,7 @@ impl Script {
             start_now: None,
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
+            load: None,
         }
     }
 
@@ -253,7 +256,7 @@ impl FakeBroker {
                         runners: script.runners.clone(),
                         start_now: q.probe.as_ref().and(script.start_now),
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
-                        load: None,
+                        load: q.load_window_s.and(script.load.clone()),
                     });
                     Self::reply(&t, &reply).await;
                 }

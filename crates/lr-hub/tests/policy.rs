@@ -1,7 +1,9 @@
 use lr_core::{
     ClientView, Declared, Endpoint, JobId, Order, QueueEntry, Requirements, Timestamp, Zone,
 };
-use lr_hub::{parse_hub_policy, BrokerStrategy, HubPolicy, OnExpire, ZoneOrder, ZoneQuery};
+use lr_hub::{
+    parse_hub_policy, BalanceMetric, BrokerStrategy, HubPolicy, OnExpire, ZoneOrder, ZoneQuery,
+};
 
 #[test]
 fn empty_file_gives_the_defaults() {
@@ -243,5 +245,64 @@ fn a_rule_is_checked_like_the_defaults() {
         "[[brokers.rule]]\nwhen = { any = [] }\nstrategy = \"first\"",
     ] {
         assert!(parse_hub_policy(text).is_err(), "accepted: {text}");
+    }
+}
+
+#[test]
+fn balance_settings_parse() {
+    let d = parse_hub_policy("").unwrap().brokers;
+    assert_eq!(d.balance_metric, BalanceMetric::Fill);
+    assert_eq!(d.balance_window_s, 86_400);
+    for (text, metric) in [
+        ("busy", BalanceMetric::Busy),
+        ("runs", BalanceMetric::Runs),
+        ("fill", BalanceMetric::Fill),
+    ] {
+        let p = parse_hub_policy(&format!(
+            "[brokers]\nstrategy = \"balanced\"\nbalance_metric = \"{text}\""
+        ))
+        .unwrap();
+        assert_eq!(p.brokers.strategy, BrokerStrategy::Balanced);
+        assert_eq!(p.brokers.balance_metric, metric);
+    }
+    for (text, seconds) in [
+        ("1m", 60),
+        ("6h", 21_600),
+        ("7d", 604_800),
+        ("365d", 31_536_000),
+    ] {
+        let p = parse_hub_policy(&format!("[brokers]\nbalance_window = \"{text}\"")).unwrap();
+        assert_eq!(p.brokers.balance_window_s, seconds, "{text}");
+    }
+    for text in [
+        "6",
+        "0h",
+        "",
+        "h",
+        "+6h",
+        "1.5h",
+        "6s",
+        "366d",
+        "99999999999999999d",
+    ] {
+        let e = parse_hub_policy(&format!("[brokers]\nbalance_window = \"{text}\""))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("[brokers] balance_window"), "{text}: {e}");
+    }
+    let e = parse_hub_policy("[brokers]\nbalance_metric = \"load\"")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("[brokers] balance_metric"), "{e}");
+}
+
+#[test]
+fn a_rule_takes_the_balanced_strategy_but_not_its_settings() {
+    let p = parse_hub_policy("[[brokers.rule]]\nstrategy = \"balanced\"").unwrap();
+    assert_eq!(p.brokers.rules[0].strategy, Some(BrokerStrategy::Balanced));
+    for key in ["balance_metric = \"runs\"", "balance_window = \"6h\""] {
+        let text = format!("[[brokers.rule]]\nstrategy = \"balanced\"\n{key}");
+        let e = parse_hub_policy(&text).unwrap_err().to_string();
+        assert!(e.contains("balance_"), "{e}");
     }
 }

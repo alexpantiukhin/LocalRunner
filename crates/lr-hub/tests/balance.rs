@@ -1,0 +1,298 @@
+mod common;
+
+use common::broker::{FakeBroker, Script};
+use common::*;
+use lr_core::{JobId, JobState, Zone};
+use lr_hub::{BalanceMetric, BrokerStrategy};
+use lr_proto::{
+    BrokerLoad, CancelRequest, CancelTarget, CliReply, CliRequest, DryRunVerdict, HubToBroker,
+    SubmitRequest,
+};
+
+fn load(running: u32, fill_bp: u32) -> BrokerLoad {
+    BrokerLoad {
+        running,
+        own_running: Vec::new(),
+        busy_ms: 0,
+        runs: 0,
+        fill_bp,
+        covered_s: 86_400,
+    }
+}
+
+fn lan(load: Option<BrokerLoad>) -> Script {
+    let mut script = Script::linux(Zone::Lan).start_now(true);
+    script.load = load;
+    script
+}
+
+fn order() -> SubmitRequest {
+    SubmitRequest {
+        detach: true,
+        ..submit("remote", Some("linux"))
+    }
+}
+
+struct Lan {
+    rig: Rig,
+    hub: tokio::task::JoinHandle<()>,
+    brokers: Vec<FakeBroker>,
+}
+
+impl Lan {
+    async fn start(scripts: Vec<Script>, metric: BalanceMetric) -> Lan {
+        let mut rig = Rig::new();
+        rig.policy.brokers.strategy = BrokerStrategy::Balanced;
+        rig.policy.brokers.balance_metric = metric;
+        let mut brokers = Vec::new();
+        for (script, name) in scripts.into_iter().zip(["lan-a", "lan-b", "lan-c"]) {
+            rig.join(name).await;
+            brokers.push(rig.broker(name, Zone::Lan, script));
+        }
+        let hub = rig.start();
+        for b in &brokers {
+            until(b, "broker connected", || b.resumed()).await;
+        }
+        settle().await;
+        Lan { rig, hub, brokers }
+    }
+
+    async fn fill(scripts: Vec<Script>) -> Lan {
+        Lan::start(scripts, BalanceMetric::Fill).await
+    }
+
+    fn placed(&self) -> Vec<usize> {
+        self.brokers.iter().map(|b| b.orders().len()).collect()
+    }
+
+    async fn until_placed(&self, total: usize) {
+        let all: Vec<&FakeBroker> = self.brokers.iter().collect();
+        until_any(&all, "orders placed", || {
+            self.placed().iter().sum::<usize>() == total
+        })
+        .await;
+        settle().await;
+    }
+
+    async fn place(&self) -> JobId {
+        let total = self.placed().iter().sum::<usize>() + 1;
+        let job = self.rig.cli().await.submit(order()).await;
+        self.until_placed(total).await;
+        job
+    }
+
+    async fn burst(&self, count: usize) -> Vec<JobId> {
+        let cli = self.rig.cli().await;
+        for _ in 0..count {
+            cli.send(CliRequest::Submit(order())).await;
+        }
+        let mut jobs = Vec::new();
+        for _ in 0..count {
+            match cli.reply().await {
+                CliReply::Submitted { job, .. } => jobs.push(job),
+                other => panic!("expected submitted, got {other:?}"),
+            }
+        }
+        self.until_placed(count).await;
+        jobs
+    }
+}
+
+async fn until_acked(broker: &FakeBroker, job: &JobId, seq: u64) {
+    until(broker, "message acknowledged", || {
+        broker.acks().contains(&(job.clone(), seq))
+    })
+    .await;
+    settle().await;
+}
+
+#[tokio::test]
+async fn a_burst_is_spread_over_fitting_brokers() {
+    let lan = Lan::fill(vec![
+        lan(Some(load(0, 1000))),
+        lan(Some(load(0, 2000))),
+        lan(Some(load(0, 3000))),
+    ])
+    .await;
+    let jobs = lan.burst(6).await;
+    assert_eq!(lan.placed(), [2, 2, 2]);
+    assert_eq!(lan.brokers[0].orders()[0].job, jobs[0]);
+}
+
+#[tokio::test]
+async fn a_burst_over_busy_brokers_is_spread_too() {
+    let busy = |fill| lan(Some(load(1, fill))).start_now(false);
+    let lan = Lan::fill(vec![busy(1000), busy(2000), busy(3000)]).await;
+    lan.burst(6).await;
+    assert_eq!(lan.placed(), [2, 2, 2]);
+}
+
+#[tokio::test]
+async fn fewer_jobs_in_work_beats_a_lower_metric() {
+    let lan = Lan::fill(vec![lan(Some(load(1, 0))), lan(Some(load(0, 9000)))]).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+}
+
+#[tokio::test]
+async fn the_metric_setting_chooses_the_figure() {
+    let figures = |busy_ms, runs, fill_bp| {
+        lan(Some(BrokerLoad {
+            busy_ms,
+            runs,
+            ..load(0, fill_bp)
+        }))
+    };
+    for (metric, placed) in [
+        (BalanceMetric::Fill, [1, 0]),
+        (BalanceMetric::Busy, [1, 0]),
+        (BalanceMetric::Runs, [0, 1]),
+    ] {
+        let lan = Lan::start(vec![figures(10, 5, 100), figures(20, 1, 200)], metric).await;
+        lan.place().await;
+        assert_eq!(lan.placed(), placed, "{metric:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_broker_without_a_load_report_ranks_last() {
+    let lan = Lan::fill(vec![lan(None), lan(Some(load(3, 9000)))]).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+}
+
+#[tokio::test]
+async fn a_busy_broker_that_can_start_is_preferred_over_an_idle_one_that_cannot() {
+    let lan = Lan::fill(vec![
+        lan(Some(load(0, 0))).start_now(false),
+        lan(Some(load(2, 9000))),
+    ])
+    .await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+}
+
+#[tokio::test]
+async fn a_started_job_is_not_counted_twice() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(1, 2000)))]).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+    lan.brokers[0].started(&job).await;
+    until_acked(&lan.brokers[0], &job, 1).await;
+    lan.brokers[0].set(|s| {
+        s.load = Some(BrokerLoad {
+            own_running: vec![job.clone()],
+            ..load(1, 1000)
+        })
+    });
+    lan.place().await;
+    assert_eq!(lan.placed(), [2, 0]);
+}
+
+#[tokio::test]
+async fn a_started_job_missing_from_an_older_load_report_still_counts() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    let job = lan.place().await;
+    lan.brokers[0].started(&job).await;
+    until_acked(&lan.brokers[0], &job, 1).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 1]);
+}
+
+#[tokio::test]
+async fn a_finished_job_no_longer_counts() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    let job = lan.place().await;
+    lan.brokers[0]
+        .result(&job, JobState::Succeeded, Some(0))
+        .await;
+    until_acked(&lan.brokers[0], &job, 1).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [2, 0]);
+}
+
+#[tokio::test]
+async fn a_choice_made_after_a_cancel_does_not_count() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    let silent = &lan.brokers[1];
+    silent.set(|s| s.answer_queries = false);
+    let cli = lan.rig.cli().await;
+    let job = cli.submit(order()).await;
+    until(silent, "asked", || silent.queries() == 1).await;
+    settle().await;
+    cli.send(CliRequest::Cancel(CancelRequest {
+        target: CancelTarget::Job(job.clone()),
+        actor: identity("agent"),
+        force: false,
+        reason: None,
+    }))
+    .await;
+    assert_eq!(cli.reply().await, CliReply::Cancelled { jobs: vec![job] });
+    lan.rig.step(4).await;
+    silent.set(|s| s.answer_queries = true);
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+}
+
+#[tokio::test]
+async fn an_order_placed_before_a_hub_restart_still_counts() {
+    let mut lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+    lan.hub = lan.rig.restart(lan.hub).await;
+    for b in &lan.brokers {
+        until(b, "broker connected again", || b.hellos() == 2).await;
+    }
+    settle().await;
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 1]);
+}
+
+#[tokio::test]
+async fn a_dry_run_claims_nothing() {
+    let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
+    let cli = lan.rig.cli().await;
+    cli.send(CliRequest::Submit(SubmitRequest {
+        dry_run: true,
+        ..order()
+    }))
+    .await;
+    match cli.reply().await {
+        CliReply::DryRun { verdict, .. } => assert_eq!(
+            verdict,
+            DryRunVerdict::Accepted {
+                broker: "lan-a".into()
+            }
+        ),
+        other => panic!("expected a dry run, got {other:?}"),
+    }
+    lan.place().await;
+    assert_eq!(lan.placed(), [1, 0]);
+}
+
+#[tokio::test]
+async fn the_load_is_asked_only_for_a_balanced_choice() {
+    for (strategy, window) in [
+        (BrokerStrategy::Balanced, Some(21_600)),
+        (BrokerStrategy::First, None),
+    ] {
+        let mut rig = Rig::new();
+        rig.policy.brokers.strategy = strategy;
+        rig.policy.brokers.balance_window_s = 21_600;
+        rig.join("lan-a").await;
+        let a = rig.broker("lan-a", Zone::Lan, lan(Some(load(0, 0))));
+        rig.start();
+        until(&a, "broker connected", || a.resumed()).await;
+        rig.cli().await.submit(order()).await;
+        until(&a, "order placed", || a.orders().len() == 1).await;
+        let asked: Vec<Option<u64>> = a
+            .received()
+            .into_iter()
+            .filter_map(|m| match m {
+                HubToBroker::CapabilitiesQuery(q) => Some(q.load_window_s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [window], "{strategy:?}");
+    }
+}
