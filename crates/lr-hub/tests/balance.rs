@@ -1,12 +1,13 @@
 mod common;
 
-use common::broker::{FakeBroker, Script};
+use common::broker::{FakeBroker, OnWithdraw, Script};
 use common::*;
 use lr_core::{JobId, JobState, Zone};
 use lr_hub::{parse_hub_policy, BalanceMetric, BrokerStrategy, HubPolicy};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest,
-    DryRunVerdict, HubToBroker, ReadAnswer, ReadReply, ReadRequest, SubmitRequest,
+    DryRunVerdict, HubToBroker, JobDetail, JobSummary, ReadAnswer, ReadReply, ReadRequest,
+    ReasonCode, SubmitRequest,
 };
 
 fn load(running: u32, fill_bp: u32) -> BrokerLoad {
@@ -301,7 +302,12 @@ async fn the_load_is_asked_only_for_a_balanced_choice() {
     }
 }
 
-async fn explained(lan: &Lan, broker: usize, job: &JobId) -> String {
+struct Explaining {
+    cli: Cli,
+    req: u64,
+}
+
+async fn ask_explain(lan: &Lan, broker: usize, job: &JobId) -> Explaining {
     let name = ["lan-a", "lan-b", "lan-c"][broker];
     let cli = lan.rig.cli().await;
     cli.send(CliRequest::Read(CliRead {
@@ -323,16 +329,23 @@ async fn explained(lan: &Lan, broker: usize, job: &JobId) -> String {
         })
     };
     until(fake, "the explain reaches the broker", || asked().is_some()).await;
-    fake.send(BrokerToHub::ReadReply(ReadAnswer {
-        req: asked().unwrap(),
-        reply: ReadReply::Explain {
-            job: job.clone(),
-            text: "waits: no free runner".into(),
-            detail: None,
-            fits: None,
-        },
-    }))
-    .await;
+    let req = asked().unwrap();
+    Explaining { cli, req }
+}
+
+async fn answer_explain(lan: &Lan, broker: usize, job: &JobId, asked: Explaining) -> String {
+    let Explaining { cli, req } = asked;
+    lan.brokers[broker]
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req,
+            reply: ReadReply::Explain {
+                job: job.clone(),
+                text: "waits: no free runner".into(),
+                detail: None,
+                fits: None,
+            },
+        }))
+        .await;
     match cli.reply().await {
         CliReply::Read {
             reply: ReadReply::Explain { text, .. },
@@ -340,6 +353,11 @@ async fn explained(lan: &Lan, broker: usize, job: &JobId) -> String {
         } => text,
         other => panic!("expected an explain, got {other:?}"),
     }
+}
+
+async fn explained(lan: &Lan, broker: usize, job: &JobId) -> String {
+    let asked = ask_explain(lan, broker, job).await;
+    answer_explain(lan, broker, job, asked).await
 }
 
 fn heavy_rule() -> HubPolicy {
@@ -424,5 +442,102 @@ async fn explain_names_the_default_preference_and_the_compared_figure() {
                 "waits: no free runner\nrouting: default preference\n  1. lan-a: in work 0, {figure}\n  2. lan-b: no load report"
             )
         );
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_arrives_after_the_order_moved_has_no_routing() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+    let asked = ask_explain(&lan, 1, &job).await;
+    lan.brokers[1].set(|s| s.start_now = Some(false));
+    lan.brokers[1].returned(&job, ReasonCode::Moved).await;
+    lan.until_placed(2).await;
+    assert_eq!(lan.placed(), [1, 1]);
+    assert_eq!(
+        answer_explain(&lan, 1, &job, asked).await,
+        "waits: no free runner"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_ended_at_another_broker_has_no_routing_from_the_old_one() {
+    let lan = Lan::with_policy(short_history(), heavy_rule()).await;
+    let job = lan.place().await;
+    assert_eq!(lan.placed(), [0, 1]);
+    let asked = ask_explain(&lan, 1, &job).await;
+    lan.brokers[1].set(|s| {
+        s.start_now = Some(false);
+        s.on_withdraw = OnWithdraw::NotWaiting;
+    });
+    lan.rig.leap(16).await;
+    let other = &lan.brokers[0];
+    let looked_up = || {
+        other.received().into_iter().find_map(|m| match m {
+            HubToBroker::Read(c) => match c.request {
+                ReadRequest::HistoryShow { job: of, .. } if of == job => Some(c.req),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    until(other, "the other broker is asked for the record", || {
+        looked_up().is_some()
+    })
+    .await;
+    other
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req: looked_up().unwrap(),
+            reply: ReadReply::Job(Box::new(passed_elsewhere(&job))),
+        }))
+        .await;
+    settle().await;
+    assert_eq!(
+        answer_explain(&lan, 1, &job, asked).await,
+        "waits: no free runner"
+    );
+}
+
+fn passed_elsewhere(job: &JobId) -> JobDetail {
+    JobDetail {
+        summary: JobSummary {
+            zone: None,
+            priority: None,
+            rule: None,
+            job: JobId(job.into()),
+            client_label: "bob".into(),
+            state: JobState::Passed,
+            platform: None,
+            runner: None,
+            queued_at: Default::default(),
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+            reason: None,
+            project: None,
+            label: None,
+            profile: None,
+            source: None,
+            note: None,
+            cwd: None,
+            timeout_s: None,
+            github_run_url: None,
+            peak_mem_mb: None,
+            peak_disk_mb: None,
+            labels: Vec::new(),
+            cancelled_by: None,
+        },
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+        runner_os: None,
     }
 }
