@@ -992,7 +992,9 @@ pub async fn wait_jobs(
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
                     pulse.spoke();
-                    code = combined_code(code, job_code, json);
+                    if code == 0 {
+                        code = job_code;
+                    }
                 }
                 Ok(code)
             };
