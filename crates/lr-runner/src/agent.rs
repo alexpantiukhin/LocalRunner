@@ -321,6 +321,9 @@ impl Shared {
             runner: &self.fixed.name,
             layout: CacheLayout::new(self.fixed.job_root.clone()),
             cache: live.cache,
+            disk: self.deps.disk.as_ref(),
+            job_root: &self.fixed.job_root,
+            min_free_mb: live.cache_min_free_mb(),
         }
     }
 

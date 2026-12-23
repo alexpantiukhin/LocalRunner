@@ -95,6 +95,9 @@ pub struct RunnerSettings {
     pub max_job_timeout_s: Option<u64>,
     /// `[cache]`.
     pub cache: Retention,
+    /// `[cache] min_free_gb`: while the volume of the job root has less free disk than this,
+    /// unused cache content is removed, and no job starts.
+    pub cache_min_free_gb: Option<u64>,
     /// `[grace] broker_lost_kill_s`: may only shorten the broker's value.
     pub broker_lost_kill_s: Option<u64>,
     /// Directory where the runners of one installation write their disk reservations
@@ -164,6 +167,7 @@ struct RetentionFile {
     max_size_gb: Option<u64>,
     retention_days: Option<u64>,
     evict: Option<String>,
+    min_free_gb: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -251,6 +255,7 @@ impl RunnerSettings {
             accept_min_free_disk_mb: None,
             max_job_timeout_s: None,
             cache: Retention::default(),
+            cache_min_free_gb: None,
             broker_lost_kill_s: None,
             disk_ledger: None,
             process: None,
@@ -301,6 +306,10 @@ impl RunnerSettings {
         s.disk_headroom_pct = headroom_pct("disk_headroom", f.limits.disk_headroom)?;
         s.cleanup = cleanup_hooks(f.cleanup)?;
         (s.job_env, s.job_env_inherit) = job_env_table(f.job_env)?;
+        if f.cache.min_free_gb == Some(0) {
+            return Err(SettingsError("[cache] min_free_gb must be above 0".into()));
+        }
+        s.cache_min_free_gb = f.cache.min_free_gb;
         s.cache = retention("cache", f.cache)?;
         s.broker_lost_kill_s = f.grace.broker_lost_kill_s;
         s.path = f.env.path.filter(|p| !p.trim().is_empty()).map(|p| {
@@ -385,6 +394,18 @@ impl RunnerSettings {
         self.broker_lost_kill_s.map_or(base, |own| own.min(base))
     }
 
+    /// `[cache] min_free_gb` in MB.
+    pub(crate) fn cache_min_free_mb(&self) -> Option<u64> {
+        self.cache_min_free_gb
+            .map(|gb| gb.saturating_mul(MB_PER_GB))
+    }
+
+    /// The free disk below which no job starts: the larger of `[accept] min_free_disk_mb` and
+    /// `[cache] min_free_gb`.
+    pub fn disk_floor_mb(&self) -> Option<u64> {
+        self.accept_min_free_disk_mb.max(self.cache_min_free_mb())
+    }
+
     /// What the runner offers, with the timeout ceiling, the cache limit and `cache_used_mb`.
     pub fn capabilities(&self, cache_used_mb: Option<u64>) -> WireCapabilities {
         WireCapabilities {
@@ -404,7 +425,7 @@ impl RunnerSettings {
                 .collect(),
             machine: None,
             accept_min_mem_mb: self.accept_min_mem_mb,
-            accept_min_free_disk_mb: self.accept_min_free_disk_mb,
+            accept_min_free_disk_mb: self.disk_floor_mb(),
             cache_max_mb: self
                 .cache
                 .max_size_gb

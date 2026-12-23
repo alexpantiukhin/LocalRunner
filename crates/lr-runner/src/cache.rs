@@ -3,7 +3,7 @@ use crate::settings::Retention;
 use crate::source::dir_name;
 use lr_abstractions::metric::{CACHE_EVICTED_TOTAL, CACHE_USED_MB, REASON, RUNNER};
 use lr_abstractions::{
-    CacheEntry, CacheKey, Files, FilesError, Level, Meter, RunnerStore, StoreError,
+    CacheEntry, CacheKey, DiskSpace, Files, FilesError, Level, Meter, RunnerStore, StoreError,
 };
 use lr_core::{cache_env_var, Timestamp};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,7 @@ pub(crate) enum Eviction {
     Age,
     Size,
     Unindexed,
+    Disk,
 }
 
 impl Eviction {
@@ -50,6 +51,7 @@ impl Eviction {
             Eviction::Age => "age",
             Eviction::Size => "size",
             Eviction::Unindexed => "unindexed",
+            Eviction::Disk => "disk",
         }
     }
 }
@@ -132,6 +134,9 @@ pub(crate) struct Caches<'a> {
     pub(crate) runner: &'a str,
     pub(crate) layout: CacheLayout,
     pub(crate) cache: Retention,
+    pub(crate) disk: &'a dyn DiskSpace,
+    pub(crate) job_root: &'a Path,
+    pub(crate) min_free_mb: Option<u64>,
 }
 
 impl Caches<'_> {
@@ -148,25 +153,61 @@ impl Caches<'_> {
         let other = self.trim_unindexed(&entries, now, in_use).await;
         let doomed = plan_evictions(&entries, now, &self.cache, in_use, other);
         for (key, why) in doomed {
-            let Some(e) = entries.iter().find(|e| e.key == key) else {
-                continue;
-            };
-            if let Err(err) = self.files.remove_dir_all(Path::new(&e.path)).await {
-                self.diag.event(
-                    Level::Error,
-                    "cache directory not removed",
-                    &[("path", &e.path), ("error", &err.to_string())],
-                );
-                continue;
+            if let Some(e) = entries.iter().find(|e| e.key == key) {
+                self.evict_entry(e, why).await;
             }
-            if let Err(err) = self.store.remove_cache(&key).await {
-                self.store_err("cache entry not removed", &err);
-            }
-            self.diag
-                .event(Level::Info, "cache entry removed", &[("path", &e.path)]);
-            self.count(why.label());
         }
+        self.free_up(in_use).await;
         self.used_mb().await;
+    }
+
+    async fn evict_entry(&self, e: &CacheEntry, why: Eviction) {
+        if let Err(err) = self.files.remove_dir_all(Path::new(&e.path)).await {
+            self.diag.event(
+                Level::Error,
+                "cache directory not removed",
+                &[("path", &e.path), ("error", &err.to_string())],
+            );
+            return;
+        }
+        if let Err(err) = self.store.remove_cache(&e.key).await {
+            self.store_err("cache entry not removed", &err);
+        }
+        self.diag
+            .event(Level::Info, "cache entry removed", &[("path", &e.path)]);
+        self.count(why.label());
+    }
+
+    fn short_of_space(&self) -> bool {
+        let free = self.disk.free_mb(self.job_root);
+        self.min_free_mb
+            .zip(free)
+            .is_some_and(|(floor, free)| free < floor)
+    }
+
+    /// Removes unindexed content, then the least recently used entries, while the volume of
+    /// the job root has less than `min_free_gb` free; an unmeasurable volume removes nothing.
+    async fn free_up(&self, in_use: &[CacheKey]) {
+        if !self.short_of_space() {
+            return;
+        }
+        let mut entries = match self.store.cache_entries().await {
+            Ok(e) => e,
+            Err(e) => return self.store_err("cache index unreadable", &e),
+        };
+        for (path, _) in self.unindexed(&entries, in_use).await {
+            if !self.short_of_space() {
+                return;
+            }
+            self.evict_stray(&path).await;
+        }
+        entries.sort_by_key(|e| (e.last_used, e.key.clone()));
+        for e in entries.iter().filter(|e| !in_use.contains(&e.key)) {
+            if !self.short_of_space() {
+                return;
+            }
+            self.evict_entry(e, Eviction::Disk).await;
+        }
     }
 
     fn count(&self, reason: &str) {

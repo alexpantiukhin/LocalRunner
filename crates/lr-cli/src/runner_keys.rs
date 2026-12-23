@@ -27,7 +27,7 @@ const TOP: [&str; 19] = [
 
 const DEPRECATED: [(&str, &str); 1] = [("workspace", "0.7.0")];
 
-const RETENTION: [&str; 3] = ["max_size_gb", "retention_days", "evict"];
+const RETENTION: [&str; 4] = ["max_size_gb", "retention_days", "evict", "min_free_gb"];
 
 fn section_keys(section: &str) -> Option<&'static [&'static str]> {
     match section {
