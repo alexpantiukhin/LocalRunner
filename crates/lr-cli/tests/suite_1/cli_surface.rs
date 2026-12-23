@@ -247,3 +247,53 @@ fn secret_has_set_list_and_remove() {
         Cli::try_parse_from(["localrunner", "secret", "set", "r1", "TOKEN", "s3cret"]).is_err()
     );
 }
+
+#[test]
+fn wait_json_codes_tell_a_job_that_did_not_pass_from_a_failed_wait() {
+    use lr_cli::commands::jobs::{wait_result, Ended, EXIT_WAIT_FAILED};
+    use lr_core::{JobId, JobState};
+    let job = JobId("j-4".into());
+    let end = |state, exit_code| Ended::Exit {
+        state,
+        exit_code,
+        reason: None,
+    };
+    assert_eq!(EXIT_WAIT_FAILED, 5);
+    assert_eq!(end(JobState::Passed, Some(0)).json_code(), 0);
+    assert_eq!(end(JobState::Failed, Some(3)).json_code(), 1);
+    assert_eq!(end(JobState::Timeout, None).json_code(), 1);
+    assert_eq!(end(JobState::Cancelled, None).json_code(), 1);
+    assert_eq!(Ended::Rejected.json_code(), 1);
+    let lost = Ended::Lost {
+        why: "closed".into(),
+    };
+    assert_eq!(lost.json_code(), 3);
+    assert_eq!(Ended::TimedOut.json_code(), 4);
+    let failed = end(JobState::Failed, Some(3));
+    assert_eq!(wait_result(&job, None, Ok(failed.clone()), true).1, 1);
+    assert_eq!(wait_result(&job, None, Ok(failed), false).1, 3);
+}
+
+#[tokio::test]
+async fn a_wait_that_cannot_reach_the_hub_exits_5_with_and_without_json() {
+    let dir = crate::common::TempDir::new("wait-nohub");
+    let state = dir.path().join("state");
+    let config = dir.path().join("config");
+    for extra in [&[][..], &["--json"][..]] {
+        let mut args = vec![
+            "localrunner",
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "wait",
+            "j1",
+        ];
+        args.extend_from_slice(extra);
+        assert_eq!(
+            lr_cli::commands::run(Cli::try_parse_from(args).unwrap()).await,
+            5,
+            "{extra:?}"
+        );
+    }
+}

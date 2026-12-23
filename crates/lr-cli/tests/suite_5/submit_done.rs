@@ -10,7 +10,14 @@ use std::sync::{Arc, Mutex};
 
 type Seen = Arc<Mutex<Vec<CliRequest>>>;
 
-async fn fake_hub(wait_output: bool) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) {
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Nothing,
+    Output,
+    Fail,
+}
+
+async fn fake_hub(then: Then) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) {
     let peer = Peer {
         endpoint: Endpoint::Ipc {
             os_user: "alex".into(),
@@ -40,7 +47,7 @@ async fn fake_hub(wait_output: bool) -> (IpcClient, Seen, tokio::task::JoinHandl
                 job: job.clone(),
                 warnings: Vec::new(),
             }];
-            if wait_output {
+            if then == Then::Output {
                 replies.push(CliReply::Output {
                     job: job.clone(),
                     text: "built\npassword=letmein1\n".into(),
@@ -51,6 +58,13 @@ async fn fake_hub(wait_output: bool) -> (IpcClient, Seen, tokio::task::JoinHandl
                     exit_code: Some(3),
                     reason: None,
                 });
+            }
+            if then == Then::Fail {
+                replies.push(CliReply::Error(lr_proto::ProtocolError {
+                    code: lr_proto::ProtocolErrorCode::Unavailable,
+                    message: "gone".into(),
+                    supported: None,
+                }));
             }
             for r in replies {
                 hub.send(Frame::json(&r).unwrap()).await.unwrap();
@@ -83,7 +97,7 @@ fn request(wait: bool) -> SubmitRequest {
 
 #[tokio::test]
 async fn submit_says_done_on_the_same_channel_right_after_the_job_id() {
-    let (client, seen, task) = fake_hub(false).await;
+    let (client, seen, task) = fake_hub(Then::Nothing).await;
     let mut printed = String::new();
     let code = submit_on(
         client,
@@ -106,7 +120,7 @@ async fn submit_says_done_on_the_same_channel_right_after_the_job_id() {
     );
     assert_eq!(printed, "j-1\n");
 
-    let (client, _, _) = fake_hub(false).await;
+    let (client, _, _) = fake_hub(Then::Nothing).await;
     let mut printed = String::new();
     submit_on(
         client,
@@ -122,7 +136,7 @@ async fn submit_says_done_on_the_same_channel_right_after_the_job_id() {
 
 #[tokio::test]
 async fn run_waits_on_the_same_channel_and_never_says_done() {
-    let (client, seen, _task) = fake_hub(true).await;
+    let (client, seen, _task) = fake_hub(Then::Output).await;
     let mut printed = String::new();
     let code = submit_on(
         client,
@@ -213,7 +227,7 @@ async fn a_refusal_answers_the_submit_and_prints_no_job_id() {
 
 #[tokio::test]
 async fn a_dry_run_that_reaches_a_hub_which_places_it_anyway_is_cancelled_and_refused() {
-    let (client, seen, task) = fake_hub(false).await;
+    let (client, seen, task) = fake_hub(Then::Nothing).await;
     let mut printed = String::new();
     let mut req = request(false);
     req.dry_run = true;
@@ -238,4 +252,19 @@ async fn a_dry_run_that_reaches_a_hub_which_places_it_anyway_is_cancelled_and_re
         ),
         "{frames:?}"
     );
+}
+
+#[tokio::test]
+async fn a_run_whose_wait_fails_exits_5() {
+    let (client, _seen, _task) = fake_hub(Then::Fail).await;
+    let mut printed = String::new();
+    let code = submit_on(
+        client,
+        request(true),
+        false,
+        &Arc::new(Redactor::new(&[])),
+        &mut |t| printed.push_str(t),
+    )
+    .await;
+    assert_eq!(code, Ok(5));
 }
