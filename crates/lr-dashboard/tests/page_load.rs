@@ -470,6 +470,55 @@ fn an_error_from_the_route_shows_its_text_and_keeps_the_last_report() {
 }
 
 #[test]
+fn the_client_filter_shows_the_label_and_asks_with_the_key() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  out.options = $("ld-client").children.map(function (o) { return [o.attrs.value, o.textContent]; });
+  set("ld-client", "c-alex"); await tick();
+  out.ask = asks().pop();
+  out.chosen = $("ld-client").value;
+"##,
+        "the_client_filter_asks_with_the_key",
+    );
+    assert_eq!(
+        out["options"],
+        json!([["", "all"], ["c-alex", "alex@laptop"], ["key-7", "key-7"]]),
+        "{out}"
+    );
+    assert_eq!(out["ask"], "/api/load?period=86400&client=c-alex", "{out}");
+    assert_eq!(out["chosen"], "c-alex", "{out}");
+}
+
+#[test]
+fn a_broker_row_expands_into_its_runners_and_closes_again() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  var row = function (name) { return find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-broker"] === name; })[0]; };
+  var subs = function (name) { var s = find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-runners-of"] === name; })[0]; return s ? s.text() : null; };
+  out.closed = { home: subs("home"), expanded: row("home").attrs["aria-expanded"] };
+  row("home").fire("click");
+  out.open = { home: subs("home"), vps: subs("vps"), expanded: row("home").attrs["aria-expanded"] };
+  row("home").fire("click");
+  out.again = subs("home");
+  out.asks = asks().length;
+"##,
+        "a_broker_row_expands",
+    );
+    assert_eq!(out["closed"]["home"], Value::Null, "{out}");
+    assert_eq!(out["closed"]["expanded"], "false", "{out}");
+    let home = out["open"]["home"].as_str().unwrap();
+    assert!(home.contains("box-1") && home.contains("box-2"), "{home}");
+    assert!(home.contains("8h20m · 63% of all busy time"), "{home}");
+    assert!(!home.contains("vps-1"), "{home}");
+    assert_eq!(out["open"]["vps"], Value::Null, "{out}");
+    assert_eq!(out["open"]["expanded"], "true", "{out}");
+    assert_eq!(out["again"], Value::Null, "a second click closes it: {out}");
+    assert_eq!(out["asks"], 1, "opening a row asks nothing: {out}");
+}
+
+#[test]
 fn a_snapshot_update_does_not_redraw_the_stats_tab() {
     let out = run(
         r##"
