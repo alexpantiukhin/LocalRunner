@@ -269,6 +269,23 @@ fn equal_zone_prefers_largest_capacity() {
 }
 
 #[test]
+fn an_avoided_runner_does_not_suit_the_order() {
+    let mut e = entry("x", "agent", 0);
+    e.order.avoid = set(&["r1"]);
+    let err = suitable(&e, &runner("r1"), &site()).unwrap_err();
+    assert_eq!(err.reasons, [MismatchReason::OutOfDiskBefore]);
+    assert_eq!(err.to_string(), "ran out of disk for this order before");
+    assert!(suitable(&e, &runner("r2"), &site()).is_ok());
+    let out = plan(
+        &policy(8192, 8),
+        std::slice::from_ref(&e),
+        &[runner("r1"), runner("r2")],
+        &[],
+    );
+    assert_eq!(runner_of(&out, "x").as_deref(), Some("r2"));
+}
+
+#[test]
 fn suitable_for_equals_suitable_for_the_same_client_and_requirements() {
     let mut big = entry_with("big", "agent", 0, req(1024, 1, 600));
     big.order.requirements.mem_mb = 32768;
