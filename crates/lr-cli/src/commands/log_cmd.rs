@@ -308,11 +308,19 @@ async fn describe(client: &IpcClient, broker: Option<&str>, job: &JobId) -> Desc
     }
 }
 
-fn masked_value(redactor: &Redactor, name: &str, value: &str) -> String {
-    let masked = redactor.redact_text(&format!("{name}={value}"));
-    masked
+fn masked_value(
+    redactor: &Redactor,
+    name: &str,
+    value: &str,
+    mask: fn(&Redactor, &str) -> String,
+) -> String {
+    if value.is_empty() || !redactor.is_sensitive_field(name) {
+        return mask(redactor, value);
+    }
+    let probe = mask(redactor, &format!("{name}=x"));
+    probe
         .split_once('=')
-        .map_or_else(|| masked.clone(), |(_, v)| v.to_string())
+        .map_or_else(|| probe.clone(), |(_, v)| v.to_string())
 }
 
 /// `log <job>` over an open hub channel; `out` receives exactly what goes to stdout.
@@ -332,10 +340,17 @@ pub async fn log_on(
         Some(_) => None,
         None => Some(describe(client, a.broker.as_deref(), &q.job).await),
     };
-    let mut header = described
-        .as_ref()
-        .filter(|_| !a.json)
-        .map(|d| redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &d.args)));
+    let mut header = described.as_ref().filter(|_| !a.json).map(|d| {
+        let args: Vec<(String, String)> = d
+            .args
+            .iter()
+            .map(|(n, v)| {
+                let masked = masked_value(redactor, n, v, Redactor::redact_job_text);
+                (n.clone(), masked)
+            })
+            .collect();
+        log_header(&q.job, d.profile.as_deref(), &args)
+    });
     let mut print = |text: &str| {
         let filtered;
         let text = match &a.grep {
@@ -370,7 +385,10 @@ pub async fn log_on(
             let args: serde_json::Map<String, serde_json::Value> = d
                 .args
                 .iter()
-                .map(|(n, v)| (n.clone(), masked_value(redactor, n, v).into()))
+                .map(|(n, v)| {
+                    let masked = masked_value(redactor, n, v, Redactor::redact_text);
+                    (n.clone(), masked.into())
+                })
                 .collect();
             last["profile"] = d.profile.into();
             last["args"] = args.into();
