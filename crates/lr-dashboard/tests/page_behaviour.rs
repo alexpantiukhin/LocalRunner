@@ -3025,7 +3025,7 @@ fn the_sort_menu_sorts_like_a_header() {
 const MENU: &str = r##"
   var body = function () { return document.body.className.split(" ").indexOf("menu-open") >= 0; };
   var open = function () { $("menu-toggle").fire("click"); };
-  var filtersIn = function (id) { return find($(id), function (n) { return n.className.indexOf("node-filters") >= 0; }).length; };
+  var filtersIn = function (id) { return find($(id), function (n) { return (n.className || "").indexOf("node-filters") >= 0; }).length; };
   var placed = function () { return { menu: filtersIn("menu-nodes"), tab: filtersIn("tab-nodes") }; };
 "##;
 

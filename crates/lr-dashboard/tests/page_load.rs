@@ -433,11 +433,16 @@ fn the_choice_is_kept_in_the_address_and_restored() {
 
 #[test]
 fn there_is_no_profile_on_the_tab() {
-    let start = HTML.find("<section id=\"tab-stats\"").unwrap();
-    let end = start + HTML[start..].find("</section>").unwrap();
-    let markup = &HTML[start..end];
-    assert!(markup.contains("id=\"ld-group\""), "{markup}");
-    assert!(!markup.to_lowercase().contains("profile"), "{markup}");
+    let part = |from: &str, to: &str| {
+        let start = HTML.find(from).unwrap();
+        &HTML[start..start + HTML[start..].find(to).unwrap()]
+    };
+    let controls = part("<div id=\"ld-controls\"", "<div id=\"menu-nodes\"");
+    let section = part("<section id=\"tab-stats\"", "</section>");
+    assert!(controls.contains("id=\"ld-group\""), "{controls}");
+    for markup in [controls, section] {
+        assert!(!markup.to_lowercase().contains("profile"), "{markup}");
+    }
     let out = run(
         r##"
   location.hash = "#tab=stats&profile=zzz"; handlers.hashchange(); await tick();
