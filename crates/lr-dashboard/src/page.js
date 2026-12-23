@@ -132,7 +132,7 @@
     body.replaceChildren.apply(body, rows.map(function (r, i) {
       var tr = el("tr", { "data-job": r.job, tabindex: "-1" }, cols.map(function (c) {
         var v = c === "queued" ? when(r.queued) : c === "finished" ? when(r.finished) : c === "duration" ? dur(r.duration) : r[c] == null ? "" : String(r[c]);
-        var td = el("td", { "data-col": c, text: v });
+        var td = el("td", { "data-col": c, "data-label": colLabel(c), text: v });
         if (c === "wait") {
           S.waitCells.push({ td: td, j: r.j });
           if (r.j.detail.wait_reason) td.title = r.j.detail.wait_reason;
@@ -154,6 +154,49 @@
   }
   var QCOLS = ["position", "job", "state", "priority", "project", "source", "client_label", "labels", "profile", "cwd", "runner", "zone", "broker", "wait"];
   var HCOLS = ["job", "state", "project", "source", "client_label", "profile", "cwd", "runner", "zone", "priority", "broker", "queued", "finished", "duration"];
+  var COL_LABELS = { position: "#", job: "Job", state: "State", priority: "Priority", project: "Project", source: "Source", client_label: "Client label", labels: "Labels", profile: "Profile",
+    cwd: "Directory", runner: "Runner", zone: "Zone", broker: "Broker", wait: "Waiting / elapsed", queued: "Queued", finished: "Finished", duration: "Duration" };
+  function colLabel(c) { return S.tab === "history" && c === "state" ? "Result" : COL_LABELS[c]; }
+  function filtersOn() {
+    var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState]
+      : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; })
+      : FILTERS.filter(function (k) { return k !== "result" || S.tab === "history"; }).map(function (k) { return S.filters[k]; });
+    return chosen.filter(Boolean).length;
+  }
+  function sortChoice() {
+    if (S.tab === "nodes") return S.nodeSort || { col: "name", dir: 1 };
+    return S.sort.col || S.tab !== "history" ? S.sort : { col: "finished", dir: -1 };
+  }
+  function nodeViewName() { return S.nodeView || load("nodeView") || "graph"; }
+  function renderMenu() {
+    var n = filtersOn(), toggle = $("menu-toggle");
+    toggle.textContent = n ? "Filters (" + n + ")" : "Filters";
+    toggle.setAttribute("aria-expanded", String(document.body.classList.contains("menu-open")));
+    var sortable = S.tab === "nodes" ? nodeViewName() === "table" : S.tab !== "stats";
+    $("sort-bar").hidden = !sortable;
+    if (!sortable) return;
+    var select = $("sort-col");
+    if (S.sortTab !== S.tab) {
+      S.sortTab = S.tab;
+      var cols = S.tab === "nodes" ? NODE_COLS : [["", "default order"]].concat((S.tab === "history" ? HCOLS : QCOLS).map(function (c) { return [c, colLabel(c)]; }));
+      select.replaceChildren.apply(select, cols.map(function (c) { return el("option", { value: c[0], text: c[1] }); }));
+    }
+    var sort = sortChoice(), dir = $("sort-dir");
+    select.value = sort.col;
+    dir.textContent = sort.dir < 0 ? "▼ descending" : "▲ ascending";
+    dir.disabled = !sort.col;
+  }
+  function sortBy(col, dir) {
+    if (S.tab === "nodes") { S.nodeSort = { col: col, dir: dir }; renderNodes(); return; }
+    S.sort = { col: col, dir: dir };
+    saveState();
+    render();
+  }
+  function setMenu(open) {
+    document.body.classList.toggle("menu-open", open);
+    renderMenu();
+    if (S.tab === "nodes") applyView();
+  }
 
   var LD_DEFAULT = { group: "broker", metric: "busy", period: "86400", hours: "24", broker: "", runner: "", client: "" };
   var LD_KEYS = Object.keys(LD_DEFAULT), LD_SHOW = ["hub", "jobs", "lost", "why", "rejected"];
@@ -240,6 +283,7 @@
     } else {
       blocks.replaceChildren();
     }
+    renderMenu();
   }
   function toggleBroker(name) {
     S.load.open[name] = !S.load.open[name];
@@ -432,6 +476,7 @@
       return g.broker === broker && (g.runners || []).some(function (x) { return x.name === name && x.kind === "unmanaged"; });
     });
   }
+  var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
   function renderFits(c) {
     var pane = $("card-runners"), note = el("p", { cls: "note", text: "The runners of every broker, as they are now." });
     if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
@@ -439,14 +484,14 @@
     var rows = c.fits.filter(function (f) { return !isUnmanaged(f.broker || c.broker, f.runner); }).map(function (f) {
       var broker = f.broker || c.broker;
       return el("tr", { "data-runner": f.runner }, [
-        el("td", {}, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
-        el("td", { text: zoneOf(broker, f.runner) }),
-        el("td", { cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
-        el("td", {}, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
+        el("td", { "data-label": FIT_COLS[0] }, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
+        el("td", { "data-label": FIT_COLS[1], text: zoneOf(broker, f.runner) }),
+        el("td", { "data-label": FIT_COLS[2], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
+        el("td", { "data-label": FIT_COLS[3] }, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
       ]);
     });
     var table = el("table", { cls: "fits" }, [
-      el("thead", {}, [el("tr", {}, ["Runner", "Zone", "Verdict", "Why not"].map(function (h) { return el("th", { text: h }); }))]),
+      el("thead", {}, [el("tr", {}, FIT_COLS.map(function (h) { return el("th", { text: h }); }))]),
       el("tbody", { id: "card-fits" }, rows)
     ]);
     pane.replaceChildren(note, rows.length ? el("div", { cls: "scroll" }, [table]) : el("p", { cls: "note", text: "The broker knows no runner." }));
@@ -601,13 +646,13 @@
     var head = el("tr", {}, NODE_COLS.map(function (c) {
       var th = el("th", { "data-nsort": c[0], text: c[1], tabindex: "0" });
       if (sort.col === c[0]) th.classList.add(sort.dir > 0 ? "asc" : "desc");
-      var flip = function () { S.nodeSort = { col: c[0], dir: sort.col === c[0] ? -sort.dir : 1 }; renderNodes(); };
+      var flip = function () { sortBy(c[0], sort.col === c[0] ? -sort.dir : 1); };
       th.addEventListener("click", flip);
       th.addEventListener("keydown", function (e) { if (e.key === "Enter") flip(); });
       return th;
     }));
     var body = rows.map(function (r) {
-      var tr = el("tr", { cls: "node-row " + r.state, tabindex: "0", role: "button" }, NODE_COLS.map(function (c) { return el("td", { text: String(r[c[0]]) }); }));
+      var tr = el("tr", { cls: "node-row " + r.state, tabindex: "0", role: "button" }, NODE_COLS.map(function (c) { return el("td", { "data-label": c[1], text: String(r[c[0]]) }); }));
       tr.addEventListener("click", r.open);
       tr.addEventListener("keydown", function (e) { if (e.key === "Enter") r.open(); });
       return tr;
@@ -615,7 +660,7 @@
     return el("div", { cls: "node-table" }, [el("table", { cls: "grid", id: "node-table" }, [el("thead", {}, [head]), el("tbody", {}, body)])]);
   }
   function nodeSwitch() {
-    var view = S.nodeView || load("nodeView") || "graph";
+    var view = nodeViewName();
     var pick = function (v) { S.nodeView = v; store("nodeView", v); renderNodes(); };
     var mk = function (v, text) {
       var b = el("button", { type: "button", cls: "lnk", text: text, "aria-pressed": String(view === v) });
@@ -724,7 +769,8 @@
   function renderNodes() {
     var root = $("tab-nodes"), model = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery, brokers: S.nodeBrokers, zone: S.nodeZone, state: S.nodeState });
     var all = buildGraph(S.data, { showAll: S.showOld, query: "" });
-    var tableView = (S.nodeView || load("nodeView") || "graph") === "table";
+    var tableView = nodeViewName() === "table";
+    renderMenu();
     if (!all.machines.length) { root.replaceChildren(el("p", { text: "No machines known." })); $("node-card").hidden = true; return; }
     var opened = {};
     model.machines.forEach(function (m) { opened[m.broker] = othersOpen(m); });
@@ -815,7 +861,7 @@
     $("filters").hidden = S.tab === "stats" || S.tab === "nodes";
     $("f-result").hidden = S.tab !== "history";
     brokerOptions();
-    var shownSort = S.sort.col || S.tab !== "history" ? S.sort : { col: "finished", dir: -1 };
+    var shownSort = sortChoice();
     document.querySelectorAll("th[data-sort]").forEach(function (th) {
       th.classList.toggle("asc", th.dataset.sort === shownSort.col && shownSort.dir > 0);
       th.classList.toggle("desc", th.dataset.sort === shownSort.col && shownSort.dir < 0);
@@ -829,6 +875,7 @@
       if (fresh) fillCard(fresh);
     }
     if (S.cur && S.cur.type === "runner" && S.tab !== "nodes") fillRunner(S.cur.broker, S.cur.name);
+    renderMenu();
   }
 
   function saveState() {
@@ -1063,7 +1110,7 @@
       if (tab) openTab(tab);
       return;
     }
-    if (e.key === "/") { e.preventDefault(); $("f-text").focus(); } else if (e.key === "j") { move(1); } else if (e.key === "k") { move(-1); } else if (e.key === "g") { pendingG = true; } else if (e.key === "?") { $("help-dialog").showModal(); } else if (e.key === "Enter" && S.rows && S.rows[S.sel]) { openRow(S.rows[S.sel].j, false); }
+    if (e.key === "/") { e.preventDefault(); setMenu(true); $("f-text").focus(); } else if (e.key === "j") { move(1); } else if (e.key === "k") { move(-1); } else if (e.key === "g") { pendingG = true; } else if (e.key === "?") { $("help-dialog").showModal(); } else if (e.key === "Enter" && S.rows && S.rows[S.sel]) { openRow(S.rows[S.sel].j, false); }
   });
 
   function openTab(t) { S.tab = t; setSel(-1); saveState(); render(); if (t === "stats") askLoad(); }
@@ -1086,6 +1133,9 @@
     $("ld-show-" + k).addEventListener("change", function (e) { S.load.show[k] = !!e.target.checked; saveState(); renderLoad(); });
   });
   $("ld-refresh").addEventListener("click", askLoad);
+  $("menu-toggle").addEventListener("click", function () { setMenu(!document.body.classList.contains("menu-open")); });
+  $("sort-col").addEventListener("change", function (e) { sortBy(e.target.value, 1); });
+  $("sort-dir").addEventListener("click", function () { var sort = sortChoice(); if (sort.col) sortBy(sort.col, -sort.dir); });
   document.querySelectorAll("th[data-sort]").forEach(function (th) {
     th.addEventListener("click", function () { var c = th.dataset.sort; S.sort = { col: c, dir: S.sort.col === c ? -S.sort.dir : 1 }; saveState(); render(); });
   });

@@ -26,7 +26,7 @@ var LRLoad = (function () {
   function table(head, rows) {
     return el("div", { cls: "scroll" }, [el("table", { cls: "ld-table" }, [
       el("thead", {}, [el("tr", {}, head.map(function (h) { return el("th", { text: h }); }))]),
-      el("tbody", {}, rows.map(function (r) { return el("tr", {}, r.map(function (v) { return el("td", { text: v == null ? "" : String(v) }); })); }))
+      el("tbody", {}, rows.map(function (r) { return el("tr", {}, r.map(function (v, i) { return el("td", { "data-label": head[i], text: v == null ? "" : String(v) }); })); }))
     ])]);
   }
   function title(r, group) {
