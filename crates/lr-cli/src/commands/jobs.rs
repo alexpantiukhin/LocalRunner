@@ -86,6 +86,9 @@ pub enum Ended {
 pub const EXIT_LOST: i32 = 3;
 /// The exit code of a wait that ended because `--timeout` ran out.
 pub const EXIT_TIMED_OUT: i32 = 4;
+/// The exit code of a wait that itself failed: the hub cannot be reached, refuses the wait or
+/// does not know the job.
+pub const EXIT_WAIT_FAILED: i32 = 5;
 
 /// How long `wait` tries to get the hub back before it gives up with [`EXIT_LOST`].
 pub const RECONNECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -100,6 +103,20 @@ impl Ended {
                 ..
             } => exit_code(*state, *code),
             Ended::Rejected => 1,
+            Ended::Lost { .. } => EXIT_LOST,
+            Ended::TimedOut => EXIT_TIMED_OUT,
+        }
+    }
+
+    /// The exit code of `wait --json`: 0 passed, 1 did not pass (refused included), else as
+    /// [`Ended::process_code`]; the job's own code is in the JSON line.
+    pub fn json_code(&self) -> i32 {
+        match self {
+            Ended::Exit {
+                state: JobState::Passed,
+                ..
+            } => 0,
+            Ended::Exit { .. } | Ended::Rejected => 1,
             Ended::Lost { .. } => EXIT_LOST,
             Ended::TimedOut => EXIT_TIMED_OUT,
         }
@@ -560,7 +577,10 @@ pub async fn submit_on(
         return Ok(0);
     }
     eprintln!("job {job}");
-    follow(&client, &job, redactor, out).await
+    follow(&client, &job, redactor, out).await.or_else(|e| {
+        eprintln!("error: {e}");
+        Ok(EXIT_WAIT_FAILED)
+    })
 }
 
 /// Follows `job` on `client` until it ends; when the connection drops, asks the hub again for
@@ -723,7 +743,10 @@ pub async fn wait(
     if json {
         println!("{}", ended_json_at(&job, &ended, &place));
     }
-    Ok(ended.process_code())
+    Ok(match json {
+        true => ended.json_code(),
+        false => ended.process_code(),
+    })
 }
 
 /// The log of an order the hub answered without streaming it (it had finished before `wait`
@@ -830,8 +853,8 @@ pub fn wait_line(job: &JobId, profile: Option<&str>, ended: &Ended) -> String {
 }
 
 /// The line and the exit code of one job of a `wait` over several jobs. A job whose wait failed
-/// (the hub dropped it, the job is unknown) is reported as such with code 1 and does not stop
-/// the wait for the others.
+/// (the hub dropped it, the job is unknown) is reported as such with code [`EXIT_WAIT_FAILED`]
+/// and does not stop the wait for the others.
 pub fn wait_result(
     job: &JobId,
     profile: Option<&str>,
@@ -850,14 +873,17 @@ pub fn wait_result_at(
     json: bool,
 ) -> (String, i32) {
     match (ended, json) {
-        (Ok(e), true) => (ended_json_at(job, &e, place).to_string(), e.process_code()),
+        (Ok(e), true) => (ended_json_at(job, &e, place).to_string(), e.json_code()),
         (Ok(e), false) => (wait_line(job, profile, &e), e.process_code()),
         (Err(why), true) => (
             serde_json::json!({ "job": job, "state": null, "exit_code": null, "reason": null, "error": why })
                 .to_string(),
-            1,
+            EXIT_WAIT_FAILED,
         ),
-        (Err(why), false) => (format!("{job} {} Error: {why}", profile.unwrap_or("-")), 1),
+        (Err(why), false) => (
+            format!("{job} {} Error: {why}", profile.unwrap_or("-")),
+            EXIT_WAIT_FAILED,
+        ),
     }
 }
 

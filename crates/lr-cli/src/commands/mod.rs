@@ -180,6 +180,10 @@ pub enum Command {
     },
     /// Watch jobs; interrupting cancels nothing. One job prints the last 50 lines of its log
     /// (`--full`: all of it) and ends with its exit code; several jobs (or `--as` alone) print one result line per job.
+    ///
+    /// Exit code without `--json`: the job's own code. With `--json`: 0 passed, 1 did not pass
+    /// (rejected included), 3 the connection to the hub was lost, 4 `--timeout` ran out, 5 the
+    /// wait itself failed (also without `--json`). Several jobs: the first non-zero code.
     Wait {
         /// The jobs; with none, the active jobs of `--as` (else its last job).
         #[arg(required_unless_present = "label")]
@@ -775,7 +779,12 @@ pub async fn run(cli: Cli) -> i32 {
             full,
             broker,
             timeout,
-        } => jobs::wait_jobs(&layout, jobs, label, json, full, broker, timeout).await,
+        } => jobs::wait_jobs(&layout, jobs, label, json, full, broker, timeout)
+            .await
+            .or_else(|e| {
+                eprintln!("error: {e}");
+                Ok(jobs::EXIT_WAIT_FAILED)
+            }),
         Command::Jobs {
             label,
             active,
