@@ -567,12 +567,17 @@ fn every_ring_hugs_its_cards() {
           }}));
           if (!(best <= 24)) far.push([r.zone, best]);
         }});
-        console.log(JSON.stringify({{ rings: l.rings.length, clashes: clashes, far: far, width: l.width, height: l.height }}));"#
+        var covered = l.rings.filter(function (r) {{
+          var at = {{ x: r.lx, y: r.ly - 6, w: 1, h: 1 }};
+          return !(r.lx >= 0 && r.ly >= 0) || keys.some(function (k) {{ return overlap(at, l.boxes[k]); }});
+        }}).map(function (r) {{ return r.zone; }});
+        console.log(JSON.stringify({{ rings: l.rings.length, clashes: clashes, far: far, covered: covered, width: l.width, height: l.height }}));"#
         ),
     );
     assert_eq!(v["rings"], 2, "{v}");
     assert_eq!(v["clashes"], serde_json::json!([]), "{v}");
     assert_eq!(v["far"], serde_json::json!([]), "{v}");
+    assert_eq!(v["covered"], serde_json::json!([]), "a ring label is under a card: {v}");
     assert!(v["width"].as_f64().unwrap() <= 1400.0, "{v}");
     assert!(v["height"].as_f64().unwrap() <= 1100.0, "{v}");
 }
