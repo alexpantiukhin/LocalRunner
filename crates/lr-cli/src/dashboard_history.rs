@@ -12,6 +12,9 @@ use lr_proto::{
     WireSource, HISTORY_LIMIT_MAX,
 };
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
+const HISTORY_SCAN_LIMIT: u64 = 10_000;
 
 fn shown_runner(broker: &str, runner: &str) -> String {
     match runner.strip_prefix("local:") {
@@ -94,9 +97,6 @@ pub struct HistorySlice {
     /// How many runs the search matches in all; `None` when a broker does not report its total,
     /// which leaves the history without paging.
     pub total: Option<u64>,
-    /// The newest runs of each broker asked, whatever the search and the page: what the runner
-    /// cards list.
-    pub recent: Vec<(String, JobDetail)>,
 }
 
 /// The part of the history of `brokers` that `window` names, merged newest first. Without a
@@ -120,7 +120,6 @@ pub async fn history_slice(
         HISTORY_LIMIT_MAX
     };
     let mut merged: Vec<(String, JobDetail)> = Vec::new();
-    let mut recent = Vec::new();
     let mut total = Some(0u64);
     for broker in brokers
         .iter()
@@ -128,6 +127,7 @@ pub async fn history_slice(
     {
         let mut pos = 0;
         let mut collected = 0u64;
+        let mut seen = BTreeSet::new();
         loop {
             let asked = HistoryFilter {
                 project: filter.project.clone(),
@@ -138,26 +138,28 @@ pub async fn history_slice(
                 ..HistoryFilter::default()
             };
             let (cards, held) = read_history(client, broker, asked).await;
-            let short = (cards.len() as u64) < size;
-            let cards: Vec<JobDetail> = cards
-                .into_iter()
-                .filter(|d| d.summary.state.is_final())
-                .collect();
-            if pos == 0 {
-                recent.extend(cards.iter().map(|d| (broker.clone(), d.clone())));
-            }
+            let got = cards.len() as u64;
             if held.is_some() || window.offset == 0 {
                 let matched = cards
                     .into_iter()
+                    .filter(|d| d.summary.state.is_final())
+                    .filter(|d| {
+                        seen.insert((d.summary.job.clone(), d.summary.client_label.clone()))
+                    })
                     .filter(|d| history_matches(search, broker, d, now));
                 let before = merged.len();
                 merged.extend(matched.map(|d| (broker.clone(), d)));
                 collected += (merged.len() - before) as u64;
             }
-            pos += size;
+            pos += got;
             let done = match held {
                 None => true,
-                Some(t) => whole || pos >= t || (plain && (short || collected >= want)),
+                Some(t) => {
+                    whole
+                        || got == 0
+                        || pos >= t.min(HISTORY_SCAN_LIMIT)
+                        || (plain && collected >= want)
+                }
             };
             if done {
                 total = match (total, held) {
@@ -179,7 +181,6 @@ pub async fn history_slice(
     HistorySlice {
         runs: merged,
         total,
-        recent,
     }
 }
 

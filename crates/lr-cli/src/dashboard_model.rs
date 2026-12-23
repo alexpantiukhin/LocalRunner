@@ -5,7 +5,7 @@ use crate::commands::view::{known_brokers, read, read_all};
 use crate::dashboard_history::history_slice;
 use crate::ipc_client::IpcClient;
 use crate::needs_rows::needs_rows;
-use crate::runner_rows::{runner_jobs, runner_rows};
+use crate::runner_rows::{runner_jobs, runner_rows, FINISHED_JOBS};
 use lr_abstractions::HistoryWindow;
 use lr_core::{JobId, JobState, Timestamp};
 use lr_obs::Redactor;
@@ -285,7 +285,6 @@ pub async fn build_snapshot_page(
         );
         answered.push((name, Ok((status.pool, runners_reply))));
     }
-    let mut recent = Vec::new();
     if let Some(window) = window.as_ref().filter(|_| !read_from.is_empty()) {
         let slice = history_slice(client, &read_from, filter, window, snap.taken_at).await;
         for (broker, d) in slice.runs {
@@ -296,8 +295,11 @@ pub async fn build_snapshot_page(
             limit,
             total,
         });
-        recent = slice.recent;
     }
+    let mut recent = match window {
+        Some(_) => finished_on_runners(client, filter, &answered).await,
+        None => Vec::new(),
+    };
     for (name, answer) in answered {
         let (pool, runners_reply) = match answer {
             Ok(read) => read,
@@ -331,9 +333,8 @@ pub async fn build_snapshot_page(
                     .map(|j| j.detail.summary.clone())
                     .chain(
                         recent
-                            .iter()
-                            .filter(|(broker, _)| broker == name)
-                            .map(|(_, d)| d.summary.clone()),
+                            .extract_if(.., |(broker, _)| broker == name)
+                            .map(|(_, s)| s),
                     )
                     .collect();
                 snap.runner_cards
@@ -364,6 +365,49 @@ pub async fn build_snapshot_page(
     number_queue(&mut snap, &order);
     Ok(snap)
 }
+
+/// The latest finished runs of every runner the brokers answered with, each with its broker:
+/// what the runner cards list, whatever part of the history the grid shows.
+async fn finished_on_runners(
+    client: &IpcClient,
+    filter: &StatusFilter,
+    answered: &[Answered<'_>],
+) -> Vec<(String, JobSummary)> {
+    let mut asked = Vec::new();
+    for (name, answer) in answered {
+        let Ok((_, Some(Ok(ReadReply::Runners { runners, .. })))) = answer else {
+            continue;
+        };
+        for r in runners {
+            let finished = HistoryFilter {
+                project: filter.project.clone(),
+                source: filter.source,
+                label: filter.label.clone(),
+                runner: Some(r.name.clone()),
+                limit: Some(FINISHED_JOBS as u64 * 4),
+                ..HistoryFilter::default()
+            };
+            asked.push((name.to_string(), ReadRequest::History(finished)));
+        }
+    }
+    let brokers: Vec<String> = asked.iter().map(|(b, _)| b.clone()).collect();
+    let mut found = Vec::new();
+    for (broker, reply) in brokers.iter().zip(read_all(client, asked).await) {
+        if let Ok(ReadReply::History { jobs, .. }) = reply {
+            found.extend(
+                jobs.into_iter()
+                    .filter(|s| s.state.is_final())
+                    .map(|s| (broker.clone(), s)),
+            );
+        }
+    }
+    found
+}
+
+type Answered<'a> = (
+    &'a str,
+    Result<(PoolLoad, Option<Result<ReadReply, String>>), String>,
+);
 
 /// An order that moved between brokers has a record at each: the one the first broker closed
 /// as `moved` and the live one. A card and its `follow` take the first record of a job id, so
