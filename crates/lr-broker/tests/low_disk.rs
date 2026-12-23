@@ -412,10 +412,7 @@ async fn an_order_waiting_after_a_disk_failure_names_the_tried_runner_also_after
     let fit = |name: &str| fits.iter().find(|f| f.runner == name).unwrap();
     assert!(fit("r2").fits);
     assert!(!fit("r1").fits);
-    assert_eq!(
-        fit("r1").reasons,
-        ["ran out of disk for this order before"]
-    );
+    assert_eq!(fit("r1").reasons, ["ran out of disk for this order before"]);
     r1.quiet().await;
 
     let h = h.restart().await;

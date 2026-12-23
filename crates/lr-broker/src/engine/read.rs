@@ -474,7 +474,7 @@ impl Engine {
         };
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => {
-                let refused = self.refused(&j.entry.client, &j.entry.order.requirements);
+                let refused = self.refused(&j.entry);
                 if refused.is_empty() {
                     text
                 } else {
@@ -513,7 +513,7 @@ impl Engine {
         };
         let fits = match (a.sees_fields(), self.find(key)) {
             (false, _) => None,
-            (true, Some(j)) => Some(self.fit_list(&j.entry.client, &j.entry.order.requirements)),
+            (true, Some(j)) => Some(self.fit_list_of(&j.entry)),
             (true, None) => crate::api::stored_needs(&rec)
                 .map(|needs| self.fit_list_for_intake(asker, &needs.requirements)),
         };

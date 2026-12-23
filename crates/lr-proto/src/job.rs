@@ -462,7 +462,8 @@ pub struct NotWaiting {
     pub state: Option<lr_core::JobState>,
 }
 
-/// The broker gives back an accepted order that has not started, with the cause.
+/// The broker gives back an accepted order that has not started, or that failed because its runner
+/// ran out of disk and may be retried on another one (code `disk_insufficient`), with the cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Returned {
     /// The job.

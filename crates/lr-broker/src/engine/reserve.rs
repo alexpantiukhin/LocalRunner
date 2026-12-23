@@ -74,6 +74,7 @@ impl Engine {
                         enqueued_at: row.taken_at,
                         declared: Declared::default(),
                         wanted_priority: None,
+                        avoid: Default::default(),
                     },
                     client: ClientView {
                         key: "reserve".into(),

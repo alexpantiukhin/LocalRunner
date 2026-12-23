@@ -146,6 +146,7 @@ pub(crate) fn queue_entry(job: JobId, spec: &OrderSpec) -> QueueEntry {
             enqueued_at: spec.enqueued_at,
             declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
             wanted_priority: spec.wanted_priority,
+            avoid: Default::default(),
         },
         client: ClientView {
             key: String::new(),

@@ -16,6 +16,7 @@ use lr_proto::{
     ReadAnswer, ReadReply, ReadRequest, ReasonCode, Received, RejectReason, Rejected,
     ResourceOverride, Resume, UnmanagedDone,
 };
+use std::collections::BTreeSet;
 
 pub(super) fn reject_reason(r: &Reject) -> RejectReason {
     match r {
@@ -58,6 +59,26 @@ fn returned_to_hub(rec: &JobRecord) -> bool {
     rec.job.state == JobState::Cancelled
         && rec.job.cancelled_by.as_deref() == Some("broker")
         && crate::api::reason_of(rec.job.cancel_reason.as_deref()) == Some(ReasonCode::Moved)
+}
+
+fn retried_after_disk(rec: &JobRecord, spec: &OrderSpec) -> bool {
+    let Some(retry) = spec.disk_retry.as_ref().filter(|r| !r.tried.is_empty()) else {
+        return false;
+    };
+    let given_back = rec.job.state == JobState::Failed
+        && crate::api::reason_of(rec.job.cancel_reason.as_deref()) == Some(ReasonCode::Moved);
+    let before = serde_json::from_str::<OrderSpec>(&rec.spec.resolved_json)
+        .ok()
+        .and_then(|s| s.disk_retry)
+        .map(|r| r.tried);
+    given_back && before.as_ref() != Some(&retry.tried)
+}
+
+pub(super) fn avoided(spec: &OrderSpec) -> BTreeSet<String> {
+    spec.disk_retry
+        .iter()
+        .flat_map(|r| r.avoid.iter().cloned())
+        .collect()
 }
 
 pub(super) fn overridden(
@@ -436,6 +457,7 @@ impl Engine {
                 enqueued_at: spec.enqueued_at,
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
+                avoid: avoided(spec),
             },
             client: ClientView {
                 key: client.key.clone(),
@@ -555,7 +577,7 @@ impl Engine {
             job: o.job.clone(),
         };
         match self.store.job(&key).await {
-            Ok(Some(rec)) if returned_to_hub(&rec) => {
+            Ok(Some(rec)) if returned_to_hub(&rec) || retried_after_disk(&rec, &o.spec) => {
                 if let Err(e) = self.store.forget_run(&key).await {
                     return self.unavailable(conn, &key, "forget the returned order", &e);
                 }

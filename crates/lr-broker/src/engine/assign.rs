@@ -35,6 +35,20 @@ impl Engine {
         .to_string()
     }
 
+    fn order_wait_text(&self, job: &Job, wait: &Wait) -> String {
+        let text = self.wait_text(wait);
+        let avoid = &job.entry.order.avoid;
+        if avoid.is_empty() {
+            return text;
+        }
+        let tried: Vec<&str> = avoid.iter().map(String::as_str).collect();
+        format!(
+            "retry after {} (not on {}): {text}",
+            ReasonCode::DiskInsufficient,
+            tried.join(", ")
+        )
+    }
+
     pub(crate) fn running_jobs(&self) -> Vec<RunningJob> {
         let mut running: Vec<RunningJob> = self
             .active
@@ -56,8 +70,8 @@ impl Engine {
             .waiting
             .iter()
             .filter_map(|(id, wait)| {
-                let key = self.queue.iter().find(|j| &j.internal == id)?.key.clone();
-                Some((key, self.wait_text(wait)))
+                let job = self.queue.iter().find(|j| &j.internal == id)?;
+                Some((job.key.clone(), self.order_wait_text(job, wait)))
             })
             .collect();
         self.wait_codes = plan
@@ -305,10 +319,8 @@ impl Engine {
         detail: Option<String>,
         peaks: (Option<u64>, Option<u64>),
     ) {
-        self.count_end(job, state);
-        let key = &job.key;
         let msg = BrokerToHub::JobResult(JobResult {
-            job: key.job.clone(),
+            job: job.key.job.clone(),
             seq: 0,
             state,
             exit_code,
@@ -318,7 +330,19 @@ impl Engine {
             peak_disk_mb: peaks.1,
             finished_at: Some(self.now()),
         });
-        self.notify_hub(&key.client, &key.job, OutboxKind::JobResult, &msg)
+        self.close_run(job, state, reason, &msg).await;
+    }
+
+    pub(crate) async fn close_run(
+        &mut self,
+        job: &Job,
+        state: JobState,
+        reason: Option<ReasonCode>,
+        msg: &BrokerToHub,
+    ) {
+        self.count_end(job, state);
+        let key = &job.key;
+        self.notify_hub(&key.client, &key.job, OutboxKind::JobResult, msg)
             .await;
         self.silenced.remove(key);
         self.end_follows(key);

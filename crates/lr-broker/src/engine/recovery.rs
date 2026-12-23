@@ -1,4 +1,5 @@
 use super::local::LOCAL_RUNNER_PREFIX;
+use super::orders::avoided;
 use super::runners::{environment_of, RunnerSlot};
 use super::{Cancel, Client, Engine, Job};
 use lr_abstractions::{JobFilter, JobKey, JobRecord, Level, MachineRow, RunnerRow, RunnerState};
@@ -199,6 +200,7 @@ impl Engine {
                 enqueued_at: spec.enqueued_at,
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
+                avoid: avoided(&spec),
             },
             client: ClientView {
                 key: key.client.clone(),

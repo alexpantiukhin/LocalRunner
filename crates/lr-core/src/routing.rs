@@ -11,10 +11,16 @@ use std::cmp::Reverse;
 ///
 /// The zone is computed from the two connections, not taken from the runner report. A slot
 /// entry (job id [`SLOT_PREFIX`] and a name) suits only the slots-only runner of that name; any
-/// other entry suits no slots-only runner.
+/// other entry suits no slots-only runner. A runner the order avoids does not suit it.
 pub fn suitable(entry: &QueueEntry, runner: &RunnerView, site: &Site) -> Result<Zone, Mismatch> {
     let slot = entry.order.job.0.strip_prefix(SLOT_PREFIX);
-    check(&entry.client, &entry.order.requirements, slot, runner, site)
+    let checked = check(&entry.client, &entry.order.requirements, slot, runner, site);
+    if !entry.order.avoid.contains(&runner.name) {
+        return checked;
+    }
+    let mut reasons = checked.err().map_or_else(Vec::new, |m| m.reasons);
+    reasons.push(MismatchReason::OutOfDiskBefore);
+    Err(Mismatch { reasons })
 }
 
 /// Checks that `runner` suits the requirements `req` of an ordinary order of `client`, as

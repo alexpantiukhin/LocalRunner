@@ -49,6 +49,7 @@ pub fn entry_with(
             enqueued_at: Timestamp(enqueued_ms),
             declared: Declared::default(),
             wanted_priority: None,
+            avoid: Default::default(),
         },
         client: ClientView {
             key: format!("key-{id}"),

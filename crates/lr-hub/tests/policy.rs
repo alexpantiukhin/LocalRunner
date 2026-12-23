@@ -128,6 +128,7 @@ fn entry(mem_mb: u64) -> QueueEntry {
             enqueued_at: Timestamp(0),
             declared: Declared::default(),
             wanted_priority: None,
+            avoid: Default::default(),
         },
         client: ClientView {
             key: String::new(),
