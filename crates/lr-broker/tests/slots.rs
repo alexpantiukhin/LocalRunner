@@ -1629,13 +1629,13 @@ async fn a_released_slot_counts_the_whole_pool() {
     added(&mut hook, "u1", 3600).await;
     hook.send(&acquire("u1")).await;
     granted(&mut hook).await;
-    h.clock.advance(Duration::from_secs(60));
+    h.clock.advance(Duration::from_secs(20));
     assert!(released(&mut hook, "u1").await);
     let mut alex = h.local_hub("alex").await;
     let ReadReply::Load(view) = alex.read(ReadRequest::Load(LoadFilter::default())).await else {
         panic!("load")
     };
     let row = view.runners.iter().find(|r| r.runner == "u1").expect("u1");
-    assert_eq!(row.load.mem_mb_ms, 16384 * 60_000);
-    assert_eq!(row.load.cpu_ms, 8 * 60_000);
+    assert_eq!(row.load.mem_mb_ms, 16384 * 20_000);
+    assert_eq!(row.load.cpu_ms, 8 * 20_000);
 }
