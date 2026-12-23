@@ -15,6 +15,7 @@ pub mod plugin_update;
 pub mod policy_edit_cmd;
 pub mod profile_cmd;
 pub mod profile_summary;
+pub mod progress;
 pub mod read_args;
 pub mod read_cmd;
 pub mod reload_cmd;

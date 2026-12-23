@@ -2,8 +2,10 @@
 //! hand the rest to the downloaded binary, which replaces this one.
 
 use super::args::UpgradeArgs;
+use super::progress::rewrite;
 use crate::paths::Layout;
 use crate::release::{fetch_release_with, from_offline, latest_version, Fetch};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Runs the downloaded binary with an argument list and returns its exit code.
@@ -15,18 +17,32 @@ const REPORT_EVERY: u64 = 8 * 1024 * 1024;
 /// silent.
 const REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The pause between two updates of a line rewritten in place.
+const REWRITE_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Decides which progress lines of a download are printed: one for every 8 MB, one every 2 s, and
 /// one when the file is complete, so a long download is never silent and a short one is not
-/// noisy. A line has the percent, the rate and the time left when the total is known.
+/// noisy. A line has the percent, the rate and the time left when the total is known. A line that
+/// is rewritten in place ([`Progress::in_place`]) is due every 200 ms and at completion.
 #[derive(Debug, Default)]
 pub struct Progress {
     name: String,
     reported: u64,
     began: std::time::Duration,
     last: std::time::Duration,
+    in_place: bool,
 }
 
 impl Progress {
+    /// Progress for a line rewritten in place: it starts with `downloading` instead of the
+    /// file name, so it fits 80 columns.
+    pub fn in_place() -> Progress {
+        Progress {
+            in_place: true,
+            ..Progress::default()
+        }
+    }
+
     /// The line for `done` bytes of `name` (`total` when the server told it) after `elapsed`
     /// since the download began, if one is due.
     pub fn observe(
@@ -43,8 +59,13 @@ impl Progress {
             self.last = elapsed;
         }
         let finished = total == Some(done);
-        let size_due = done - self.reported >= REPORT_EVERY;
-        let time_due = done > self.reported && elapsed.saturating_sub(self.last) >= REPORT_AFTER;
+        let pause = if self.in_place {
+            REWRITE_AFTER
+        } else {
+            REPORT_AFTER
+        };
+        let size_due = !self.in_place && done - self.reported >= REPORT_EVERY;
+        let time_due = done > self.reported && elapsed.saturating_sub(self.last) >= pause;
         if !finished && !size_due && !time_due {
             return None;
         }
@@ -53,6 +74,7 @@ impl Progress {
         let mb = |n: u64| n.div_ceil(1024 * 1024);
         let secs = elapsed.saturating_sub(self.began).as_secs_f64();
         let rate = (secs > 0.0).then(|| done as f64 / secs);
+        let name = if self.in_place { "downloading" } else { name };
         let speed = rate.map_or(String::new(), |r| format!(", {:.1} MB/s", r / 1048576.0));
         Some(match total {
             Some(total) => {
@@ -185,21 +207,40 @@ pub fn fetch_and_relaunch(
                     if !note.is_empty() {
                         println!("{note}");
                     }
-                    let mut progress = Progress::default();
+                    let terminal = std::io::stdout().is_terminal();
+                    let mut progress = if terminal {
+                        Progress::in_place()
+                    } else {
+                        Progress::default()
+                    };
+                    let mut open = false;
                     let began = std::time::Instant::now();
-                    let binary = fetch_release_with(
+                    let fetched = fetch_release_with(
                         fetch,
                         keys,
                         &version,
                         &dir,
                         &mut |name, done, total| {
-                            if let Some(line) = progress.observe(name, done, total, began.elapsed())
-                            {
+                            let Some(line) = progress.observe(name, done, total, began.elapsed())
+                            else {
+                                return;
+                            };
+                            if terminal {
+                                print!("{}", rewrite(&line));
+                                open = total != Some(done);
+                                if !open {
+                                    println!();
+                                }
+                            } else {
                                 println!("{line}");
-                                let _ = std::io::Write::flush(&mut std::io::stdout());
                             }
+                            let _ = std::io::stdout().flush();
                         },
-                    )?;
+                    );
+                    if open {
+                        println!();
+                    }
+                    let binary = fetched?;
                     println!("the signature and the SHA-256 match");
                     binary
                 }

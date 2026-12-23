@@ -96,7 +96,8 @@ fn on_a_terminal_the_line_is_due_every_200_ms_and_has_percent_rate_and_time_left
     );
     assert_eq!(p.observe("a.zip", MB + 1, Some(40 * MB), ms(300)), None);
     assert_eq!(
-        p.observe("a.zip", 2 * MB, Some(40 * MB), ms(400)).as_deref(),
+        p.observe("a.zip", 2 * MB, Some(40 * MB), ms(400))
+            .as_deref(),
         Some("  downloading: 2 of 40 MB (5%), 5.0 MB/s, about 8 s left")
     );
 }
