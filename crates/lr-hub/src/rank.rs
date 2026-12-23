@@ -70,7 +70,7 @@ impl BrokerRanker for PolicyRanker {
         mut fitting: Vec<BrokerCandidate>,
     ) -> Vec<Ranked<BrokerCandidate>> {
         if policy.strategy == BrokerStrategy::LeastLoaded {
-            fitting.sort_by(|a, b| b.runners.cmp(&a.runners));
+            fitting.sort_by_key(|c| std::cmp::Reverse(c.runners));
         }
         fitting
             .into_iter()
