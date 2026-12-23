@@ -767,3 +767,20 @@ fn a_custom_period_under_an_hour_is_clamped_to_one_and_written_back_to_the_input
     assert_eq!(out["ask"], "/api/load?period=3600", "{out}");
     assert_eq!(out["input"], "1", "{out}");
 }
+
+#[test]
+fn load_table_cells_name_their_column() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  var hub = find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-block"] === "hub"; })[0];
+  out.rows = find(hub, function (n) { return n.tagName === "TD"; }).map(function (n) { return n.getAttribute("data-label"); }).slice(0, 7);
+"##,
+        "load_table_cells_name_their_column",
+    );
+    assert_eq!(
+        out["rows"],
+        json!(["wait", "orders", "min", "avg", "median", "p95", "max"]),
+        "{out}"
+    );
+}

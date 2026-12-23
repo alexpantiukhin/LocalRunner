@@ -2884,3 +2884,138 @@ fn node_filters_apply_to_graph_and_table_and_live_in_the_address() {
         "{out}"
     );
 }
+
+const CELLS: &str = r##"
+  var labels = function (rows) { return rows.map(function (tr) { return tr.children.map(function (td) { return td.getAttribute("data-label"); }); }); };
+  out.queue = labels($("queue-body").children);
+  location.hash = "#tab=history";
+  handlers.hashchange();
+  out.history = labels($("history-body").children);
+  toNodes();
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  out.nodes = labels(find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }));
+  toQueue();
+  $("queue-body").children[0].fire("click"); await tick();
+  $("card-tab-runners").fire("click"); await tick();
+  out.fits = labels(find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }));
+"##;
+
+#[test]
+fn every_cell_names_its_column() {
+    let out = nav(CELLS, "every_cell_names_its_column");
+    for table in ["queue", "history", "nodes", "fits"] {
+        let rows = out[table].as_array().unwrap();
+        assert!(!rows.is_empty(), "{table}: {out}");
+        for row in rows {
+            let cells = row.as_array().unwrap();
+            assert!(!cells.is_empty(), "{table}: {out}");
+            for cell in cells {
+                assert!(!cell.as_str().unwrap().is_empty(), "{table}: {out}");
+            }
+        }
+    }
+    assert_eq!(out["queue"][0][0], "#", "{out}");
+    assert_eq!(out["queue"][0][1], "Job", "{out}");
+    assert_eq!(out["history"][0][1], "Result", "{out}");
+    assert_eq!(out["nodes"][0][0], "Name", "{out}");
+    assert_eq!(
+        out["fits"][0],
+        serde_json::json!(["Runner", "Zone", "Verdict", "Why not"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_menu_button_counts_the_filters_and_opens() {
+    let scenario = r##"
+  var text = function () { return $("menu-toggle").textContent; };
+  var open = function () { return document.body.className.split(" ").indexOf("menu-open") >= 0; };
+  out.initial = text();
+  $("f-project").value = "alpha"; $("f-project").fire("input");
+  $("f-zone").value = "local"; $("f-zone").fire("input");
+  out.two = text();
+  $("menu-toggle").fire("click");
+  out.opened = [open(), $("menu-toggle").getAttribute("aria-expanded")];
+  $("menu-toggle").fire("click");
+  out.closed = [open(), $("menu-toggle").getAttribute("aria-expanded")];
+  location.hash = "#tab=nodes&n_zone=lan";
+  handlers.hashchange();
+  out.nodes = text();
+  location.hash = "#tab=stats&ld_broker=home&ld_client=c-1";
+  handlers.hashchange();
+  out.stats = text();
+"##;
+    let out = nav(scenario, "the_menu_button_counts_the_filters_and_opens");
+    assert_eq!(out["initial"], "Filters", "{out}");
+    assert_eq!(out["two"], "Filters (2)", "{out}");
+    assert_eq!(out["opened"], serde_json::json!([true, "true"]), "{out}");
+    assert_eq!(out["closed"], serde_json::json!([false, "false"]), "{out}");
+    assert_eq!(out["nodes"], "Filters (1)", "{out}");
+    assert_eq!(out["stats"], "Filters (2)", "{out}");
+}
+
+#[test]
+fn the_sort_menu_sorts_like_a_header() {
+    let scenario = r##"
+  var ids = function () { return $("queue-body").children.map(function (r) { return r.attrs["data-job"]; }); };
+  var options = function () { return $("sort-col").children.map(function (o) { return o.attrs.value; }); };
+  location.hash = "#tab=queue&sort=project";
+  handlers.hashchange();
+  out.header = ids();
+  toQueue();
+  out.unsorted = { rows: ids(), col: $("sort-col").value, locked: $("sort-dir").disabled };
+  out.queueOptions = options();
+  $("sort-col").value = "project"; $("sort-col").fire("change");
+  out.picked = { rows: ids(), hash: location.hash, col: $("sort-col").value, locked: $("sort-dir").disabled };
+  $("sort-dir").fire("click");
+  out.flipped = location.hash;
+  location.hash = "#tab=history";
+  handlers.hashchange();
+  out.history = { col: $("sort-col").value, locked: $("sort-dir").disabled, options: options() };
+  $("sort-dir").fire("click");
+  out.historyFlipped = location.hash;
+  location.hash = "#tab=stats";
+  handlers.hashchange();
+  out.statsHidden = $("sort-bar").hidden;
+  toNodes();
+  out.graphHidden = $("sort-bar").hidden;
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  var rows = function () { return find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }).map(function (n) { return n.children[0].text(); }); };
+  out.table = { hidden: $("sort-bar").hidden, col: $("sort-col").value, options: options(), rows: rows() };
+  $("sort-dir").fire("click");
+  out.tableDown = rows();
+  $("sort-col").value = "kind"; $("sort-col").fire("change");
+  out.byKind = find($("tab-nodes"), function (n) { return n.tagName === "TH" && n.className === "asc"; }).map(function (n) { return n.textContent; });
+"##;
+    let out = nav(scenario, "the_sort_menu_sorts_like_a_header");
+    assert_eq!(out["picked"]["rows"], out["header"], "{out}");
+    assert_ne!(out["unsorted"]["rows"], out["header"], "{out}");
+    assert_eq!(out["unsorted"]["col"], "", "{out}");
+    assert_eq!(out["unsorted"]["locked"], true, "{out}");
+    assert_eq!(out["picked"]["col"], "project", "{out}");
+    assert_eq!(out["picked"]["locked"], false, "{out}");
+    let hash = out["picked"]["hash"].as_str().unwrap();
+    assert!(hash.contains("sort=project"), "{out}");
+    let flipped = out["flipped"].as_str().unwrap();
+    assert!(flipped.contains("sort=-project"), "{out}");
+    assert_eq!(out["queueOptions"][0], "", "{out}");
+    assert_eq!(out["queueOptions"][1], "position", "{out}");
+    assert_eq!(out["history"]["col"], "finished", "{out}");
+    assert_eq!(out["history"]["locked"], false, "{out}");
+    assert_eq!(out["history"]["options"][1], "job", "{out}");
+    let history = out["historyFlipped"].as_str().unwrap();
+    assert!(
+        history.contains("sort=finished") && !history.contains("sort=-finished"),
+        "{out}"
+    );
+    assert_eq!(out["statsHidden"], true, "{out}");
+    assert_eq!(out["graphHidden"], true, "{out}");
+    assert_eq!(out["table"]["hidden"], false, "{out}");
+    assert_eq!(out["table"]["col"], "name", "{out}");
+    assert_eq!(out["table"]["options"][0], "name", "{out}");
+    let up = out["table"]["rows"].as_array().unwrap();
+    let mut down = out["tableDown"].as_array().unwrap().clone();
+    down.reverse();
+    assert_eq!(up, &down, "{out}");
+    assert_eq!(out["byKind"], serde_json::json!(["Kind"]), "{out}");
+}

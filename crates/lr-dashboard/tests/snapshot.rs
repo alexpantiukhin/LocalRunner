@@ -238,3 +238,27 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     }
     assert!(html.contains("\"holds the pool\""));
 }
+
+#[test]
+fn the_style_turns_rows_into_cards_on_narrow_screens() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
+    for want in [
+        "@media (max-width: 640px)",
+        "content: attr(data-label)",
+        ".menu-item",
+        "[hidden] { display: none !important; }",
+    ] {
+        assert!(style.contains(want), "{want}");
+    }
+    let header = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
+    assert!(header.contains("id=\"menu-toggle\""), "{header}");
+    assert!(!header.contains("live-only"), "a snapshot has the menu too");
+    for want in [
+        "class=\"filters menu-item\" id=\"filters\"",
+        "id=\"ld-controls\" class=\"ld-controls menu-item\"",
+        "id=\"sort-bar\" class=\"bar menu-item\"",
+    ] {
+        assert!(html.contains(want), "{want}");
+    }
+}
