@@ -2562,3 +2562,97 @@ fn the_nodes_tab_shows_the_same_nodes_as_a_table_after_the_switch() {
     let sorted = out["sorted"].as_array().unwrap();
     assert_eq!(sorted.len(), rows.len(), "{out}");
 }
+
+#[test]
+fn node_filters_apply_to_graph_and_table_and_live_in_the_address() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    for (name, available, runner) in [("vps", true, "far-1"), ("off", false, "gone-1")] {
+        v["brokers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": name, "zone": "remote", "available": available}));
+        let mut group = v["runners"][0].clone();
+        group["broker"] = name.into();
+        group["runners"].as_array_mut().unwrap().truncate(1);
+        group["runners"][0]["name"] = runner.into();
+        v["runners"].as_array_mut().unwrap().push(group);
+    }
+    let scenario = r##"
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  var tab = function (pred) { return find($("tab-nodes"), pred); };
+  var nodes = function () { return tab(function (n) { return n.attrs && n.attrs["data-node"]; }).map(function (n) { return n.attrs["data-node"]; }); };
+  var rows = function () { return tab(function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }).map(function (n) { return n.children[0].text(); }); };
+  var boxes = function () { return tab(function (n) { return n.tagName === "INPUT" && n.attrs.type === "checkbox" && n.attrs["data-broker"]; }); };
+  var select = function (label) { return tab(function (n) { return n.tagName === "SELECT" && n.attrs["aria-label"] === label; })[0]; };
+  location.hash = "#tab=nodes&n_broker=vps";
+  handlers.hashchange();
+  out.graph = nodes();
+  out.graphText = $("tab-nodes").text();
+  out.boxes = boxes().map(function (b) { return [b.attrs["data-broker"], b.checked]; });
+  tab(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  out.rows = rows();
+  out.tableText = $("tab-nodes").text();
+  var state = select("State");
+  out.states = state.children.map(function (o) { return o.attrs.value; });
+  state.value = "busy";
+  state.fire("change");
+  out.stateHash = location.hash;
+  var zone = select("Zone");
+  zone.value = "remote";
+  zone.fire("change");
+  var off = boxes()[2];
+  off.checked = true;
+  off.fire("change");
+  out.allHash = location.hash;
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.reset = rows();
+  var box = boxes()[0];
+  box.checked = false;
+  box.fire("change");
+  out.uncheckedHash = location.hash;
+"##;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        scenario,
+        "node_filters_apply_to_graph_and_table",
+    );
+    assert_eq!(out["graph"], serde_json::json!(["home", "vps"]), "{out}");
+    for key in ["graphText", "tableText"] {
+        assert!(
+            out[key].as_str().unwrap().contains("hidden by filter: 5"),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        out["boxes"],
+        serde_json::json!([["home", false], ["vps", true], ["off", false]]),
+        "{out}"
+    );
+    assert_eq!(out["rows"], serde_json::json!(["far-1", "vps"]), "{out}");
+    for state in ["online", "offline", "busy"] {
+        assert!(
+            out["states"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(state)),
+            "options come from the unfiltered rows: {out}"
+        );
+    }
+    let hash = out["stateHash"].as_str().unwrap();
+    assert!(hash.contains("n_state=busy"), "{out}");
+    assert!(hash.contains("n_broker=vps"), "{out}");
+    let all = out["allHash"].as_str().unwrap();
+    assert!(all.contains("n_zone=remote"), "{out}");
+    assert!(all.contains("n_broker=vps&n_broker=off"), "{out}");
+    assert!(
+        out["reset"].as_array().unwrap().len() > 5,
+        "no filter left: {out}"
+    );
+    let unchecked = out["uncheckedHash"].as_str().unwrap();
+    assert!(
+        unchecked.contains("n_broker=vps&n_broker=off") && !unchecked.contains("n_broker=home"),
+        "{out}"
+    );
+}

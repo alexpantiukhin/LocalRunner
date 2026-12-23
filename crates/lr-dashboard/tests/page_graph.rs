@@ -505,3 +505,39 @@ fn a_name_filter_hides_machines_and_runners_that_do_not_match() {
     assert_eq!(v["layout"], serde_json::json!(["home", "far"]), "{v}");
     assert_eq!(v["all"].as_array().unwrap().len(), 3, "{v}");
 }
+
+#[test]
+fn filters_narrow_the_machines_and_keep_the_centre() {
+    let v = run(
+        "filters",
+        r#"var make = function () { return data([
+            { name: "home", zone: "local", runners: [runner("a")] },
+            { name: "vps", runners: [runner("b", { busy: true }), runner("c")] },
+            { name: "off", available: false, runners: [runner("d")] }]); };
+        var see = function (o) {
+          var g = buildGraph(make(), o);
+          return { hidden: g.hidden, machines: g.machines.map(function (m) { return [m.broker, m.matched, names(m.host)]; }), runners: g.totals.runnersAll };
+        };
+        console.log(JSON.stringify({ all: see({ brokers: [], zone: "", state: "" }), vps: see({ brokers: ["vps"] }),
+          busy: see({ state: "busy" }), off: see({ zone: "remote", brokers: ["off"] }) }));"#,
+    );
+    assert_eq!(v["all"]["hidden"], 0, "{v}");
+    assert_eq!(
+        v["vps"]["machines"],
+        serde_json::json!([["home", false, []], ["vps", true, ["b", "c"]]]),
+        "{v}"
+    );
+    assert_eq!(v["vps"]["hidden"], 4, "{v}");
+    assert_eq!(v["vps"]["runners"], 4, "totals stay unfiltered: {v}");
+    assert_eq!(
+        v["busy"]["machines"],
+        serde_json::json!([["home", false, []], ["vps", false, ["b"]]]),
+        "{v}"
+    );
+    assert_eq!(v["busy"]["hidden"], 6, "{v}");
+    assert_eq!(
+        v["off"]["machines"],
+        serde_json::json!([["home", false, []], ["off", true, ["d"]]]),
+        "{v}"
+    );
+}
