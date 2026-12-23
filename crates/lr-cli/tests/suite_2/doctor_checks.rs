@@ -734,6 +734,72 @@ fn the_disk_warning_names_the_setting_that_sets_the_floor() {
     );
 }
 
+#[test]
+fn a_cache_limit_that_cannot_fit_is_warned() {
+    use lr_cli::doctor::{cache_fit_note, runner_disk_checks, Status};
+    use lr_proto::{RunnerInfo, RunnerKind, WireCapabilities};
+    let note = cache_fit_note(100_000, 50_000, 153_600).unwrap();
+    assert!(note.contains("max_size_gb 150 does not fit"), "{note}");
+    assert!(note.contains("150000 MB"), "{note}");
+    assert!(cache_fit_note(103_600, 50_000, 153_600).is_none());
+    assert!(cache_fit_note(0, 50_000, 153_600).is_none());
+
+    let runner = |online: bool, kind: Option<RunnerKind>| RunnerInfo {
+        zone: None,
+        name: "r".into(),
+        online,
+        caps: WireCapabilities {
+            environment: None,
+            os: None,
+            secrets: Default::default(),
+            job_env: Default::default(),
+            platforms: Default::default(),
+            mem_mb: 1,
+            cpu: 1,
+            disk_mb: 100_000,
+            programs: Default::default(),
+            tags: Default::default(),
+            max_job_timeout_s: None,
+            services: Default::default(),
+            machine: None,
+            accept_min_mem_mb: None,
+            accept_min_free_disk_mb: None,
+            cache_max_mb: Some(153_600),
+            cache_used_mb: Some(50_000),
+            service_mem_mb: Default::default(),
+            commands: Default::default(),
+            enforcement: None,
+            version: None,
+            enforce_limit: false,
+            programs_missing: Default::default(),
+        },
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        unmanaged: None,
+    };
+    let checks = runner_disk_checks(&[("b".to_string(), vec![runner(true, None)])], &[]);
+    let found = find(&checks, "broker b runner r cache");
+    assert_eq!(found.status, Status::Warn);
+    let skipped = vec![(
+        "b".to_string(),
+        vec![
+            runner(false, None),
+            runner(true, Some(RunnerKind::Unmanaged)),
+        ],
+    )];
+    assert!(runner_disk_checks(&skipped, &[]).is_empty());
+}
+
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
