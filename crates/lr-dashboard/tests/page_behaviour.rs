@@ -1360,6 +1360,105 @@ fn a_drag_pans_the_graph_and_swallows_the_click_after_it() {
 }
 
 #[test]
+fn the_graph_takes_the_height_left_below_it_in_the_window() {
+    let scenario = format!(
+        r##"{WALK}
+  var top = 260;
+  El.prototype.getBoundingClientRect = function () {{ return {{ left: 0, top: top }}; }};
+  window.innerHeight = 800;
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.className === name; }})[0]; }};
+  var look = function () {{ return [one("graph-view").style.height, one("graph").style.transform]; }};
+  out.first = look();
+  top = 300; window.innerHeight = 600; handlers.resize();
+  out.resized = look();
+  find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "g-in"; }})[0].fire("click");
+  out.zoomed = look();
+  window.innerHeight = 900; handlers.resize();
+  out.taller = look();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "the_graph_takes_the_height_left",
+    );
+    assert_eq!(out["first"][0], "528px", "{out}");
+    assert_eq!(out["resized"][0], "288px", "{out}");
+    assert_ne!(out["resized"][1], out["first"][1], "{out}");
+    assert_eq!(out["taller"][0], "588px", "{out}");
+    assert_eq!(out["taller"][1], out["zoomed"][1], "{out}");
+}
+
+#[test]
+fn a_search_that_matches_an_unmanaged_runner_opens_its_group() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
+    runners.push(unmanaged_runner("gh-held", "held", true));
+    runners.push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var rows = function () {{ return find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === "gh-idle"; }}).length; }};
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var search = function (text) {{
+    var box = find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "node-search"; }})[0];
+    box.value = text; box.fire("input");
+  }};
+  search("gh-idle"); out.found = rows();
+  more().fire("click"); out.closedByHand = rows();
+  search("gh-idl"); out.again = rows();
+  search("home"); out.machine = rows();
+  search(""); out.cleared = rows();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "a_search_that_matches_an_unmanaged",
+    );
+    assert_eq!(out["found"], 1, "{out}");
+    assert_eq!(out["closedByHand"], 0, "{out}");
+    assert_eq!(out["again"], 1, "{out}");
+    assert_eq!(out["machine"], 0, "{out}");
+    assert_eq!(out["cleared"], 0, "{out}");
+}
+
+#[test]
+fn the_toggle_of_the_unmanaged_group_keeps_the_focus() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    v["runners"][0]["runners"]
+        .as_array_mut()
+        .unwrap()
+        .push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var press = function () {{ var b = more(); b.focus(); b.fire("click"); return [b !== more(), document.activeElement === more()]; }};
+  out.opened = press();
+  out.closed = press();
+  nextData = JSON.parse(JSON.stringify(nextData)); sources[0].onopen(); await tick();
+  out.live = document.activeElement === more();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "the_toggle_of_the_unmanaged_group",
+    );
+    assert_eq!(out["opened"], serde_json::json!([true, true]), "{out}");
+    assert_eq!(out["closed"], serde_json::json!([true, true]), "{out}");
+    assert_eq!(out["live"], true, "{out}");
+}
+
+#[test]
 fn the_nodes_tab_shows_names_as_text_not_html() {
     let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
     v["runners"][0]["runners"][0]["name"] = "<b>x</b>".into();
