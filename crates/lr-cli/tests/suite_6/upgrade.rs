@@ -1949,7 +1949,7 @@ fn after_replace(events: &[String]) -> Vec<&str> {
         .iter()
         .map(String::as_str)
         .skip_while(|e| *e != "replace")
-        .skip(1)
+        .skip_while(|e| *e == "replace")
         .collect()
 }
 
