@@ -5,7 +5,7 @@ use lr_cli::load_model::{build_load, load_report};
 use lr_core::{Dist, Endpoint, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, ClientLoad, FitCount, IpcChannel, IpcOpenReply, LoadFilter,
-    LoadView, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad, PROTOCOL_VERSION,
+    LoadView, PoolCapacity, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 
@@ -100,6 +100,7 @@ fn view(runners: Vec<RunnerLoad>, clients: Vec<ClientLoad>, all: RunLoad) -> Loa
         runners,
         clients,
         rejected: None,
+        pool: None,
     }
 }
 
@@ -479,4 +480,43 @@ async fn the_runner_filter_drops_the_rows_of_other_runners() {
     assert_eq!(report.runners.len(), 1);
     assert_eq!(report.runners[0].name, "r1");
     assert_eq!(report.brokers[0].runners, 1);
+}
+
+fn shared_pool_view() -> LoadView {
+    let mut v = view(
+        vec![
+            runner("r1", 8192, 8, load(1, 4096 * 1000, 0, &[])),
+            runner("r2", 8192, 8, load(0, 0, 0, &[])),
+            runner("slot", 0, 0, load(1, 2048 * 1000, 8 * 500, &[])),
+        ],
+        Vec::new(),
+        RunLoad::default(),
+    );
+    v.since = Timestamp(10_000);
+    v
+}
+
+#[test]
+fn broker_fill_uses_the_pool_once() {
+    let mut a = shared_pool_view();
+    a.pool = Some(PoolCapacity {
+        mem_mb: 8192,
+        cpu: 8,
+    });
+    let report = load_report(vec![("a".into(), a)], Vec::new(), Timestamp(11_000));
+    let group = &report.brokers[0];
+    assert_eq!(group.mem_fill_bp, Some(7500));
+    assert_eq!(group.cpu_fill_bp, Some(5000));
+    assert_eq!(group.mem_mb, 8192);
+    assert_eq!(group.cpu, 8);
+}
+
+#[test]
+fn without_a_pool_figure_fill_sums_runners_as_before() {
+    let report = load_report(
+        vec![("a".into(), shared_pool_view())],
+        Vec::new(),
+        Timestamp(11_000),
+    );
+    assert_eq!(report.brokers[0].mem_fill_bp, Some(2500));
 }
