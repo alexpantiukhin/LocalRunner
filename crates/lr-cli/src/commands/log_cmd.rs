@@ -3,7 +3,7 @@
 //! visibility policy does not give this client, and every line passes the secret redactor
 //! before it is printed.
 
-use super::history_cmd::{find_job, is_moved, is_over};
+use super::history_cmd::{find_job, is_moved};
 use super::jobs::hub;
 use super::view::{problem, reachable, read};
 use super::LogArgs;
@@ -114,7 +114,8 @@ pub struct LogQuery {
 /// Reads the log of `q.job` from the first broker that has it and hands the redacted text to
 /// `out` as it comes; the result is the broker's name. A refusal of the broker ends it.
 /// Without `broker` a followed log is the one of the broker that holds the order now, and it
-/// goes on at the next broker when the order is given back.
+/// goes on at the next broker when the order is given back; a log that is not followed is the
+/// one of a run that was given back only when the order has no other.
 pub async fn find_log(
     client: &IpcClient,
     broker: Option<&str>,
@@ -168,27 +169,51 @@ async fn read_log(
     }
 }
 
-async fn hub_holds(client: &IpcClient, job: &JobId) -> Result<bool, String> {
-    match client.call::<_, CliReply>(&CliRequest::Orders).await? {
-        CliReply::Orders { orders, truncated } => {
-            Ok(truncated || orders.iter().any(|o| o.summary.job == *job))
-        }
+async fn hub_holds(client: &IpcClient, job: &JobId, label: &str) -> Result<bool, String> {
+    let req = CliRequest::Jobs {
+        label: label.to_string(),
+        active: true,
+    };
+    match client.call::<_, CliReply>(&req).await? {
+        CliReply::Jobs { jobs } => Ok(jobs.iter().any(|j| j.job == *job)),
         CliReply::Error(e) => Err(e.message),
         other => Err(format!("unexpected answer: {other:?}")),
     }
 }
 
-async fn runs_again(client: &IpcClient, broker: &str, job: &JobId, before: &JobSummary) -> bool {
+async fn record(client: &IpcClient, broker: &str, job: &JobId) -> Option<JobSummary> {
     let req = ReadRequest::HistoryShow {
         job: job.clone(),
         client: None,
     };
-    let Ok(ReadReply::Job(d)) = read(client, broker, req).await else {
-        return false;
-    };
-    let now = &d.summary;
-    let another = (&now.runner, now.started_at) != (&before.runner, before.started_at);
-    is_moved(now) || (another && !is_over(now.state, now.reason.as_ref()))
+    match read(client, broker, req).await {
+        Ok(ReadReply::Job(d)) => Some(d.summary),
+        _ => None,
+    }
+}
+
+async fn without_moved(
+    client: &IpcClient,
+    job: &JobId,
+    found: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    if found.len() < 2 {
+        return found;
+    }
+    let mut kept = Vec::new();
+    for (broker, text) in &found {
+        let moved = record(client, broker, job)
+            .await
+            .is_some_and(|s| is_moved(&s));
+        if !moved {
+            kept.push((broker.clone(), text.clone()));
+        }
+    }
+    if kept.is_empty() {
+        found
+    } else {
+        kept
+    }
 }
 
 async fn follow_owner(
@@ -199,9 +224,14 @@ async fn follow_owner(
 ) -> Result<Option<String>, String> {
     let mut q = q.clone();
     let mut shown: Option<String> = None;
+    let mut label = String::new();
     let mut held = true;
     loop {
-        match find_job(client, None, &q.job).await {
+        let found = find_job(client, None, &q.job).await;
+        if let Ok((_, d)) = &found {
+            label = d.summary.label.clone().unwrap_or_default();
+        }
+        match found {
             Ok((b, d)) if !is_moved(&d.summary) || (!held && shown.is_none()) => {
                 match read_log(client, &b, &q, printer.fresh(), out).await? {
                     LogEnd::Ended => {}
@@ -209,7 +239,10 @@ async fn follow_owner(
                     LogEnd::Refused(reply) => return Err(problem(&b, &reply)),
                     LogEnd::Broken(e) => return Err(e),
                 }
-                let over = !held || !runs_again(client, &b, &q.job, &d.summary).await;
+                let over = !held
+                    || record(client, &b, &q.job)
+                        .await
+                        .is_none_or(|now| !is_moved(&now) && now.queued_at == d.summary.queued_at);
                 shown = Some(b);
                 if over {
                     return Ok(shown);
@@ -220,7 +253,7 @@ async fn follow_owner(
             Err(_) if shown.is_none() => return Ok(None),
             _ if !held => return Ok(shown),
             _ => {
-                held = hub_holds(client, &q.job).await?;
+                held = hub_holds(client, &q.job, &label).await?;
                 if held {
                     tokio::time::sleep(OWNER_POLL).await;
                 }
@@ -272,7 +305,7 @@ pub async fn find_log_with(
         }
         problems.push(refused);
     }
-    if let Some((b, text)) = choose_log(found) {
+    if let Some((b, text)) = choose_log(without_moved(client, &q.job, found).await) {
         out(&text);
         warn_unreachable(&problems);
         return Ok(b);
