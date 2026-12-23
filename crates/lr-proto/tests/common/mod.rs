@@ -116,6 +116,7 @@ pub fn order_spec() -> OrderSpec {
         wanted_priority: Some(5),
         overrides: ResourceOverride::default(),
         args: Vec::new(),
+        bound_args: Vec::new(),
         labels: Vec::new(),
         zones_default: false,
         disk_retry: None,

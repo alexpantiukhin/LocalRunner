@@ -708,6 +708,7 @@ mod tests {
             wanted_priority: None,
             overrides: Default::default(),
             args: Vec::new(),
+            bound_args: Vec::new(),
             labels: Vec::new(),
             zones_default: true,
             disk_retry: None,

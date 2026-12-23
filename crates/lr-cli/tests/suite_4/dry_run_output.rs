@@ -58,6 +58,7 @@ fn spec() -> OrderSpec {
         wanted_priority: None,
         overrides: Default::default(),
         args: vec![("ref".into(), "main".into())],
+        bound_args: Vec::new(),
         labels: Vec::new(),
         zones_default: false,
         disk_retry: None,

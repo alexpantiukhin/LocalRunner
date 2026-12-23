@@ -39,6 +39,7 @@ fn needs() -> JobNeeds {
             env: Default::default(),
         },
         args: BTreeMap::from([("ref".to_string(), "feat/android".to_string())]),
+        bound_args: Vec::new(),
         zones_default: false,
     }
 }

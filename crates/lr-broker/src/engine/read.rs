@@ -29,6 +29,7 @@ fn needs_of(job: &super::Job) -> JobNeeds {
     JobNeeds {
         requirements: job.entry.order.requirements.clone(),
         args: job.spec.args.iter().cloned().collect(),
+        bound_args: job.spec.bound_args.clone(),
         zones_default: job.spec.zones_default,
     }
 }

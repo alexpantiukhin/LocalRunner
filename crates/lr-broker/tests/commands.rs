@@ -317,6 +317,7 @@ fn step_commands(list: &[&str]) -> ReadRequest {
         needs: JobNeeds {
             requirements,
             args: Default::default(),
+            bound_args: Vec::new(),
             zones_default: false,
         },
     }

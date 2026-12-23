@@ -54,6 +54,10 @@ pub struct OrderSpec {
     /// Absent from older senders and when none were given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<(String, String)>,
+    /// The values the profile arguments had in this order (given or default), in the declared
+    /// order. Absent from older senders and when the profile declares none with a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_args: Vec<(String, String)>,
     /// Labels of the profile; the policy reads them, a runner never does. Absent from older
     /// senders and when the profile has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

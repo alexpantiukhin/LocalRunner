@@ -70,6 +70,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
             needs: lr_proto::JobNeeds {
                 requirements: requirements(),
                 args: [("ref".to_string(), "main".to_string())].into(),
+                bound_args: Vec::new(),
                 zones_default: false,
             },
         },

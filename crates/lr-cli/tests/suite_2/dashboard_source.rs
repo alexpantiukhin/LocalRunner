@@ -699,6 +699,7 @@ fn needs_of_a_job() -> lr_proto::JobNeeds {
             env: Default::default(),
         },
         args: Default::default(),
+        bound_args: Vec::new(),
         zones_default: false,
     }
 }

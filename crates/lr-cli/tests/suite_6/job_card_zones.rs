@@ -41,6 +41,7 @@ fn card(zones_default: bool) -> String {
                 env: Default::default(),
             },
             args: BTreeMap::new(),
+            bound_args: Vec::new(),
             zones_default,
         }),
     };
