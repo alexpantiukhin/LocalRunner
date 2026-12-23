@@ -203,9 +203,7 @@ async fn a_started_job_missing_from_an_older_load_report_still_counts() {
 async fn a_finished_job_no_longer_counts() {
     let lan = Lan::fill(vec![lan(Some(load(0, 1000))), lan(Some(load(0, 2000)))]).await;
     let job = lan.place().await;
-    lan.brokers[0]
-        .result(&job, JobState::Succeeded, Some(0))
-        .await;
+    lan.brokers[0].result(&job, JobState::Passed, Some(0)).await;
     until_acked(&lan.brokers[0], &job, 1).await;
     lan.place().await;
     assert_eq!(lan.placed(), [2, 0]);

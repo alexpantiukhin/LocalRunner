@@ -75,7 +75,9 @@ pub const HUB_POLICY_TEMPLATE: &str =
 \n\
 # [brokers]\n\
 # order = [\"office\"]          # names from `hub join --name`, in order of preference\n\
-# strategy = \"least_loaded\"\n\
+# strategy = \"least_loaded\"   # first | least_loaded | balanced\n\
+# balance_metric = \"fill\"       # busy | runs | fill: what balanced compares\n\
+# balance_window = \"24h\"        # over how long: 30m, 6h, 7d\n\
 \n\
 # [outbox]\n\
 # ttl_hours = 24\n";

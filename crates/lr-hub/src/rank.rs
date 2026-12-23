@@ -1,10 +1,10 @@
 //! The ranking of brokers behind [`BrokerRanker`]: which brokers are asked together and which of
 //! the fitting ones gets the order.
 
-use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneOrder};
+use crate::policy::{BalanceMetric, BrokerStrategy, BrokersPolicy, ZoneOrder};
 use crate::select::ranked;
 use lr_core::{ClientView, Declared, Endpoint, JobId, Order, QueueEntry, Ranked, Zone};
-use lr_proto::OrderSpec;
+use lr_proto::{BrokerLoad, OrderSpec};
 
 /// A broker that has a runner for the order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,36 @@ pub struct BrokerCandidate {
     pub zone: Zone,
     /// How many of its runners suit the order.
     pub runners: usize,
+    /// Jobs the broker reports as running plus the orders this hub placed there and the broker
+    /// does not report yet.
+    pub in_work: u32,
+    /// The load the broker reported. Absent unless the strategy is `balanced`, and from a broker
+    /// that does not report it.
+    pub load: Option<BrokerLoad>,
+}
+
+fn figure(metric: BalanceMetric, load: &BrokerLoad) -> u64 {
+    match metric {
+        BalanceMetric::Busy => load.busy_ms,
+        BalanceMetric::Runs => load.runs,
+        BalanceMetric::Fill => u64::from(load.fill_bp),
+    }
+}
+
+fn balance_reason(metric: BalanceMetric, candidate: &BrokerCandidate) -> String {
+    let in_work = candidate.in_work;
+    let Some(load) = &candidate.load else {
+        return format!("{in_work} in work, no load report");
+    };
+    match metric {
+        BalanceMetric::Busy => format!("{in_work} in work, busy {} s", load.busy_ms / 1000),
+        BalanceMetric::Runs => format!("{in_work} in work, {} runs", load.runs),
+        BalanceMetric::Fill => format!(
+            "{in_work} in work, fill {}.{:02}%",
+            load.fill_bp / 100,
+            load.fill_bp % 100
+        ),
+    }
 }
 
 /// How the hub ranks brokers. The hub applies the zone boundary of the order and the fit of the
@@ -75,8 +105,16 @@ impl BrokerRanker for PolicyRanker {
         mut fitting: Vec<BrokerCandidate>,
     ) -> Vec<Ranked<BrokerCandidate>> {
         let strategy = policy.preference(entry).strategy;
-        if strategy == BrokerStrategy::LeastLoaded {
-            fitting.sort_by_key(|c| std::cmp::Reverse(c.runners));
+        let metric = policy.balance_metric;
+        match strategy {
+            BrokerStrategy::First => {}
+            BrokerStrategy::LeastLoaded => {
+                fitting.sort_by_key(|c| std::cmp::Reverse(c.runners));
+            }
+            BrokerStrategy::Balanced => fitting.sort_by_key(|c| {
+                let recent = c.load.as_ref().map(|l| figure(metric, l));
+                (c.load.is_none(), c.in_work, recent)
+            }),
         }
         fitting
             .into_iter()
@@ -86,6 +124,7 @@ impl BrokerRanker for PolicyRanker {
                     BrokerStrategy::LeastLoaded => {
                         format!("{} suitable runners", candidate.runners)
                     }
+                    BrokerStrategy::Balanced => balance_reason(metric, &candidate),
                 };
                 Ranked { candidate, reason }
             })

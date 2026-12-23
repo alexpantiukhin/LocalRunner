@@ -55,8 +55,6 @@ impl Engine {
         }
     }
 
-    /// The load view of the runs of `client` (all clients when `None`) in the window of
-    /// `filter`; the fit counts are judged for `asker`.
     async fn load_view(
         &self,
         filter: &LoadFilter,
@@ -96,8 +94,6 @@ impl Engine {
         Ok(view)
     }
 
-    /// What the broker reports with its capabilities to `client` over the last `window_s`
-    /// seconds; `None` with a warning when the history cannot be read.
     pub(super) async fn broker_load(&self, client: &Client, window_s: u64) -> Option<BrokerLoad> {
         let now = self.now();
         let filter = LoadFilter {

@@ -14,6 +14,7 @@ mod engine;
 mod handles;
 mod inbound;
 mod ipc_server;
+mod ledger;
 mod limits;
 mod logs;
 pub use logs::not_found_hint;
@@ -31,7 +32,7 @@ mod track;
 pub use deps::HubDeps;
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};
 pub use policy::{
-    parse_hub_policy, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError, HubRule, OnExpire,
-    OutboxPolicy, Preference, ZoneOrder, ZoneQuery,
+    parse_hub_policy, BalanceMetric, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError,
+    HubRule, OnExpire, OutboxPolicy, Preference, ZoneOrder, ZoneQuery,
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};

@@ -70,7 +70,8 @@ pub struct CapabilitiesReply {
 /// What a broker is doing now and did over the window of the query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokerLoad {
-    /// Running jobs and granted slots of the broker, of all clients.
+    /// Running jobs and granted slots of the broker, of all clients. A job assigned to a runner
+    /// counts from the assignment, before it starts.
     pub running: u32,
     /// The running jobs of the asking client.
     pub own_running: Vec<JobId>,

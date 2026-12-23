@@ -1,5 +1,6 @@
 use crate::client::{self, Pending, Target};
 use crate::deps::HubDeps;
+use crate::ledger::Ledger;
 use crate::limits::{Overflow, Overflows};
 use crate::orders::JobIds;
 use crate::policy::HubPolicy;
@@ -18,7 +19,7 @@ use lr_proto::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 
@@ -56,6 +57,7 @@ pub(crate) struct Shared {
     pub(crate) reload_policy: Option<ReloadPolicy>,
     pub(crate) ranker: Arc<dyn BrokerRanker>,
     pub(crate) pending: Pending,
+    pub(crate) ledger: Mutex<Ledger>,
     pub(crate) bus: broadcast::Sender<DashboardEvent>,
     next_req: AtomicU64,
     pub(crate) overflows: Overflows,
@@ -67,6 +69,10 @@ impl Shared {
         self.next_req
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1)
+    }
+
+    pub(crate) fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn diag(&self, level: Level, message: &str, fields: &[(&str, &str)]) {
@@ -217,6 +223,7 @@ impl Hub {
             meter: d.meter,
             name: d.name,
             pending: Pending::default(),
+            ledger: Mutex::default(),
             bus: crate::bus::new_bus(),
             next_req: AtomicU64::new(0),
             overflows: Overflows::default(),
@@ -449,6 +456,11 @@ impl Engine {
             }
             let mut track = Track::new(o, spec, stage);
             track.cancelled = mine.iter().any(|e| e.kind == OutboxKind::Cancel);
+            if let Some(broker) = &track.order.broker {
+                self.s
+                    .ledger()
+                    .claim(track.order.job.clone(), broker.clone());
+            }
             self.tracks.insert(track.order.job.clone(), track);
         }
         for job in broken {

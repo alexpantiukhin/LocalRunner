@@ -139,6 +139,7 @@ impl Engine {
             l.forget(job);
         }
         if let Some(track) = self.tracks.get_mut(job) {
+            self.s.ledger().claim(job.clone(), found.broker.clone());
             track.order.broker = Some(found.broker.clone());
             track.asked_back = 0;
             track.order.last_seq = 0;

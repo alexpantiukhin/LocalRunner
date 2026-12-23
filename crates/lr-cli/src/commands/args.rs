@@ -145,7 +145,7 @@ pub enum PolicyAction {
         /// `any` (zones have no priority) or `remote,lan,local` in the order of preference.
         #[arg(long, value_name = "ZONES")]
         zone_order: Option<String>,
-        /// `first` or `least_loaded`.
+        /// `first`, `least_loaded` or `balanced`.
         #[arg(long)]
         strategy: Option<String>,
         #[command(flatten)]
