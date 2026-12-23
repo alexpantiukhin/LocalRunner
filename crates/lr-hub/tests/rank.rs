@@ -3,7 +3,7 @@ mod common;
 use common::broker::{FakeBroker, Script};
 use common::*;
 use lr_core::{QueueEntry, Ranked, Zone};
-use lr_hub::{BrokerCandidate, BrokerRanker, BrokersPolicy, Hub, PolicyRanker};
+use lr_hub::{parse_hub_policy, BrokerCandidate, BrokerRanker, BrokersPolicy, Hub, PolicyRanker};
 use std::sync::{Arc, Mutex};
 
 struct ByNameDesc;
@@ -149,4 +149,120 @@ async fn a_broker_name_a_ranker_invents_is_ignored() {
         .submit(submit("remote", Some("linux")))
         .await;
     until(&lan_a, "order placed", || lan_a.orders().len() == 1).await;
+}
+
+async fn lan_pair(policy: &str, lan_b: Script) -> (Rig, FakeBroker, FakeBroker) {
+    let mut rig = Rig::new();
+    rig.policy = parse_hub_policy(policy).unwrap();
+    rig.join("lan-a").await;
+    rig.join("lan-b").await;
+    let a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    let b = rig.broker("lan-b", Zone::Lan, lan_b);
+    rig.start();
+    wait_connected(&[&a, &b]).await;
+    rig.cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    (rig, a, b)
+}
+
+#[tokio::test]
+async fn two_rules_route_the_same_order_differently() {
+    let by_label = r#"
+[[brokers.rule]]
+when = { submitter_label = "agent" }
+order = ["lan-b"]
+"#;
+    let (_rig, a, b) = lan_pair(by_label, Script::linux(Zone::Lan)).await;
+    until_any(&[&a, &b], "order placed", || {
+        a.orders().len() + b.orders().len() == 1
+    })
+    .await;
+    assert_eq!((a.orders().len(), b.orders().len()), (0, 1));
+
+    let by_project = format!(
+        r#"
+[[brokers.rule]]
+when = {{ project = "acme/app" }}
+order = ["lan-a"]
+{by_label}"#
+    );
+    let (_rig, a, b) = lan_pair(&by_project, Script::linux(Zone::Lan)).await;
+    until_any(&[&a, &b], "order placed", || {
+        a.orders().len() + b.orders().len() == 1
+    })
+    .await;
+    assert_eq!((a.orders().len(), b.orders().len()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_rule_strategy_replaces_the_default_one() {
+    let policy = r#"
+[[brokers.rule]]
+when = { profile = "remote" }
+strategy = "least_loaded"
+"#;
+    let mut two = Script::linux(Zone::Lan);
+    let mut second = two.runners[0].clone();
+    second.name = "r2".into();
+    two.runners.push(second);
+    let (_rig, a, b) = lan_pair(policy, two).await;
+    until_any(&[&a, &b], "order placed", || {
+        a.orders().len() + b.orders().len() == 1
+    })
+    .await;
+    assert_eq!((a.orders().len(), b.orders().len()), (0, 1));
+}
+
+#[tokio::test]
+async fn zone_order_any_lets_the_broker_order_beat_the_zone() {
+    let mut rig = Rig::new();
+    rig.policy =
+        parse_hub_policy("[brokers]\norder = [\"far\", \"lan-a\"]\nbroker_zone_order = \"any\"")
+            .unwrap();
+    rig.join("lan-a").await;
+    rig.join("far").await;
+    let lan_a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    let far = rig.broker("far", Zone::Remote, Script::linux(Zone::Remote));
+    let local = rig.local_broker(Script::local_runner());
+    rig.start();
+    wait_connected(&[&lan_a, &far, &local]).await;
+    let all = [&lan_a, &far, &local];
+    let placed = || all.map(|b| b.orders().len());
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    until_any(&all, "order placed", || placed().iter().sum::<usize>() == 1).await;
+    assert_eq!(placed(), [0, 1, 0]);
+    cli.submit(submit("local-only", None)).await;
+    until_any(&all, "order placed", || placed().iter().sum::<usize>() == 2).await;
+    assert_eq!(placed(), [0, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_zone_rule_sends_one_profile_remote_first() {
+    let mut rig = Rig::new();
+    rig.policy = parse_hub_policy(
+        r#"
+[[brokers.rule]]
+when = { profile = "remote" }
+broker_zone_order = ["remote", "lan", "local"]
+"#,
+    )
+    .unwrap();
+    rig.join("lan-a").await;
+    rig.join("far").await;
+    let lan_a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    let far = rig.broker("far", Zone::Remote, Script::linux(Zone::Remote));
+    rig.start();
+    wait_connected(&[&lan_a, &far]).await;
+    let all = [&lan_a, &far];
+    let placed = || all.map(|b| b.orders().len());
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    until_any(&all, "order placed", || placed().iter().sum::<usize>() == 1).await;
+    assert_eq!(placed(), [0, 1]);
+    cli.submit(submit("zoned", None)).await;
+    until_any(&all, "order placed", || placed().iter().sum::<usize>() == 2).await;
+    assert_eq!(placed(), [1, 1]);
 }
