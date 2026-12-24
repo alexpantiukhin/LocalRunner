@@ -1,6 +1,6 @@
 mod common;
 
-use common::broker::{OnOrder, Script};
+use common::broker::{caps, OnOrder, Script};
 use common::*;
 use lr_abstractions::OutboxKind;
 use lr_core::{JobState, Zone};
@@ -156,6 +156,37 @@ async fn an_identical_order_warns_with_the_existing_job_and_is_queued_anyway() {
             );
         }
         other => panic!("{other:?}"),
+    }
+    until(&lan, "both orders sent", || lan.orders().len() == 2).await;
+}
+
+#[tokio::test]
+async fn the_same_order_for_another_platform_is_not_a_duplicate() {
+    let mut rig = Rig::new();
+    let profiles = PROFILES.replace(
+        "platforms = [\"linux\"]",
+        "platforms = [\"windows\", \"linux\"]",
+    );
+    rig.files.put(
+        &repo_root().join(".localrunner").join("profiles.toml"),
+        profiles.as_bytes(),
+    );
+    rig.join("lan1").await;
+    let mut script = Script::linux(Zone::Lan);
+    script.runners[0].caps = caps(&["linux", "windows"], None);
+    let lan = rig.broker("lan1", Zone::Lan, script);
+    rig.start();
+    until(&lan, "connected", || lan.resumed()).await;
+    let cli = rig.cli().await;
+    for platform in ["linux", "windows"] {
+        cli.send(CliRequest::Submit(submit("remote", Some(platform))))
+            .await;
+        match cli.reply().await {
+            CliReply::Submitted { warnings, .. } => {
+                assert!(warnings.is_empty(), "{platform}: {warnings:?}")
+            }
+            other => panic!("{other:?}"),
+        }
     }
     until(&lan, "both orders sent", || lan.orders().len() == 2).await;
 }
