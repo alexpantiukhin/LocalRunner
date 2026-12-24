@@ -76,9 +76,10 @@ fn range(start: usize, len: usize) -> String {
 }
 
 impl Change {
-    /// True when the edit leaves the text as it was.
+    /// True when there is nothing to write: the text stays as it was and no own copy of a runner
+    /// is created.
     pub fn is_noop(&self) -> bool {
-        self.before == self.after
+        self.before == self.after && self.copied_from.is_none()
     }
 
     /// The file `before` was read from.

@@ -108,9 +108,11 @@ pub enum RestartPlan {
 
 /// The restart of `role`: `service` is the service manager's restart command when the role
 /// runs as an OS service; otherwise the role is stopped and started by its own name, a runner
-/// with `config`, the file it was started with.
+/// with `config`, the file it was started with. A runner with `config` was started by hand even
+/// when its service is installed: the service starts it without `--config`, so a restart of the
+/// service would lose the file.
 pub fn restart_plan(role: &Role, service: Option<String>, config: Option<&Path>) -> RestartPlan {
-    if let Some(line) = service {
+    if let Some(line) = service.filter(|_| config.is_none()) {
         return RestartPlan::Service(line);
     }
     let start: Vec<String> = match role {
@@ -592,16 +594,17 @@ fn runner_note(layout: &Layout, target: &Target, change: &Change) -> Option<Stri
         }
         _ => return None,
     };
-    Some(match (&change.copied_from, change.is_noop()) {
-        (None, _) => format!(
+    let kept = match change.before == change.after {
+        true => "; the template already has this value, the copy keeps it for this runner",
+        false => "",
+    };
+    Some(match &change.copied_from {
+        None => format!(
             "runner {name}: {}",
             crate::runner_file::describe(layout, name, &change.path)
         ),
-        (Some(_), true) => format!(
-            "runner {name}: reads the template, which already says so; no own copy is created"
-        ),
-        (Some(template), false) => format!(
-            "runner {name}: creates its own copy from the template {}; later edits of the template do not reach it",
+        Some(template) => format!(
+            "runner {name}: creates its own copy from the template {}; later edits of the template do not reach it{kept}",
             template.display()
         ),
     })
@@ -627,11 +630,7 @@ pub async fn run_change_with(
     err: &mut dyn Write,
 ) -> Result<i32, String> {
     let noop = change.is_noop();
-    let path = match noop {
-        true => change.source(),
-        false => &change.path,
-    };
-    let path = path.display().to_string();
+    let path = change.path.display().to_string();
     if !opts.elevated_child {
         let _ = writeln!(out, "file: {path}");
         if let Some(note) = runner_note(layout, target, &change) {

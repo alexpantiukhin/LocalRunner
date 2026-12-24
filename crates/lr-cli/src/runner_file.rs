@@ -53,19 +53,27 @@ pub fn in_use(layout: &Layout, name: &str) -> Result<Option<PathBuf>, String> {
     };
     match std::fs::File::open(&path) {
         Ok(_) => Ok(Some(path)),
-        Err(e) => Err(format!(
-            "runner {name} was started with --config {}, which cannot be read: {e}",
-            path.display()
-        )),
+        Err(e) => Err(unreadable(name, &path, &e)),
     }
 }
 
-/// The text of the file of [`in_use`]; empty when the runner has no file or a file that was not
-/// given with `--config` does not read.
+fn unreadable(name: &str, started: &Path, e: &std::io::Error) -> String {
+    format!(
+        "runner {name} was started with --config {}, which cannot be read: {e}",
+        started.display()
+    )
+}
+
+/// The text of the file of [`in_use`]; empty when the runner has no file. A file that does not
+/// read is an error that names it.
 pub fn text_in_use(layout: &Layout, name: &str) -> Result<String, String> {
-    Ok(in_use(layout, name)?
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default())
+    let Some(path) = in_use(layout, name)? else {
+        return Ok(String::new());
+    };
+    std::fs::read_to_string(&path).map_err(|e| match started_with(layout, name) {
+        Ok(Some(started)) => unreadable(name, &started, &e),
+        _ => format!("runner {name}: cannot read {}: {e}", path.display()),
+    })
 }
 
 /// Whether two paths name the same file, links followed when both exist.
