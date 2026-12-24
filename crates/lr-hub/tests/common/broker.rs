@@ -34,6 +34,7 @@ pub struct Script {
     pub refusal: Option<IntakeRefusal>,
     pub on_withdraw: OnWithdraw,
     pub load: Option<BrokerLoad>,
+    pub capacity: Option<usize>,
 }
 
 pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
@@ -81,6 +82,7 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            capacity: None,
         }
     }
 
@@ -99,6 +101,7 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            capacity: None,
         }
     }
 
@@ -113,6 +116,13 @@ impl Script {
             code,
             detail: detail.into(),
         });
+        self
+    }
+
+    /// The broker starts at most `capacity` orders at a time: the probe is answered from the
+    /// orders it holds then, as a broker that plans each order as it comes.
+    pub fn capacity(mut self, capacity: usize) -> Script {
+        self.capacity = Some(capacity);
         self
     }
 
@@ -135,6 +145,7 @@ struct State {
     conn: Option<Arc<dyn Transport>>,
     seq: BTreeMap<JobId, u64>,
     zone: Option<Zone>,
+    held: BTreeSet<JobId>,
 }
 
 #[derive(Clone)]
@@ -245,17 +256,20 @@ impl FakeBroker {
                 state.received.push(msg.clone());
                 if let HubToBroker::Order(o) = &msg {
                     state.seq.remove(&o.job);
+                    state.held.insert(o.job.clone());
                 }
             }
             self.touch();
             let script = self.script();
             match msg {
                 HubToBroker::CapabilitiesQuery(q) if script.answer_queries => {
+                    let held = self.state.lock().unwrap().held.len();
+                    let start_now = script.capacity.map(|c| held < c).or(script.start_now);
                     let reply = BrokerToHub::CapabilitiesReply(CapabilitiesReply {
                         req: q.req,
                         zone: zone.unwrap_or(Zone::Remote),
                         runners: script.runners.clone(),
-                        start_now: q.probe.as_ref().and(script.start_now),
+                        start_now: q.probe.as_ref().and(start_now),
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
                         load: q.load_window_s.and(script.load.clone()),
                     });
@@ -272,6 +286,7 @@ impl FakeBroker {
                         Self::reply(&t, &a).await;
                     }
                     OnOrder::Reject(code, detail) => {
+                        self.state.lock().unwrap().held.remove(&o.job);
                         let r = BrokerToHub::Rejected(Rejected {
                             job: o.job.clone(),
                             order_seq: o.seq,
@@ -283,6 +298,7 @@ impl FakeBroker {
                     OnOrder::Silent => {}
                 },
                 HubToBroker::Withdraw(w) if script.on_withdraw == OnWithdraw::Return => {
+                    self.state.lock().unwrap().held.remove(&w.job);
                     let seq = self.next_seq(&w.job);
                     let back = BrokerToHub::Returned(Returned {
                         job: w.job,
@@ -331,6 +347,16 @@ impl FakeBroker {
             .into_iter()
             .filter_map(|m| match m {
                 HubToBroker::Cancel(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn withdrawn(&self) -> BTreeSet<JobId> {
+        self.received()
+            .into_iter()
+            .filter_map(|m| match m {
+                HubToBroker::Withdraw(w) => Some(w.job),
                 _ => None,
             })
             .collect()

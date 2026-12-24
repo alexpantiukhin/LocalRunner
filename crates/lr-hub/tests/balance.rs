@@ -127,6 +127,34 @@ async fn a_burst_is_spread_over_fitting_brokers() {
 }
 
 #[tokio::test]
+async fn a_broker_filled_by_an_earlier_order_of_a_burst_is_not_treated_as_free() {
+    let lan = Lan::fill(vec![
+        lan(Some(load(0, 1000))).capacity(1),
+        lan(Some(load(1, 2000))).capacity(1),
+        lan(Some(load(1, 3000))).capacity(1),
+    ])
+    .await;
+    lan.burst(4).await;
+    assert_eq!(lan.placed(), [2, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_burst_fills_the_free_runners_whatever_the_strategy() {
+    for strategy in [
+        BrokerStrategy::First,
+        BrokerStrategy::LeastLoaded,
+        BrokerStrategy::Balanced,
+    ] {
+        let mut policy = HubPolicy::default();
+        policy.brokers.strategy = strategy;
+        let scripts = [2, 1, 1].map(|c| lan(Some(load(0, 0))).capacity(c));
+        let lan = Lan::with_policy(scripts.into(), policy).await;
+        lan.burst(4).await;
+        assert_eq!(lan.placed(), [2, 1, 1], "{strategy:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_burst_over_busy_brokers_is_spread_too() {
     let busy = |fill| lan(Some(load(1, fill))).start_now(false);
     let lan = Lan::fill(vec![busy(1000), busy(2000), busy(3000)]).await;

@@ -3,9 +3,12 @@ mod common;
 use common::broker::{caps, OnOrder, Script};
 use common::*;
 use lr_abstractions::HubStore;
-use lr_core::{JobState, Zone};
+use lr_core::{JobId, JobState, Zone};
 use lr_hub::{BrokerStrategy, ZoneOrder, ZoneQuery};
-use lr_proto::{CliReply, ProtocolError, ProtocolErrorCode, ReasonCode, RejectReason, RunnerCaps};
+use lr_proto::{
+    CancelRequest, CancelTarget, CliReply, CliRequest, ProtocolError, ProtocolErrorCode,
+    ReasonCode, RejectReason, RunnerCaps,
+};
 
 fn no_runner() -> ReasonCode {
     ReasonCode::Rejected(RejectReason::NoMatchingRunner)
@@ -534,6 +537,78 @@ async fn unavailable_broker_retries_then_rejects_naming_it() {
         other => panic!("{other:?}"),
     }
     assert!(a.orders().is_empty() && b.orders().is_empty());
+}
+
+#[tokio::test]
+async fn an_order_between_its_query_attempts_does_not_hold_up_the_next_one() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    rig.join("lan-b").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    let mut other = Script::linux(Zone::Lan);
+    other.runners[0].caps = caps(&["windows"], None);
+    let b = rig.broker("lan-b", Zone::Lan, other);
+    rig.start();
+    wait_connected(&[&a, &b]).await;
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    let second = cli.submit(submit("unit", None)).await;
+    settle().await;
+    assert_eq!(a.queries(), 1, "the second order waits for its turn");
+    rig.step(3).await;
+    assert_eq!(a.queries(), 2);
+    rig.step(3).await;
+    let placed: Vec<JobId> = b.orders().into_iter().map(|o| o.job).collect();
+    assert_eq!(placed, [second], "the first order still pauses");
+    assert_eq!(a.queries(), 2);
+}
+
+#[tokio::test]
+async fn an_order_cancelled_before_its_turn_asks_no_broker() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    rig.start();
+    wait_connected(&[&a]).await;
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    let second = cli.submit(submit("remote", Some("linux"))).await;
+    cli.send(CliRequest::Cancel(CancelRequest {
+        target: CancelTarget::Job(second),
+        actor: identity("agent"),
+        force: false,
+        reason: None,
+    }))
+    .await;
+    assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
+    rig.step(4).await;
+    assert_eq!(a.queries(), 1);
+}
+
+#[tokio::test]
+async fn an_order_sees_a_broker_that_connected_before_its_turn() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    rig.join("lan-b").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    rig.start();
+    wait_connected(&[&a]).await;
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    let second = cli.submit(submit("remote", Some("linux"))).await;
+    settle().await;
+    let b = rig.broker("lan-b", Zone::Lan, Script::linux(Zone::Lan));
+    rig.step(2).await;
+    assert!(b.resumed(), "connected while the first order is probed");
+    rig.step(4).await;
+    let placed: Vec<JobId> = b.orders().into_iter().map(|o| o.job).collect();
+    assert_eq!(placed, [second]);
 }
 
 #[tokio::test]
