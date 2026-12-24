@@ -1000,3 +1000,26 @@ async fn a_full_job_volume_does_not_evict_the_cache_of_another_volume() {
     let rig = after_a_job_with_a_separate_cache_volume(100, 5000).await;
     assert!(rig.files.is_dir(&cache_dir("unused")));
 }
+
+#[tokio::test]
+async fn a_disk_failure_on_the_job_volume_keeps_the_cache_of_another_volume() {
+    let mut rig = Rig::new();
+    rig.settings.accept_min_free_disk_mb = Some(10_000);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.disk.set(Path::new("/"), 100);
+    rig.disk.set(&state_dir().join("cache"), 5000);
+    rig.script(
+        "job-1",
+        JobScript::new(vec![
+            StepScript::new(Duration::ZERO, 1).output(b"write: No space left on device\n")
+        ]),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    b.assign("job-1", 1, job(0, 0)).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::DiskInsufficient));
+    assert!(rig.files.is_dir(&cache_dir("unused")));
+}

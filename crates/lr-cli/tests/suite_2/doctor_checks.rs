@@ -835,6 +835,14 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
     assert!(cache_fit_start_warning(&files, &free(10, 1_021), root, 1)
         .await
         .is_none());
+    let unmeasured = cache_fit_start_warning(&files, &FakeDiskSpace::new(), root, 1)
+        .await
+        .unwrap();
+    assert!(
+        unmeasured.contains("max_size_gb is not checked"),
+        "{unmeasured}"
+    );
+    assert!(unmeasured.contains("free space"), "{unmeasured}");
     files.fail(Some("access denied"));
     let failed = cache_fit_start_warning(&files, &free(10, 1_000), root, 1)
         .await
