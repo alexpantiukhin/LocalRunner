@@ -113,8 +113,29 @@ pub struct LogQuery {
     pub follow: bool,
 }
 
+/// How long a followed log waits for the next run of a moved order this hub does not know.
+pub const NEXT_RUN_WITHIN: Duration = Duration::from_secs(30);
+
+/// Where a log was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundLog {
+    /// The broker's name.
+    pub broker: String,
+    /// The followed order was given back, and no next run appeared within [`NEXT_RUN_WITHIN`].
+    pub moved: bool,
+}
+
+impl FoundLog {
+    fn at(broker: String) -> FoundLog {
+        FoundLog {
+            broker,
+            moved: false,
+        }
+    }
+}
+
 /// Reads the log of `q.job` from the first broker that has it and hands the redacted text to
-/// `out` as it comes; the result is the broker's name. A refusal of the broker ends it.
+/// `out` as it comes; the result names the broker. A refusal of the broker ends it.
 /// Without `broker` a followed log is the one of the broker that holds the order now, and it
 /// goes on at the next broker when the order is given back; a log that is not followed is the
 /// one of a run that was given back only when the order has no other.
@@ -124,7 +145,7 @@ pub async fn find_log(
     q: &LogQuery,
     redactor: &Arc<Redactor>,
     out: &mut dyn FnMut(&str),
-) -> Result<String, String> {
+) -> Result<FoundLog, String> {
     find_log_with(client, broker, q, LogPrinter::new(redactor.clone()), out).await
 }
 
@@ -271,12 +292,12 @@ pub async fn find_log_with(
     q: &LogQuery,
     printer: LogPrinter,
     out: &mut dyn FnMut(&str),
-) -> Result<String, String> {
+) -> Result<FoundLog, String> {
     if q.follow && broker.is_none() {
         if let Some(b) = follow_owner(client, q, &printer, out).await? {
             let (_, problems) = reachable(client, None).await?;
             warn_unreachable(&problems);
-            return Ok(b);
+            return Ok(FoundLog::at(b));
         }
     }
     let (names, mut problems) = reachable(client, broker).await?;
@@ -292,7 +313,7 @@ pub async fn find_log_with(
         let refused = match end {
             LogEnd::Ended if q.follow => {
                 warn_unreachable(&problems);
-                return Ok(b);
+                return Ok(FoundLog::at(b));
             }
             LogEnd::Ended => {
                 found.push((b, held));
@@ -310,7 +331,7 @@ pub async fn find_log_with(
     if let Some((b, text)) = choose_log(without_moved(client, &q.job, found).await) {
         out(&text);
         warn_unreachable(&problems);
-        return Ok(b);
+        return Ok(FoundLog::at(b));
     }
     if let Ok((_, text, _)) =
         super::read_cmd::explain_with_detail(client, &q.job, broker, None).await
@@ -494,7 +515,8 @@ pub async fn log_on(
             out(text);
         }
     };
-    let broker = find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
+    let FoundLog { broker, .. } =
+        find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
     if let Some(header) = header.take() {
         out(&header);
     }

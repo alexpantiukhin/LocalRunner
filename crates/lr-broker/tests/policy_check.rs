@@ -320,6 +320,21 @@ fn explain_rules_names_every_rule() {
 }
 
 #[test]
+fn explain_rules_lists_the_runner_rules_after_the_others() {
+    let f = ok(
+        "[[rule]]\nname = \"ci-first\"\nwhen = { client_label = \"ci\" }\npriority = 100\n\n[[routing.rule]]\nname = \"big-box\"\nwhen = { project = \"x\" }\nrunner_order = [\"local:r2\", \"r3\"]\n\n[[routing.rule]]\nwhen = { mem_mb = { ge = 4096 } }\nrunner_order = [\"r1\"]\n",
+    );
+    assert_eq!(
+        explain_rules(&f),
+        [
+            "rule 1 ci-first (line 1): when client_label = \"ci\"; priority 100",
+            "runner rule 1 big-box: when project = \"x\"; runner_order [\"local:r2\", \"r3\"]",
+            "runner rule 2: when mem_mb >= 4096; runner_order [\"r1\"]",
+        ]
+    );
+}
+
+#[test]
 fn explain_rules_default_rule() {
     assert_eq!(
         explain_rules(&ok("")),

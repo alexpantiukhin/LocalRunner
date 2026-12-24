@@ -2539,12 +2539,23 @@ async fn the_header_without_arguments_or_record() {
 async fn a_regex_filters_the_log_without_the_header() {
     let flags = ["--regex", "^b[0-9]$"];
     assert_eq!(printed_log(record(&[], &[]), &flags).await, "b1\n");
-    let json = printed_log(record(&[], &[]), &["--regex", "^b", "--json"]).await;
-    let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
-    assert_eq!(
-        last,
-        serde_json::json!({"job": "j1", "broker": "office", "end": true})
-    );
+}
+
+#[tokio::test]
+async fn the_last_json_line_of_a_search_names_the_profile_and_the_arguments() {
+    let bound = [("ref", "main"), ("token", "abc def")];
+    for search in [["--regex", "^b"], ["--grep", "b1"], ["--grep", "nothing"]] {
+        let flags = [search[0], search[1], "--json"];
+        let json = printed_log(record(&[], &bound), &flags).await;
+        assert!(!json.contains("=== job "), "{json}");
+        let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last,
+            serde_json::json!({"job": "j1", "broker": "office", "end": true,
+                "profile": "unit", "args": {"ref": "main", "token": "***"}}),
+            "{search:?}"
+        );
+    }
 }
 
 #[tokio::test]

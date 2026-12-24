@@ -2132,6 +2132,20 @@ fn only_one_side_gets_the_stop_window() {
     }
 }
 
+#[test]
+fn a_window_that_cannot_be_claimed_is_closed_and_no_update_begins() {
+    use lr_cli::commands::stop_window::StopWindow;
+    let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1_795_459_151_000));
+    let root = TempDir::new("stop-window-unclaimed");
+    let window =
+        StopWindow::open(root.path(), &clock, std::time::Duration::from_secs(300)).unwrap();
+    std::fs::remove_dir(&window.dir).unwrap();
+    std::fs::write(&window.dir, "").unwrap();
+    assert!(window.close(), "no update has begun");
+    let refused = window.begin(&clock).unwrap_err();
+    assert!(refused.contains("has stopped waiting"), "{refused}");
+}
+
 fn hubless() -> Case {
     case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)")
 }

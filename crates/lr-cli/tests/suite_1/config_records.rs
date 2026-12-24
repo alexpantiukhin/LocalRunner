@@ -767,3 +767,48 @@ async fn add_runner_rule_edits_broker_policy() {
     assert!(loaded(&read()).routing.rules.is_empty());
     assert!(read().starts_with(start), "{}", read());
 }
+
+#[tokio::test]
+async fn a_rule_is_recognized_in_every_form_its_condition_is_written_in() {
+    let head = "[[routing.rule]]\nname = \"gpu\"\nrunner_order = [\"r2\"]\n";
+    let sized = "{ project = \"x\", mem_mb = { ge = 4096 } }";
+    let either = "{ any = [{ project = \"x\" }, { project = \"y\" }] }";
+    for (when, written) in [
+        (sized, "\n[routing.rule.when]\nproject = \"x\"\nmem_mb = { ge = 4096 }\n"),
+        (
+            sized,
+            "\n# why\n[routing.rule.when] # here\nproject = 'x' # this one\nmem_mb = { ge = 4_096 } # big\n",
+        ),
+        (
+            sized,
+            "\n[routing.rule.when]\nproject = \"x\"\n\n[routing.rule.when.mem_mb]\nge = 4096 # big\n",
+        ),
+        (sized, "when.project = \"x\"\nwhen.mem_mb.ge = 4096\n"),
+        (
+            either,
+            "\n[[routing.rule.when.any]]\nproject = \"x\"\n\n[[routing.rule.when.any]]\nproject = \"y\" # other\n",
+        ),
+        (
+            either,
+            "\n[routing.rule.when]\nany = [\n  { project = \"x\" }, # one\n  { project = \"y\" },\n]\n",
+        ),
+    ] {
+        for text in [format!("{head}{written}"), format!("{head}{written}").replace('\n', "\r\n")] {
+            let dir = TempDir::new("records-rule-forms");
+            let layout = layout_with(&dir, &text);
+            let roles = FakeControl::new(false, true);
+            let add = |when: &str| Record::AddRunnerRule {
+                name: "gpu".into(),
+                when: when.into(),
+                runners: vec!["r2".into()],
+            };
+            let again = run(&layout, add(when), &roles).await;
+            assert_eq!(again.code, Ok(0), "{text}: {} {}", again.out, again.err);
+            assert!(again.out.contains("already present"), "{text}: {}", again.out);
+            let other = run(&layout, add("{ project = \"z\" }"), &roles).await;
+            let refused = other.code.unwrap_err();
+            assert!(refused.contains("remove it first"), "{refused}");
+            assert_eq!(std::fs::read_to_string(policy(&layout)).unwrap(), text);
+        }
+    }
+}
