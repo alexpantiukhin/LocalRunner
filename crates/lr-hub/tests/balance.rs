@@ -178,11 +178,7 @@ async fn the_metric_setting_chooses_the_figure() {
             ..load(0, fill_bp)
         }))
     };
-    for (metric, placed) in [
-        ("fill", [1, 0]),
-        ("busy", [1, 0]),
-        ("runs", [0, 1]),
-    ] {
+    for (metric, placed) in [("fill", [1, 0]), ("busy", [1, 0]), ("runs", [0, 1])] {
         let lan = Lan::start(vec![figures(10, 5, 100), figures(20, 1, 200)], metric).await;
         lan.place().await;
         assert_eq!(lan.placed(), placed, "{metric}");
@@ -541,10 +537,7 @@ async fn explain_names_the_default_preference_and_the_compared_figure() {
             ..load(running, 0)
         }))
     };
-    for (metric, figure) in [
-        ("busy", "busy 90s"),
-        ("runs", "runs 7"),
-    ] {
+    for (metric, figure) in [("busy", "busy 90s"), ("runs", "runs 7")] {
         let lan = Lan::start(vec![figures(0), lan(None)], metric).await;
         let job = lan.place().await;
         assert_eq!(
@@ -782,10 +775,7 @@ async fn a_zone_stage_that_is_not_the_first_only_breaks_ties() {
         rig.join("near").await;
         let script = |zone, runs| {
             let mut s = Script::linux(zone).start_now(true);
-            s.load = Some(BrokerLoad {
-                runs,
-                ..load(0, 0)
-            });
+            s.load = Some(BrokerLoad { runs, ..load(0, 0) });
             s
         };
         let far = rig.broker("far", Zone::Remote, script(Zone::Remote, far_runs));

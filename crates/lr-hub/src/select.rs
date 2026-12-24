@@ -1,14 +1,15 @@
 //! Broker choice (spec 3.1): the order's zone boundary first, then the zone groups of the
 //! order's preference (`[brokers]` with the matching `[[brokers.rule]]`), the brokers of a group
-//! queried in parallel, the choice among suitable ones by its strategy.
+//! queried in parallel, the choice among suitable ones by its stages.
 
 use crate::engine::Shared;
 use crate::ledger::{Ledger, Placement};
-use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneQuery};
+use crate::policy::{BrokersPolicy, ZoneQuery};
 use crate::rank::BrokerCandidate;
+use crate::stage::{describe, load_windows};
 use crate::LOCAL_BROKER;
 use lr_abstractions::Frame;
-use lr_core::{satisfies, JobId, QueueEntry, Requirements, Zone};
+use lr_core::{satisfies, JobId, Leftover, QueueEntry, Requirements, Zone};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode,
     RejectReason, RunnerCaps,
@@ -99,11 +100,19 @@ pub enum Answer {
     Unavailable,
     /// The broker was asked but not waited for, as it left an earlier query unanswered.
     NotAwaited,
-    /// The broker's runners, whether it would start the probed order now, and its load when the
-    /// query asked for it.
-    Runners(Vec<RunnerCaps>, Option<bool>, Option<BrokerLoad>),
+    /// The broker's runners, whether it would start the probed order now, and its figures.
+    Runners(Vec<RunnerCaps>, Option<bool>, Figures),
     /// The broker would refuse the probed order at intake: the code and text it would send.
     Refused(ReasonCode, String),
+}
+
+/// What a broker reports for the stages to compare.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Figures {
+    /// The loads the query asked for, by window in seconds.
+    pub loads: BTreeMap<u64, BrokerLoad>,
+    /// What the probed order would leave free.
+    pub leftover: Option<Leftover>,
 }
 
 /// Outcome of a broker choice.
@@ -208,8 +217,7 @@ impl Choice {
 
     async fn query(&self, brokers: &[Candidate]) -> BTreeMap<String, Answer> {
         let s = &self.shared;
-        let balanced = self.policy.preference(&self.entry).strategy == BrokerStrategy::Balanced;
-        let load_window_s = balanced.then_some(self.policy.balance_window_s);
+        let windows = self.windows();
         let asked_at = s.clock.now();
         let mut waits = Vec::new();
         let mut silent = Vec::new();
@@ -224,7 +232,8 @@ impl Choice {
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
                 req,
                 probe: self.probe_for(&b.name),
-                load_window_s,
+                load_window_s: windows.first().copied(),
+                more_windows_s: windows.iter().skip(1).copied().collect(),
             }))
             .ok()
             .is_some_and(|f| tx.try_send(f).is_ok());
@@ -271,7 +280,17 @@ impl Choice {
         let tried = self.tried_at(broker);
         let mut runners = reply.runners;
         runners.retain(|r| !tried.contains(&r.name));
-        Answer::Runners(runners, reply.start_now, reply.load)
+        let first = self.windows().first().copied().zip(reply.load);
+        let more = reply.more_loads.into_iter().map(|l| (l.window_s, l.load));
+        let figures = Figures {
+            loads: first.into_iter().chain(more).collect(),
+            leftover: reply.leftover,
+        };
+        Answer::Runners(runners, reply.start_now, figures)
+    }
+
+    fn windows(&self) -> Vec<u64> {
+        load_windows(&self.policy.preference(&self.entry).stages)
     }
 
     fn pick(
@@ -293,8 +312,12 @@ impl Choice {
         let mut ledger = self.shared.ledger();
         let (name, ranked) = self.first(&ledger, group, answers, fit)?;
         if let Some((job, gen)) = &self.job {
-            let rule = self.policy.preference(&self.entry).rule;
-            let placement = Placement { rule, ranked };
+            let preference = self.policy.preference(&self.entry);
+            let placement = Placement {
+                rule: preference.rule,
+                stages: describe(&preference.stages),
+                ranked,
+            };
             ledger.claim(job, *gen, name.clone(), placement);
         }
         Some(name)
@@ -310,7 +333,7 @@ impl Choice {
         let fitting: Vec<BrokerCandidate> = group
             .iter()
             .filter_map(|c| {
-                let Some(Answer::Runners(runners, now, load)) = answers.get(&c.name) else {
+                let Some(Answer::Runners(runners, now, figures)) = answers.get(&c.name) else {
                     return None;
                 };
                 let count = match fit {
@@ -318,15 +341,17 @@ impl Choice {
                     Fit::Now | Fit::Later => suitable(runners, &self.req).ok(),
                     Fit::WhenBack => fits_when_back(runners, &self.req).then_some(0),
                 }?;
-                let (running, own): (u32, &[JobId]) = load
-                    .as_ref()
-                    .map_or((0, &[]), |l| (l.running, l.own_running.as_slice()));
+                let in_work = figures.loads.values().next().map(|l| {
+                    l.running
+                        .saturating_add(ledger.unreported(&c.name, &l.own_running))
+                });
                 Some(BrokerCandidate {
                     name: c.name.clone(),
                     zone: c.zone,
                     runners: count,
-                    in_work: running.saturating_add(ledger.unreported(&c.name, own)),
-                    load: load.clone(),
+                    in_work,
+                    loads: figures.loads.clone(),
+                    leftover: figures.leftover,
                 })
             })
             .collect();

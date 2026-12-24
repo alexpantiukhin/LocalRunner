@@ -218,8 +218,7 @@ stage = [{ by = "resources", prefer = "largest", measure = "runners" }]
 #[tokio::test]
 async fn without_a_zone_stage_the_broker_order_beats_the_zone() {
     let mut rig = Rig::new();
-    rig.policy =
-        parse_hub_policy("[brokers]\norder = [\"far\", \"lan-a\"]\nstage = []").unwrap();
+    rig.policy = parse_hub_policy("[brokers]\norder = [\"far\", \"lan-a\"]\nstage = []").unwrap();
     rig.join("lan-a").await;
     rig.join("far").await;
     let lan_a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));

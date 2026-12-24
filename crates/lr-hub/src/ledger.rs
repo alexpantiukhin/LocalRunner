@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Placement {
     pub(crate) rule: Option<String>,
+    pub(crate) stages: String,
     pub(crate) ranked: Vec<(String, String)>,
 }
 
@@ -14,7 +15,7 @@ impl Placement {
             .rule
             .as_ref()
             .map_or_else(|| "default preference".into(), |r| format!("rule `{r}`"));
-        let mut out = format!("routing: {preference}");
+        let mut out = format!("routing: {preference}\n  stages: {}", self.stages);
         for (i, (name, reason)) in self.ranked.iter().enumerate() {
             out.push_str(&format!("\n  {}. {name}: {reason}", i + 1));
         }
@@ -117,6 +118,7 @@ mod tests {
     fn placement() -> Placement {
         Placement {
             rule: None,
+            stages: "zone local > lan > remote".into(),
             ranked: vec![("lan-a".into(), "configured order".into())],
         }
     }

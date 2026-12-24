@@ -208,8 +208,7 @@ pub fn staged(list: &str) -> lr_hub::HubPolicy {
     lr_hub::parse_hub_policy(&format!("[brokers]\nstage = {list}")).unwrap()
 }
 
-pub const MOST_RUNNERS: &str =
-    r#"[{ by = "zone", order = ["local", "lan", "remote"] }, { by = "resources", prefer = "largest", measure = "runners" }]"#;
+pub const MOST_RUNNERS: &str = r#"[{ by = "zone", order = ["local", "lan", "remote"] }, { by = "resources", prefer = "largest", measure = "runners" }]"#;
 
 pub fn submit(profile: &str, platform: Option<&str>) -> SubmitRequest {
     SubmitRequest {

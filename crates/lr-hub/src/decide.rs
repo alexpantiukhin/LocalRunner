@@ -6,7 +6,7 @@ use crate::select::{allowed_zones, broker_zone, Attempt, Candidate, Choice, Deci
 use crate::track::{Finished, Stage};
 use crate::turns::Turn;
 use lr_abstractions::{Level, OutboxKind, StoreError};
-use lr_core::{JobId, JobState, Timestamp};
+use lr_core::{JobId, JobState, RunnerStage, Timestamp};
 use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
     TriedRunner,
@@ -63,8 +63,9 @@ pub(crate) async fn unless_stopped<T>(
 }
 
 fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
-    let retry = spec.disk_retry.as_mut()?;
-    retry.avoid = retry.tried_at(broker);
+    if let Some(retry) = &mut spec.disk_retry {
+        retry.avoid = retry.tried_at(broker);
+    }
     serde_json::to_string(&order_payload(job, spec)).ok()
 }
 
@@ -103,9 +104,10 @@ impl Engine {
         &self,
         job: JobId,
         gen: Option<u64>,
-        spec: OrderSpec,
+        mut spec: OrderSpec,
         excluded: &BTreeMap<String, Timestamp>,
     ) -> Choice {
+        spec.runner_stages = self.runner_stages(&spec);
         let candidates = self
             .links
             .iter()
@@ -126,6 +128,12 @@ impl Engine {
             shared: self.s.clone(),
             patient: false,
         }
+    }
+
+    /// The stages the broker of `spec` is to order its runners by, as the policy says now.
+    pub(crate) fn runner_stages(&self, spec: &OrderSpec) -> Vec<RunnerStage> {
+        let entry = queue_entry(JobId(String::new()), spec);
+        self.policy.brokers.preference(&entry).runner_stages()
     }
 
     /// Puts the order in the line of those that choose a broker: the next one asks the brokers
@@ -276,6 +284,11 @@ impl Engine {
         }
         self.move_ended(job);
         let refused = self.locally_refused();
+        let stages = self
+            .tracks
+            .get(job)
+            .and_then(|t| t.spec.as_ref())
+            .map(|spec| self.runner_stages(spec));
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };
@@ -289,7 +302,11 @@ impl Engine {
         match decision {
             Decision::Chosen(name) => {
                 let mut saved = Ok(());
-                if track.tried_on_disk() {
+                let restaged = track.spec.as_mut().zip(stages).is_some_and(|(spec, now)| {
+                    let old = std::mem::replace(&mut spec.runner_stages, now);
+                    old != spec.runner_stages
+                });
+                if restaged || track.tried_on_disk() {
                     if let Some(payload) = track.spec.as_mut().and_then(|s| aimed_at(job, s, &name))
                     {
                         let now = self.s.clock.now();

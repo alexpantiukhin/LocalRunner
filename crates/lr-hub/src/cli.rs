@@ -96,6 +96,7 @@ impl Engine {
                         .into(),
             });
         }
+        spec.runner_stages = self.runner_stages(&spec);
         if req.dry_run {
             self.dry_run(spec, warnings, reply.clone());
             return None;

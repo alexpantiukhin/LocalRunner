@@ -2,9 +2,7 @@ use lr_core::{
     ClientView, Declared, Endpoint, JobId, Measure, Order, Prefer, QueueEntry, Requirements,
     ResourceStage, RunnerStage, Timestamp, ZoneRanking,
 };
-use lr_hub::{
-    parse_hub_policy, HubPolicy, LoadMetric, LoadStage, OnExpire, Stage, ZoneQuery,
-};
+use lr_hub::{parse_hub_policy, HubPolicy, LoadMetric, LoadStage, OnExpire, Stage, ZoneQuery};
 
 fn zones(steps: &[&str]) -> Stage {
     let steps: Vec<String> = steps.iter().map(|s| s.to_string()).collect();
@@ -268,7 +266,10 @@ fn a_bad_stage_is_refused_with_its_number_and_key() {
     for (stage, says) in [
         (r#"by = "size""#, "expected zone, resources or load"),
         (r#"by = "zone""#, "order"),
-        (r#"by = "zone", order = ["local", "lan"]"#, "each exactly once"),
+        (
+            r#"by = "zone", order = ["local", "lan"]"#,
+            "each exactly once",
+        ),
         (
             r#"by = "zone", order = ["local", "lan", "remote"], step = 1"#,
             "step",
@@ -292,10 +293,16 @@ fn a_bad_stage_is_refused_with_its_number_and_key() {
             "step",
         ),
         (r#"by = "load""#, "metric"),
-        (r#"by = "load", metric = "wait""#, "jobs, busy, runs or fill"),
+        (
+            r#"by = "load", metric = "wait""#,
+            "jobs, busy, runs or fill",
+        ),
         (r#"by = "load", metric = "jobs", window = "6h""#, "window"),
         (r#"by = "load", metric = "busy", step = 5"#, "step"),
-        (r#"by = "load", metric = "fill", prefer = "smallest""#, "prefer"),
+        (
+            r#"by = "load", metric = "fill", prefer = "smallest""#,
+            "prefer",
+        ),
     ] {
         let first = r#"{ by = "load", metric = "runs" }"#;
         let e = refused(&format!("[brokers]\nstage = [{first}, {{ {stage} }}]"));
@@ -367,7 +374,9 @@ fn a_rule_is_checked_like_the_defaults() {
 #[test]
 fn a_window_is_a_period() {
     let stage = |window: &str| {
-        format!("[brokers]\nstage = [{{ by = \"load\", metric = \"fill\", window = \"{window}\" }}]")
+        format!(
+            "[brokers]\nstage = [{{ by = \"load\", metric = \"fill\", window = \"{window}\" }}]"
+        )
     };
     for (text, seconds) in [
         ("1m", 60),
@@ -462,7 +471,9 @@ order = ["b"]
     assert!(e.contains("[[brokers.rule]] heavy: strategy"), "{e}");
     assert!(e.contains("[[brokers.rule]] 2: broker_zone_order"), "{e}");
     assert!(
-        e.contains(&format!("[[brokers.rule]] heavy: stage = [{remote}, {most}]\n")),
+        e.contains(&format!(
+            "[[brokers.rule]] heavy: stage = [{remote}, {most}]\n"
+        )),
         "{e}"
     );
     assert!(e.contains("[[brokers.rule]] 2: stage = []\n"), "{e}");
