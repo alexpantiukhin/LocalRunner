@@ -71,3 +71,4 @@ pub use tls::{
     channel_binding, pinned_client_config, provider, server_name, BrokerIdentity, CERT_FILE,
     EXPORTER_LABEL, KEY_FILE,
 };
+pub use unsent::SocketWarnings;

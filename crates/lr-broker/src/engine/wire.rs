@@ -7,14 +7,19 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc::error::TrySendError;
 
 const LOG_FRAME_TEXT: usize = 8 * 1024;
-const LOG_READ_FRAMES: usize = 512;
+const LOG_READ_FRAMES: usize = 32 * 1024;
+const OLD_HUB_READ_FRAMES: usize = 512;
 
-/// Cuts log text into the pieces of single frames, small enough that an answer to a query does
-/// not wait long behind the one that is being written. A text of more than
-/// `LOG_READ_FRAMES` such pieces is cut into larger ones, because a hub drops a log read that
-/// has 1024 frames it did not pass on yet.
 pub(crate) fn log_pieces(text: &str) -> Vec<&str> {
-    let size = text.len().div_ceil(LOG_READ_FRAMES);
+    split_text(text, LOG_FRAME_TEXT)
+}
+
+pub(crate) fn log_read_pieces(text: &str, small_frames: bool) -> Vec<&str> {
+    let most = match small_frames {
+        true => LOG_READ_FRAMES,
+        false => OLD_HUB_READ_FRAMES,
+    };
+    let size = text.len().div_ceil(most);
     split_text(text, size.clamp(LOG_FRAME_TEXT, CHUNK_TEXT_LIMIT))
 }
 
@@ -33,7 +38,6 @@ impl Engine {
         }
     }
 
-    /// Sends the answer to a query of a hub ahead of the job output that waits on the connection.
     pub(crate) fn answer(&self, conn: ConnId, msg: &BrokerToHub) {
         if let Ok(frame) = Frame::json(msg) {
             self.push(conn, Lane::Urgent, Out::Frame(frame));
@@ -100,7 +104,7 @@ impl Engine {
         if !c.backlog.is_empty() {
             c.outlet.drain.store(true, Ordering::SeqCst);
         }
-        while c.outlet.queued() < REPLAY_WINDOW {
+        while c.outlet.ordered_queued() < REPLAY_WINDOW {
             let Some(frame) = c.backlog.pop_front() else {
                 break;
             };

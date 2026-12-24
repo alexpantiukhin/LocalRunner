@@ -106,10 +106,24 @@ fn ipc_dialer() -> Result<Arc<dyn Dialer>, String> {
     )))
 }
 
-fn dialer(key: &Path) -> Result<Arc<dyn Dialer>, String> {
+fn socket_warnings(
+    logger: &Arc<Logger>,
+    clock: &Arc<dyn Clock>,
+    role: Role,
+) -> Arc<lr_net::SocketWarnings> {
+    use lr_abstractions::{Level, LogSink, Record};
+    let (logger, clock) = (logger.clone(), clock.clone());
+    Arc::new(lr_net::SocketWarnings::new(move |text| {
+        logger.write(&Record::new(clock.now(), Level::Warn, role, "net", text));
+    }))
+}
+
+fn dialer(key: &Path, warnings: Arc<lr_net::SocketWarnings>) -> Result<Arc<dyn Dialer>, String> {
     let tls: Option<Arc<dyn Dialer>> = if key.exists() {
         let key = ClientKey::load(key).map_err(|e| format!("{}: {e}", key.display()))?;
-        Some(Arc::new(TlsDialer::new(Arc::new(key))))
+        Some(Arc::new(
+            TlsDialer::new(Arc::new(key)).with_warnings(warnings),
+        ))
     } else {
         None
     };
@@ -191,7 +205,8 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
     merged.add(ipc.clone() as Arc<dyn Listener>);
     let tls = Arc::new(
         TlsListening::new(identity, registry.clone(), merged.clone(), addresses)
-            .with_join_desk(desk),
+            .with_join_desk(desk)
+            .with_warnings(socket_warnings(&logger, &clock, Role::Broker)),
     );
     if registry
         .should_listen(clock.now())
@@ -290,11 +305,12 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
             .await
             .map_err(|e| format!("hub IPC {address}: {e}"))?,
     );
+    let warnings = socket_warnings(&logger, &clock, Role::Hub);
     let hub = Hub::new(HubDeps {
         clock,
         store,
         ipc: ipc.clone(),
-        dialer: dialer(&layout.root.join(KEY_FILE))?,
+        dialer: dialer(&layout.root.join(KEY_FILE), warnings)?,
         local_broker: local_broker_configured(layout).then(|| layout.broker_ipc()),
         inspector: Arc::new(OsProcessInspector),
         files: Arc::new(StdFiles),
@@ -502,9 +518,10 @@ pub async fn runner(
     let applied = cfg.clone();
     let broker = broker_address(&dir, layout)?;
     crate::runner_file::record_start(layout, name, config)?;
+    let warnings = socket_warnings(&logger, &clock, Role::Runner);
     let agent = RunnerAgent::new(RunnerDeps {
         clock: clock.clone(),
-        dialer: dialer(&dir.join(KEY_FILE))?,
+        dialer: dialer(&dir.join(KEY_FILE), warnings)?,
         broker: broker.clone(),
         store,
         process: Arc::new(ExecRunner::new(clock)),

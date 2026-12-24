@@ -4,7 +4,7 @@ use crate::keys::ClientKey;
 use crate::slots::HANDSHAKE_TIMEOUT;
 use crate::stream::StreamTransport;
 use crate::tls::{channel_binding, client_config, server_name};
-use crate::unsent::bound_unsent;
+use crate::unsent::{bound_unsent, SocketWarnings};
 use async_trait::async_trait;
 use lr_abstractions::{Dialer, Peer, PeerAccess, Transport, TransportError};
 use lr_core::Endpoint;
@@ -18,12 +18,22 @@ use tokio_rustls::TlsConnector;
 /// [`PeerAccess::PinnedBroker`].
 pub struct TlsDialer {
     key: Arc<ClientKey>,
+    warnings: Arc<SocketWarnings>,
 }
 
 impl TlsDialer {
     /// A dialer proving `key` on every connection.
     pub fn new(key: Arc<ClientKey>) -> TlsDialer {
-        TlsDialer { key }
+        TlsDialer {
+            key,
+            warnings: Arc::new(SocketWarnings::silent()),
+        }
+    }
+
+    /// Reports refused socket options to `warnings`.
+    pub fn with_warnings(mut self, warnings: Arc<SocketWarnings>) -> TlsDialer {
+        self.warnings = warnings;
+        self
     }
 }
 
@@ -51,7 +61,7 @@ impl Dialer for TlsDialer {
                 .await
                 .map_err(|e| TransportError::Unreachable(format!("{address}: {e}")))?;
             let _ = tcp.set_nodelay(true);
-            let _ = bound_unsent(&tcp);
+            bound_unsent(&tcp, &self.warnings);
             let remote = tcp
                 .peer_addr()
                 .map_err(|e| TransportError::Io(e.to_string()))?;

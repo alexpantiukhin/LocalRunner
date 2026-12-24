@@ -9,19 +9,16 @@ use tokio::sync::{mpsc, watch};
 pub(crate) type ConnId = u64;
 
 pub(crate) const COMMAND_QUEUE: usize = 256;
+const URGENT_BURST: usize = 8;
 
 pub(crate) enum Out {
     Frame(Frame),
     Close,
 }
 
-/// Which of the two queues of a connection a frame waits in. The writer empties `Urgent` first;
-/// the frames of one lane keep their order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lane {
-    /// Answers to queries: short, and without a place in the stream of a job.
     Urgent,
-    /// Everything else, job output included.
     Ordered,
 }
 
@@ -37,14 +34,12 @@ fn used(lane: &mpsc::Sender<Out>) -> usize {
 }
 
 impl Outlet {
-    /// Frames that wait to be written, in both lanes.
-    pub(crate) fn queued(&self) -> usize {
-        used(&self.urgent) + used(&self.ordered)
+    pub(crate) fn ordered_queued(&self) -> usize {
+        used(&self.ordered)
     }
 
-    /// Queues `out`; gives it back when [`super::OUT_QUEUE_FRAMES`] frames already wait.
     pub(crate) fn push(&self, lane: Lane, out: Out) -> Result<(), TrySendError<Out>> {
-        if self.queued() >= super::OUT_QUEUE_FRAMES {
+        if used(&self.urgent) + used(&self.ordered) >= super::OUT_QUEUE_FRAMES {
             return Err(TrySendError::Full(out));
         }
         match lane {
@@ -117,6 +112,7 @@ pub(crate) async fn spawn(
     let mut writer_kill = kill_rx.clone();
     tokio::spawn(async move {
         let mut next = beat_clock.now().plus_secs(HEARTBEAT_INTERVAL_S);
+        let mut burst = 0;
         loop {
             let out = tokio::select! {
                 biased;
@@ -125,8 +121,14 @@ pub(crate) async fn spawn(
                     next = next.plus_secs(HEARTBEAT_INTERVAL_S);
                     Some(Out::Frame(heartbeat()))
                 }
-                Some(m) = urgent_rx.recv() => Some(m),
-                m = ordered_rx.recv() => m,
+                Some(m) = urgent_rx.recv(), if burst < URGENT_BURST || ordered_rx.is_empty() => {
+                    burst += 1;
+                    Some(m)
+                }
+                m = ordered_rx.recv() => {
+                    burst = 0;
+                    m
+                }
             };
             let Some(Out::Frame(frame)) = out else {
                 writer.close().await;
@@ -136,7 +138,7 @@ pub(crate) async fn spawn(
                 sent = writer.send(frame) => if sent.is_err() { break },
                 _ = killed(&mut writer_kill) => break,
             }
-            if urgent_rx.len() + ordered_rx.len() <= super::REPLAY_WINDOW / 2
+            if ordered_rx.len() <= super::REPLAY_WINDOW / 2
                 && wants.swap(false, Ordering::SeqCst)
                 && notify.send(Command::Drained { conn: id }).await.is_err()
             {

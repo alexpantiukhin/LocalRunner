@@ -1,5 +1,5 @@
 use super::conn::ConnId;
-use super::wire::log_pieces;
+use super::wire::log_read_pieces;
 use super::{Client, Engine};
 use crate::api::{
     access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, stats_view,
@@ -152,9 +152,18 @@ impl Engine {
                 tail,
                 client,
                 follow: true,
-                ..
+                small_frames,
             } => match self
-                .follow_log(conn, &viewer, call.req, &job, client.as_deref(), step, tail)
+                .follow_log(
+                    conn,
+                    &viewer,
+                    call.req,
+                    &job,
+                    client.as_deref(),
+                    step,
+                    tail,
+                    small_frames,
+                )
                 .await
             {
                 Ok(()) => return,
@@ -165,9 +174,10 @@ impl Engine {
                 step,
                 tail,
                 client,
+                small_frames,
                 ..
             } => match self.log(&viewer, &job, client.as_deref(), step, tail).await {
-                Ok(text) => return self.send_log(conn, call.req, &text),
+                Ok(text) => return self.send_log(conn, call.req, &text, small_frames),
                 Err(reply) => reply,
             },
             ReadRequest::Stats(f) => self.stats(&viewer, f).await,
@@ -215,8 +225,8 @@ impl Engine {
         ReadReply::Subscribed { sub }
     }
 
-    pub(crate) fn send_log(&mut self, conn: ConnId, req: u64, text: &str) {
-        let parts = log_pieces(text);
+    pub(crate) fn send_log(&mut self, conn: ConnId, req: u64, text: &str, small_frames: bool) {
+        let parts = log_read_pieces(text, small_frames);
         let last = parts.len().saturating_sub(1);
         let mut frames: Vec<_> = parts
             .into_iter()

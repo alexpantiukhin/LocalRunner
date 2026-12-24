@@ -22,7 +22,7 @@ pub(crate) fn silence_limit() -> Duration {
     Duration::from_secs(HEARTBEAT_INTERVAL_S.saturating_mul(u64::from(MISSED_HEARTBEATS_OFFLINE)))
 }
 
-pub(crate) const STREAM_FRAMES: usize = 1024;
+pub(crate) const STREAM_FRAMES: usize = 64 * 1024;
 
 type Key = (String, u64);
 
