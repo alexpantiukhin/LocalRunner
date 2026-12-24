@@ -244,6 +244,7 @@ On a machine without a working binary, take the release script instead (`install
 - **Several machines:** one by one, the broker first; all in the same window when the major protocol version changes. `localrunner runners` marks a runner whose version differs from the binary.
 - **Docker runners:** change the image tag, `docker compose pull`, `docker compose up -d` (see "Docker Compose").
 - **Plugin** (skills for the agent) is updated separately: `claude plugin marketplace update al-localrunner`, then `claude plugin update localrunner@al-localrunner --scope <scope>`, then restart Claude Code.
+- **From 0.34.0 or older to 0.35.0:** a `hub-policy.toml` with `strategy`, `broker_zone_order`, `balance_metric` or `balance_window` must move to stages, or the hub does not start (see "Upgrade from 0.34.0" in [Hub](#hub)).
 - Database schemas are upgraded at start with a backup; rolling back to an older version is not supported.
 - All details: "Autostart, stop, update, uninstall".
 
@@ -273,21 +274,32 @@ Configuration: `hub-policy.toml` in the configuration directory. It decides whic
 
 ```toml
 [brokers]
-order             = ["win-host", "linux-box"]   # names from hub join, in order
-strategy          = "first"                     # first | least_loaded | balanced
-broker_zone_order = ["local", "lan", "remote"]  # or "any": zones have no priority
-balance_metric    = "fill"                      # balanced: busy | runs | fill
-balance_window    = "24h"                       # balanced: the period the load is counted over
-query_timeout_s   = 3
-query_attempts    = 3
-zone_query        = "sequential"                # sequential | all
-query_retry_s     = 5
+order           = ["win-host", "linux-box"]     # names from hub join; decides after the stages
+query_timeout_s = 3
+query_attempts  = 3
+zone_query      = "sequential"                  # sequential | all
+query_retry_s   = 5
+
+[[brokers.stage]]                               # how brokers are compared, one stage after another
+by    = "zone"
+order = ["remote+lan", "local"]                 # zones may share a step
+
+[[brokers.stage]]
+by      = "resources"                           # what the order leaves free
+prefer  = "smallest"                            # smallest | largest
+measure = "memory"                              # memory | cpu | fill | runners
+step    = 4096                                  # optional: values in one bucket of 4096 MB are equal
+
+[[brokers.stage]]
+by     = "load"
+metric = "busy"                                 # jobs | busy | runs | fill
+window = "24h"                                  # optional, 1m to 365d
 
 [[brokers.rule]]                                # the first rule that matches the order wins
-name     = "heavy"
-when     = { mem_mb = { ge = 16384 } }
-order    = ["linux-box"]
-strategy = "balanced"
+name  = "heavy"
+when  = { mem_mb = { ge = 16384 } }
+order = ["linux-box"]                           # order, stage or both
+stage = [{ by = "load", metric = "jobs" }]
 
 [outbox]
 ttl_hours = 24                                  # how long an order waits for a broker
@@ -296,21 +308,45 @@ on_expire = "fail"                              # fail | keep
 
 Without the file the defaults apply. The zones a profile may run in are named by the profile itself (`zone` / `zones`, required, see the fields table below). An order limited to the zone `local` (`zones = ["local"]` in the profile or `--zones local`) goes only to a broker on that machine. On the broker's machine the hub does not join by code: the broker lets local users in by the `[[local_user]]` list in `policy.toml` (`install` adds you). Commands for working with jobs: see [Usage](#usage).
 
-**Which broker gets the order.** A broker that would start the order now is preferred to one where it would wait, the nearest zone first. Orders placed together choose their brokers one after another: the hub asks the brokers about the next order only after the previous one was sent, so a runner the previous one took no longer counts as free. An order that pauses between its query attempts does not hold up the others. Among equal brokers the strategy decides:
+**Which broker gets the order.** A broker that would start the order now is always preferred to one where it would wait: no stage makes an order wait for a preferred broker while another one is free. Orders placed together choose their brokers one after another: the hub asks the brokers about the next order only after the previous one was sent, so a runner the previous one took no longer counts as free. An order that pauses between its query attempts does not hold up the others. The rest is one mechanism, the list of stages `[[brokers.stage]]`: brokers equal on a stage go to the next one, and after the last stage `order` decides. Each stage compares one thing, named by `by`:
 
-- `first` (the default): the brokers in the order of `order`.
-- `least_loaded`: the broker with the most suitable runners, then `order`.
-- `balanced`: the broker with the fewest jobs in work (the running jobs it reports plus the orders of this hub placed there and not finished), then the one with the lowest load over `balance_window` (`30m`, `6h`, `7d`; from 1 minute to 365 days), then `order`. The load is `busy` (busy time of the runners), `runs` (the number of runs) or `fill` (the larger of the memory and the CPU share of the pool). A broker that reports no load (older than 0.34.0) comes last. The queued orders of another hub are not seen, so two hubs that send at the same moment may choose the same idle broker.
+| `by` | Compares | Keys |
+|---|---|---|
+| `zone` | the zone of the broker | `order`: every zone once, the most preferred first; `"remote+lan"` puts two zones on one step. Without this stage the zones have no priority. At most one per list |
+| `resources` | what the order leaves free on the runner it would get | `prefer`: `smallest` (pack tightly) or `largest`; `measure`: `memory` (MB), `cpu` (cores), `fill` (the smaller free share of memory and CPU) or `runners` (how many runners of the broker suit the order) |
+| `load` | the load of the broker, the lowest first | `metric`: `jobs` (in work now: the running jobs the broker reports plus the orders of this hub placed there and not finished), or over `window` (`30m`, `6h`, `7d`; from 1 minute to 365 days, 24h when omitted) `busy` (busy time of the runners), `runs` (the number of runs), `fill` (the larger of the memory and the CPU share of the pool) |
 
-`broker_zone_order` as a list keeps the choice inside the nearest zone that has a suitable broker; `"any"` makes all allowed brokers one group. A `[[brokers.rule]]` sets `order`, `broker_zone_order` or `strategy` (at least one) for the orders its `when` matches; what it leaves out comes from `[brokers]`, and a rule without `when` matches every order. The conditions are those of `[[rule]]` of the broker (see [Broker](#broker)) without `client_label`, `client_key` and `machine_id`, which only a broker knows. Neither a rule nor `"any"` widens the zones an order allows. `localrunner explain <job>` and `localrunner status <job>` show the choice (kept in the memory of the hub, so it is gone after a hub restart):
+`step` of a `resources` or `load` stage is optional: values in one bucket of that size are equal, so the next stage decides. It is in the unit of the figure: MB, cores, percent, runners, jobs or runs; for `busy` it is a period such as `"10m"`. A broker that reports no value for a stage (an earlier version) comes last on it. Without stages the list is one zone stage `["local", "lan", "remote"]`; an explicit empty list (`stage = []`) leaves only `order`. The queued orders of another hub are not seen, so two hubs that send at the same moment may choose the same idle broker.
+
+The zone and resources stages (except `runners`) also order the suitable runners inside the chosen broker, after its own `runner_order` (see [Broker](#broker)); without them the broker orders its runners by its own policy. This needs 0.35.0 on the broker.
+
+For example, "remote first, then lan, then local; inside a zone the tightest fit; then the least busy" is the three stages `zone` with `["remote", "lan", "local"]`, `resources` with `smallest` `memory`, and `load` with `busy`.
+
+A `[[brokers.rule]]` sets `order`, `stage` or both for the orders its `when` matches; its `stage` replaces the whole list, what it leaves out comes from `[brokers]`, and a rule without `when` matches every order. The conditions are those of `[[rule]]` of the broker (see [Broker](#broker)) without `client_label`, `client_key` and `machine_id`, which only a broker knows. Neither a rule nor a stage widens the zones an order allows. `localrunner explain <job> --verbose` and `localrunner status <job>` show the stages and the figures compared (kept in the memory of the hub, so they are gone after a hub restart):
 
 ```
 routing: rule `heavy`
-  1. linux-box: in work 0, fill 12%
-  2. win-host: in work 1, fill 40%, history 3600s of 86400s
+  stages: zone remote+lan > local; load jobs; load fill over 24h; then the configured order
+  1. linux-box: zone lan; in work 0; fill 12%
+  2. win-host: zone lan; in work 1; fill 40%, history 3600s of 86400s
 ```
 
-Commands: `localrunner policy add-broker-rule heavy --when '{ mem_mb = { ge = 16384 } }' --order linux-box --strategy balanced` (also `--zone-order any` or `--zone-order remote,lan,local`), `localrunner policy remove-broker-rule heavy`, `localrunner config set hub brokers.strategy balanced`.
+Commands (each shows the diff, writes a backup and reloads the hub; `--dry-run` writes nothing; `--rule NAME` works on the stages of a rule; places are counted from 1):
+
+```
+localrunner policy add-broker-stage --by zone --order remote,lan,local
+localrunner policy add-broker-stage --by resources --prefer smallest --measure memory --step 4096
+localrunner policy add-broker-stage --by load --metric busy --window 6h --at 2
+localrunner policy change-broker-stage 2 --window 24h
+localrunner policy move-broker-stage 3 1
+localrunner policy remove-broker-stage 2
+localrunner policy set-broker-stages "[{ by = 'load', metric = 'jobs' }]" --rule heavy "[]"
+localrunner policy add-broker-rule heavy --when '{ mem_mb = { ge = 16384 } }' --order linux-box --stages "[{ by = 'load', metric = 'jobs' }]"
+localrunner policy remove-broker-rule heavy
+localrunner config unset hub brokers.stage      # back to the default
+```
+
+**Upgrade from 0.34.0.** The keys `strategy`, `broker_zone_order`, `balance_metric` and `balance_window` are gone, in `[brokers]` and in the rules. A `hub-policy.toml` that still has them is refused: the hub does not start with it, and the error names the keys, shows the stages that do the same and prints the `localrunner policy set-broker-stages ...` command that puts them in the file. `upgrade` does not rewrite the file.
 
 ## Broker
 
@@ -378,7 +414,7 @@ priority = 50
 
 A condition value is a plain value (equality) or a table of tests: `in`, `prefix`, `glob`, `ne` for strings and `lt`, `le`, `gt`, `ge` for numbers, plus `any = [...]` and `not = {...}`. Rules with a condition on declared attributes (`source`, `project`, `profile`, `tag`, `label`, `submitter_label`, `platform`, `mem_mb`, `cpu`, `disk_mb`, `timeout_s`, `min_mem_mb`) are allowed only together with a positive `client_label` condition. A negative `priority` is allowed. There is no aging: under a constant stream of higher-priority orders a low-priority order can wait indefinitely; `[queue] age_after_min` from older files is ignored with a warning. Unknown tables and keys are rejected with a line number.
 
-**Which runner gets the order.** Among the runners that fit and are free the broker takes the first by `[routing] runner_order` (names; a runner that is not named comes after the named ones), then the nearest zone, then the one with the most free memory. A `[[routing.rule]]` gives its own `runner_order` to the orders its `when` matches; the first matching rule replaces the default list, and no `client_label` is required in it. It is a preference and not a reservation: when the named runner is busy, a free one takes the order. `explain` names what decided (`` runner order: runner rule `big-box` ``). `policy check` lists these rules (``runner rule 1 big-box: when ...; runner_order [...]``) and does not check the names of runners.
+**Which runner gets the order.** Among the runners that fit and are free the broker takes the first by `[routing] runner_order` (names; a runner that is not named comes after the named ones), then by the zone and resources stages the hub sent with the order (see [Hub](#hub)), then the nearest zone, then the one with the most free memory. A `[[routing.rule]]` gives its own `runner_order` to the orders its `when` matches; the first matching rule replaces the default list, and no `client_label` is required in it. It is a preference and not a reservation: when the named runner is busy, a free one takes the order. `explain` names what decided (`` runner order: runner rule `big-box` ``). `policy check` lists these rules (``runner rule 1 big-box: when ...; runner_order [...]``) and does not check the names of runners.
 
 ```toml
 [routing]
