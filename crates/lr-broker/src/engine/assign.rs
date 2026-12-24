@@ -2,6 +2,7 @@ use super::conn::ConnId;
 use super::hello::peer_kind;
 use super::retry::Retry;
 use super::slot::slot_name;
+use super::wire::log_pieces;
 use super::{Engine, Job};
 use crate::policy::CacheShare;
 use lr_abstractions::{Applied, Frame, Inbound, JobKey, Level, OutboxKind, StepUpdate, StoreError};
@@ -467,12 +468,16 @@ impl Engine {
                     );
                 }
                 self.feed_follows(&key, c.step, &c.text);
-                let msg = BrokerToHub::Chunk(Chunk {
-                    seq: 0,
-                    ..c.clone()
-                });
-                self.notify_hub(&key.client, &key.job, OutboxKind::Chunk, &msg)
-                    .await;
+                for piece in log_pieces(&c.text) {
+                    let msg = BrokerToHub::Chunk(Chunk {
+                        job: c.job.clone(),
+                        seq: 0,
+                        step: c.step,
+                        text: piece.to_string(),
+                    });
+                    self.notify_hub(&key.client, &key.job, OutboxKind::Chunk, &msg)
+                        .await;
+                }
                 self.ack_runner(conn, &c.job, c.seq);
             }
             RunnerToBroker::StepResult(s) => {

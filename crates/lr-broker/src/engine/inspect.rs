@@ -305,7 +305,7 @@ impl Engine {
                 more_loads.push(WindowLoad { window_s, load });
             }
         }
-        self.send(
+        self.answer(
             conn,
             &BrokerToHub::CapabilitiesReply(CapabilitiesReply {
                 req: q.req,

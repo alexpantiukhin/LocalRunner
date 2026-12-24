@@ -25,6 +25,7 @@ mod registry;
 mod slots;
 mod stream;
 mod tls;
+mod unsent;
 
 #[cfg(windows)]
 mod acl_windows;

@@ -3,6 +3,7 @@ use lr_proto::{HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 
 pub(crate) type ConnId = u64;
@@ -14,10 +15,43 @@ pub(crate) enum Out {
     Close,
 }
 
+/// Which of the two queues of a connection a frame waits in. The writer empties `Urgent` first;
+/// the frames of one lane keep their order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    /// Answers to queries: short, and without a place in the stream of a job.
+    Urgent,
+    /// Everything else, job output included.
+    Ordered,
+}
+
 pub(crate) struct Outlet {
-    pub(crate) out: mpsc::Sender<Out>,
+    urgent: mpsc::Sender<Out>,
+    ordered: mpsc::Sender<Out>,
     pub(crate) kill: watch::Sender<bool>,
     pub(crate) drain: Arc<AtomicBool>,
+}
+
+fn used(lane: &mpsc::Sender<Out>) -> usize {
+    lane.max_capacity() - lane.capacity()
+}
+
+impl Outlet {
+    /// Frames that wait to be written, in both lanes.
+    pub(crate) fn queued(&self) -> usize {
+        used(&self.urgent) + used(&self.ordered)
+    }
+
+    /// Queues `out`; gives it back when [`super::OUT_QUEUE_FRAMES`] frames already wait.
+    pub(crate) fn push(&self, lane: Lane, out: Out) -> Result<(), TrySendError<Out>> {
+        if self.queued() >= super::OUT_QUEUE_FRAMES {
+            return Err(TrySendError::Full(out));
+        }
+        match lane {
+            Lane::Urgent => self.urgent.try_send(out),
+            Lane::Ordered => self.ordered.try_send(out),
+        }
+    }
 }
 
 pub(crate) enum Command {
@@ -59,7 +93,8 @@ pub(crate) async fn spawn(
     clock: Arc<dyn Clock>,
 ) {
     let t: Arc<dyn Transport> = Arc::from(transport);
-    let (out, mut rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
+    let (urgent, mut urgent_rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
+    let (ordered, mut ordered_rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
     let (kill, kill_rx) = watch::channel(false);
     let drain = Arc::new(AtomicBool::new(false));
     let wants = drain.clone();
@@ -67,7 +102,12 @@ pub(crate) async fn spawn(
     let opened = Command::Opened {
         conn: id,
         peer: t.peer().clone(),
-        outlet: Outlet { out, kill, drain },
+        outlet: Outlet {
+            urgent,
+            ordered,
+            kill,
+            drain,
+        },
     };
     if cmds.send(opened).await.is_err() {
         return;
@@ -78,25 +118,25 @@ pub(crate) async fn spawn(
     tokio::spawn(async move {
         let mut next = beat_clock.now().plus_secs(HEARTBEAT_INTERVAL_S);
         loop {
-            let frame = tokio::select! {
-                m = rx.recv() => match m {
-                    Some(Out::Frame(f)) => f,
-                    Some(Out::Close) | None => {
-                        writer.close().await;
-                        break;
-                    }
-                },
+            let out = tokio::select! {
+                biased;
+                _ = killed(&mut writer_kill) => break,
                 _ = beat_clock.sleep_until(next) => {
                     next = next.plus_secs(HEARTBEAT_INTERVAL_S);
-                    heartbeat()
+                    Some(Out::Frame(heartbeat()))
                 }
-                _ = killed(&mut writer_kill) => break,
+                m = urgent_rx.recv() => m,
+                m = ordered_rx.recv() => m,
+            };
+            let Some(Out::Frame(frame)) = out else {
+                writer.close().await;
+                break;
             };
             tokio::select! {
                 sent = writer.send(frame) => if sent.is_err() { break },
                 _ = killed(&mut writer_kill) => break,
             }
-            if rx.len() <= super::REPLAY_WINDOW / 2
+            if urgent_rx.len() + ordered_rx.len() <= super::REPLAY_WINDOW / 2
                 && wants.swap(false, Ordering::SeqCst)
                 && notify.send(Command::Drained { conn: id }).await.is_err()
             {

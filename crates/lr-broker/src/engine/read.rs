@@ -1,4 +1,5 @@
 use super::conn::ConnId;
+use super::wire::log_pieces;
 use super::{Client, Engine};
 use crate::api::{
     access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, stats_view,
@@ -8,10 +9,10 @@ use crate::MAX_SUBSCRIPTIONS;
 use lr_abstractions::{Frame, JobFilter, JobKey, JobRecord, JobRow, StatsQuery};
 use lr_core::{JobId, JobState};
 use lr_proto::{
-    split_text, BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad,
-    QueueItem, ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
+    BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad, QueueItem,
+    ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
     RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WaitParts,
-    WireSource, CHUNK_TEXT_LIMIT,
+    WireSource,
 };
 
 const CAPACITY_WAITS: [&str; 4] = ["runner_busy", "memory", "cpu", "tag"];
@@ -190,7 +191,7 @@ impl Engine {
             }
             ReadRequest::Unknown => ReadReply::Unknown,
         };
-        self.send(
+        self.answer(
             conn,
             &BrokerToHub::ReadReply(ReadAnswer {
                 req: call.req,
@@ -214,7 +215,7 @@ impl Engine {
     }
 
     pub(crate) fn send_log(&mut self, conn: ConnId, req: u64, text: &str) {
-        let parts = split_text(text, CHUNK_TEXT_LIMIT);
+        let parts = log_pieces(text);
         let last = parts.len().saturating_sub(1);
         let mut frames: Vec<_> = parts
             .into_iter()

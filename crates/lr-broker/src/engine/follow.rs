@@ -1,10 +1,11 @@
 use super::conn::ConnId;
+use super::wire::log_pieces;
 use super::Engine;
 use crate::api::Viewer;
 use crate::MAX_SUBSCRIPTIONS;
 use lr_abstractions::{Frame, JobKey};
 use lr_core::JobId;
-use lr_proto::{split_text, BrokerToHub, LogChunk, ReadReply, CHUNK_TEXT_LIMIT};
+use lr_proto::{BrokerToHub, LogChunk, ReadReply};
 
 pub(crate) struct Follow {
     pub(crate) conn: ConnId,
@@ -14,7 +15,7 @@ pub(crate) struct Follow {
 }
 
 fn frames(req: u64, text: &str, end: bool) -> Vec<Frame> {
-    let mut out: Vec<Frame> = split_text(text, CHUNK_TEXT_LIMIT)
+    let mut out: Vec<Frame> = log_pieces(text)
         .into_iter()
         .filter(|p| !p.is_empty())
         .filter_map(|p| {

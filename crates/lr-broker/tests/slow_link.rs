@@ -196,7 +196,7 @@ async fn a_huge_log_still_fits_the_frames_a_hub_holds_for_one_read() {
 }
 
 #[tokio::test]
-async fn a_large_piece_of_output_reaches_the_hub_and_a_follower_in_small_frames() {
+async fn a_large_piece_of_output_reaches_the_hub_in_small_frames() {
     let h = Harness::start("");
     let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
     let mut hub = h.local_hub("alex").await;

@@ -5,6 +5,7 @@ use crate::listen_addr::ListenAddr;
 use crate::slots::{Limits, Slot, Slots};
 use crate::stream::StreamTransport;
 use crate::tls::{channel_binding, BrokerIdentity};
+use crate::unsent::bound_unsent;
 use async_trait::async_trait;
 use lr_abstractions::{Listener, Peer, PeerAccess, Transport, TransportError};
 use lr_core::Endpoint;
@@ -161,6 +162,7 @@ async fn handshake(
     shared: &Shared,
 ) -> Option<StreamTransport> {
     let _ = stream.set_nodelay(true);
+    let _ = bound_unsent(&stream);
     let mut tls = shared.acceptor.accept(stream).await.ok()?;
     let binding = channel_binding(tls.get_ref().1).ok()?;
     let gate = JoiningGate {
