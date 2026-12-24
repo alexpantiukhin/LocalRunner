@@ -92,9 +92,11 @@ impl Machine for Fake {
 
     async fn running(&self, _name: &str) -> Result<Option<Option<String>>, String> {
         let call = self.asked.fetch_add(1, Ordering::SeqCst);
-        Ok(match self.appears && call >= 2 {
-            true => Some(None),
-            false => self.running.clone(),
+        let stopped = self.done().iter().any(|d| d.starts_with("stop "));
+        Ok(match () {
+            _ if self.appears && call >= 2 => Some(None),
+            _ if stopped => None,
+            _ => self.running.clone(),
         })
     }
 
