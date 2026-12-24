@@ -8,7 +8,7 @@ use std::path::PathBuf;
 const MIN_PROCS: u32 = 512;
 const PROCS_PER_CPU: u32 = 256;
 
-fn mode(broker: Option<&WireLimits>, settings: &RunnerSettings) -> Enforce {
+pub(crate) fn mode(broker: Option<&WireLimits>, settings: &RunnerSettings) -> Enforce {
     settings.enforce.unwrap_or(match broker.map(|l| l.mode) {
         Some(WireEnforce::Limit) => Enforce::Limit,
         Some(WireEnforce::Kill) => Enforce::Kill,
@@ -68,7 +68,11 @@ pub(crate) fn job_limits(
 }
 
 /// The reason text of a job killed for exceeding a declared resource.
-pub(crate) fn exceeded_detail(e: &Exceeded) -> String {
+pub(crate) fn exceeded_detail(e: &Exceeded, mode: Enforce) -> String {
+    let ended = match mode {
+        Enforce::Limit => "held at the ceiling",
+        _ => "stopped there",
+    };
     let (key, declared) = match e.resource {
         LimitedResource::Memory => ("mem_mb", e.declared_mb.unwrap_or(e.limit_mb)),
         LimitedResource::Disk => ("disk_mb", e.declared_mb.unwrap_or(e.limit_mb)),
@@ -78,7 +82,7 @@ pub(crate) fn exceeded_detail(e: &Exceeded) -> String {
         .map(|d| format!("; {}", ceiling_rule(key, d, e.limit_mb)))
         .unwrap_or_default();
     format!(
-        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB{rule}; the peak is a lower bound: the job was stopped there; raise {key} in the profile",
+        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB{rule}; the peak is a lower bound: the job was {ended}; raise {key} in the profile",
         e.limit_mb, e.peak_mb
     )
 }

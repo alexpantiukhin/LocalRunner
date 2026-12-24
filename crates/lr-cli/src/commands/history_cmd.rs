@@ -363,7 +363,12 @@ pub fn show_lines_full(
     card.row("queued", format_time(s.queued_at));
     card.row("started", when(s.started_at));
     card.row("finished", when(s.finished_at));
-    card.row_opt("stopped", stopped.map(str::to_string));
+    if let Some(line) = stopped {
+        match line.strip_prefix("failed: ") {
+            Some(rest) => card.row("failed", rest.to_string()),
+            None => card.row("stopped", line.to_string()),
+        }
+    }
     if let Some(m) = s.peak_mem_mb {
         card.row("peak mem", format!("{m} MB"));
     }

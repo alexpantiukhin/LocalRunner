@@ -2,20 +2,21 @@
 //! brokers, with the details behind `--verbose`.
 
 use super::read_cmd::other_broker_lines;
+use super::ExplainArgs;
 use crate::dashboard::FitRow;
 use crate::render::Card;
 use lr_proto::{BlockingJob, WaitDetail, WaitParts};
 
-/// The card of the waiting order `job` held by `broker`; `rows` are the verdicts of the
-/// runners of all brokers, of which those of `broker` are left out.
+/// The card of the waiting order that `asked` names, held by `broker`; `rows` are the verdicts
+/// of the runners of all brokers, of which those of `broker` are left out.
 pub fn waiting_card(
-    job: &str,
+    asked: &ExplainArgs,
     broker: &str,
     parts: &WaitParts,
     detail: Option<&WaitDetail>,
     rows: &[FitRow],
-    verbose: bool,
 ) -> Card {
+    let (job, verbose) = (asked.job.as_str(), asked.verbose);
     let mut card = Card::new();
     card.row("why", parts.reason.as_str());
     card.row("job", job);
@@ -32,7 +33,7 @@ pub fn waiting_card(
     };
     block(&mut card, "other brokers", others);
     if !verbose {
-        card.row("details", format!("localrunner explain {job} --verbose"));
+        card.row("details", verbose_command(asked));
         return card;
     }
     block(&mut card, "not suitable", parts.unsuited.clone());
@@ -50,6 +51,17 @@ pub fn waiting_card(
         );
     }
     card
+}
+
+fn verbose_command(asked: &ExplainArgs) -> String {
+    let mut command = format!("localrunner explain {}", asked.job);
+    for (flag, value) in [("--broker", &asked.broker), ("--client", &asked.client)] {
+        if let Some(value) = value {
+            command.push_str(&format!(" {flag} {value}"));
+        }
+    }
+    command.push_str(" --verbose");
+    command
 }
 
 fn block(card: &mut Card, label: &str, lines: Vec<String>) {

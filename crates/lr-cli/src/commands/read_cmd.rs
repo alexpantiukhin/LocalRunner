@@ -166,7 +166,8 @@ pub fn other_broker_lines(holder: &str, rows: &[crate::dashboard::FitRow]) -> Ve
         .collect()
 }
 
-/// The one line that names why a job was stopped for exceeding a declared ceiling, read from the
+/// The one line that names why a job ended at a declared ceiling, `stopped:` only when the text
+/// says the job was stopped and `failed:` when it was held there or does not say, read from the
 /// text of `explain` (the runner writes `declared mem_mb exceeded: declared 4000 MB, ceiling
 /// 5000 MB, peak 5200 MB; raise mem_mb in the profile`): the resource, the claim, the peak and
 /// the ceiling, and what to do. `None` when the text names no such stop.
@@ -190,8 +191,15 @@ pub fn exceeded_line(explained: &str) -> Option<String> {
     let ceiling = mb(rest, "ceiling ")?;
     let peak = mb(rest, "peak ")?;
     let rule = ceiling_rule(key, claim, ceiling);
+    let (verdict, place, ended) = if rest.contains("the job was stopped there") {
+        ("stopped", "above", ": the job was stopped there")
+    } else if rest.contains("the job was held at the ceiling") {
+        ("failed", "at", ": the job was held at the ceiling")
+    } else {
+        ("failed", "at", "")
+    };
     Some(format!(
-        "stopped: {what} above the runner ceiling (claim {claim} MB, peak {peak} MB, ceiling {ceiling} MB); {rule}; the peak is a lower bound: the job was stopped there; raise {key} in the profile"
+        "{verdict}: {what} {place} the runner ceiling (claim {claim} MB, peak {peak} MB, ceiling {ceiling} MB); {rule}; the peak is a lower bound{ended}; raise {key} in the profile"
     ))
 }
 
@@ -244,8 +252,8 @@ async fn ran_on(client: &IpcClient, job: &JobId) -> Option<RanOn> {
 /// `explain <job>`.
 pub async fn explain_cmd(layout: &Layout, a: ExplainArgs) -> Result<i32, String> {
     let client = hub(layout).await?;
-    let job = JobId(a.job);
-    let found = explained(&client, &job, a.broker.as_deref(), a.client).await;
+    let job = JobId(a.job.clone());
+    let found = explained(&client, &job, a.broker.as_deref(), a.client.clone()).await;
     let hint = match &found {
         Ok(e) if e.text.starts_with("finished") => log_hint(layout, &client, &job, &e.broker).await,
         _ => None,
@@ -292,7 +300,7 @@ pub async fn explain_cmd(layout: &Layout, a: ExplainArgs) -> Result<i32, String>
         }
         print_json(&doc)?;
     } else if let Some(parts) = wait {
-        let card = waiting_card(&job.0, &broker, &parts, detail.as_ref(), &rows, a.verbose);
+        let card = waiting_card(&a, &broker, &parts, detail.as_ref(), &rows);
         for line in card.lines(&Out::detect()) {
             println!("{line}");
         }

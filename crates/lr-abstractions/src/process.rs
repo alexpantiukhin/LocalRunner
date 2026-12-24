@@ -94,10 +94,16 @@ pub struct Exceeded {
 }
 
 /// How the ceiling follows from the declared value of `key`, as `ceiling = mem_mb × 1.25`; the
-/// factor is the ratio of the two values.
+/// factor is the ratio of the two values to hundredths, and the text reads
+/// `ceiling ≈ mem_mb × 1.25 (rounded)` when that factor does not give the ceiling exactly.
 pub fn ceiling_rule(key: &str, declared_mb: u64, ceiling_mb: u64) -> String {
-    let pct = ceiling_mb.saturating_mul(100) / declared_mb.max(1);
-    format!("ceiling = {key} × {}.{:02}", pct / 100, pct % 100)
+    let declared = declared_mb.max(1);
+    let pct = ceiling_mb.saturating_mul(100) / declared;
+    let factor = format!("{}.{:02}", pct / 100, pct % 100);
+    match declared.saturating_mul(pct) == ceiling_mb.saturating_mul(100) {
+        true => format!("ceiling = {key} × {factor}"),
+        false => format!("ceiling ≈ {key} × {factor} (rounded)"),
+    }
 }
 
 /// Peaks measured over a job; `None` when nothing was measured.

@@ -1,12 +1,12 @@
 use crate::agent::Shared;
 use crate::hooks_config::apply_owner_env;
 use crate::job::{skip_steps, Final};
-use crate::limits::{exceeded_detail, job_limits};
+use crate::limits::{exceeded_detail, job_limits, mode};
 use crate::output::Forward;
 use crate::prepare::{job_temp, Prepared};
 use crate::source::{plan_source, SourcePlan};
 use lr_abstractions::{
-    CacheKey, JobOutcome, JobSpec, JobStep, Level, StopSignal, Usage, DEFAULT_CANCEL_GRACE,
+    CacheKey, Enforce, JobOutcome, JobSpec, JobStep, Level, StopSignal, Usage, DEFAULT_CANCEL_GRACE,
 };
 use lr_core::JobState;
 use lr_proto::{ReasonCode, WireCode};
@@ -62,9 +62,15 @@ fn merge_peaks(into: &mut Usage, from: &Usage) {
     into.peak_disk_mb = into.peak_disk_mb.max(from.peak_disk_mb);
 }
 
-fn final_of(out: &JobOutcome, peaks: &Usage, detail: Option<String>, disk_full: bool) -> Final {
+fn final_of(
+    out: &JobOutcome,
+    peaks: &Usage,
+    detail: Option<String>,
+    disk_full: bool,
+    enforce: Enforce,
+) -> Final {
     let (reason, detail) = match &out.exceeded {
-        Some(e) => (Some(ReasonCode::ResourceExceeded), Some(exceeded_detail(e))),
+        Some(e) => (Some(ReasonCode::ResourceExceeded), Some(exceeded_detail(e, enforce))),
         None if disk_full && out.state == JobState::Failed => (
             Some(ReasonCode::DiskInsufficient),
             Some(
@@ -240,5 +246,6 @@ pub(crate) async fn run_phases(shared: &Shared, p: Prepared<'_>, stop: StopSigna
     let (out, disk_full) = run_phase(shared, &p, phase, stop).await;
     merge_peaks(&mut peaks, &out.usage);
     cleanup.run().await;
-    final_of(&out, &peaks, None, disk_full)
+    let enforce = mode(spec.limits.as_ref(), &shared.job_settings());
+    final_of(&out, &peaks, None, disk_full, enforce)
 }
