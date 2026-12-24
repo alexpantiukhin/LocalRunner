@@ -869,7 +869,7 @@ async fn explain_gives_the_structured_detail_and_the_upper_bound_of_the_wait() {
             assert!(q.requested.is_some());
         }
     }
-    assert_eq!(line, Some(detail));
+    assert_eq!(line, Some(*detail));
     assert!(status.running[0].requested.is_some());
 }
 

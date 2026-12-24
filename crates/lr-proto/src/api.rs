@@ -1020,7 +1020,7 @@ pub enum ReadReply {
         /// Who the order waits for and the upper bound of the wait, for an order that waits
         /// for capacity; absent otherwise and from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<WaitDetail>,
+        detail: Option<Box<WaitDetail>>,
         /// The verdict of every runner known to the broker, except those offline for
         /// [`LONG_OFFLINE_S`] or longer; absent for a reader who may not see the fields of the
         /// order, for a finished job whose stored order is unreadable, and from an older broker.

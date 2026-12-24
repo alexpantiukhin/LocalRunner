@@ -542,7 +542,7 @@ impl Engine {
         ReadReply::Explain {
             job,
             text,
-            detail,
+            detail: detail.map(Box::new),
             fits,
             wait: parts,
         }

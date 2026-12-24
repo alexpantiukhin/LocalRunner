@@ -139,7 +139,7 @@ pub fn read_replies() -> Vec<ReadReply> {
         ReadReply::Explain {
             job: job(1),
             text: "waits for rule 2".into(),
-            detail: Some(lr_proto::WaitDetail {
+            detail: Some(Box::new(lr_proto::WaitDetail {
                 blocking: vec![lr_proto::BlockingJob {
                     slot: None,
                     job: job(2),
@@ -152,13 +152,18 @@ pub fn read_replies() -> Vec<ReadReply> {
                 unnamed: 1,
                 bound_s: 3000,
                 typical_s: None,
-            }),
+            })),
             fits: Some(vec![lr_proto::RunnerFit {
                 runner: "r1".into(),
                 fits: false,
                 reasons: vec!["adb not found".into()],
                 state: RunnerLiveness::Offline,
             }]),
+            wait: Some(Box::new(lr_proto::WaitParts {
+                reason: "the runner is busy".into(),
+                labels: vec!["work".into()],
+                ..Default::default()
+            })),
         },
         ReadReply::Fits {
             fits: vec![lr_proto::RunnerFit {

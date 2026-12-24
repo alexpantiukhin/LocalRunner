@@ -82,7 +82,7 @@ async fn explained(
                 return Ok(Explained {
                     broker: b,
                     text,
-                    detail,
+                    detail: detail.map(|d| *d),
                     wait,
                 })
             }
