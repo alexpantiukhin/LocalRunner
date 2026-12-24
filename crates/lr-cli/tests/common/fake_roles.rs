@@ -185,7 +185,8 @@ impl Roles for FakeRoles {
             if hanging == name {
                 std::future::pending::<()>().await;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let later = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+            tokio::time::sleep_until(later).await;
         }
         if self.link_once && self.link_asked.fetch_add(1, Ordering::SeqCst) > 0 {
             return LinkAnswer::Silent;
