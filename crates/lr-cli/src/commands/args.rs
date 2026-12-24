@@ -793,7 +793,7 @@ pub fn unknown_flag_report(
         return None;
     }
     cli.build();
-    let command = addressed_command(&cli, args);
+    let command = addressed_command(&cli, args, flag);
     let longs: Vec<&str> = command
         .get_arguments()
         .filter(|a| !a.is_hide_set())
@@ -828,11 +828,15 @@ pub fn unknown_flag_report(
 
 const SIMILAR_FLAGS: usize = 3;
 
-fn addressed_command<'a>(cli: &'a clap::Command, args: &[String]) -> &'a clap::Command {
+fn addressed_command<'a>(
+    cli: &'a clap::Command,
+    args: &[String],
+    unknown: &str,
+) -> &'a clap::Command {
     let mut command = cli;
     let mut words = args.iter().skip(1);
     while let Some(word) = words.next() {
-        if word == "--" {
+        if word == "--" || is_unknown_flag(word, unknown) {
             break;
         }
         if let Some(long) = word.strip_prefix("--") {
@@ -849,6 +853,18 @@ fn addressed_command<'a>(cli: &'a clap::Command, args: &[String]) -> &'a clap::C
         }
     }
     command
+}
+
+fn is_unknown_flag(word: &str, unknown: &str) -> bool {
+    if word.split('=').next() == Some(unknown) {
+        return true;
+    }
+    match (word.strip_prefix('-'), unknown.strip_prefix('-')) {
+        (Some(cluster), Some(short)) => {
+            !cluster.starts_with('-') && short.len() == 1 && cluster.contains(short)
+        }
+        _ => false,
+    }
 }
 
 fn likeness(typed: &str, long: &str) -> Option<usize> {

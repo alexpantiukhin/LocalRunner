@@ -369,8 +369,11 @@ pub fn grep_lines(text: &str, needle: &str, around: usize) -> String {
 /// stands before it.
 pub fn regex_lines(text: &str, pattern: &Regex, around: usize) -> String {
     matching_lines(text, around, |line| {
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        pattern.is_match(line.strip_suffix('\r').unwrap_or(line))
+        let line = match line.strip_suffix('\n') {
+            Some(ended) => ended.strip_suffix('\r').unwrap_or(ended),
+            None => line,
+        };
+        pattern.is_match(line)
     })
 }
 
