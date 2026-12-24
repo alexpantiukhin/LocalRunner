@@ -668,7 +668,7 @@ impl Job<'_> {
         replaced?;
         let dashboard_line = match dashboard_was_running && !self.dry_run {
             false => None,
-            true => Some(match roles.start_dashboard().await {
+            true => Some(match roles.start_dashboard(self.exe).await {
                 Ok(_) => (
                     Level::Info,
                     "dashboard: started again; the old link stopped working, get a new one with `localrunner dashboard`"
@@ -685,7 +685,7 @@ impl Job<'_> {
         let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() {
             true => Vec::new(),
-            false => roles.start_runner_services(&names).await,
+            false => roles.start_runner_services(&names, self.exe).await,
         };
         let left: std::collections::BTreeSet<String> = names
             .iter()

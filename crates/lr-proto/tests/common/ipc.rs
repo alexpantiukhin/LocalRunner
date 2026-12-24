@@ -230,12 +230,14 @@ pub fn control_replies() -> Vec<ControlReply> {
             since: Some(lr_core::Timestamp(7)),
             config_hash: None,
             running_job: None,
+            version: None,
         },
         ControlReply::Link {
             connected: true,
             since: None,
             config_hash: Some("ab".repeat(32)),
             running_job: Some("j1".into()),
+            version: Some("0.35.0".into()),
         },
     ]
 }

@@ -12,6 +12,7 @@ fn link(config_hash: Option<String>) -> ControlReply {
         since: None,
         config_hash,
         running_job: None,
+        version: None,
     }
 }
 

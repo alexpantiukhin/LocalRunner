@@ -459,9 +459,9 @@ pub trait Roles: Send + Sync {
     async fn dashboard_running(&self) -> bool {
         false
     }
-    /// Starts the dashboard of this user in the background; the link it prints, or why it did
-    /// not start.
-    async fn start_dashboard(&self) -> Result<String, String> {
+    /// Starts the dashboard of this user in the background from binary `exe`; the link it
+    /// prints, or why it did not start.
+    async fn start_dashboard(&self, _exe: &Path) -> Result<String, String> {
         Err("this installation cannot start a dashboard".into())
     }
     /// Stops the broker as [`stop_broker`] does.
@@ -481,6 +481,10 @@ pub trait Roles: Send + Sync {
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         Vec::new()
     }
+    /// What the control channel of runner `name` says of its link to the broker.
+    async fn runner_link(&self, _name: &str) -> super::upgrade_pool::LinkAnswer {
+        super::upgrade_pool::LinkAnswer::Silent
+    }
     /// The OS service of runner `name` when one is installed: whether it runs (`None`: the
     /// service manager did not say); `None` without a service.
     async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
@@ -488,7 +492,7 @@ pub trait Roles: Send + Sync {
     }
     /// Starts the OS services of runners `names` again, asking for administrator rights once;
     /// the names that were started. The default starts none.
-    async fn start_runner_services(&self, _names: &[String]) -> Vec<String> {
+    async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
     /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
@@ -649,7 +653,7 @@ impl Roles for IpcRoles<'_> {
         }
     }
 
-    async fn start_dashboard(&self) -> Result<String, String> {
+    async fn start_dashboard(&self, _exe: &Path) -> Result<String, String> {
         crate::dashboard::background_link(self.layout).await
     }
 
@@ -675,7 +679,7 @@ impl Roles for IpcRoles<'_> {
         .await
     }
 
-    async fn start_runner_services(&self, names: &[String]) -> Vec<String> {
+    async fn start_runner_services(&self, names: &[String], _exe: &Path) -> Vec<String> {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let mut args = super::rights::layout_args(self.layout);
         args.extend(["runner".into(), "restart-service".into()]);

@@ -308,7 +308,8 @@ fn link_reply_without_since_parses() {
             connected: true,
             since: None,
             config_hash: None,
-            running_job: None
+            running_job: None,
+            version: None
         }
     );
 }

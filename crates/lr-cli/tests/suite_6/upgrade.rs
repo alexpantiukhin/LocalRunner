@@ -11,7 +11,7 @@ use lr_cli::commands::upgrade_jobs::{
     after_wait_line, pages, spinner_line, Activity, RunningJob, WaitProgress,
 };
 use lr_cli::commands::upgrade_pool::{
-    plan_lines, report_lines, unset_secret_lines, Kind, PoolRunner, Reconnected,
+    plan_lines, report_lines, unset_secret_lines, Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use lr_cli::commands::RoleArg;
 use lr_cli::os_service::{Action, System};
@@ -143,6 +143,7 @@ struct Case {
     service_rights: bool,
     dashboard: bool,
     dashboard_fails: bool,
+    link: LinkAnswer,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
@@ -170,6 +171,7 @@ struct Outcome {
     said_err: Vec<String>,
     service_starts: Vec<Vec<String>>,
     dashboard_starts: usize,
+    started_from: Vec<std::path::PathBuf>,
     lived: Vec<String>,
     events: Vec<String>,
 }
@@ -189,6 +191,7 @@ async fn run(case: Case) -> Outcome {
     roles.dashboard = case.dashboard;
     roles.dashboard_fails = case.dashboard_fails;
     roles.is_live = case.live;
+    roles.link = case.link.clone();
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
     *roles.outcomes.lock().unwrap() = case
@@ -262,7 +265,9 @@ async fn run(case: Case) -> Outcome {
     let lived = roles.lived.lock().unwrap().clone();
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
+    let started_from = roles.started_from.lock().unwrap().clone();
     Outcome {
+        started_from,
         result,
         copies,
         told,
@@ -281,6 +286,13 @@ async fn run(case: Case) -> Outcome {
         dashboard_starts: roles
             .dashboard_starts
             .load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+fn answered(connected: bool, version: Option<&str>) -> LinkAnswer {
+    LinkAnswer::Link {
+        connected,
+        version: version.map(str::to_string),
     }
 }
 
@@ -307,6 +319,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_rights: true,
         dashboard: false,
         dashboard_fails: false,
+        link: answered(true, new.split_whitespace().next()),
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
         outcomes: Vec::new(),
@@ -1063,7 +1076,7 @@ fn report_of(o: &Outcome) -> String {
 
 #[tokio::test(start_paused = true)]
 async fn a_restarted_runner_of_this_installation_is_not_reported_as_still_on_the_old_version() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![
         peer("local:r1", "local:alex", Some("0.1.0"), true),
         peer("linux", "ci-1", Some("0.1.0"), true),
@@ -1081,7 +1094,7 @@ async fn a_restarted_runner_of_this_installation_is_not_reported_as_still_on_the
 
 #[tokio::test(start_paused = true)]
 async fn a_restarted_runner_is_warned_about_a_secret_it_reports_without_a_value_and_only_then() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![with_unset(
         peer("local:r1", "local:alex", Some("0.1.1"), true),
@@ -1095,7 +1108,7 @@ async fn a_restarted_runner_is_warned_about_a_secret_it_reports_without_a_value_
         "{said}"
     );
     assert!(!said.contains("not set here"), "{said}");
-    let mut quiet = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut quiet = hub_case();
     quiet.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     quiet.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
     let o = run(quiet).await;
@@ -1182,7 +1195,7 @@ async fn a_runner_service_left_stopped_ends_with_code_1_a_failed_result_and_the_
 
 #[tokio::test(start_paused = true)]
 async fn a_runner_that_did_not_reconnect_is_named() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.0"), false)];
     let started = tokio::time::Instant::now();
@@ -1199,7 +1212,7 @@ async fn a_runner_that_did_not_reconnect_is_named() {
 
 #[tokio::test(start_paused = true)]
 async fn a_runner_that_needs_longer_than_the_old_limit_to_start_is_not_reported_missing() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
     c.back_after = Some(std::time::Duration::from_secs(30));
@@ -1211,11 +1224,12 @@ async fn a_runner_that_needs_longer_than_the_old_limit_to_start_is_not_reported_
 
 #[tokio::test(start_paused = true)]
 async fn a_hub_that_does_not_answer_ends_the_reconnect_check_within_the_bound() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
-    let mut silent = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut silent = hub_case();
     silent.pool = c.pool.clone();
+    silent.after_restart = Vec::new();
     let started = tokio::time::Instant::now();
     run(silent).await;
     let never_back = started.elapsed();
@@ -1239,7 +1253,7 @@ async fn a_hub_that_does_not_answer_ends_the_reconnect_check_within_the_bound() 
 
 #[tokio::test(start_paused = true)]
 async fn a_runner_missing_from_a_readable_pool_did_not_reconnect() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![peer("local:other", "local:alex", Some("0.1.1"), true)];
     let o = run(c).await;
@@ -1249,7 +1263,7 @@ async fn a_runner_missing_from_a_readable_pool_did_not_reconnect() {
 
 #[tokio::test(start_paused = true)]
 async fn a_runner_back_on_another_version_is_named_with_it() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
     let o = run(c).await;
@@ -2092,4 +2106,106 @@ fn only_one_side_gets_the_stop_window() {
         assert!(begins != closes, "begins {begins}, closes {closes}");
         window.remove();
     }
+}
+
+fn hubless() -> Case {
+    case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)")
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_dashboard_and_the_runner_services_start_from_the_installed_binary() {
+    let installed = Path::new("bin").join(format!("localrunner{}", std::env::consts::EXE_SUFFIX));
+    let mut c = hub_case();
+    c.dashboard = true;
+    let o = run(c).await;
+    assert_eq!(o.started_from, vec![installed.clone()]);
+    let mut c = hubless();
+    c.service_runner = Some(Some(false));
+    let o = run(c).await;
+    assert_eq!(o.started_from, vec![installed]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_runner_that_says_it_is_back_ends_the_check_at_once() {
+    let started = tokio::time::Instant::now();
+    let o = run(hubless()).await;
+    assert!(
+        started.elapsed() < RECONNECT_WITHIN,
+        "{:?}",
+        started.elapsed()
+    );
+    let said = report_of(&o);
+    assert!(said.trim_start().starts_with("ok"), "{said}");
+    assert!(!said.contains("reconnect"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_runner_that_cannot_be_asked_is_reported_at_once() {
+    for (link, why) in [
+        (
+            LinkAnswer::Unaskable("its service runs under its own account".into()),
+            "its service runs under its own account",
+        ),
+        (
+            answered(true, None),
+            "its control channel does not report a version",
+        ),
+    ] {
+        let mut c = hubless();
+        c.link = link;
+        let started = tokio::time::Instant::now();
+        let o = run(c).await;
+        assert!(
+            started.elapsed() < RECONNECT_WITHIN,
+            "{:?}",
+            started.elapsed()
+        );
+        let said = report_of(&o);
+        assert!(
+            said.contains(&format!(
+                "r1: not known whether it reconnected: there is no hub, and {why}"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("broker"), "{said}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_silent_or_unconnected_runner_is_waited_for_and_named_as_asked() {
+    for (link, line) in [
+        (
+            LinkAnswer::Silent,
+            "r1: not known whether it reconnected: there is no hub, and its control channel did not answer within 60 s",
+        ),
+        (
+            answered(false, Some("0.1.1")),
+            "r1: did not reconnect within 60 s",
+        ),
+    ] {
+        let mut c = hubless();
+        c.link = link;
+        let started = tokio::time::Instant::now();
+        let o = run(c).await;
+        assert!(
+            started.elapsed() >= RECONNECT_WITHIN,
+            "{:?}",
+            started.elapsed()
+        );
+        let said = report_of(&o);
+        assert!(said.contains(line), "{said}");
+        assert!(!said.contains("listed no runners"), "{said}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_runner_on_another_version_is_named_with_it() {
+    let mut c = hubless();
+    c.link = answered(true, Some("0.1.0"));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("r1: reconnected on version 0.1.0, not 0.1.1"),
+        "{said}"
+    );
 }

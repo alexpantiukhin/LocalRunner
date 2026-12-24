@@ -178,6 +178,23 @@ pub fn config_refusal(layout: &Layout, name: &str) -> Option<String> {
     .map(|e| format!("{}: {e}", path.display()))
 }
 
+/// What the control channel of a restarted runner of this installation said, asked on a node
+/// without a hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAnswer {
+    /// The runner answered.
+    Link {
+        /// Whether it has a welcomed session with its broker.
+        connected: bool,
+        /// Its `localrunner` version; `None` from a build that does not report it.
+        version: Option<String>,
+    },
+    /// Nothing answered on the channel now; a runner that is still starting looks like this.
+    Silent,
+    /// The channel cannot answer this user, for this reason.
+    Unaskable(String),
+}
+
 /// Whether a runner that `upgrade` restarted came back to its broker on the new version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reconnected {
@@ -192,6 +209,8 @@ pub enum Reconnected {
     /// The check could not read the pool (the broker answered late or not at all), so it is
     /// not known whether the runner is back.
     Unread(String),
+    /// There is no hub and the runner itself could not tell, for this reason.
+    Unasked(String),
 }
 
 /// The lines about the secrets that a runner `upgrade` restarted has no value for now, read from
@@ -244,6 +263,9 @@ pub fn report_lines(
             Reconnected::Unread(why) => Some(format!(
                 "{name}: not known whether it reconnected: the check could not read the pool within {} s ({why}); look at it: localrunner runners",
                 RECONNECT_WITHIN.as_secs()
+            )),
+            Reconnected::Unasked(why) => Some(format!(
+                "{name}: not known whether it reconnected: there is no hub, and {why}; check it: localrunner doctor"
             )),
             Reconnected::OtherVersion(v) => Some(format!(
                 "{name}: reconnected on version {v}, not {}; check which binary it runs: localrunner doctor",
