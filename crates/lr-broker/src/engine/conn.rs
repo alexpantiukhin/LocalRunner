@@ -125,7 +125,7 @@ pub(crate) async fn spawn(
                     next = next.plus_secs(HEARTBEAT_INTERVAL_S);
                     Some(Out::Frame(heartbeat()))
                 }
-                m = urgent_rx.recv() => m,
+                Some(m) = urgent_rx.recv() => Some(m),
                 m = ordered_rx.recv() => m,
             };
             let Some(Out::Frame(frame)) = out else {
@@ -178,6 +178,32 @@ mod tests {
     use lr_abstractions::fakes::{channel_pair, ManualClock};
     use lr_abstractions::PeerAccess;
     use lr_core::{Endpoint, Timestamp};
+
+    #[tokio::test]
+    async fn frames_queued_before_the_engine_forgets_a_connection_are_still_written() {
+        let clock = Arc::new(ManualClock::new(Timestamp(0)));
+        let peer = Peer {
+            endpoint: Endpoint::Ipc {
+                os_user: "alex".into(),
+            },
+            key: None,
+            access: PeerAccess::Local,
+        };
+        let (client, server) = channel_pair(clock.clone(), peer.clone(), peer);
+        let (tx, mut rx) = mpsc::channel(2);
+        spawn(1, Box::new(server), tx, clock).await;
+        let Some(Command::Opened { outlet, .. }) = rx.recv().await else {
+            panic!("the connection is announced first");
+        };
+        for (lane, body) in [(Lane::Ordered, b"1"), (Lane::Urgent, b"0")] {
+            let frame = Frame::from_bytes(body.to_vec());
+            assert!(outlet.push(lane, Out::Frame(frame)).is_ok());
+        }
+        drop(outlet);
+        assert_eq!(client.recv().await.unwrap().as_bytes(), b"0");
+        assert_eq!(client.recv().await.unwrap().as_bytes(), b"1");
+        assert!(client.recv().await.is_err());
+    }
 
     #[tokio::test]
     async fn reader_waits_for_room_in_the_command_queue_and_loses_nothing() {
