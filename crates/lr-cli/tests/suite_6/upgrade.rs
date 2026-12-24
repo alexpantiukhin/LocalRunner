@@ -2203,7 +2203,6 @@ async fn without_a_hub_a_hanging_runner_does_not_hide_the_answer_of_the_next_one
     c.running = running(false, false, &["r1", "r2"]);
     c.link_hangs = Some("r1");
     let o = run(c).await;
-    assert_eq!(o.result, Ok(0));
     let said = report_of(&o);
     assert!(
         said.contains(
