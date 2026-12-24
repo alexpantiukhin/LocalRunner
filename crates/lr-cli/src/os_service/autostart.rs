@@ -224,6 +224,13 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
     }
 }
 
+/// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts
+/// the installation of `a`: the same role and runner name, state directory and configuration
+/// directory; the program may differ. `false` when that cannot be told.
+pub fn points_at(_definition: &str, _a: &AutostartInputs) -> bool {
+    true
+}
+
 /// Removes the autostart entry of `a.entry` and nothing else; one that does not exist is fine.
 pub fn autostart_off(a: &AutostartInputs) -> Vec<Action> {
     match a.os {

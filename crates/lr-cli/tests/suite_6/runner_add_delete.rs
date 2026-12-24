@@ -1,12 +1,17 @@
 use crate::common::TempDir;
 use async_trait::async_trait;
+use lr_abstractions::{OutboxKind, RunnerStore};
 use lr_cli::commands::confirm::Console;
-use lr_cli::commands::runner_dir_cmd::{add_with, delete_with, Machine};
+use lr_cli::commands::runner_dir_cmd::{add_with, delete_with, Login, Machine};
 use lr_cli::commands::service_cmd::entries;
 use lr_cli::commands::up_cmd::{running_roles, selection};
 use lr_cli::init::NodeRole;
-use lr_cli::os_service::autostart::Entry;
+use lr_cli::os_service::autostart::{autostart_on, points_at, AutostartInputs, Entry};
+use lr_cli::os_service::{Action, Os};
 use lr_cli::paths::Layout;
+use lr_core::{JobId, Timestamp};
+use lr_store::{runner_db_held, runner_db_jobs, SqliteRunnerStore};
+use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +21,9 @@ use std::sync::Mutex;
 struct Fake {
     services: Vec<String>,
     logins: Vec<String>,
+    foreign: Vec<String>,
+    takes: Option<String>,
+    occupies: Option<PathBuf>,
     running: Option<Option<String>>,
     stop_fails: bool,
     done: Mutex<Vec<String>>,
@@ -33,8 +41,20 @@ impl Machine for Fake {
         self.services.iter().any(|s| s == name)
     }
 
-    fn login_entry(&self, entry: &Entry) -> bool {
-        self.logins.contains(&entry.name())
+    fn login_entry(&self, _layout: &Layout, entry: &Entry) -> Login {
+        if let Some(path) = &self.occupies {
+            std::fs::write(path, "taken meanwhile").unwrap();
+        }
+        match () {
+            _ if self.logins.contains(&entry.name()) => Login::Ours,
+            _ if self.foreign.contains(&entry.name()) => Login::Unknown,
+            _ => Login::Absent,
+        }
+    }
+
+    fn jobs(&self, _layout: &Layout, _name: &str) -> Result<BTreeSet<String>, String> {
+        let stopped = self.done().iter().any(|d| d.starts_with("stop "));
+        Ok(self.takes.clone().filter(|_| stopped).into_iter().collect())
     }
 
     fn autostart_off(&self, _layout: &Layout, entry: &Entry) -> Result<(), String> {
@@ -404,4 +424,171 @@ async fn the_commands_add_a_runner_and_delete_it_while_it_runs() {
     assert_eq!(deleted.status.code(), Some(0), "{deleted:?}");
     assert_eq!(layout.runner_names(), ["r1"]);
     assert!(!running_roles(&layout).await.runners.contains(&name));
+}
+
+#[tokio::test]
+async fn delete_leaves_the_autostart_of_another_installation() {
+    let dir = TempDir::new("delete-foreign-autostart");
+    let layout = with(&dir, &["gpu"]);
+    let machine = Fake {
+        foreign: vec!["runner-gpu".into(), "runner".into()],
+        ..Fake::default()
+    };
+    let (code, said) = delete(&layout, "gpu", true, None, &machine).await;
+    assert_eq!(code, Ok(0), "{said}");
+    assert!(machine.done().is_empty(), "{:?}", machine.done());
+    assert!(said.contains("autostart runner-gpu: left"), "{said}");
+    assert!(said.contains("autostart runner: left"), "{said}");
+}
+
+fn inputs(os: Os, root: &str, entry: Entry) -> AutostartInputs {
+    AutostartInputs {
+        os,
+        exe: PathBuf::from("/opt/bin/localrunner"),
+        entry,
+        state_dir: PathBuf::from(root),
+        config_dir: None,
+        home: PathBuf::from("/home/u"),
+        uid: 1000,
+        user: "u".into(),
+        principal: "1000".into(),
+    }
+}
+
+fn definition(a: &AutostartInputs) -> String {
+    autostart_on(a)
+        .into_iter()
+        .find_map(|action| match action {
+            Action::WriteFile { contents, .. } | Action::WriteUtf16 { contents, .. } => {
+                Some(contents)
+            }
+            _ => None,
+        })
+        .expect("a definition")
+}
+
+#[test]
+fn an_autostart_definition_points_at_one_installation() {
+    let gpu = || Entry::Runner(Some("gpu".into()));
+    for os in [Os::Windows, Os::Linux, Os::MacOs] {
+        let ours = inputs(os, "/srv/my state&%$", gpu());
+        let text = definition(&ours);
+        assert!(points_at(&text, &ours), "{os:?}: {text}");
+        let other = inputs(os, "/srv/other", gpu());
+        assert!(!points_at(&definition(&other), &ours), "{os:?}");
+        let unnamed = inputs(os, "/srv/my state&%$", Entry::Runner(None));
+        assert!(!points_at(&definition(&unnamed), &ours), "{os:?}");
+        assert!(!points_at(&text, &unnamed), "{os:?}");
+        assert!(points_at(&definition(&unnamed), &unnamed), "{os:?}");
+        let config = AutostartInputs {
+            config_dir: Some(PathBuf::from("/srv/config")),
+            ..ours.clone()
+        };
+        assert!(!points_at(&definition(&config), &ours), "{os:?}");
+        assert!(!points_at("garbage", &ours), "{os:?}");
+    }
+    let ours = inputs(Os::Windows, "/srv/state", gpu());
+    let exported = "<Task><Actions><Exec><Command>x.exe</Command><Arguments>runner run --name gpu --background --state-dir \"/srv/state\"</Arguments></Exec></Actions></Task>";
+    assert!(points_at(exported, &ours));
+}
+
+#[tokio::test]
+async fn delete_refuses_a_runners_directory_that_is_a_link() {
+    let dir = TempDir::new("delete-linked-parent");
+    let layout = empty(&dir);
+    let other = dir.path().join("other").join("runner");
+    std::fs::create_dir_all(other.join("gpu")).unwrap();
+    std::fs::write(other.join("gpu").join("keep"), "k").unwrap();
+    link_dir(&other, &layout.root.join("runner"));
+    let machine = Fake::default();
+    let (refused, _) = delete(&layout, "gpu", true, None, &machine).await;
+    assert!(refused.unwrap_err().contains("link"));
+    assert!(machine.done().is_empty());
+    assert!(other.join("gpu").join("keep").is_file());
+}
+
+#[tokio::test]
+async fn delete_keeps_a_runner_that_took_a_job_while_it_was_stopped() {
+    let dir = TempDir::new("delete-took-job");
+    let layout = with(&dir, &["gpu"]);
+    let machine = Fake {
+        running: Some(None),
+        takes: Some("j-9".into()),
+        logins: vec!["runner-gpu".into()],
+        ..Fake::default()
+    };
+    let (refused, _) = delete(&layout, "gpu", true, None, &machine).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("j-9"), "{refused}");
+    assert_eq!(machine.done(), ["stop gpu"]);
+    assert_eq!(layout.runner_names(), ["gpu"]);
+}
+
+#[tokio::test]
+async fn a_runner_database_tells_who_holds_it_and_its_jobs() {
+    let dir = TempDir::new("runner-probe");
+    let db = dir.path().join("runner.db");
+    assert!(!runner_db_held(&db).unwrap());
+    assert!(runner_db_jobs(&db).unwrap().is_empty());
+    let store = SqliteRunnerStore::open(&db).unwrap();
+    store.accept_seq(&JobId("j-1".into()), 1).await.unwrap();
+    store
+        .push_outbox(
+            &JobId("j-2".into()),
+            OutboxKind::Chunk,
+            "{}".into(),
+            Timestamp(1),
+        )
+        .await
+        .unwrap();
+    assert!(runner_db_held(&db).unwrap());
+    assert_eq!(
+        runner_db_jobs(&db).unwrap().into_iter().collect::<Vec<_>>(),
+        ["j-1", "j-2"]
+    );
+    drop(store);
+    assert!(!runner_db_held(&db).unwrap());
+}
+
+#[test]
+fn delete_refuses_a_runner_whose_process_it_cannot_reach() {
+    let dir = TempDir::new("delete-held");
+    let layout = empty(&dir);
+    std::fs::create_dir_all(layout.runner_dir("gpu")).unwrap();
+    let _held = SqliteRunnerStore::open(&layout.runner_dir("gpu").join("runner.db")).unwrap();
+    let refused = localrunner(&layout, &["runner", "delete", "gpu", "--yes"]);
+    assert_ne!(refused.status.code(), Some(0), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("cannot be reached"), "{said}");
+    assert_eq!(layout.runner_names(), ["gpu"]);
+    assert!(layout.runner_dir("gpu").join("runner.db").is_file());
+}
+
+#[test]
+fn an_add_that_fails_leaves_nothing_behind() {
+    let dir = TempDir::new("add-rollback");
+    let layout = with(&dir, &["r1"]);
+    let template = layout.config_file("runner.toml");
+    let text = std::fs::read_to_string(&template).unwrap();
+    std::fs::remove_file(&template).unwrap();
+    std::fs::create_dir(&template).unwrap();
+    assert!(add(&layout, "gpu", &Fake::default()).is_err());
+    assert_eq!(layout.runner_names(), ["r1"]);
+    std::fs::remove_dir(&template).unwrap();
+    std::fs::write(&template, &text).unwrap();
+    add(&layout, "gpu", &Fake::default()).expect("the name is free again");
+
+    let dir = TempDir::new("add-rollback-two");
+    let layout = empty(&dir);
+    std::fs::create_dir_all(layout.root.join("runner")).unwrap();
+    let machine = Fake {
+        occupies: Some(layout.runner_dir("gpu")),
+        ..Fake::default()
+    };
+    assert!(add(&layout, "gpu", &machine).is_err());
+    assert!(
+        layout.runner_names().is_empty(),
+        "the default one is gone too"
+    );
+    assert!(layout.runner_dir("gpu").is_file(), "what was there stays");
 }

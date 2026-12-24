@@ -13,6 +13,7 @@ use crate::paths::Layout;
 use crate::runner_config::check_runner_name;
 use async_trait::async_trait;
 use lr_proto::{ControlReply, DownMode, IpcChannel, RunnerControl};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -21,13 +22,26 @@ const ROLE_WORDS: [&str; 4] = ["hub", "broker", "runner", "all"];
 const REMOVE_TRIES: u32 = 10;
 const REMOVE_PAUSE: Duration = Duration::from_millis(200);
 
+/// What the login entry of a runner is to this installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// There is no such entry.
+    Absent,
+    /// The entry starts a runner of this installation.
+    Ours,
+    /// The entry starts another installation, or what it starts cannot be read.
+    Unknown,
+}
+
 /// What `runner add` and `runner delete` learn from the machine and do to it.
 #[async_trait]
 pub trait Machine: Send + Sync {
     /// Whether runner `name` is installed as an OS service.
     fn service_installed(&self, name: &str) -> bool;
-    /// Whether a login entry of this user starts `entry`.
-    fn login_entry(&self, entry: &Entry) -> bool;
+    /// The login entry of `entry` of this user.
+    fn login_entry(&self, layout: &Layout, entry: &Entry) -> Login;
+    /// The jobs the database of runner `name` knows.
+    fn jobs(&self, layout: &Layout, name: &str) -> Result<BTreeSet<String>, String>;
     /// Removes the login entry of `entry`.
     fn autostart_off(&self, layout: &Layout, entry: &Entry) -> Result<(), String>;
     /// `None` when runner `name` does not run, otherwise the job it runs, if any.
@@ -54,9 +68,18 @@ impl Machine for ThisMachine<'_> {
         runner_service::installed(Os::current(), name)
     }
 
-    fn login_entry(&self, entry: &Entry) -> bool {
-        lr_net::current_os_user()
+    fn login_entry(&self, _layout: &Layout, entry: &Entry) -> Login {
+        match lr_net::current_os_user()
             .is_ok_and(|user| runner_service::login_entry_of(Os::current(), &user, entry))
+        {
+            true => Login::Ours,
+            false => Login::Absent,
+        }
+    }
+
+    fn jobs(&self, layout: &Layout, name: &str) -> Result<BTreeSet<String>, String> {
+        lr_store::runner_db_jobs(&layout.runner_dir(name).join("runner.db"))
+            .map_err(|e| e.to_string())
     }
 
     fn autostart_off(&self, layout: &Layout, entry: &Entry) -> Result<(), String> {
@@ -192,12 +215,13 @@ pub fn add_with(
             created.push(default);
         }
     }
-    let unnamed = machine.login_entry(&Entry::Runner(None));
+    let on = |entry: Entry| machine.login_entry(layout, &entry) == Login::Ours;
+    let unnamed = on(Entry::Runner(None));
     let autostart = unnamed
-        || machine.login_entry(&Entry::Hub)
-        || existing.iter().any(|n| {
-            machine.login_entry(&Entry::Runner(Some(n.clone()))) || machine.service_installed(n)
-        });
+        || on(Entry::Hub)
+        || existing
+            .iter()
+            .any(|n| on(Entry::Runner(Some(n.clone()))) || machine.service_installed(n));
     for default in &created {
         create(layout, default, in_container, out)?;
         say(
@@ -348,7 +372,10 @@ pub async fn delete_with(
     if crate::roles::runner_base_name(layout, None, None) == name {
         entries.push(Entry::Runner(None));
     }
-    for entry in entries.iter().filter(|e| machine.login_entry(e)) {
+    for entry in entries
+        .iter()
+        .filter(|e| machine.login_entry(layout, e) == Login::Ours)
+    {
         machine.autostart_off(layout, entry)?;
         say(
             console.out,
