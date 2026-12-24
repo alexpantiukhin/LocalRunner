@@ -376,9 +376,7 @@ pub fn regex_lines(text: &str, pattern: &Regex, around: usize) -> String {
 
 fn matching_lines(text: &str, around: usize, matches: impl Fn(&str) -> bool) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let hits: Vec<usize> = (0..lines.len())
-        .filter(|i| matches(lines[*i]))
-        .collect();
+    let hits: Vec<usize> = (0..lines.len()).filter(|i| matches(lines[*i])).collect();
     let mut out = String::new();
     let mut next = 0usize;
     for hit in hits {

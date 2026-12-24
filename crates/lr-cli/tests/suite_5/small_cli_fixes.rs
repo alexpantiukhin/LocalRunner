@@ -77,8 +77,14 @@ fn refused(args: &[&str]) -> String {
 #[test]
 fn an_unknown_flag_shows_similar_flags_and_usage_before_the_release() {
     let err = refused(&["log", "j1", "--gerp", "x"]);
-    let at = |needle: &str| err.find(needle).unwrap_or_else(|| panic!("{needle}: {err}"));
-    assert!(at("unexpected argument '--gerp'") < at("similar flags: --grep"), "{err}");
+    let at = |needle: &str| {
+        err.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {err}"))
+    };
+    assert!(
+        at("unexpected argument '--gerp'") < at("similar flags: --grep"),
+        "{err}"
+    );
     assert!(at("similar flags: --grep") < at("Usage: "), "{err}");
     assert!(at("Usage: ") < at("newer release"), "{err}");
     assert!(err.contains("localrunner log"), "{err}");
@@ -93,7 +99,10 @@ fn an_unknown_flag_shows_similar_flags_and_usage_before_the_release() {
 #[test]
 fn an_unknown_flag_unlike_any_other_lists_the_flags_of_the_command() {
     let err = refused(&["--state-dir", "log", "history", "show", "--zzzzzzzz=1"]);
-    assert!(err.contains("flags of `localrunner history show`: "), "{err}");
+    assert!(
+        err.contains("flags of `localrunner history show`: "),
+        "{err}"
+    );
     for flag in ["--broker", "--json", "--state-dir", "--config-dir"] {
         assert!(err.contains(flag), "{flag}: {err}");
     }

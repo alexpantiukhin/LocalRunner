@@ -71,7 +71,10 @@ fn log_takes_regex_like_grep() {
     assert!(parse(&["--regex", "a", "--full"]).is_err());
     assert!(parse(&["--regex", "a", "-f"]).is_err());
     let said = parse(&["--regex", "("]).unwrap_err().to_string();
-    assert!(said.contains("--regex") && said.contains("unclosed group"), "{said}");
+    assert!(
+        said.contains("--regex") && said.contains("unclosed group"),
+        "{said}"
+    );
 }
 
 #[test]
