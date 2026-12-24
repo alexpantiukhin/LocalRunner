@@ -831,10 +831,10 @@ impl Job<'_> {
         names: &[String],
     ) -> (Vec<(String, Reconnected)>, Vec<PoolRunner>) {
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
-        let answers = futures_util::future::join_all(
-            names.iter().map(|name| self.ask_runner(roles, name, until)),
-        )
-        .await;
+        let mut answers = Vec::new();
+        for name in names {
+            answers.push(self.ask_runner(roles, name, until).await);
+        }
         let mut seen = Vec::new();
         let mut listed = Vec::new();
         for (name, answer) in names.iter().zip(answers) {

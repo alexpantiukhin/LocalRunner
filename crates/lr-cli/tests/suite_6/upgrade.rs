@@ -1,6 +1,7 @@
 use crate::common::fake_roles::{with_runner, FakeRoles, Update, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
+#[cfg(unix)]
 use lr_cli::commands::down_cmd::{IpcRoles, Roles};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_cmd::RECONNECT_WITHIN;
@@ -183,6 +184,9 @@ struct Outcome {
 async fn run(case: Case) -> Outcome {
     let dir = TempDir::new("upgrade");
     let layout = with_runner(&dir);
+    for name in &case.running.runners {
+        std::fs::create_dir_all(layout.runner_dir(name)).unwrap();
+    }
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.events = case.events.clone();
@@ -2199,6 +2203,7 @@ async fn without_a_hub_a_hanging_runner_does_not_hide_the_answer_of_the_next_one
     c.running = running(false, false, &["r1", "r2"]);
     c.link_hangs = Some("r1");
     let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
     let said = report_of(&o);
     assert!(
         said.contains(
