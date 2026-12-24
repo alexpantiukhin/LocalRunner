@@ -13,7 +13,6 @@ use lr_cli::runner_lock;
 use lr_core::{JobId, Timestamp};
 use lr_store::JobRecords;
 use lr_store::{runner_db_held, runner_db_jobs, SqliteRunnerStore};
-use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -587,7 +586,7 @@ async fn a_runner_database_tells_who_holds_it_and_its_jobs() {
     assert!(runner_db_held(&db).unwrap());
     assert_eq!(
         runner_db_jobs(&db).unwrap().into_iter().collect::<Vec<_>>(),
-        ["j-1", "j-2"]
+        [("j-1".to_string(), (0, 1)), ("j-2".to_string(), (1, 0))]
     );
     drop(store);
     assert!(!runner_db_held(&db).unwrap());
