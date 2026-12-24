@@ -125,6 +125,81 @@ async fn remove_takes_the_entry_out_and_deletes_its_file() {
     assert!(!toml.contains("TOKEN"), "{toml}");
 }
 
+fn two_runners(dir: &TempDir) -> Layout {
+    let layout = with_runner(dir);
+    std::fs::create_dir_all(layout.runner_dir("r2")).unwrap();
+    std::fs::write(layout.config_file("runner.toml"), RUNNER).unwrap();
+    layout
+}
+
+async fn remove(layout: &Layout, runner: &str, name: &str) -> (Result<i32, String>, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = remove_with(
+        layout,
+        runner,
+        name,
+        false,
+        false,
+        false,
+        &FakeElevator::new(Ok(0)),
+        &FakeControl::new(false, false),
+        &mut out,
+        &mut err,
+    )
+    .await;
+    (code, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn a_secret_of_a_runner_without_an_own_copy_does_not_reach_its_sibling() {
+    let dir = TempDir::new("secret-sibling");
+    let layout = two_runners(&dir);
+    let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "s3cret").await;
+    assert_eq!(code, Ok(0), "{out}");
+    let own = layout.runner_dir("r1").join("runner.toml");
+    assert!(std::fs::read_to_string(own).unwrap().contains("TOKEN"));
+    let template = layout.config_file("runner.toml");
+    assert_eq!(std::fs::read_to_string(template).unwrap(), RUNNER);
+    assert!(!layout.runner_dir("r2").join("runner.toml").exists());
+}
+
+#[tokio::test]
+async fn a_secret_of_an_unknown_runner_is_refused_before_its_value_is_written() {
+    let dir = TempDir::new("secret-unknown");
+    let layout = two_runners(&dir);
+    let mut a = args("TOKEN", ValueSource::Stdin);
+    a.runner = "r11".into();
+    let (code, _) = set(&layout, a, "s3cret").await;
+    assert!(code.unwrap_err().contains("r11"));
+    assert!(!layout.root.join("secrets").exists());
+    let (code, _) = remove(&layout, "r11", "TOKEN").await;
+    assert!(code.unwrap_err().contains("r11"));
+}
+
+#[tokio::test]
+async fn remove_keeps_a_value_file_that_the_template_still_names() {
+    let dir = TempDir::new("secret-template");
+    let layout = two_runners(&dir);
+    let value = layout.root.join("secrets").join("r1").join("TOKEN");
+    std::fs::create_dir_all(value.parent().unwrap()).unwrap();
+    std::fs::write(&value, "s3cret").unwrap();
+    let from = toml::Value::String(format!("file:{}", value.display()));
+    let text = format!("{RUNNER}\n[secret.TOKEN]\nfrom = {from}\n");
+    let template = layout.config_file("runner.toml");
+    std::fs::write(&template, &text).unwrap();
+
+    let (code, out) = remove(&layout, "r1", "TOKEN").await;
+    assert_eq!(code, Ok(0), "{out}");
+    let own = std::fs::read_to_string(layout.runner_dir("r1").join("runner.toml")).unwrap();
+    assert!(!own.contains("TOKEN"), "{own}");
+    assert_eq!(std::fs::read_to_string(&template).unwrap(), text);
+    assert!(value.exists(), "r2 reads the value through the template");
+    assert!(
+        out.contains("kept") && out.contains(&template.display().to_string()),
+        "{out}"
+    );
+}
+
 fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
     use lr_proto::{RunnerInfo, WireCapabilities, WireSecret};
     RunnerInfo {

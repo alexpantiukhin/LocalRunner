@@ -1,4 +1,5 @@
 use lr_cli::commands::admin_cmd::read_broker_policy;
+use lr_cli::commands::config_cmd::target_word;
 use lr_cli::config_edit::{resolve_with, validate, Target};
 use lr_cli::paths::{default_root, service_root, Layout};
 use std::cell::RefCell;
@@ -24,6 +25,10 @@ fn targets_parse() {
     assert_eq!(
         "runner:ci".parse::<Target>().unwrap(),
         Target::Runner("ci".into())
+    );
+    assert_eq!(
+        "runner-template".parse::<Target>().map(|t| target_word(&t)),
+        Ok("runner-template".to_string())
     );
     assert!("runner:".parse::<Target>().is_err());
     assert!("nope".parse::<Target>().is_err());

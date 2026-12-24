@@ -210,7 +210,7 @@ fn cli_surface_lists_config() {
             assert!(has_long(c, flag), "{path:?} has no --{flag}");
         }
     }
-    for target in ["broker", "hub", "runner:r1", "logging"] {
+    for target in ["broker", "hub", "runner:r1", "runner-template", "logging"] {
         Cli::try_parse_from(["localrunner", "config", "set", target, "cpu", "-1"])
             .unwrap_or_else(|e| panic!("{target}: {e}"));
     }

@@ -757,29 +757,51 @@ async fn a_runner_with_an_own_copy_edits_it_and_says_so() {
     assert!(!r.out.contains("edits the template"), "{}", r.out);
 }
 
-#[tokio::test]
-async fn a_runner_without_an_own_copy_edits_the_template_and_says_so() {
-    let dir = TempDir::new("config-template");
-    let layout = with_runner(&dir);
+fn runner_template() -> Target {
+    "runner-template".parse().unwrap()
+}
+
+fn two_runners(dir: &TempDir) -> Layout {
+    let layout = with_runner(dir);
     std::fs::write(template_file(&layout), RUNNER).unwrap();
-    assert!(!runner_file(&layout).exists());
+    std::fs::create_dir_all(layout.runner_dir("r2")).unwrap();
+    layout
+}
+
+#[tokio::test]
+async fn a_runner_without_an_own_copy_gets_one_from_the_template_and_its_sibling_keeps_the_template(
+) {
+    let dir = TempDir::new("config-template");
+    let layout = two_runners(&dir);
     let roles = FakeControl::new(false, true);
     let elevator = FakeElevator::new(Ok(0));
+
+    let mut dry = set(r1(), "cpu", "2");
+    dry.dry_run = true;
+    let r = run(&layout, dry, false, &roles, &elevator).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(r.out.contains("+cpu = 2"), "{}", r.out);
+    assert!(!runner_file(&layout).exists(), "a dry run writes nothing");
+
     let r = run(&layout, set(r1(), "cpu", "2"), false, &roles, &elevator).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
-    assert!(read(&template_file(&layout)).contains("cpu = 2"));
-    assert!(!runner_file(&layout).exists());
+    assert_eq!(
+        read(&runner_file(&layout)),
+        RUNNER.replace("cpu = 1", "cpu = 2")
+    );
+    assert_eq!(read(&template_file(&layout)), RUNNER);
+    assert!(!layout.runner_dir("r2").join("runner.toml").exists());
     assert!(
-        r.out
-            .contains("edits the template: every runner without an own copy reads it"),
+        r.out.contains("creates its own copy from the template")
+            && r.out
+                .contains(&template_file(&layout).display().to_string()),
         "{}",
         r.out
     );
-    assert!(!r.out.contains("its own copy"), "{}", r.out);
     assert_eq!(roles.reloads(), [Role::Runner("r1".into())]);
 
     let unset = EditArgs {
-        target: r1(),
+        target: Target::Runner("r2".into()),
         edit: Edit::Unset { key: "cpu".into() },
         dry_run: false,
         restart: false,
@@ -787,8 +809,65 @@ async fn a_runner_without_an_own_copy_edits_the_template_and_says_so() {
     };
     let r = run(&layout, unset, false, &roles, &elevator).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
-    assert!(r.out.contains("edits the template"), "{}", r.out);
-    assert!(!read(&template_file(&layout)).contains("cpu"));
+    assert!(!read(&layout.runner_dir("r2").join("runner.toml")).contains("cpu"));
+    assert_eq!(read(&template_file(&layout)), RUNNER);
+}
+
+#[tokio::test]
+async fn a_value_the_template_already_has_creates_no_copy() {
+    let dir = TempDir::new("config-template-same");
+    let layout = two_runners(&dir);
+    let roles = FakeControl::new(false, true);
+    let elevator = FakeElevator::new(Ok(0));
+    let r = run(&layout, set(r1(), "cpu", "1"), false, &roles, &elevator).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(!runner_file(&layout).exists());
+    assert!(
+        r.out.contains(&format!(
+            "no change in {}",
+            template_file(&layout).display()
+        )) && r.out.contains("no own copy is created"),
+        "{}",
+        r.out
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_runner_is_refused_and_nothing_is_written() {
+    let dir = TempDir::new("config-unknown");
+    let layout = two_runners(&dir);
+    let roles = FakeControl::new(false, true);
+    let elevator = FakeElevator::new(Ok(0));
+    let typo = Target::Runner("r11".into());
+    let r = run(&layout, set(typo, "cpu", "2"), false, &roles, &elevator).await;
+    let e = r.code.unwrap_err();
+    assert!(
+        e.contains("r11") && e.contains("r1, r2") && e.contains("runner-template"),
+        "{e}"
+    );
+    assert_eq!(read(&template_file(&layout)), RUNNER);
+    assert!(!layout.runner_dir("r11").exists());
+}
+
+#[tokio::test]
+async fn before_the_first_start_only_the_name_of_the_first_runner_is_accepted() {
+    let dir = TempDir::new("config-first");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    std::fs::create_dir_all(&layout.config).unwrap();
+    let named = format!("name = \"box\"\n{RUNNER}");
+    std::fs::write(template_file(&layout), &named).unwrap();
+    let roles = FakeControl::new(false, false);
+    let elevator = FakeElevator::new(Ok(0));
+    let other = Target::Runner("other".into());
+    let r = run(&layout, set(other, "cpu", "2"), false, &roles, &elevator).await;
+    let e = r.code.unwrap_err();
+    assert!(e.contains("other") && e.contains("box"), "{e}");
+
+    let first = Target::Runner("box".into());
+    let r = run(&layout, set(first, "cpu", "2"), false, &roles, &elevator).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(read(&layout.runner_dir("box").join("runner.toml")).contains("cpu = 2"));
+    assert_eq!(read(&template_file(&layout)), named);
 }
 
 #[tokio::test]
@@ -823,31 +902,44 @@ async fn logging_edit_writes_logging_toml_and_reloads_every_role() {
 #[tokio::test]
 async fn a_template_edit_reloads_every_runner_that_reads_the_template() {
     let dir = TempDir::new("config-template-all");
-    let layout = with_runner(&dir);
-    std::fs::write(template_file(&layout), RUNNER).unwrap();
-    std::fs::create_dir_all(layout.runner_dir("r2")).unwrap();
+    let layout = two_runners(&dir);
     std::fs::create_dir_all(layout.runner_dir("r3")).unwrap();
     std::fs::write(layout.runner_dir("r3").join("runner.toml"), RUNNER).unwrap();
     let roles = FakeControl::new(false, true);
     let elevator = FakeElevator::new(Ok(0));
-    let r = run(&layout, set(r1(), "cpu", "2"), false, &roles, &elevator).await;
+    let edit = set(runner_template(), "cpu", "2");
+    let r = run(&layout, edit.clone(), false, &roles, &elevator).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     assert!(read(&template_file(&layout)).contains("cpu = 2"));
+    assert!(!runner_file(&layout).exists());
     assert_eq!(
         roles.reloads(),
         [Role::Runner("r1".into()), Role::Runner("r2".into())],
         "every runner without an own copy reads the template; r3 has its own"
     );
+    assert!(r.out.contains("edits the template"), "{}", r.out);
     assert!(r.out.contains("r1: reloaded"), "{}", r.out);
     assert!(r.out.contains("r2: reloaded"), "{}", r.out);
     assert!(!r.out.contains("r3"), "{}", r.out);
 
     let mut restart = FakeControl::new(false, true);
     restart.restart_required = vec!["services".into()];
-    let r = run(&layout, set(r1(), "cpu", "2"), false, &restart, &elevator).await;
+    let r = run(&layout, edit, false, &restart, &elevator).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     assert!(r.out.contains("restart r1 to apply it"), "{}", r.out);
     assert!(r.out.contains("restart r2 to apply it"), "{}", r.out);
+}
+
+#[tokio::test]
+async fn a_typo_key_in_the_template_is_refused() {
+    let dir = TempDir::new("config-template-typo");
+    let layout = two_runners(&dir);
+    let roles = FakeControl::new(false, true);
+    let elevator = FakeElevator::new(Ok(0));
+    let typo = set(runner_template(), "cpuu", "2");
+    let r = run(&layout, typo, false, &roles, &elevator).await;
+    assert!(r.code.is_err(), "{:?} {} {}", r.code, r.out, r.err);
+    assert_eq!(read(&template_file(&layout)), RUNNER);
 }
 
 #[tokio::test]
