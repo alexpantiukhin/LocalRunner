@@ -741,6 +741,11 @@ fn only_a_service_runner_starts_without_its_lock() {
     let path = layout.root.join("runner-locks").join("gpu");
     assert!(refused.contains(&path.display().to_string()), "{refused}");
     assert!(refused.contains("does not start"), "{refused}");
+    let write = format!(
+        "write access to {} when that file is not there yet",
+        layout.root.join("runner-locks").display()
+    );
+    assert!(refused.contains(&write), "{refused}");
     runner_lock::unopened(&layout, "gpu", denied(), true).expect("a service runner starts");
     let other = std::io::Error::other("broken");
     assert!(runner_lock::unopened(&layout, "gpu", other, true).is_err());

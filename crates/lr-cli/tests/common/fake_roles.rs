@@ -265,7 +265,7 @@ impl Roles for FakeRoles {
         self.agrees
     }
 
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {
         self.event("update service");
         let update = self.update.lock().unwrap().take();
         if let Some(update) = update {

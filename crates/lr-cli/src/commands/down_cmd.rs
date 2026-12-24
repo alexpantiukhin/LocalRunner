@@ -502,7 +502,7 @@ pub trait Roles: Send + Sync {
     }
     /// Replaces the binary of the broker OS service with this one and restarts the service,
     /// asking the OS for administrator rights; why the service was not updated as an error.
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {
         Ok(())
     }
     /// The roles of `layout` that answer now.
@@ -653,8 +653,21 @@ impl Roles for IpcRoles<'_> {
         }
     }
 
-    async fn start_dashboard(&self, _exe: &Path) -> Result<String, String> {
-        crate::dashboard::background_link(self.layout).await
+    async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {
+        crate::dashboard::background_link_from(self.layout, exe).await
+    }
+
+    async fn runner_link(&self, name: &str) -> super::upgrade_pool::LinkAnswer {
+        let status = crate::config_drift::runner_status(self.layout, &self.principal, name).await;
+        match status {
+            Some(ControlReply::Link {
+                connected, version, ..
+            }) => super::upgrade_pool::LinkAnswer::Link { connected, version },
+            _ => {
+                let service = self.runner_service(name).await.is_some();
+                super::upgrade_pool::unanswered(Os::current(), service)
+            }
+        }
     }
 
     async fn stop_broker(&self) -> Result<Option<Vec<String>>, String> {
@@ -690,13 +703,11 @@ impl Roles for IpcRoles<'_> {
         };
         let names = names.to_vec();
         let yes = self.yes;
-        let by_hand = std::env::current_exe().map_or_else(
-            |_| "localrunner runner restart-service".to_string(),
-            |exe| crate::config_edit::elevated_command_line_as(Os::current(), &exe, &args, None),
-        );
+        let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
+        let exe = exe.to_path_buf();
         let restarted = names.clone();
         let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_consent(&need, &session, &args, yes, || {
+            super::rights::run_with_rights_from(&exe, &need, &session, &args, yes, || {
                 Ok(super::service_cmd::restart_runner_services_on(
                     &crate::os_service::OsSystem,
                     Os::current(),
@@ -726,14 +737,20 @@ impl Roles for IpcRoles<'_> {
         !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
     }
 
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, exe: &Path) -> Result<(), String> {
+        let exe = exe.to_path_buf();
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let layout = self.layout.clone();
         update_service_within(&lr_exec::SystemClock, &self.layout.root, move |window| {
             let args = update_service_args(&layout, window);
-            super::rights::run_with_rights_consent(&UPDATE_SERVICE, &session, &args, true, || {
-                super::service_cmd::update_service(false, Some(window))
-            })
+            super::rights::run_with_rights_from(
+                &exe,
+                &UPDATE_SERVICE,
+                &session,
+                &args,
+                true,
+                || super::service_cmd::update_service(false, Some(window)),
+            )
         })
         .await
     }

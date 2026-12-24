@@ -60,9 +60,10 @@ pub fn unopened(
         return Ok(RunnerLock { _file: None });
     }
     Err(format!(
-        "{}; a runner does not start without its lock: give this account read access to {}",
+        "{}; a runner does not start without its lock: give this account read access to {}, or write access to {} when that file is not there yet",
         failed(name, &error),
-        layout.root.join(DIR).join(name).display()
+        layout.root.join(DIR).join(name).display(),
+        layout.root.join(DIR).display()
     ))
 }
 

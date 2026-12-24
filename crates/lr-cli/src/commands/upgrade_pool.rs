@@ -4,6 +4,7 @@
 
 use super::read_cmd::fetch_runners;
 use super::upgrade_cmd::{Version, RECONNECT_WITHIN};
+use crate::os_service::Os;
 use crate::paths::Layout;
 use lr_proto::RunnerInfo;
 
@@ -193,6 +194,51 @@ pub enum LinkAnswer {
     Silent,
     /// The channel cannot answer this user, for this reason.
     Unaskable(String),
+}
+
+/// What a control channel that did not answer says: the OS service of a Windows runner runs
+/// under its own account, so this user never reaches it; anything else may still be starting.
+pub fn unanswered(os: Os, service: bool) -> LinkAnswer {
+    match os == Os::Windows && service {
+        true => LinkAnswer::Unaskable(
+            "its OS service runs under its own account, so its control channel does not answer this user"
+                .into(),
+        ),
+        false => LinkAnswer::Silent,
+    }
+}
+
+/// What `answer` tells of a restarted runner that is to be on version `new`, and whether that
+/// is final: an answer that is not may change while the runner starts.
+pub fn asked(answer: LinkAnswer, new: &str) -> (Reconnected, bool) {
+    match answer {
+        LinkAnswer::Link {
+            connected: true,
+            version: Some(v),
+        } if v == new => (Reconnected::Yes, true),
+        LinkAnswer::Link {
+            connected: true,
+            version: Some(v),
+        } => (Reconnected::OtherVersion(v), true),
+        LinkAnswer::Link {
+            connected: true,
+            version: None,
+        } => (
+            Reconnected::Unasked("its control channel does not report a version".into()),
+            true,
+        ),
+        LinkAnswer::Link {
+            connected: false, ..
+        } => (Reconnected::No, false),
+        LinkAnswer::Unaskable(why) => (Reconnected::Unasked(why), true),
+        LinkAnswer::Silent => (
+            Reconnected::Unasked(format!(
+                "its control channel did not answer within {} s",
+                RECONNECT_WITHIN.as_secs()
+            )),
+            false,
+        ),
+    }
 }
 
 /// Whether a runner that `upgrade` restarted came back to its broker on the new version.

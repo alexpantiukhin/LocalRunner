@@ -11,10 +11,11 @@ use lr_cli::commands::upgrade_jobs::{
     after_wait_line, pages, spinner_line, Activity, RunningJob, WaitProgress,
 };
 use lr_cli::commands::upgrade_pool::{
-    plan_lines, report_lines, unset_secret_lines, Kind, LinkAnswer, PoolRunner, Reconnected,
+    plan_lines, report_lines, unanswered, unset_secret_lines, Kind, LinkAnswer, PoolRunner,
+    Reconnected,
 };
 use lr_cli::commands::RoleArg;
-use lr_cli::os_service::{Action, System};
+use lr_cli::os_service::{Action, Os, System};
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -2123,6 +2124,17 @@ async fn the_dashboard_and_the_runner_services_start_from_the_installed_binary()
     c.service_runner = Some(Some(false));
     let o = run(c).await;
     assert_eq!(o.started_from, vec![installed]);
+}
+
+#[test]
+fn only_a_windows_runner_service_cannot_be_asked_when_it_does_not_answer() {
+    assert!(matches!(
+        unanswered(Os::Windows, true),
+        LinkAnswer::Unaskable(why) if why.contains("its own account")
+    ));
+    assert_eq!(unanswered(Os::Windows, false), LinkAnswer::Silent);
+    assert_eq!(unanswered(Os::Linux, true), LinkAnswer::Silent);
+    assert_eq!(unanswered(Os::MacOs, true), LinkAnswer::Silent);
 }
 
 #[tokio::test(start_paused = true)]

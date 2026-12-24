@@ -25,6 +25,7 @@ use lr_proto::{
     CancelTarget, CliReply, CliRequest, DashboardEvent, DashboardSnapshot, QueueEvent, ReadReply,
     ReadRequest, RunnerFit, StatusFilter,
 };
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -343,24 +344,29 @@ pub async fn run(
 /// The link of the dashboard of this user with a new one-time token, starting the dashboard in
 /// the background first when none runs.
 pub async fn background_link(layout: &Layout) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    background_link_from(layout, &exe).await
+}
+
+/// [`background_link`] that starts the dashboard, when none runs, from the binary `exe`.
+pub async fn background_link_from(layout: &Layout, exe: &Path) -> Result<String, String> {
     let client = match crate::dashboard_channel::find_running(layout).await {
         Some(client) => client,
-        None => start_background(layout).await?,
+        None => start_background(layout, exe).await?,
     };
     let link = crate::dashboard_channel::request_link(&client).await;
     client.close().await;
     link
 }
 
-async fn start_background(layout: &Layout) -> Result<IpcClient, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+async fn start_background(layout: &Layout, exe: &Path) -> Result<IpcClient, String> {
     let mut argv = vec![
         "dashboard".to_string(),
         "--foreground".into(),
         "--background".into(),
     ];
     argv.extend(crate::commands::up_cmd::dirs(layout));
-    crate::commands::up_cmd::spawn(&exe, &argv)
+    crate::commands::up_cmd::starter(exe.to_path_buf())(&argv)
         .map_err(|e| format!("cannot start the dashboard: {e}"))?;
     crate::commands::up_cmd::poll_until(
         || crate::dashboard_channel::find_running(layout),
