@@ -194,7 +194,9 @@ impl Roles for FakeRoles {
     }
 
     async fn unmanaged_runners(&self, hub: bool) -> Registrations {
-        self.event("read registrations");
+        if self.unmanaged != Registrations::Known(Vec::new()) {
+            self.event("read registrations");
+        }
         self.unmanaged_asked.lock().unwrap().push(hub);
         self.unmanaged.clone()
     }
