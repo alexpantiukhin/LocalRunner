@@ -58,6 +58,13 @@ fn a_regular_expression_finds_alternatives_and_line_anchors() {
 }
 
 #[test]
+fn a_carriage_return_that_ends_no_line_is_part_of_the_line() {
+    let end = Regex::new("a$").unwrap();
+    assert_eq!(regex_lines("a\r", &end, 0), "");
+    assert_eq!(regex_lines("a\r\n", &end, 0), "a\r\n");
+}
+
+#[test]
 fn log_takes_regex_like_grep() {
     use clap::Parser;
     let parse = |args: &[&str]| {

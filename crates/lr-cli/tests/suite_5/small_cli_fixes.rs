@@ -113,6 +113,16 @@ fn an_unknown_flag_unlike_any_other_lists_the_flags_of_the_command() {
 }
 
 #[test]
+fn an_unknown_flag_before_the_command_is_judged_without_the_words_after_it() {
+    for flag in ["--zzzzzzzz", "-z"] {
+        let err = refused(&[flag, "log", "j1"]);
+        assert!(err.contains("flags of `localrunner`: "), "{err}");
+        assert!(err.contains("Usage: localrunner [OPTIONS]"), "{err}");
+        assert!(!err.contains("--grep"), "{err}");
+    }
+}
+
+#[test]
 fn a_stray_argument_is_not_blamed_on_an_old_release() {
     let err = refused(&["jobs", "stray"]);
     assert!(err.contains("unexpected argument 'stray'"), "{err}");
