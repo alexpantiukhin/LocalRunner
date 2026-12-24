@@ -785,6 +785,10 @@ async fn a_rule_is_recognized_in_every_form_its_condition_is_written_in() {
         ),
         (sized, "when.project = \"x\"\nwhen.mem_mb.ge = 4096\n"),
         (
+            "{ project = \"x\", not = { project = \"y\" } }",
+            "\n[routing.rule.when]\nproject = \"x\"\n\n[routing.rule.when.not]\nproject = \"y\"\n",
+        ),
+        (
             either,
             "\n[[routing.rule.when.any]]\nproject = \"x\"\n\n[[routing.rule.when.any]]\nproject = \"y\" # other\n",
         ),
