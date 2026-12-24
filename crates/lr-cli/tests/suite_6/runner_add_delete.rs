@@ -63,7 +63,14 @@ fn empty(dir: &TempDir) -> Layout {
     let config = dir.path().join("config");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("runner.toml"), "name = \"box\"\ncpu = 1\n").unwrap();
+    std::fs::write(
+        config.join("runner.toml"),
+        format!(
+            "name = \"box\"\nallow_elevated = true\nmem_mb = 1024\ncpu = 1\n{}",
+            crate::common::env_path_toml()
+        ),
+    )
+    .unwrap();
     Layout::new(root, config)
 }
 
