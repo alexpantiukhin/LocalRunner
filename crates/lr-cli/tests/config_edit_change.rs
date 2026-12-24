@@ -16,6 +16,7 @@ fn scratch(name: &str) -> (Layout, PathBuf) {
 fn change(path: PathBuf, before: &str, after: &str) -> Change {
     Change {
         path,
+        copied_from: None,
         before: before.into(),
         after: after.into(),
         warnings: Vec::new(),

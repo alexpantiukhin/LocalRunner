@@ -1,5 +1,5 @@
 use super::document::ConfigDoc;
-use super::target::{resolve, Target};
+use super::target::{edit_file, Target};
 use super::validate::validate;
 use crate::paths::Layout;
 use lr_abstractions::Clock;
@@ -16,6 +16,8 @@ const CONTEXT: usize = 3;
 pub struct Change {
     /// The file the edit writes.
     pub path: PathBuf,
+    /// The template `before` was read from when the edit creates the own copy of a runner.
+    pub copied_from: Option<PathBuf>,
     /// The text read from the file; empty when the file does not exist.
     pub before: String,
     /// The text to write.
@@ -79,6 +81,11 @@ impl Change {
         self.before == self.after
     }
 
+    /// The file `before` was read from.
+    pub fn source(&self) -> &Path {
+        self.copied_from.as_deref().unwrap_or(&self.path)
+    }
+
     /// A unified diff with three lines of context; the header names the file.
     pub fn diff(&self) -> String {
         let old: Vec<&str> = self.before.split_inclusive('\n').collect();
@@ -90,8 +97,11 @@ impl Change {
             .filter(|(_, (op, _))| !matches!(op, Op::Keep))
             .map(|(i, _)| i)
             .collect();
-        let path = self.path.display();
-        let mut out = format!("--- {path}\n+++ {path}\n");
+        let mut out = format!(
+            "--- {}\n+++ {}\n",
+            self.source().display(),
+            self.path.display()
+        );
         let mut k = 0;
         while k < changed.len() {
             let start = changed[k].saturating_sub(CONTEXT);
@@ -150,14 +160,14 @@ fn is_true(doc: &ConfigDoc, key: &str) -> bool {
     doc.get(key).as_deref() == Some("true")
 }
 
-/// Reads the file the role of `target` reads (a missing file is empty), applies `edit`, validates the result and returns the change; nothing is written.
+/// Reads the file the role of `target` reads (a missing file is empty), applies `edit`, validates the result and returns the change of the file of [`edit_file`]; nothing is written.
 pub fn plan(
     layout: &Layout,
     target: &Target,
     edit: impl FnOnce(&mut ConfigDoc) -> Result<(), String>,
 ) -> Result<Change, String> {
-    let path = resolve(layout, target)?;
-    let before = read_or_empty(&path)?;
+    let file = edit_file(layout, target)?;
+    let before = read_or_empty(file.source())?;
     let old_doc = ConfigDoc::parse(&before)?;
     let mut doc = ConfigDoc::parse(&before)?;
     edit(&mut doc)?;
@@ -169,7 +179,8 @@ pub fn plan(
         .map(|k| k.to_string())
         .collect();
     Ok(Change {
-        path,
+        path: file.path,
+        copied_from: file.copied_from,
         before,
         after,
         warnings,
@@ -354,7 +365,7 @@ fn fill_temp(
     Ok(())
 }
 
-/// Writes `change.after` over the file through a unique temporary file and a rename; an existing file is copied to `<name>.bak-<UTC yyyymmddThhmmss>` first (a numeric suffix keeps an older backup of the same second) and keeps its permissions. A file whose state cannot be read is an error and stays untouched. Returns the backup path, or the file itself when there was nothing to back up.
+/// Writes `change.after` over the file through a unique temporary file and a rename (a new own copy of a runner takes the permissions of the template); an existing file is copied to `<name>.bak-<UTC yyyymmddThhmmss>` first (a numeric suffix keeps an older backup of the same second) and keeps its permissions. A file whose state cannot be read is an error and stays untouched. Returns the backup path, or the file itself when there was nothing to back up.
 pub fn write(change: &Change, clock: &dyn Clock) -> Result<PathBuf, String> {
     write_with_counter(
         change,
@@ -379,11 +390,16 @@ pub fn write_with_counter(
         Some(meta) if meta.is_file() => Some(back_up(path, clock, mode_of(meta))?),
         _ => None,
     };
-    let permissions = original
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let copied = change
+        .copied_from
         .as_ref()
-        .filter(|m| m.is_file())
-        .map(|m| m.permissions());
-    let mode = original.as_ref().filter(|m| m.is_file()).and_then(mode_of);
+        .and_then(|p| std::fs::metadata(p).ok());
+    let model = original.or(copied).filter(|m| m.is_file());
+    let permissions = model.as_ref().map(|m| m.permissions());
+    let mode = model.as_ref().and_then(mode_of);
     let (temp, file) = create_temp(path, first, mode)?;
     if let Err(e) = fill_temp(&temp, file, &change.after, permissions.as_ref()) {
         let _ = std::fs::remove_file(&temp);

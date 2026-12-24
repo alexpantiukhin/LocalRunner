@@ -3,7 +3,7 @@
 //! points at it, so it survives restarts, `upgrade` and OS services; the value is never printed.
 
 use super::config_cmd::{edit_with, Edit, EditArgs};
-use crate::config_edit::{Elevator, RoleControl, Target};
+use crate::config_edit::{edit_file, Elevator, RoleControl, Target};
 use crate::paths::Layout;
 use lr_proto::WireSecret;
 use std::io::{Read, Write};
@@ -112,6 +112,8 @@ pub async fn set_with(
             args.name
         ));
     }
+    let target = Target::Runner(args.runner.clone());
+    edit_file(layout, &target)?;
     let value = read_value(&args.source, stdin)?;
     let path = secret_file(layout, &args.runner, &args.name);
     let existed = path.exists();
@@ -127,7 +129,7 @@ pub async fn set_with(
         write_private(&path, &value)?;
     }
     let edit = EditArgs {
-        target: Target::Runner(args.runner.clone()),
+        target,
         edit: Edit::Set {
             key: format!("secret.{}.from", args.name),
             value: from,
@@ -144,8 +146,30 @@ pub async fn set_with(
     result
 }
 
+fn still_named(layout: &Layout, value: &Path) -> Option<PathBuf> {
+    let from = format!("file:{}", value.display());
+    let names_it = |path: &PathBuf| {
+        let table = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok());
+        table
+            .as_ref()
+            .and_then(|t| t.get("secret")?.as_table())
+            .is_some_and(|s| {
+                s.values()
+                    .any(|e| e.get("from").and_then(toml::Value::as_str) == Some(from.as_str()))
+            })
+    };
+    layout
+        .runner_names()
+        .iter()
+        .filter_map(|n| crate::runner_file::in_use(layout, n).ok().flatten())
+        .chain([layout.config_file("runner.toml")])
+        .find(names_it)
+}
+
 /// `secret remove`: takes `secret.NAME` out of the runner's file and deletes the value file
-/// this command made for it.
+/// `secret set` made for it, unless the template or the file of another runner still names it.
 #[allow(clippy::too_many_arguments)]
 pub async fn remove_with(
     layout: &Layout,
@@ -171,6 +195,15 @@ pub async fn remove_with(
     };
     let result = edit_with(layout, edit, elevated_child, elevator, roles, out, err).await;
     if matches!(result, Ok(0)) && !dry_run && own.is_file() {
+        if let Some(file) = still_named(layout, &own) {
+            let _ = writeln!(
+                out,
+                "the value file {} is kept: {} still names it",
+                own.display(),
+                file.display()
+            );
+            return result;
+        }
         std::fs::remove_file(&own).map_err(|e| format!("{}: {e}", own.display()))?;
     }
     result

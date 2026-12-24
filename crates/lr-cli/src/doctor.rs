@@ -320,8 +320,9 @@ pub fn same_user_verdict_for(
     }
 }
 
-/// `allow_same_user_as_broker` of the `runner.toml` runner `name` of `layout` uses; `false`
-/// when the file is absent, unreadable or does not set it.
+/// `allow_same_user_as_broker` of the `runner.toml` that runner `name` of `layout` reads when it
+/// is started without `--config`; `false` when the file is absent, unreadable or does not set
+/// it.
 pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
     crate::build::runner_config_path(layout, name, None)
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -331,7 +332,11 @@ pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
 fn same_user(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let label = format!("runner {name} and broker user");
-        match same_user_verdict(layout, runner_allows_same_user(layout, &name)) {
+        let Ok(text) = crate::runner_file::text_in_use(layout, &name) else {
+            continue;
+        };
+        let allowed = crate::runner_config::allows_same_user_as_broker(&text);
+        match same_user_verdict(layout, allowed) {
             Ok(None) => {}
             Ok(Some(risk)) => out.push(check(
                 label,
@@ -394,9 +399,13 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let dir = layout.runner_dir(&name);
         let label = format!("runner {name}");
-        let text = crate::build::runner_config_path(layout, &name, None)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
+        let text = match crate::runner_file::text_in_use(layout, &name) {
+            Ok(text) => text,
+            Err(e) => {
+                out.push(check(label, Status::Fail, e));
+                continue;
+            }
+        };
         match RunnerConfig::parse(&text, Some(&name), &name, dir, host) {
             Err(e) => out.push(check(label, Status::Fail, e.to_string())),
             Ok(mut cfg) => {
@@ -837,9 +846,7 @@ fn own_runner_settings(layout: &Layout) -> Vec<(String, lr_runner::RunnerSetting
         .runner_names()
         .into_iter()
         .filter_map(|name| {
-            let text = crate::build::runner_config_path(layout, &name, None)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .unwrap_or_default();
+            let text = crate::runner_file::text_in_use(layout, &name).ok()?;
             let dir = layout.runner_dir(&name);
             let cfg = RunnerConfig::parse(&text, Some(&name), &name, dir, host).ok()?;
             Some((name, cfg.settings))

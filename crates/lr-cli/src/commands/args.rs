@@ -194,7 +194,7 @@ pub struct RecordFlags {
     pub restart: bool,
 }
 
-/// Parses the target of `config`: `broker`, `hub`, `runner:<name>` or `logging`.
+/// Parses the target of `config`: `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
 pub fn parse_target(text: &str) -> Result<crate::config_edit::Target, String> {
     text.parse()
 }
@@ -205,7 +205,7 @@ pub enum ConfigAction {
     /// Set one key in the file the role reads, show the diff, write it with a backup and reload
     /// the role.
     Set {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key, such as `queue.strategy`.
@@ -225,7 +225,7 @@ pub enum ConfigAction {
     },
     /// Remove one key from the file the role reads; the role uses its default.
     Unset {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key.
@@ -239,7 +239,7 @@ pub enum ConfigAction {
     },
     /// Print the value of one key.
     Get {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key.
@@ -247,7 +247,7 @@ pub enum ConfigAction {
     },
     /// Print the path and the text of the file the role reads.
     Show {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
     },
@@ -462,8 +462,8 @@ pub enum RunnerAction {
         #[arg(long, value_delimiter = ',')]
         tags: Vec<String>,
     },
-    /// Show the `runner.toml` a runner reads, or with `--diff` how its own copy differs from
-    /// the template.
+    /// Show the `runner.toml` a runner reads (the file it was started with, its own copy or the
+    /// template), or with `--diff` how it differs from the template.
     Config {
         /// Runner name.
         name: String,

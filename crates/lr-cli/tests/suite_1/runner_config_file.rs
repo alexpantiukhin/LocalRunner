@@ -3,13 +3,16 @@ use crate::common::hub_events::{until_hub, until_online};
 use crate::common::loopback::layout;
 use crate::common::{env_path_toml, TempDir};
 use lr_cli::commands::config_cmd::{edit, get, Edit, EditArgs};
+use lr_cli::commands::down_cmd::Target as Role;
 use lr_cli::commands::runner_config_cmd::{diff, show};
 use lr_cli::commands::secret_cmd::{list_lines, set_with, SetArgs, ValueSource};
+use lr_cli::commands::up_cmd::left_config_warning;
 use lr_cli::config_drift::lines;
-use lr_cli::config_edit::Target;
+use lr_cli::config_edit::{restart_plan, RestartPlan, RoleProcesses, Target};
 use lr_cli::doctor::Status;
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners, Running};
+use lr_cli::runner_file::{record_start, started_with};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -167,4 +170,78 @@ async fn a_started_file_that_cannot_be_read_is_an_error_that_names_it() {
 
     runner.stopped().await;
     broker.stop();
+}
+
+#[test]
+fn a_restart_keeps_the_file_the_runner_was_started_with() {
+    let file = Path::new("/etc/light box.toml");
+    let plan = restart_plan(&Role::Runner("light".into()), None, Some(file));
+    let RestartPlan::Process { start, .. } = plan else {
+        panic!("a user process: {plan:?}");
+    };
+    let shown = file.display().to_string();
+    assert_eq!(
+        start,
+        [
+            "runner",
+            "run",
+            "--name",
+            "light",
+            "--config",
+            shown.as_str(),
+            "--background"
+        ]
+    );
+}
+
+#[test]
+fn the_restart_check_reads_the_file_the_runner_was_started_with() {
+    let dir = TempDir::new("started-config-check");
+    let (layout, light) = files(&dir);
+    std::fs::create_dir_all(layout.runner_dir("light")).unwrap();
+    record_start(&layout, "light", Some(&light)).unwrap();
+    let role = Role::Runner("light".into());
+    let procs = lr_cli::config_edit::LiveProcesses;
+    assert_eq!(procs.start_verdict(&layout, &role), Ok(None));
+    std::fs::remove_file(&light).unwrap();
+    let e = procs.start_verdict(&layout, &role).unwrap_err();
+    assert!(e.contains(&light.display().to_string()), "{e}");
+}
+
+#[test]
+fn up_warns_that_it_starts_a_runner_without_the_file_it_had() {
+    let dir = TempDir::new("started-config-up");
+    let (layout, light) = files(&dir);
+    std::fs::create_dir_all(layout.runner_dir("light")).unwrap();
+    assert_eq!(left_config_warning(&layout, "light"), None);
+    record_start(&layout, "light", Some(&light)).unwrap();
+    let template = layout.config_file("runner.toml");
+    let said = left_config_warning(&layout, "light").expect("a warning");
+    assert!(
+        said.contains(&light.display().to_string())
+            && said.contains(&template.display().to_string())
+            && said.contains("runner run --name light --config"),
+        "{said}"
+    );
+    record_start(&layout, "light", Some(&template)).unwrap();
+    assert_eq!(
+        left_config_warning(&layout, "light"),
+        None,
+        "up reads the same file"
+    );
+}
+
+#[test]
+fn a_relative_file_is_recorded_as_an_absolute_path() {
+    let dir = TempDir::new("started-config-relative");
+    let (layout, _) = files(&dir);
+    std::fs::create_dir_all(layout.runner_dir("light")).unwrap();
+    record_start(&layout, "light", Some(Path::new("light.toml"))).unwrap();
+    let recorded = started_with(&layout, "light").unwrap().unwrap();
+    assert_eq!(
+        recorded,
+        std::env::current_dir().unwrap().join("light.toml")
+    );
+    record_start(&layout, "light", None).unwrap();
+    assert_eq!(started_with(&layout, "light"), Ok(None));
 }

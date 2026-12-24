@@ -1,37 +1,30 @@
 //! `runner config <name> [--diff]`: which `runner.toml` a runner reads and how its own copy
 //! differs from the template.
 
-use crate::build::runner_config_path;
 use crate::paths::Layout;
+use crate::runner_file;
 
-fn own_path(layout: &Layout, name: &str) -> std::path::PathBuf {
-    layout.runner_dir(name).join("runner.toml")
-}
-
-/// The `runner.toml` the runner `name` reads: its path, whether it is its own copy or the
-/// template, and the file.
+/// The `runner.toml` the runner `name` reads: its path, whether it is the file it was started
+/// with, its own copy or the template, and the file.
 pub fn show(layout: &Layout, name: &str) -> Result<String, String> {
     crate::runner_config::check_runner_name(name)?;
-    let path = runner_config_path(layout, name, None)
+    let path = runner_file::in_use(layout, name)?
         .ok_or_else(|| format!("runner {name} has no runner.toml: run `localrunner init`"))?;
-    let kind = if path == own_path(layout, name) {
-        "its own copy; edits of the template do not reach it"
-    } else if crate::host::in_container() {
-        "the mounted file of this container; it is read directly, a copy of the runner is ignored"
-    } else {
-        "the template; every runner without an own copy reads it"
-    };
+    let kind = runner_file::describe(layout, name, &path);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(format!("# {}\n# {kind}\n{text}", path.display()))
 }
 
-/// The lines in which the own copy of runner `name` differs from the template (`-` only in the
-/// template, `+` only in the copy).
+/// The lines in which the own copy of runner `name`, or the file it was started with, differs
+/// from the template (`-` only in the template, `+` only in the other file).
 pub fn diff(layout: &Layout, name: &str) -> Result<String, String> {
     crate::runner_config::check_runner_name(name)?;
-    let own = own_path(layout, name);
+    let started = runner_file::started_with(layout, name)?;
+    let copy = layout.runner_dir(name).join("runner.toml");
+    let no_copy = started.is_none() && !copy.exists();
+    let own = started.unwrap_or(copy);
     let template = layout.config_file("runner.toml");
-    if !own.exists() {
+    if no_copy {
         return Ok(format!(
             "runner {name} has no own copy: it reads the template {}",
             template.display()

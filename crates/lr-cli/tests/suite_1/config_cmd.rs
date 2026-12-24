@@ -477,7 +477,7 @@ fn a_runner_restart_stops_and_starts_only_that_runner() {
     let layout = with_runner(&dir);
     std::fs::create_dir_all(layout.root.join("runner").join("r2")).unwrap();
     let role = Role::Runner("my box".into());
-    let plan = restart_plan(&role, None);
+    let plan = restart_plan(&role, None, None);
     assert_eq!(
         plan,
         RestartPlan::Process {
@@ -505,7 +505,7 @@ fn a_runner_restart_stops_and_starts_only_that_runner() {
     );
     let windows = restart_line(Os::Windows, &layout, &plan);
     assert!(windows.contains("--name 'my box'"), "{windows}");
-    let service = restart_plan(&role, Some("Restart-Service AlLocalRunner-x".into()));
+    let service = restart_plan(&role, Some("Restart-Service AlLocalRunner-x".into()), None);
     assert_eq!(
         restart_line(Os::Windows, &layout, &service),
         "Restart-Service AlLocalRunner-x"

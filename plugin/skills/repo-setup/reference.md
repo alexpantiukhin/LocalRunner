@@ -67,7 +67,7 @@ There is no `env`, no working directory, no `matrix` and no retry of a failed st
 
 Each is one command, run first with `--dry-run` (step 7 of the skill).
 
-Runner keys, `localrunner config set runner:<name> <key> <value>` (the value is TOML; other text is a string):
+Runner keys, `localrunner config set runner:<name> <key> <value>` (the value is TOML; other text is a string). It changes only that runner: a runner that reads the template gets its own copy first. For every runner without an own copy use `localrunner config set runner-template <key> <value>`; an unknown runner name is refused:
 - `platforms`, `tags`: a list such as `'["a", "b"]'`; it replaces the whole list, so read it first with `localrunner config get runner:<name> tags`.
 - `programs.<name>`: `{}` or `'{ check = "..." }'`.
 - `secret.<name>.from`: `env:VAR`, or `file:/absolute/path` (a file with the value, one trailing line break dropped); a runner that becomes an OS service does not see your environment, so give it `file:`. An `env:` variable that only your shell has is lost when the runner is restarted from another shell (`upgrade` restarts a runner through its systemd user unit when `autostart on` made one, so an `EnvironmentFile` of the unit applies); the runner warns at start about a secret whose variable is unset or whose file is missing, and so do `doctor` and `upgrade` (before it restarts the runner). `localrunner secret set|list|remove <runner> ...` manages the `file:` form for you.
@@ -80,7 +80,7 @@ Which runner gets an order first, on the machine of the broker: `localrunner pol
 
 Which broker gets an order, on the machine of the hub: `localrunner policy add-broker-rule <name> --when '{ mem_mb = { ge = 16384 } }' --order <broker>,<broker> --strategy balanced` (at least one of `--order`, `--zone-order`, `--strategy`; `remove-broker-rule <name>` takes it back). `--zone-order any` gives the zones no priority. For all the others: `localrunner config set hub brokers.strategy <first|least_loaded|balanced>`; `balanced` takes the broker with the fewest jobs in work, then the lowest load over `brokers.balance_window` by `brokers.balance_metric` (`busy`, `runs`, `fill`). The first matching rule wins. The conditions are `project`, `profile`, `source`, `label`, `tag`, `platform`, `submitter_label`, `mem_mb`, `cpu`, `disk_mb`, `timeout_s`; a broker rule cannot use `client_label`. `localrunner explain <job>` shows which rule decided.
 
-`localrunner config show runner:<name>` prints the path and the text of the file a runner reads; `localrunner config unset runner:<name> <key>` returns a key to its default; `localrunner config show broker` the same for the broker policy.
+`localrunner config show runner:<name>` prints the path and the text of the file a runner reads (the one it was started with by `runner run --config`, its own copy or the template); `localrunner config unset runner:<name> <key>` returns a key to its default; `localrunner config show broker` the same for the broker policy.
 
 Never propose `allow_elevated` or `allow_same_user_as_broker`.
 

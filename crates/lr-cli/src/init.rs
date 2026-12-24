@@ -145,9 +145,9 @@ pub fn runner_template_for(path: Option<&str>, home: Option<&str>, windows: bool
             .to_string(),
     };
     format!(
-        "# Runner settings (spec 3.10). `runner join` copies this template into\n\
-         # `runner/<name>/runner.toml`, and that copy wins; a runner that never joined\n\
-         # reads this file.\n\
+        "# Runner settings (spec 3.10). `runner join` and `config set runner:<name>` copy this\n\
+         # template into `runner/<name>/runner.toml`, and that copy wins; a runner without a\n\
+         # copy reads this file (`config set runner-template` changes it).\n\
          \n\
          # name = \"linux-heavy\"          # default: --name, else the host name\n\
          # platforms = [\"linux\"]\n\

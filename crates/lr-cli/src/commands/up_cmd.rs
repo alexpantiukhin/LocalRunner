@@ -106,6 +106,34 @@ pub fn runner_start_verdict(layout: &Layout, name: &str) -> Result<Option<String
     crate::doctor::same_user_verdict(layout, allowed)
 }
 
+/// The warning for a start of runner `name` without the `--config` file it was last started
+/// with, when it then reads another file; it names the command that keeps the file.
+pub fn left_config_warning(layout: &Layout, name: &str) -> Option<String> {
+    use crate::config_edit::{command_words, explicit_dirs, restart_plan, RestartPlan};
+    let left = crate::runner_file::started_with(layout, name).ok()??;
+    let now = crate::build::runner_config_path(layout, name, None);
+    if now
+        .as_ref()
+        .is_some_and(|p| crate::runner_file::same_file(p, &left))
+    {
+        return None;
+    }
+    let reads = now.map_or("no runner.toml".to_string(), |p| p.display().to_string());
+    let role = super::down_cmd::Target::Runner(name.to_string());
+    let RestartPlan::Process { start, .. } = restart_plan(&role, None, Some(&left)) else {
+        return None;
+    };
+    let words: Vec<String> = std::iter::once("localrunner".to_string())
+        .chain(explicit_dirs(layout))
+        .chain(start)
+        .collect();
+    Some(format!(
+        "runner {name}: warning: it was last started with --config {}, and `up` starts it without: it reads {reads}; to keep that file, stop it and run: {}",
+        left.display(),
+        command_words(crate::os_service::Os::current(), &words)
+    ))
+}
+
 /// Which roles of `layout` run now.
 pub async fn running_roles(layout: &Layout) -> RunningRoles {
     let mut out = RunningRoles {
@@ -549,7 +577,13 @@ where
         if !wanted(&name) {
             return false;
         }
-        match runner_start_verdict(layout, &name) {
+        let verdict = runner_start_verdict(layout, &name);
+        if verdict.is_ok() {
+            if let Some(warning) = left_config_warning(layout, &name) {
+                eprintln!("{warning}");
+            }
+        }
+        match verdict {
             Ok(None) => true,
             Ok(Some(risk)) => {
                 if !warned {

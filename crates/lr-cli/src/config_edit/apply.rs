@@ -31,7 +31,7 @@ impl TargetKind {
         match target {
             Target::Broker => TargetKind::Broker,
             Target::Hub => TargetKind::Hub,
-            Target::Runner(_) => TargetKind::Runner,
+            Target::Runner(_) | Target::RunnerTemplate => TargetKind::Runner,
             Target::Logging => TargetKind::Logging,
         }
     }
@@ -107,8 +107,9 @@ pub enum RestartPlan {
 }
 
 /// The restart of `role`: `service` is the service manager's restart command when the role
-/// runs as an OS service; otherwise the role is stopped and started by its own name.
-pub fn restart_plan(role: &Role, service: Option<String>) -> RestartPlan {
+/// runs as an OS service; otherwise the role is stopped and started by its own name, a runner
+/// with `config`, the file it was started with.
+pub fn restart_plan(role: &Role, service: Option<String>, config: Option<&Path>) -> RestartPlan {
     if let Some(line) = service {
         return RestartPlan::Service(line);
     }
@@ -117,10 +118,14 @@ pub fn restart_plan(role: &Role, service: Option<String>) -> RestartPlan {
         Role::Hub => vec!["hub".into(), "run".into()],
         Role::Runner(name) => vec!["runner".into(), "run".into(), "--name".into(), name.clone()],
     };
+    let config = config
+        .into_iter()
+        .flat_map(|p| ["--config".to_string(), p.display().to_string()]);
     RestartPlan::Process {
         stop: role.clone(),
         start: start
             .into_iter()
+            .chain(config)
             .chain(std::iter::once("--background".to_string()))
             .collect(),
     }
@@ -174,6 +179,16 @@ fn service_of(layout: &Layout, role: &Role) -> Option<String> {
         ),
         _ => None,
     }
+}
+
+fn live_plan(layout: &Layout, role: &Role) -> RestartPlan {
+    let config = match role {
+        Role::Runner(name) => crate::runner_file::started_with(layout, name)
+            .ok()
+            .flatten(),
+        _ => None,
+    };
+    restart_plan(role, service_of(layout, role), config.as_deref())
 }
 
 fn run_shell_line(line: &str) -> Result<i32, String> {
@@ -230,11 +245,7 @@ impl RoleControl for LiveRoles {
     }
 
     fn restart_command(&self, layout: &Layout, role: &Role) -> String {
-        restart_line(
-            Os::current(),
-            layout,
-            &restart_plan(role, service_of(layout, role)),
-        )
+        restart_line(Os::current(), layout, &live_plan(layout, role))
     }
 
     fn broker_is_service(&self, layout: &Layout) -> bool {
@@ -242,7 +253,7 @@ impl RoleControl for LiveRoles {
     }
 
     async fn restart(&self, layout: &Layout, role: &Role, err: &mut dyn Write) -> RestartOutcome {
-        match restart_plan(role, service_of(layout, role)) {
+        match live_plan(layout, role) {
             RestartPlan::Service(line) => {
                 restart_service(&LiveProcesses, layout, role, &line, up_cmd::STARTED_WITHIN).await
             }
@@ -279,7 +290,8 @@ pub enum RestartOutcome {
 /// Stopping, starting and probing one role that runs as a user process.
 #[async_trait(?Send)]
 pub trait RoleProcesses {
-    /// The check `up` makes before it starts `role`: `Ok(Some(risk))` warns, `Err` refuses.
+    /// The check `up` makes before it starts `role`, on the file a restarted runner reads:
+    /// `Ok(Some(risk))` warns, `Err` refuses.
     fn start_verdict(&self, layout: &Layout, role: &Role) -> Result<Option<String>, String>;
     /// Stops exactly `role` and waits until it has exited; the exit code of that stop.
     async fn stop(&self, layout: &Layout, role: &Role) -> Result<i32, String>;
@@ -299,7 +311,11 @@ pub struct LiveProcesses;
 impl RoleProcesses for LiveProcesses {
     fn start_verdict(&self, layout: &Layout, role: &Role) -> Result<Option<String>, String> {
         match role {
-            Role::Runner(name) => up_cmd::runner_start_verdict(layout, name),
+            Role::Runner(name) => {
+                let text = crate::runner_file::text_in_use(layout, name)?;
+                let allowed = crate::runner_config::allows_same_user_as_broker(&text);
+                crate::doctor::same_user_verdict(layout, allowed)
+            }
             _ => Ok(None),
         }
     }
@@ -387,7 +403,7 @@ fn role_of(target: &Target) -> Option<Role> {
         Target::Broker => Some(Role::Broker),
         Target::Hub => Some(Role::Hub),
         Target::Runner(name) => Some(Role::Runner(name.clone())),
-        Target::Logging => None,
+        Target::RunnerTemplate | Target::Logging => None,
     }
 }
 
@@ -403,9 +419,9 @@ pub struct Readers {
     pub skipped: Vec<(Role, String)>,
 }
 
-/// The roles that read `path`, the file of `target`: the broker or the hub; for a runner every
-/// runner of the installation that reads the same file (the template is shared by every
-/// runner without an own copy); for `logging` every role of the installation except a broker
+/// The roles that read `path`, the file of `target`: the broker or the hub; for a runner and for
+/// the template every runner of the installation that reads the same file (the template is
+/// shared by every runner without an own copy); for `logging` every role of the installation except a broker
 /// that runs as the OS service (`broker_service`) and reads the service's own file, unless
 /// `layout` is the service's.
 pub fn readers(layout: &Layout, target: &Target, path: &Path, broker_service: bool) -> Readers {
@@ -418,13 +434,12 @@ pub fn readers(layout: &Layout, target: &Target, path: &Path, broker_service: bo
                 skipped: Vec::new(),
             }
         }
-        Target::Runner(name) => {
-            let mut runners = vec![Role::Runner(name.clone())];
+        Target::Runner(_) | Target::RunnerTemplate => {
+            let mut runners: Vec<Role> = role_of(target).into_iter().collect();
             for other in layout.runner_names() {
-                let reads =
-                    super::target::resolve_with(layout, &Target::Runner(other.clone()), false)
-                        .is_ok_and(|p| p == path);
-                if &other != name && reads {
+                let reads = crate::runner_file::in_use(layout, &other)
+                    .is_ok_and(|p| p.is_some_and(|p| crate::runner_file::same_file(&p, path)));
+                if reads && !runners.contains(&Role::Runner(other.clone())) {
                     runners.push(Role::Runner(other));
                 }
             }
@@ -567,6 +582,31 @@ impl Phase {
     }
 }
 
+fn runner_note(layout: &Layout, target: &Target, change: &Change) -> Option<String> {
+    let name = match target {
+        Target::Runner(name) => name,
+        Target::RunnerTemplate => {
+            return Some(
+                "edits the template: every runner without an own copy reads it".to_string(),
+            )
+        }
+        _ => return None,
+    };
+    Some(match (&change.copied_from, change.is_noop()) {
+        (None, _) => format!(
+            "runner {name}: {}",
+            crate::runner_file::describe(layout, name, &change.path)
+        ),
+        (Some(_), true) => format!(
+            "runner {name}: reads the template, which already says so; no own copy is created"
+        ),
+        (Some(template), false) => format!(
+            "runner {name}: creates its own copy from the template {}; later edits of the template do not reach it",
+            template.display()
+        ),
+    })
+}
+
 /// Applies a planned change. Outside the elevated child it prints the file and the diff, the
 /// warnings and a `widens privileges` line per widening key, or `no change in <path>`;
 /// `dry_run` stops there. A file that needs rights is written by the elevated re-run of the
@@ -586,18 +626,16 @@ pub async fn run_change_with(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, String> {
-    let path = change.path.display().to_string();
     let noop = change.is_noop();
+    let path = match noop {
+        true => change.source(),
+        false => &change.path,
+    };
+    let path = path.display().to_string();
     if !opts.elevated_child {
         let _ = writeln!(out, "file: {path}");
-        if let Target::Runner(name) = target {
-            let own = layout.runner_dir(name).join("runner.toml");
-            let kind = if change.path == own {
-                "its own copy; edits of the template do not reach it"
-            } else {
-                "edits the template: every runner without an own copy reads it"
-            };
-            let _ = writeln!(out, "runner {name}: {kind}");
+        if let Some(note) = runner_note(layout, target, &change) {
+            let _ = writeln!(out, "{note}");
         }
         match noop {
             true => {

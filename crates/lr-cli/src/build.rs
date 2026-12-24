@@ -497,6 +497,7 @@ pub async fn runner(
     );
     let applied = cfg.clone();
     let broker = broker_address(&dir, layout)?;
+    crate::runner_file::record_start(layout, name, config)?;
     let agent = RunnerAgent::new(RunnerDeps {
         clock: clock.clone(),
         dialer: dialer(&dir.join(KEY_FILE))?,

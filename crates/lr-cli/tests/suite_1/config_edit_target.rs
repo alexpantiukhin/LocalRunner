@@ -1,6 +1,6 @@
 use lr_cli::commands::admin_cmd::read_broker_policy;
-use lr_cli::commands::config_cmd::target_word;
-use lr_cli::config_edit::{resolve_with, validate, Target};
+use lr_cli::commands::config_cmd::{child_command, target_word, Edit, EditArgs};
+use lr_cli::config_edit::{resolve_with, validate, Change, Target};
 use lr_cli::paths::{default_root, service_root, Layout};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -59,6 +59,29 @@ fn runner_prefers_own_copy() {
     std::fs::write(layout.runner_dir("a").join("runner.toml"), "").unwrap();
     let own = resolve_with(&layout, &Target::Runner("a".into()), false).unwrap();
     assert_eq!(own, layout.runner_dir("a").join("runner.toml"));
+}
+
+#[test]
+fn the_elevated_child_of_a_runner_edit_keeps_the_directories_of_its_installation() {
+    let (layout, _) = custom("child");
+    let args = EditArgs {
+        target: Target::Runner("a".into()),
+        edit: Edit::Unset { key: "cpu".into() },
+        dry_run: false,
+        restart: false,
+        expected_before: None,
+    };
+    let change = Change {
+        path: service_root().join("runner-light.toml"),
+        copied_from: None,
+        before: String::new(),
+        after: String::new(),
+        warnings: Vec::new(),
+        widens: Vec::new(),
+    };
+    let words = child_command(&layout, &args, &change);
+    assert_eq!(words[1], layout.root.display().to_string(), "{words:?}");
+    assert_eq!(words[3], layout.config.display().to_string(), "{words:?}");
 }
 
 #[test]

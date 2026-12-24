@@ -29,6 +29,6 @@ pub use records::{
     add_local_user, add_name, add_rule, add_shared, remove_local_user, remove_name, remove_rule,
     remove_shared,
 };
-pub use target::{resolve, resolve_with, Target};
+pub use target::{edit_file, resolve, resolve_with, EditFile, Target};
 pub use validate::validate;
 pub use value::parse_value;
