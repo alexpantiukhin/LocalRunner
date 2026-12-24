@@ -97,8 +97,8 @@ fn write_private(path: &Path, value: &str) -> Result<(), String> {
 
 /// `secret set`: checks the name and the value, writes the private file, then sets
 /// `secret.NAME.from` in the runner's file with the diff, backup and reload of `config set`. A
-/// value file that the template or another runner names is left as it is: this runner gets a
-/// file of its own. When a config that could name it does not read, nothing is written.
+/// value file that the template, another runner or another secret names is left as it is: this
+/// secret gets a file of its own. When a config that could name it does not read, nothing is written.
 #[allow(clippy::too_many_arguments)]
 pub async fn set_with(
     layout: &Layout,
@@ -183,7 +183,7 @@ struct NamedValue {
     value: PathBuf,
 }
 
-fn values_named(layout: &Layout, except: Option<&Path>) -> Result<Vec<NamedValue>, String> {
+fn values_named(layout: &Layout, except: Option<(&Path, &str)>) -> Result<Vec<NamedValue>, String> {
     let mut configs = vec![layout.config_file("runner.toml")];
     for runner in layout.runner_names() {
         configs.extend(crate::runner_file::in_use(layout, &runner)?);
@@ -191,11 +191,13 @@ fn values_named(layout: &Layout, except: Option<&Path>) -> Result<Vec<NamedValue
     }
     let mut out = Vec::new();
     for config in configs {
-        if except.is_some_and(|e| same_file(e, &config)) {
-            continue;
-        }
-        let named = named_values(&config)?;
-        out.extend(named.into_iter().map(|(_, value)| NamedValue {
+        let edited = except
+            .filter(|(path, _)| same_file(path, &config))
+            .map(|(_, secret)| secret);
+        let named = named_values(&config)?
+            .into_iter()
+            .filter(|(secret, _)| edited != Some(secret.as_str()));
+        out.extend(named.map(|(_, value)| NamedValue {
             config: config.clone(),
             value,
         }));
@@ -246,7 +248,7 @@ fn own_value_file(
     name: &str,
     file: &EditFile,
 ) -> Result<PathBuf, String> {
-    let others = values_named(layout, Some(&file.path))?;
+    let others = values_named(layout, Some((&file.path, name)))?;
     let first = secret_file(layout, runner, name);
     let numbered = (2u32..).map(|n| first.with_file_name(format!("{name}.{n}")));
     Ok(made_value_file(layout, runner, name, file.source())?
@@ -258,7 +260,7 @@ fn own_value_file(
 }
 
 /// `secret remove`: takes `secret.NAME` out of the runner's file and deletes the value file
-/// `secret set` made for it, unless the template or the file of another runner still names it. A
+/// `secret set` made for it, unless the template, another runner or another secret still names it. A
 /// file the entry did not name is never deleted. When the entry names a value file and a config
 /// that could name it too does not read, nothing is changed.
 #[allow(clippy::too_many_arguments)]
@@ -278,7 +280,7 @@ pub async fn remove_with(
     let file = edit_file(layout, &target)?;
     let made = made_value_file(layout, runner, name, file.source())?.filter(|v| v.is_file());
     if made.is_some() {
-        values_named(layout, Some(&file.path))?;
+        values_named(layout, Some((&file.path, name)))?;
     }
     let edit = EditArgs {
         target,
