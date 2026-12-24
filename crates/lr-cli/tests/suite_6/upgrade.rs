@@ -12,7 +12,7 @@ use lr_cli::commands::upgrade_jobs::{
     after_wait_line, pages, spinner_line, Activity, RunningJob, WaitProgress,
 };
 use lr_cli::commands::upgrade_pool::{
-    plan_lines, report_lines, unanswered, unset_secret_lines, Kind, LinkAnswer, PoolRunner,
+    channel_failure, plan_lines, report_lines, unset_secret_lines, Kind, LinkAnswer, PoolRunner,
     Reconnected,
 };
 use lr_cli::commands::RoleArg;
