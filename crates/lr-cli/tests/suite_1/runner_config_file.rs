@@ -12,7 +12,7 @@ use lr_cli::config_edit::{restart_plan, RestartPlan, RoleProcesses, Target};
 use lr_cli::doctor::Status;
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners, Running};
-use lr_cli::runner_file::{record_start, started_with};
+use lr_cli::runner_file::{record_start, started_with, text_in_use};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -191,6 +191,33 @@ fn a_restart_keeps_the_file_the_runner_was_started_with() {
             shown.as_str(),
             "--background"
         ]
+    );
+}
+
+#[test]
+fn a_restart_of_a_runner_started_by_hand_beside_its_service_keeps_the_file() {
+    let file = Path::new("/etc/light.toml");
+    let role = Role::Runner("light".into());
+    let service = || Some("systemctl restart light".to_string());
+    let plan = restart_plan(&role, service(), Some(file));
+    assert_eq!(plan, restart_plan(&role, None, Some(file)));
+    assert!(matches!(
+        restart_plan(&role, service(), None),
+        RestartPlan::Service(_)
+    ));
+}
+
+#[test]
+fn a_started_file_that_is_not_text_is_an_error_that_names_it() {
+    let dir = TempDir::new("started-config-bytes");
+    let (layout, light) = files(&dir);
+    std::fs::create_dir_all(layout.runner_dir("light")).unwrap();
+    record_start(&layout, "light", Some(&light)).unwrap();
+    std::fs::write(&light, [0xff, 0xfe, 0x00]).unwrap();
+    let e = text_in_use(&layout, "light").unwrap_err();
+    assert!(
+        e.contains(&light.display().to_string()) && e.contains("--config"),
+        "{e}"
     );
 }
 

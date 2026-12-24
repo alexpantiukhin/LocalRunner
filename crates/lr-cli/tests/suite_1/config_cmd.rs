@@ -814,21 +814,31 @@ async fn a_runner_without_an_own_copy_gets_one_from_the_template_and_its_sibling
 }
 
 #[tokio::test]
-async fn a_value_the_template_already_has_creates_no_copy() {
+async fn a_value_the_template_already_has_is_pinned_in_an_own_copy() {
     let dir = TempDir::new("config-template-same");
     let layout = two_runners(&dir);
     let roles = FakeControl::new(false, true);
     let elevator = FakeElevator::new(Ok(0));
     let r = run(&layout, set(r1(), "cpu", "1"), false, &roles, &elevator).await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
-    assert!(!runner_file(&layout).exists());
+    assert_eq!(read(&runner_file(&layout)), RUNNER);
     assert!(
-        r.out.contains(&format!(
-            "no change in {}",
-            template_file(&layout).display()
-        )) && r.out.contains("no own copy is created"),
+        r.out.contains("creates its own copy from the template")
+            && r.out.contains("the template already has this value")
+            && r.out.contains("written:"),
         "{}",
         r.out
+    );
+    assert!(!r.out.contains("no change in"), "{}", r.out);
+
+    let template = set(runner_template(), "cpu", "2");
+    let r = run(&layout, template, false, &roles, &elevator).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert_eq!(read(&runner_file(&layout)), RUNNER, "r1 keeps its value");
+    assert_eq!(
+        roles.reloads(),
+        [Role::Runner("r1".into()), Role::Runner("r2".into())],
+        "the template edit reaches r2 only"
     );
 }
 

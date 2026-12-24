@@ -176,6 +176,52 @@ async fn a_secret_of_an_unknown_runner_is_refused_before_its_value_is_written() 
     assert!(code.unwrap_err().contains("r11"));
 }
 
+fn secret_from(path: &std::path::Path) -> std::path::PathBuf {
+    let table: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let from = table["secret"]["TOKEN"]["from"].as_str().unwrap();
+    from.strip_prefix("file:").unwrap().into()
+}
+
+fn naming(value: &std::path::Path) -> String {
+    let from = toml::Value::String(format!("file:{}", value.display()));
+    format!("{RUNNER}\n[secret.TOKEN]\nfrom = {from}\n")
+}
+
+#[tokio::test]
+async fn set_never_changes_a_value_that_the_template_or_another_runner_names() {
+    for shared_by_template in [true, false] {
+        let dir = TempDir::new("secret-shared-value");
+        let layout = two_runners(&dir);
+        let shared = layout.root.join("secrets").join("r1").join("TOKEN");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, "old").unwrap();
+        let reader = match shared_by_template {
+            true => layout.config_file("runner.toml"),
+            false => layout.runner_dir("r2").join("runner.toml"),
+        };
+        std::fs::write(&reader, naming(&shared)).unwrap();
+
+        let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "new").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "old");
+        assert_eq!(secret_from(&reader), shared);
+        let own = layout.runner_dir("r1").join("runner.toml");
+        let value = secret_from(&own);
+        assert_ne!(value, shared);
+        assert_eq!(std::fs::read_to_string(&value).unwrap(), "new");
+
+        let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "newer").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert_eq!(secret_from(&own), value, "its own file is used again");
+        assert_eq!(std::fs::read_to_string(&value).unwrap(), "newer");
+
+        let (code, out) = remove(&layout, "r1", "TOKEN").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert!(!value.exists(), "the value of r1 is deleted");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "old");
+    }
+}
+
 #[tokio::test]
 async fn remove_keeps_a_value_file_that_the_template_still_names() {
     let dir = TempDir::new("secret-template");
