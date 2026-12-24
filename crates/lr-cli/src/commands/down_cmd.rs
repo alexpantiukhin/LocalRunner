@@ -504,6 +504,11 @@ pub trait Roles: Send + Sync {
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         Vec::new()
     }
+    /// The unmanaged runners registered in the broker of this machine; `hub`: the hub runs and
+    /// can be asked.
+    async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
+        super::upgrade_hooks::Registrations::Known(Vec::new())
+    }
     /// What the control channel of runner `name` says of its link to the broker.
     async fn runner_link(&self, _name: &str) -> LinkAnswer {
         LinkAnswer::Silent
@@ -709,6 +714,10 @@ impl Roles for IpcRoles<'_> {
 
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         super::upgrade_pool::all_runners(self.layout).await
+    }
+
+    async fn unmanaged_runners(&self, hub: bool) -> super::upgrade_hooks::Registrations {
+        super::upgrade_hooks::registrations(self.layout, hub).await
     }
 
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {

@@ -854,18 +854,21 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
+    use lr_cli::unmanaged_hooks::{hook_texts, HookFlags};
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
         RunnerInfo, RunnerKind, UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities,
     };
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     const NOW: u64 = 1_700_000_000_000;
     const DIR: &str = "/opt/runner";
+    const EXE: &str = "/opt/lr/localrunner";
 
     struct Facts {
-        files: BTreeSet<PathBuf>,
+        files: BTreeMap<PathBuf, String>,
+        denied: bool,
         env: bool,
         log: Vec<String>,
         log_error: Option<std::io::ErrorKind>,
@@ -874,16 +877,23 @@ mod unmanaged_doctor {
     impl Facts {
         fn complete() -> Facts {
             Facts {
-                files: [
-                    "/opt/runner/hooks/job-started.sh",
-                    "/opt/runner/hooks/job-completed.sh",
-                ]
-                .iter()
-                .map(PathBuf::from)
-                .collect(),
+                files: Facts::hooks(EXE, &HookFlags::default()),
+                denied: false,
                 env: true,
                 log: Vec::new(),
                 log_error: None,
+            }
+        }
+    }
+
+    impl Facts {
+        fn hooks(exe: &str, flags: &HookFlags) -> BTreeMap<PathBuf, String> {
+            hook_texts(Os::Linux, Path::new(DIR), Path::new(exe), "gh", flags).into()
+        }
+
+        fn edit(&mut self, from: &str, to: &str) {
+            for text in self.files.values_mut() {
+                *text = text.replace(from, to);
             }
         }
     }
@@ -895,8 +905,22 @@ mod unmanaged_doctor {
         fn now(&self) -> Timestamp {
             Timestamp(NOW)
         }
-        fn exists(&self, path: &Path) -> bool {
-            self.files.contains(path)
+        fn exe(&self) -> PathBuf {
+            EXE.into()
+        }
+        fn flags(&self) -> HookFlags {
+            HookFlags {
+                state_dir: Some("/srv/state".into()),
+                ..HookFlags::default()
+            }
+        }
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            use std::io::{Error, ErrorKind};
+            if self.denied {
+                return Err(Error::new(ErrorKind::PermissionDenied, "denied"));
+            }
+            let text = self.files.get(path).ok_or(ErrorKind::NotFound)?;
+            Ok(text.clone().into_bytes())
         }
         fn env_sets_both_hooks(&self, _: &Path) -> bool {
             self.env
@@ -972,7 +996,7 @@ mod unmanaged_doctor {
         assert_eq!(warn.len(), 1, "{found:?}");
         assert_eq!(
             warn[0].detail,
-            "gh: no hook has reached the broker yet; run: localrunner unmanaged add gh --kind actions --dir /opt/runner"
+            "gh: no hook has reached the broker yet; run: localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"
         );
     }
 
@@ -998,6 +1022,68 @@ mod unmanaged_doctor {
         assert!(d.contains(&at(&[".env"])), "{d}");
         assert!(
             d.contains("localrunner unmanaged add gh --kind actions --dir /opt/runner"),
+            "{d}"
+        );
+    }
+
+    fn only_warning(facts: &Facts) -> String {
+        let found = unmanaged_checks(&[runner(Some(NOW))], facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Warn, "{found:?}");
+        found[0].detail.clone()
+    }
+
+    #[test]
+    fn doctor_warns_about_an_outdated_hook_with_a_command_that_keeps_its_settings() {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks(
+            EXE,
+            &HookFlags {
+                state_dir: Some("/srv/a b".into()),
+                config_dir: Some("/srv/config".into()),
+                max_wait: None,
+            },
+        );
+        facts.edit(" --max-wait 3600s", "");
+        let d = only_warning(&facts);
+        assert!(d.contains("differ from what this version writes"), "{d}");
+        assert!(
+            d.ends_with("run: localrunner --state-dir '/srv/a b' --config-dir '/srv/config' unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn doctor_keeps_the_wait_of_the_hook_in_the_command() {
+        let mut facts = Facts::complete();
+        let flags = HookFlags {
+            max_wait: Some(std::time::Duration::from_secs(900)),
+            ..HookFlags::default()
+        };
+        facts.files = Facts::hooks("/old/localrunner", &flags);
+        let d = only_warning(&facts);
+        assert!(d.contains("another binary, /old/localrunner"), "{d}");
+        assert!(d.ends_with("--ttl 7200s --max-wait 900s"), "{d}");
+    }
+
+    #[test]
+    fn doctor_names_a_hook_that_is_not_generated_or_cannot_be_read() {
+        let mut facts = Facts::complete();
+        facts.edit("exit $?", "echo mine");
+        let d = only_warning(&facts);
+        assert!(d.contains("or it was edited"), "{d}");
+        facts.denied = true;
+        let d = only_warning(&facts);
+        assert!(d.contains("cannot read") && d.contains("denied"), "{d}");
+    }
+
+    #[test]
+    fn doctor_gives_the_directories_of_the_installation_when_no_hook_tells_them() {
+        let mut facts = Facts::complete();
+        facts.files.clear();
+        let d = only_warning(&facts);
+        assert!(
+            d.contains("run: localrunner --state-dir '/srv/state' unmanaged add gh"),
             "{d}"
         );
     }
@@ -1046,15 +1132,16 @@ mod unmanaged_doctor {
         use lr_cli::doctor::HostHookFacts;
         let dir = crate::common::TempDir::new("hook-log");
         let log = dir.path().join("localrunner-hook.log");
-        assert!(HostHookFacts.log_lines(&log).unwrap().is_empty());
+        let host = HostHookFacts::default();
+        assert!(host.log_lines(&log).unwrap().is_empty());
         let body: String = (0..450).map(|i| format!("line {i}\n")).collect();
         std::fs::write(&log, body).unwrap();
-        let lines = HostHookFacts.log_lines(&log).unwrap();
+        let lines = host.log_lines(&log).unwrap();
         assert_eq!(lines.len(), 450);
         assert_eq!(lines[0], "line 0");
         let folder = dir.path().join("a-folder");
         std::fs::create_dir(&folder).unwrap();
-        assert!(HostHookFacts.log_lines(&folder).is_err());
+        assert!(host.log_lines(&folder).is_err());
     }
 
     #[test]

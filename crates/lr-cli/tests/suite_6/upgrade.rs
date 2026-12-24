@@ -9,6 +9,9 @@ use lr_cli::commands::upgrade_cmd::{
     parse_duration, parse_version, restart_roles, restart_summary, stop_names, verdict, Job,
     Verdict,
 };
+use lr_cli::commands::upgrade_hooks::{
+    first_known, from_db, from_pool, Registration, Registrations,
+};
 use lr_cli::commands::upgrade_jobs::{
     after_wait_line, pages, spinner_line, Activity, RunningJob, WaitProgress,
 };
@@ -19,6 +22,7 @@ use lr_cli::commands::upgrade_pool::{
 use lr_cli::commands::RoleArg;
 use lr_cli::os_service::runner_service::definition_user;
 use lr_cli::os_service::{Action, Os, System};
+use lr_cli::unmanaged_hooks::{hook_texts, write_hooks_with, HookFiles, HookFlags};
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -150,6 +154,7 @@ struct Case {
     link: LinkAnswer,
     link_hangs: Option<&'static str>,
     link_once: bool,
+    unmanaged: Registrations,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
@@ -180,6 +185,7 @@ struct Outcome {
     started_from: Vec<std::path::PathBuf>,
     lived: Vec<String>,
     events: Vec<String>,
+    unmanaged_asked: Vec<bool>,
 }
 
 async fn run(case: Case) -> Outcome {
@@ -203,6 +209,7 @@ async fn run(case: Case) -> Outcome {
     roles.link = case.link.clone();
     roles.link_hangs = case.link_hangs.map(str::to_string);
     roles.link_once = case.link_once;
+    roles.unmanaged = case.unmanaged.clone();
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
     *roles.outcomes.lock().unwrap() = case
@@ -277,7 +284,9 @@ async fn run(case: Case) -> Outcome {
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
+    let unmanaged_asked = roles.unmanaged_asked.lock().unwrap().clone();
     Outcome {
+        unmanaged_asked,
         started_from,
         result,
         copies,
@@ -334,6 +343,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         link: answered(true, new.split_whitespace().next()),
         link_hangs: None,
         link_once: false,
+        unmanaged: Registrations::Known(Vec::new()),
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
         outcomes: Vec::new(),
@@ -2359,4 +2369,244 @@ async fn without_a_hub_a_missing_secret_is_not_lost_when_the_runner_falls_silent
         said.contains("runner r1: secret cargo_token (source env) has no value after the restart"),
         "{said}"
     );
+}
+
+fn installed_binary() -> PathBuf {
+    Path::new("bin").join(format!("localrunner{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn registered(dir: &Path) -> Registrations {
+    Registrations::Known(vec![Registration {
+        name: "gh".into(),
+        dir: dir.display().to_string(),
+        ttl_s: 7200,
+    }])
+}
+
+fn hooks_of(dir: &Path) -> [String; 2] {
+    let files = HookFiles::of(Os::current(), dir);
+    [text(&files.started), text(&files.completed)]
+}
+
+/// Hooks of `gh` as versions before 0.33.0 wrote them: no `--max-wait` in `job-started`.
+fn old_hooks(dir: &Path, exe: &Path, flags: &HookFlags) {
+    let files = write_hooks_with(Os::current(), dir, exe, "gh", flags).unwrap();
+    let old = text(&files.started).replace(" --max-wait 3600s", "");
+    assert!(!old.contains("--max-wait"), "{old}");
+    put(&files.started, &old);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outdated_hook_is_written_again_with_its_directories_after_the_replacement() {
+    let dir = TempDir::new("upgrade-hooks");
+    let flags = HookFlags {
+        state_dir: Some(dir.path().join("a state")),
+        config_dir: Some(dir.path().join("it's config")),
+        max_wait: None,
+    };
+    old_hooks(dir.path(), &installed_binary(), &flags);
+    let mut c = hub_case();
+    c.unmanaged = registered(dir.path());
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    let wanted = hook_texts(Os::current(), dir.path(), &installed_binary(), "gh", &flags);
+    assert_eq!(hooks_of(dir.path()), wanted.map(|(_, text)| text));
+    assert!(hooks_of(dir.path())[0].contains("--max-wait 3600s"));
+    let said = report_of(&o);
+    assert!(
+        said.contains("unmanaged runner gh: job hooks written again"),
+        "{said}"
+    );
+    let at = |what: &str| o.events.iter().position(|e| e == what).expect(what);
+    assert!(at("replace") < at("read registrations"), "{:?}", o.events);
+    assert_eq!(o.unmanaged_asked, [true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_current_hook_is_left_alone_and_not_named() {
+    let dir = TempDir::new("upgrade-hooks-current");
+    let flags = HookFlags {
+        max_wait: Some(std::time::Duration::from_secs(120)),
+        ..HookFlags::default()
+    };
+    write_hooks_with(Os::current(), dir.path(), &installed_binary(), "gh", &flags).unwrap();
+    let before = hooks_of(dir.path());
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    let o = run(c).await;
+    assert_eq!(hooks_of(dir.path()), before);
+    assert!(!report_of(&o).contains("gh"), "{}", report_of(&o));
+    assert_eq!(o.unmanaged_asked, [false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_of_another_binary_is_not_touched_and_the_command_is_printed() {
+    let dir = TempDir::new("upgrade-hooks-other");
+    let other = Path::new("other").join("localrunner");
+    old_hooks(dir.path(), &other, &HookFlags::default());
+    let before = hooks_of(dir.path());
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    let o = run(c).await;
+    assert_eq!(hooks_of(dir.path()), before);
+    let said = report_of(&o);
+    assert!(
+        said.contains(&format!("another binary, {}", other.display())),
+        "{said}"
+    );
+    assert!(
+        said.contains("run: localrunner unmanaged add gh --kind actions --dir ")
+            && said.contains("--ttl 7200s --max-wait 3600s"),
+        "{said}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_edited_by_hand_is_not_touched_and_the_command_is_printed() {
+    let dir = TempDir::new("upgrade-hooks-edited");
+    old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
+    let files = HookFiles::of(Os::current(), dir.path());
+    put(
+        &files.started,
+        &format!("{}echo mine\n", text(&files.started)),
+    );
+    let before = hooks_of(dir.path());
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    let o = run(c).await;
+    assert_eq!(hooks_of(dir.path()), before);
+    let said = report_of(&o);
+    assert!(
+        said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+        "{said}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_that_cannot_be_written_is_named_with_the_command() {
+    let dir = TempDir::new("upgrade-hooks-denied");
+    old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
+    let files = HookFiles::of(Os::current(), dir.path());
+    let mut temp = files.started.as_os_str().to_owned();
+    temp.push(".new");
+    std::fs::create_dir(&temp).unwrap();
+    let before = hooks_of(dir.path());
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(hooks_of(dir.path()), before);
+    let said = report_of(&o);
+    assert!(
+        said.contains("job hooks not updated")
+            && said.contains("run: localrunner unmanaged add gh"),
+        "{said}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn registrations_that_cannot_be_read_leave_a_hint() {
+    let mut c = hubless();
+    c.unmanaged = Registrations::Unknown("broker.db: access denied".into());
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("were not checked (broker.db: access denied)")
+            && said.contains("localrunner doctor"),
+        "{said}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_hook_is_looked_at_when_nothing_is_replaced() {
+    let mut dry = hubless();
+    dry.dry_run = true;
+    assert!(run(dry).await.unmanaged_asked.is_empty());
+    let mut failed = hubless();
+    failed.copy_fails = true;
+    assert!(run(failed).await.unmanaged_asked.is_empty());
+}
+
+fn gh() -> Vec<Registration> {
+    vec![Registration {
+        name: "gh".into(),
+        dir: "/opt/runner".into(),
+        ttl_s: 60,
+    }]
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hub_is_asked_first_and_again_while_the_database_cannot_be_read() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let third = || {
+        let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move { (n >= 2).then(gh) }
+    };
+    let denied = || Err("denied".to_string());
+    let within = Some(std::time::Duration::from_secs(5));
+    let found = first_known(third, denied, within).await;
+    assert_eq!(found, Registrations::Known(gh()));
+    let found = first_known(|| async { None }, denied, within).await;
+    assert_eq!(found, Registrations::Unknown("denied".into()));
+    let hangs = || std::future::pending::<Option<Vec<Registration>>>();
+    let found = first_known(hangs, || Ok(gh()), within).await;
+    assert_eq!(found, Registrations::Known(gh()));
+    let found = first_known(|| async { panic!("no hub runs") }, || Ok(gh()), None).await;
+    assert_eq!(found, Registrations::Known(gh()));
+}
+
+#[test]
+fn a_pool_without_the_broker_of_this_machine_tells_no_registrations() {
+    assert_eq!(from_pool(&[("vps".to_string(), Vec::new())]), None);
+    let here = (lr_hub::LOCAL_BROKER.to_string(), Vec::new());
+    assert_eq!(from_pool(&[here]), Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn registrations_are_read_from_the_database_and_an_unreadable_one_is_an_error() {
+    use lr_abstractions::{BrokerStore, UnmanagedRow};
+    let dir = TempDir::new("upgrade-hooks-db");
+    assert_eq!(from_db(dir.path()), Ok(Vec::new()));
+    assert!(!dir.path().join("broker.db").exists());
+    let store = lr_store::SqliteBrokerStore::open(&dir.path().join("broker.db")).unwrap();
+    let row = UnmanagedRow {
+        name: "gh".into(),
+        kind: "actions".into(),
+        dir: Some("/opt/runner".into()),
+        ttl_s: 60,
+        registered_at: lr_core::Timestamp(1),
+        last_hook_at: None,
+        last_hook: None,
+        label: None,
+    };
+    store.put_unmanaged(row).await.unwrap();
+    drop(store);
+    assert_eq!(from_db(dir.path()), Ok(gh()));
+    let bad = TempDir::new("upgrade-hooks-bad-db");
+    put(&bad.path().join("broker.db"), "not a database, only a text");
+    assert!(from_db(bad.path()).unwrap_err().contains("broker.db"));
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_shell_that_reads_the_old_hook_keeps_reading_it_after_the_rewrite() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("upgrade-hooks-open");
+    old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
+    let files = HookFiles::of(Os::current(), dir.path());
+    let before = text(&files.started);
+    let mut open = std::fs::File::open(&files.started).unwrap();
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    run(c).await;
+    assert_ne!(text(&files.started), before);
+    let mut read = String::new();
+    open.read_to_string(&mut read).unwrap();
+    assert_eq!(read, before);
+    let mode = std::fs::metadata(&files.started)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
 }

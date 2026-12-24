@@ -19,6 +19,7 @@ use super::upgrade_pool::{
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
+use crate::unmanaged_hooks::HookFlags;
 use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
 use std::future::Future;
@@ -730,6 +731,15 @@ impl Job<'_> {
         if let Some((level, line)) = dashboard_line {
             summary.line(level, line);
         }
+        let hooks = super::upgrade_hooks::refresh(
+            os,
+            &installed,
+            &roles.unmanaged_runners(self.running.hub).await,
+            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+        );
+        for (level, line) in hooks {
+            summary.line(level, line);
+        }
         for name in &started {
             summary.line(
                 Level::Info,
@@ -826,9 +836,6 @@ impl Job<'_> {
         }
     }
 
-    /// [`Self::reconnects`] on a node without a hub: each runner is asked on its own control
-    /// channel, all of them at once within [`RECONNECT_WITHIN`]. The second list holds the
-    /// secrets without a value that each one reported in any of its answers.
     async fn ask_runners(
         &self,
         roles: &dyn Roles,
@@ -860,8 +867,6 @@ impl Job<'_> {
         (seen, listed)
     }
 
-    /// Asks runner `name` until its answer is final or `until` comes; the last answer it gave,
-    /// and the secrets without a value of its last answer that told of them.
     async fn ask_runner(
         &self,
         roles: &dyn Roles,

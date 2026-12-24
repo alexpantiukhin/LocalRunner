@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
 use lr_cli::commands::up_cmd::RunningRoles;
+use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
@@ -67,6 +68,10 @@ pub struct FakeRoles {
     /// Every control channel answers once and is silent from then on.
     pub link_once: bool,
     link_asked: AtomicUsize,
+    /// The unmanaged runners registered in the broker of this machine.
+    pub unmanaged: Registrations,
+    /// Whether the registrations were asked for with a running hub.
+    pub unmanaged_asked: Mutex<Vec<bool>>,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -114,6 +119,8 @@ impl FakeRoles {
             link_hangs: None,
             link_once: false,
             link_asked: AtomicUsize::new(0),
+            unmanaged: Registrations::Known(Vec::new()),
+            unmanaged_asked: Mutex::default(),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
@@ -184,6 +191,12 @@ impl Roles for FakeRoles {
             return LinkAnswer::Silent;
         }
         self.link.clone()
+    }
+
+    async fn unmanaged_runners(&self, hub: bool) -> Registrations {
+        self.event("read registrations");
+        self.unmanaged_asked.lock().unwrap().push(hub);
+        self.unmanaged.clone()
     }
 
     async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {

@@ -40,6 +40,7 @@ pub mod up_cmd;
 pub mod upgrade_cmd;
 pub mod upgrade_compose;
 pub mod upgrade_fetch;
+pub mod upgrade_hooks;
 pub mod upgrade_jobs;
 pub mod upgrade_pool;
 pub mod variant_check;
