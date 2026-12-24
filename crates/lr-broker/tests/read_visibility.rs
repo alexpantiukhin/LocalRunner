@@ -27,6 +27,7 @@ async fn log_reply(c: &mut Conn, job: &str) -> ReadReply {
             tail: None,
             follow: false,
             client: None,
+            small_frames: false,
         },
     }))
     .await;

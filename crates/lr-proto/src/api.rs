@@ -232,6 +232,11 @@ pub enum ReadRequest {
         /// Client key of the run when several clients use this JobId.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
+        /// The asker holds a log of any length in frames of a few KB, so the broker need not
+        /// limit their number. Set by a hub; absent (`false`) from senders of an earlier minor
+        /// version, which drop a log read of 1024 frames they did not pass on yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        small_frames: bool,
     },
     /// Statistics and saturation.
     Stats(StatsFilter),

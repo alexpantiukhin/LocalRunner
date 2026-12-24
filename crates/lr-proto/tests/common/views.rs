@@ -48,6 +48,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
             tail: Some(50),
             follow: true,
             client: None,
+            small_frames: true,
         },
         ReadRequest::Stats(StatsFilter {
             client: None,

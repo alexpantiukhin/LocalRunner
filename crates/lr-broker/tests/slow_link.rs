@@ -43,7 +43,7 @@ fn read(req: u64, request: ReadRequest) -> HubToBroker {
     HubToBroker::Read(ReadCall { req, request })
 }
 
-fn log(req: u64) -> HubToBroker {
+fn log(req: u64, small_frames: bool) -> HubToBroker {
     read(
         req,
         ReadRequest::Log {
@@ -52,6 +52,7 @@ fn log(req: u64) -> HubToBroker {
             tail: None,
             follow: false,
             client: None,
+            small_frames,
         },
     )
 }
@@ -149,11 +150,11 @@ async fn state_queries_are_answered_in_time_while_job_output_waits_for_a_slow_li
 #[tokio::test]
 async fn state_queries_are_answered_in_time_while_a_large_log_is_read_over_a_slow_link() {
     let (h, stall) = Harness::stalling("");
-    finished_with_log(&h, 2 << 20).await;
+    finished_with_log(&h, 32 << 20).await;
     let mut hub = h.local_hub("alex").await;
     stall.slow_down();
     let status = read(1, ReadRequest::Runners);
-    ask(&h, &stall, &hub, &[log(9), status, capabilities(2)]).await;
+    ask(&h, &stall, &hub, &[log(9, true), status, capabilities(2)]).await;
     stall.carry(LINK_BYTES_PER_S * QUERY_TIMEOUT_S);
     until_answered(&mut hub).await;
 }
@@ -174,22 +175,55 @@ async fn a_due_heartbeat_goes_before_the_waiting_output() {
 }
 
 #[tokio::test]
-async fn a_log_is_read_in_small_frames() {
-    let h = Harness::start("");
-    let text = finished_with_log(&h, 1 << 20).await;
+async fn a_stream_of_queries_does_not_stop_the_job_output() {
+    let (h, stall) = Harness::stalling("[limits]\napi_requests_per_min = 100000\n");
+    waiting_log(&h, 30);
     let mut hub = h.local_hub("alex").await;
-    hub.send(&log(9)).await;
-    let parts = whole_log(&mut hub, 9).await;
-    assert!(parts.iter().all(|p| p.len() <= FRAME_TEXT));
-    assert_eq!(parts.concat(), text);
+    stall.slow_down();
+    let mut messages: Vec<_> = (0..300).map(|i| read(i, ReadRequest::Runners)).collect();
+    messages.push(resume());
+    ask(&h, &stall, &hub, &messages).await;
+    stall.carry(100 << 20);
+    let (mut answers, mut output, mut run, mut longest) = (0, 0, 0, 0);
+    while output < 30 {
+        match hub.hub().await {
+            BrokerToHub::ReadReply(_) => {
+                answers += 1;
+                run += 1;
+                longest = longest.max(run);
+            }
+            BrokerToHub::Chunk(c) => {
+                output += 1;
+                assert_eq!(c.seq, output);
+                run = 0;
+            }
+            other => panic!("expected an answer or job output, got {other:?}"),
+        }
+    }
+    assert!(
+        longest <= 9,
+        "{longest} answers in a row while output waits"
+    );
+    assert!(answers < 300, "the output waited for every answer");
 }
 
 #[tokio::test]
-async fn a_huge_log_still_fits_the_frames_a_hub_holds_for_one_read() {
+async fn a_large_log_is_read_in_small_frames() {
     let h = Harness::start("");
     let text = finished_with_log(&h, 32 << 20).await;
     let mut hub = h.local_hub("alex").await;
-    hub.send(&log(9)).await;
+    hub.send(&log(9, true)).await;
+    let parts = whole_log(&mut hub, 9).await;
+    assert!(parts.iter().all(|p| p.len() <= FRAME_TEXT));
+    assert!(parts.concat() == text);
+}
+
+#[tokio::test]
+async fn a_large_log_fits_the_1024_frames_an_older_hub_holds_for_one_read() {
+    let h = Harness::start("");
+    let text = finished_with_log(&h, 32 << 20).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&log(9, false)).await;
     let parts = whole_log(&mut hub, 9).await;
     assert!(parts.len() < 1024, "{} frames", parts.len());
     assert!(parts.concat() == text);

@@ -171,6 +171,7 @@ async fn read_log(
             tail: q.tail,
             follow: q.follow,
             client: None,
+            small_frames: false,
         },
     });
     client.send(&req).await?;

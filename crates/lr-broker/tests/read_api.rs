@@ -44,6 +44,7 @@ async fn log_of(c: &mut Conn, job: &str) -> Result<String, ReadReply> {
             tail: None,
             follow: false,
             client: None,
+            small_frames: false,
         },
     }))
     .await;

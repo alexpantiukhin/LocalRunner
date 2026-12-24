@@ -24,6 +24,7 @@ async fn log_reply(c: &mut Conn, step: Option<&str>, follow: bool) -> Result<Str
             tail: None,
             follow,
             client: None,
+            small_frames: false,
         },
     }))
     .await;

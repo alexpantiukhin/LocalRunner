@@ -13,6 +13,7 @@ fn follow(job: &str) -> HubToBroker {
             tail: None,
             follow: true,
             client: None,
+            small_frames: false,
         },
     })
 }

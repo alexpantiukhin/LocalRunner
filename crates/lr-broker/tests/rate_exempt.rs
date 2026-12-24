@@ -45,6 +45,7 @@ async fn cancel_ack_heartbeat_and_log_unfollow_are_never_rate_limited() {
                 tail: None,
                 follow: true,
                 client: None,
+                small_frames: false,
             },
         }))
         .await;
