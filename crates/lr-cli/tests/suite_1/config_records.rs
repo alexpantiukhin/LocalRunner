@@ -5,7 +5,7 @@ use lr_cli::commands::down_cmd::Target as Role;
 use lr_cli::commands::policy_edit_cmd::{edit_with, Record, RecordArgs};
 use lr_cli::config_edit::{
     add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared, ConfigDoc,
-    StageEdit, StageFields,
+    RuleRef, StageEdit, StageFields,
 };
 use lr_cli::init::HUB_POLICY_TEMPLATE;
 use lr_cli::paths::Layout;
@@ -839,13 +839,17 @@ fn add(fields: StageFields) -> StageEdit {
     StageEdit::Add { fields, at: None }
 }
 
-async fn staged(start: &str, rule: Option<&str>, edits: Vec<StageEdit>) -> Result<String, String> {
+async fn staged(
+    start: &str,
+    rule: Option<RuleRef>,
+    edits: Vec<StageEdit>,
+) -> Result<String, String> {
     let dir = TempDir::new("records-stages");
     let layout = layout_with(&dir, "");
     std::fs::write(hub_policy(&layout), start).unwrap();
     let roles = FakeControl::new(false, true);
     for edit in edits {
-        let rule = rule.map(String::from);
+        let rule = rule.clone();
         let r = run(&layout, Record::EditStage { rule, edit }, &roles).await;
         assert_eq!(r.code?, 0, "{} {}", r.out, r.err);
         assert!(
@@ -1011,7 +1015,12 @@ order = ["a"]
 [[brokers.rule]]
 order = ["b"]
 "#;
-    for (rule, index) in [("heavy", 0), ("2", 1)] {
+    let name = |name: &str| RuleRef::Name(name.into());
+    for (rule, index) in [
+        (name("heavy"), 0),
+        (RuleRef::Number(1), 0),
+        (RuleRef::Number(2), 1),
+    ] {
         let text = staged(
             start,
             Some(rule),
@@ -1027,9 +1036,14 @@ order = ["b"]
         assert!(parsed.brokers.rules[1 - index].stages.is_none());
         assert_eq!(in_effect(&text), r#"[{ by = "load", metric = "jobs" }]"#);
     }
-    for rule in ["1", "3", "light"] {
+    for (rule, says) in [
+        (name("2"), "--rule-number"),
+        (name("light"), "`light`"),
+        (RuleRef::Number(0), "number 0"),
+        (RuleRef::Number(3), "number 3"),
+    ] {
         let refused = staged(start, Some(rule), vec![add(load_by("fill"))]).await;
-        assert!(refused.unwrap_err().contains(&format!("`{rule}`")));
+        assert!(refused.unwrap_err().contains(says));
     }
 }
 
@@ -1100,7 +1114,7 @@ order = ["b"]
     assert_eq!(quoted[2].trim(), "--rule heavy", "{line}");
     let set = Record::SetStages {
         top: Some(quoted[1].into()),
-        rules: vec![("heavy".into(), quoted[3].into())],
+        rules: vec![(RuleRef::Name("heavy".into()), quoted[3].into())],
     };
     let mut dry = args(set.clone());
     dry.dry_run = true;

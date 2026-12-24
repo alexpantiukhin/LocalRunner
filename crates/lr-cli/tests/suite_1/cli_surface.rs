@@ -357,7 +357,8 @@ fn cli_surface_lists_preference_rules() {
 #[test]
 fn the_words_of_a_stage_command_are_the_command() {
     use lr_cli::commands::policy_edit_cmd::Record;
-    use lr_cli::config_edit::{StageEdit, StageFields};
+    use lr_cli::config_edit::{RuleRef, StageEdit, StageFields};
+    let name = |name: &str| RuleRef::Name(name.into());
     let fields = StageFields {
         by: Some("load".into()),
         order: vec!["remote+lan".into(), "local".into()],
@@ -367,14 +368,11 @@ fn the_words_of_a_stage_command_are_the_command() {
         window: Some("6h".into()),
         step: Some("10m".into()),
     };
-    let edit = |rule: Option<&str>, edit| Record::EditStage {
-        rule: rule.map(String::from),
-        edit,
-    };
+    let edit = |rule: Option<RuleRef>, edit| Record::EditStage { rule, edit };
     for (record, words) in [
         (
             edit(
-                Some("heavy"),
+                Some(name("heavy")),
                 StageEdit::Add {
                     fields: fields.clone(),
                     at: Some(2),
@@ -396,8 +394,8 @@ fn the_words_of_a_stage_command_are_the_command() {
             "change-broker-stage 3 --step 5",
         ),
         (
-            edit(Some("2"), StageEdit::Move { from: 1, to: 3 }),
-            "move-broker-stage 1 3 --rule 2",
+            edit(Some(RuleRef::Number(2)), StageEdit::Move { from: 1, to: 3 }),
+            "move-broker-stage 1 3 --rule-number 2",
         ),
         (
             edit(None, StageEdit::Remove { number: 1 }),
@@ -406,16 +404,16 @@ fn the_words_of_a_stage_command_are_the_command() {
         (
             Record::SetStages {
                 top: Some("[]".into()),
-                rules: vec![("a".into(), "[]".into()), ("2".into(), "[]".into())],
+                rules: vec![(name("a"), "[]".into()), (RuleRef::Number(2), "[]".into())],
             },
-            "set-broker-stages [] --rule a [] --rule 2 []",
+            "set-broker-stages [] --rule a [] --rule-number 2 []",
         ),
         (
             Record::SetStages {
                 top: None,
-                rules: vec![("a".into(), "[]".into())],
+                rules: vec![(RuleRef::Number(1), "[]".into())],
             },
-            "set-broker-stages --rule a []",
+            "set-broker-stages --rule-number 1 []",
         ),
     ] {
         assert_eq!(record.words().join(" "), words);
@@ -429,6 +427,7 @@ fn the_words_of_a_stage_command_are_the_command() {
         "change-broker-stage 1",
         "set-broker-stages",
         "set-broker-stages --rule a",
+        "remove-broker-stage 1 --rule a --rule-number 1",
         "add-broker-rule n --when {} --strategy first",
     ] {
         let words = ["localrunner", "policy"].into_iter().chain(line.split(' '));

@@ -114,7 +114,7 @@ impl BrokersPolicy {
     }
 }
 
-fn rule_name(name: Option<&str>, index: usize) -> String {
+pub(crate) fn rule_name(name: Option<&str>, index: usize) -> String {
     name.map_or_else(|| (index + 1).to_string(), str::to_string)
 }
 
@@ -330,13 +330,12 @@ fn hub_rules(raw: Vec<RawHubRule>) -> Result<Vec<HubRule>, HubPolicyError> {
 pub fn parse_hub_policy(text: &str) -> Result<HubPolicy, HubPolicyError> {
     let raw: RawFile = toml::from_str(text).map_err(|e| HubPolicyError(e.to_string()))?;
     let old = raw.brokers.old_keys();
-    let old_rules: Vec<(String, removed::OldKeys)> = raw
+    let old_rules: Vec<(Option<String>, removed::OldKeys)> = raw
         .brokers
         .rule
         .iter()
         .flatten()
-        .enumerate()
-        .map(|(i, r)| (rule_name(r.name.as_deref(), i), r.old_keys()))
+        .map(|r| (r.name.clone(), r.old_keys()))
         .collect();
     let d = HubPolicy::default();
     let order = broker_order("[brokers] order", raw.brokers.order.unwrap_or_default())?;

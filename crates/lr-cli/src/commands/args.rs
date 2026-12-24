@@ -161,11 +161,8 @@ pub enum PolicyAction {
         /// Its place in the list, from 1; last when omitted.
         #[arg(long, value_name = "N")]
         at: Option<usize>,
-        /// Add to the stages of this `[[brokers.rule]]` (its name, or its number from 1 when it
-        /// has none); without stages of its own the rule starts with a copy of the list of
-        /// `[brokers]`.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
+        #[command(flatten)]
+        rule: RuleArgs,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -176,9 +173,8 @@ pub enum PolicyAction {
         number: usize,
         #[command(flatten)]
         fields: StageArgs,
-        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
+        #[command(flatten)]
+        rule: RuleArgs,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -188,9 +184,8 @@ pub enum PolicyAction {
         from: usize,
         /// Its new place.
         to: usize,
-        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
+        #[command(flatten)]
+        rule: RuleArgs,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -199,9 +194,8 @@ pub enum PolicyAction {
     RemoveBrokerStage {
         /// The place of the stage, from 1.
         number: usize,
-        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
+        #[command(flatten)]
+        rule: RuleArgs,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -211,12 +205,14 @@ pub enum PolicyAction {
     SetBrokerStages {
         /// The stages of `[brokers]` as a TOML list, such as
         /// `[{ by = 'zone', order = ['remote+lan', 'local'] }]`; `[]`: only the order.
-        #[arg(value_name = "TOML", required_unless_present = "rules")]
+        #[arg(value_name = "TOML", required_unless_present_any = ["rules", "numbered"])]
         stages: Option<String>,
-        /// The stages of a `[[brokers.rule]]` (its name, or its number from 1 when it has none);
-        /// repeatable.
+        /// The stages of the `[[brokers.rule]]` of this name; repeatable.
         #[arg(long = "rule", num_args = 2, value_names = ["NAME", "TOML"])]
         rules: Vec<String>,
+        /// The stages of the `[[brokers.rule]]` at this place in the file, from 1; repeatable.
+        #[arg(long = "rule-number", num_args = 2, value_names = ["N", "TOML"])]
+        numbered: Vec<String>,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -249,6 +245,26 @@ pub enum PolicyAction {
         #[command(flatten)]
         flags: RecordFlags,
     },
+}
+
+/// The rule whose stages a command changes; none: the stages of `[brokers]`.
+#[derive(Args, Debug, Clone)]
+pub struct RuleArgs {
+    /// Work on the stages of the `[[brokers.rule]]` of this name; without stages of its own it
+    /// starts with a copy of the list of `[brokers]`.
+    #[arg(long, value_name = "NAME", conflicts_with = "rule_number")]
+    pub rule: Option<String>,
+    /// The same for the `[[brokers.rule]]` at this place in the file, from 1.
+    #[arg(long, value_name = "N")]
+    pub rule_number: Option<usize>,
+}
+
+impl From<RuleArgs> for Option<crate::config_edit::RuleRef> {
+    fn from(a: RuleArgs) -> Self {
+        use crate::config_edit::RuleRef;
+        let number = a.rule_number.map(RuleRef::Number);
+        a.rule.map(RuleRef::Name).or(number)
+    }
 }
 
 /// The keys of one stage. A key that does not apply to `--by` is refused.

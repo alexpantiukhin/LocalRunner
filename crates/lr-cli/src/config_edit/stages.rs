@@ -4,6 +4,26 @@ use toml_edit::{Array, ArrayOfTables, InlineTable, Item, Table, TableLike, Value
 
 const STAGE: &str = "stage";
 
+/// Which `[[brokers.rule]]` a command changes. A name and a number are told apart by the flag, as
+/// a rule may be named like a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleRef {
+    /// The rule of this name.
+    Name(String),
+    /// The rule at this place in the file, from 1, with or without a name.
+    Number(usize),
+}
+
+impl RuleRef {
+    /// The flag that names the rule and its value.
+    pub fn words(&self) -> [String; 2] {
+        match self {
+            RuleRef::Name(name) => ["--rule".into(), name.clone()],
+            RuleRef::Number(n) => ["--rule-number".into(), n.to_string()],
+        }
+    }
+}
+
 /// The keys of one `[[brokers.stage]]`; an absent one is not written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageFields {
@@ -276,37 +296,36 @@ fn several_lines(array: &Array) -> bool {
     breaks(Some(array.trailing())) || array.iter().any(|v| breaks(v.decor().prefix()))
 }
 
-fn rule_place(brokers: &dyn TableLike, name: &str) -> Result<usize, String> {
-    let names: Vec<Option<String>> = match brokers.get("rule") {
+fn rule_place(brokers: &dyn TableLike, rule: &RuleRef) -> Result<usize, String> {
+    let names: Vec<Option<&str>> = match brokers.get("rule") {
         Some(Item::ArrayOfTables(rules)) => rules
             .iter()
-            .map(|r| r.get("name").and_then(Item::as_str).map(String::from))
+            .map(|r| r.get("name").and_then(Item::as_str))
             .collect(),
         Some(Item::Value(Value::Array(rules))) => rules
             .iter()
-            .map(|r| {
-                let table = r.as_inline_table()?;
-                table.get("name").and_then(Value::as_str).map(String::from)
-            })
+            .map(|r| r.as_inline_table()?.get("name").and_then(Value::as_str))
             .collect(),
         _ => Vec::new(),
     };
-    let numbered = || {
-        let place = name.parse::<usize>().ok()?.checked_sub(1)?;
-        matches!(names.get(place), Some(None)).then_some(place)
-    };
-    names
-        .iter()
-        .position(|n| n.as_deref() == Some(name))
-        .or_else(numbered)
-        .ok_or_else(|| {
-            format!("no [[brokers.rule]] `{name}` in the file (a rule without a name is given by its number from 1)")
-        })
+    match rule {
+        RuleRef::Name(name) => names
+            .iter()
+            .position(|n| *n == Some(name.as_str()))
+            .ok_or_else(|| {
+                format!("no [[brokers.rule]] is named `{name}` (a rule without a name is given with --rule-number)")
+            }),
+        RuleRef::Number(n) if (1..=names.len()).contains(n) => Ok(n - 1),
+        RuleRef::Number(n) => Err(format!(
+            "there is no [[brokers.rule]] number {n}: the file has {} (counted from 1)",
+            names.len()
+        )),
+    }
 }
 
 fn level<'a>(
     doc: &'a mut ConfigDoc,
-    rule: Option<&str>,
+    rule: Option<&RuleRef>,
 ) -> Result<(&'a mut dyn TableLike, bool), String> {
     let root = doc.inner_mut().as_table_mut();
     let brokers = root
@@ -316,10 +335,10 @@ fn level<'a>(
     let brokers = brokers
         .as_table_like_mut()
         .ok_or("`brokers` is not a table")?;
-    let Some(name) = rule else {
+    let Some(rule) = rule else {
         return Ok((brokers, lines));
     };
-    let place = rule_place(brokers, name)?;
+    let place = rule_place(brokers, rule)?;
     match brokers.get_mut("rule") {
         Some(Item::ArrayOfTables(rules)) => rules
             .get_mut(place)
@@ -342,13 +361,13 @@ fn place(number: usize, len: usize) -> Result<usize, String> {
     }
 }
 
-/// Applies `edit` to `[[brokers.stage]]`, or to the stages of the `[[brokers.rule]]` named (or,
-/// without a name, numbered) `rule`. A list the file does not have starts as the one in effect:
+/// Applies `edit` to `[[brokers.stage]]`, or to the stages of the `[[brokers.rule]]` that `rule`
+/// names. A list the file does not have starts as the one in effect:
 /// the stages of `[brokers]` for a rule, else the default zone stage, which a zone stage added to
 /// it replaces.
 pub fn edit_stages(
     doc: &mut ConfigDoc,
-    rule: Option<&str>,
+    rule: Option<&RuleRef>,
     edit: &StageEdit,
 ) -> Result<(), String> {
     let above = read(level(doc, None)?.0)?;
@@ -410,17 +429,17 @@ pub fn stage_list(text: &str) -> Result<Value, String> {
     Ok(Value::Array(array_of(entries, None, false)))
 }
 
-/// Replaces the whole list of `[brokers]` (when `top` is given) and of each named rule, and takes
+/// Replaces the whole list of `[brokers]` (when `top` is given) and of each given rule, and takes
 /// away the keys the stages replaced at the same places.
 pub fn set_stages(
     doc: &mut ConfigDoc,
     top: Option<&str>,
-    rules: &[(String, String)],
+    rules: &[(RuleRef, String)],
 ) -> Result<(), String> {
     let lists = top
         .map(|list| (None, list))
         .into_iter()
-        .chain(rules.iter().map(|(n, l)| (Some(n.as_str()), l.as_str())));
+        .chain(rules.iter().map(|(n, l)| (Some(n), l.as_str())));
     for (rule, list) in lists {
         let list = stage_list(list)?;
         let entries = inline_entries(list.as_array().ok_or_else(broken)?)?;

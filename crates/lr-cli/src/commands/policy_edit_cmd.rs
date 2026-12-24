@@ -8,7 +8,8 @@ use crate::commands::config_cmd::elevated_dirs;
 use crate::config_edit::{
     add_local_user, add_name, add_rule, add_shared, edit_stages, plan, remove_local_user,
     remove_name, remove_rule, remove_shared, resolve, run_change_with, set_stages, stage_list,
-    ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles, OsElevator, RoleControl, StageEdit, Target,
+    ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles, OsElevator, RoleControl, RuleRef, StageEdit,
+    Target,
 };
 use crate::paths::Layout;
 use std::io::Write;
@@ -85,8 +86,8 @@ pub enum Record {
     },
     /// Change one stage of `[[brokers.stage]]` or of a rule.
     EditStage {
-        /// The rule whose stages change, by name or, without one, by number from 1.
-        rule: Option<String>,
+        /// The rule whose stages change, by name or by number.
+        rule: Option<RuleRef>,
         /// The change.
         edit: StageEdit,
     },
@@ -95,7 +96,7 @@ pub enum Record {
         /// The list of `[brokers]`; none: left as it is.
         top: Option<String>,
         /// A rule and its list.
-        rules: Vec<(String, String)>,
+        rules: Vec<(RuleRef, String)>,
     },
     /// Append a `[[routing.rule]]` to the broker policy.
     AddRunnerRule {
@@ -133,9 +134,10 @@ fn names(items: &[String]) -> Value {
     Value::Array(items.iter().map(String::as_str).collect::<Array>())
 }
 
-fn of_rule(rule: &Option<String>) -> String {
+fn of_rule(rule: &Option<RuleRef>) -> String {
     match rule {
-        Some(name) => format!("of rule `{name}`"),
+        Some(RuleRef::Name(name)) => format!("of rule `{name}`"),
+        Some(RuleRef::Number(n)) => format!("of rule number {n}"),
         None => "of [brokers]".into(),
     }
 }
@@ -247,15 +249,16 @@ impl Record {
                     StageEdit::Remove { number } => verb("remove-broker-stage", &[*number]),
                 };
                 if let Some(rule) = rule {
-                    out.extend(["--rule".to_string(), rule.clone()]);
+                    out.extend(rule.words());
                 }
                 out
             }
             Record::SetStages { top, rules } => {
                 let mut out = vec!["set-broker-stages".to_string()];
                 out.extend(top.clone());
-                for (name, list) in rules {
-                    out.extend(["--rule".to_string(), name.clone(), list.clone()]);
+                for (rule, list) in rules {
+                    out.extend(rule.words());
+                    out.push(list.clone());
                 }
                 out
             }
@@ -333,7 +336,7 @@ impl Record {
                 }
                 add_rule(doc, self.key(), name, &fields).map(one)
             }
-            Record::EditStage { rule, edit } => edit_stages(doc, rule.as_deref(), edit).map(|()| 1),
+            Record::EditStage { rule, edit } => edit_stages(doc, rule.as_ref(), edit).map(|()| 1),
             Record::SetStages { top, rules } => set_stages(doc, top.as_deref(), rules).map(|()| 1),
             Record::AddRunnerRule {
                 name,

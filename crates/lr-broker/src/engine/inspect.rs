@@ -8,12 +8,9 @@ use lr_core::{
 };
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, CapabilitiesReply, HeldTag, OrderSpec, PoolInfo, RunnerCaps,
-    RunnerInfo, RunnerKind, RunnerLiveness, WindowLoad, WireCapabilities,
+    RunnerInfo, RunnerKind, RunnerLiveness, WindowLoad, WireCapabilities, MAX_LOAD_WINDOWS,
 };
 use std::collections::BTreeSet;
-
-/// How many further load windows of one query are answered: each reads the stored runs.
-const MORE_WINDOWS_MAX: usize = 8;
 
 /// The capabilities of a runner as the hub matches them: a runner restored from the database
 /// that has not reconnected reads as one that has not reported its secrets, as the broker
@@ -302,7 +299,8 @@ impl Engine {
             None => None,
         };
         let mut more_loads = Vec::new();
-        for window_s in q.more_windows_s.into_iter().take(MORE_WINDOWS_MAX) {
+        let further = MAX_LOAD_WINDOWS - 1;
+        for window_s in q.more_windows_s.into_iter().take(further) {
             if let Some(load) = self.broker_load(client, window_s).await {
                 more_loads.push(WindowLoad { window_s, load });
             }

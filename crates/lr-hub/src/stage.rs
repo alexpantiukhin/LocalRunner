@@ -2,6 +2,7 @@
 
 use crate::rank::BrokerCandidate;
 use lr_core::{bucket_key, Measure, Prefer, ResourceStage, RunnerStage, ZoneRanking};
+use lr_proto::MAX_LOAD_WINDOWS;
 use serde::Deserialize;
 use std::fmt;
 
@@ -402,6 +403,11 @@ pub(crate) fn parse_stages(raw: Vec<RawStage>) -> Result<Vec<Stage>, String> {
             return Err(at("the list already has a zone stage".into()));
         }
         stages.push(stage);
+        if load_windows(&stages).len() > MAX_LOAD_WINDOWS {
+            return Err(at(format!(
+                "window: a list may compare the load over at most {MAX_LOAD_WINDOWS} different windows"
+            )));
+        }
     }
     Ok(stages)
 }

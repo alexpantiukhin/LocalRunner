@@ -316,7 +316,7 @@ Without the file the defaults apply. The zones a profile may run in are named by
 | `resources` | what the order leaves free on the runner it would get | `prefer`: `smallest` (pack tightly) or `largest`; `measure`: `memory` (MB), `cpu` (cores), `fill` (the smaller free share of memory and CPU) or `runners` (how many runners of the broker suit the order) |
 | `load` | the load of the broker, the lowest first | `metric`: `jobs` (in work now: the running jobs the broker reports plus the orders of this hub placed there and not finished), or over `window` (`30m`, `6h`, `7d`; from 1 minute to 365 days, 24h when omitted) `busy` (busy time of the runners), `runs` (the number of runs), `fill` (the larger of the memory and the CPU share of the pool) |
 
-`step` of a `resources` or `load` stage is optional: values in one bucket of that size are equal, so the next stage decides. It is in the unit of the figure: MB, cores, percent, runners, jobs or runs; for `busy` it is a period such as `"10m"`. A broker that reports no value for a stage (an earlier version) comes last on it. Without stages the list is one zone stage `["local", "lan", "remote"]`; an explicit empty list (`stage = []`) leaves only `order`. The queued orders of another hub are not seen, so two hubs that send at the same moment may choose the same idle broker.
+`step` of a `resources` or `load` stage is optional: values in one bucket of that size are equal, so the next stage decides. It is in the unit of the figure: MB, cores, percent, runners, jobs or runs; for `busy` it is a period such as `"10m"`. A list may use at most 8 different windows; more is an error. A broker that reports no value for a stage (an earlier version) comes last on it. Without stages the list is one zone stage `["local", "lan", "remote"]`; an explicit empty list (`stage = []`) leaves only `order`. The queued orders of another hub are not seen, so two hubs that send at the same moment may choose the same idle broker.
 
 The zone and resources stages (except `runners`) also order the suitable runners inside the chosen broker, after its own `runner_order` (see [Broker](#broker)); without them the broker orders its runners by its own policy. This needs 0.35.0 on the broker.
 
@@ -331,7 +331,7 @@ routing: rule `heavy`
   2. win-host: zone lan; in work 1; fill 40%, history 3600s of 86400s
 ```
 
-Commands (each shows the diff, writes a backup and reloads the hub; `--dry-run` writes nothing; `--rule NAME` works on the stages of a rule; places are counted from 1):
+Commands (each shows the diff, writes a backup and reloads the hub; `--dry-run` writes nothing; `--rule NAME` works on the stages of a rule, `--rule-number N` on those of the rule at that place, for a rule without a name; places are counted from 1):
 
 ```
 localrunner policy add-broker-stage --by zone --order remote,lan,local
@@ -340,7 +340,8 @@ localrunner policy add-broker-stage --by load --metric busy --window 6h --at 2
 localrunner policy change-broker-stage 2 --window 24h
 localrunner policy move-broker-stage 3 1
 localrunner policy remove-broker-stage 2
-localrunner policy set-broker-stages "[{ by = 'load', metric = 'jobs' }]" --rule heavy "[]"
+localrunner policy set-broker-stages "[{ by = 'load', metric = 'jobs' }]"      # the whole list of [brokers]
+localrunner policy set-broker-stages --rule heavy "[{ by = 'load', metric = 'runs' }]"   # the whole list of a rule
 localrunner policy add-broker-rule heavy --when '{ mem_mb = { ge = 16384 } }' --order linux-box --stages "[{ by = 'load', metric = 'jobs' }]"
 localrunner policy remove-broker-rule heavy
 localrunner config unset hub brokers.stage      # back to the default

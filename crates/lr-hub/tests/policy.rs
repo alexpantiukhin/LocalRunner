@@ -479,7 +479,7 @@ order = ["b"]
     assert!(e.contains("[[brokers.rule]] 2: stage = []\n"), "{e}");
     assert!(!e.contains("[[brokers.rule]] 3"), "{e}");
     assert!(e.contains(" --rule heavy \"[{ by = 'zone'"), "{e}");
-    assert!(e.contains(" --rule 2 \"[]\""), "{e}");
+    assert!(e.contains(" --rule-number 2 \"[]\""), "{e}");
 }
 
 #[test]

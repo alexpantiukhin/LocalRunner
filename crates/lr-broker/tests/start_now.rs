@@ -296,14 +296,17 @@ async fn an_order_no_runner_suits_has_no_leftover() {
 }
 
 #[tokio::test]
-async fn further_windows_of_a_query_are_answered_too() {
+async fn every_window_a_hub_policy_may_have_is_answered() {
+    let further: Vec<u64> = (1..lr_proto::MAX_LOAD_WINDOWS as u64)
+        .map(|i| i * 7200)
+        .collect();
     let h = Harness::start("");
     let mut hub = h.local_hub("alex").await;
     hub.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         req: 26,
         probe: None,
         load_window_s: Some(3600),
-        more_windows_s: vec![60, 7200],
+        more_windows_s: further.clone(),
     }))
     .await;
     let reply = loop {
@@ -313,5 +316,5 @@ async fn further_windows_of_a_query_are_answered_too() {
     };
     assert!(reply.load.is_some());
     let windows: Vec<u64> = reply.more_loads.iter().map(|l| l.window_s).collect();
-    assert_eq!(windows, [60, 7200]);
+    assert_eq!(windows, further);
 }

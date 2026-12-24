@@ -1,6 +1,7 @@
 //! The keys that `[[brokers.stage]]` replaced: a policy that still has them is refused with the
 //! stages that do the same.
 
+use crate::policy::rule_name;
 use crate::stage::{period, stages_toml, LoadMetric, LoadStage, Stage, DEFAULT_WINDOW_S};
 use lr_core::{Measure, Prefer, ResourceStage, ZoneRanking};
 use toml::Value;
@@ -116,11 +117,16 @@ impl OldKeys {
     }
 }
 
+fn types_as_is(name: &str) -> bool {
+    let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
+    !name.starts_with('-') && name.chars().all(plain)
+}
+
 /// Why a file with removed keys is refused; `None` when it has none. `stages` is the list
 /// `[[brokers.stage]]` of the file.
 pub(crate) fn refusal(
     brokers: &OldKeys,
-    rules: &[(String, OldKeys)],
+    rules: &[(Option<String>, OldKeys)],
     stages: Option<&[Stage]>,
 ) -> Option<String> {
     let top = Equivalent::of(stages).with(brokers);
@@ -134,18 +140,22 @@ pub(crate) fn refusal(
         instead.push_str(&format!("  [brokers] stage = {list}\n"));
         command.push_str(&format!(" {}", typed(&list)));
     }
-    for (name, old) in rules.iter().filter(|(_, old)| !old.names().is_empty()) {
+    for (index, (name, old)) in rules.iter().enumerate() {
+        if old.names().is_empty() {
+            continue;
+        }
+        let shown = rule_name(name.as_deref(), index);
         let list = stages_toml(&top.clone().with(old).stages());
         found.push(format!(
-            "[[brokers.rule]] {name}: {}",
+            "[[brokers.rule]] {shown}: {}",
             old.names().join(", ")
         ));
-        instead.push_str(&format!("  [[brokers.rule]] {name}: stage = {list}\n"));
-        let name = match name.contains(char::is_whitespace) {
-            true => format!("\"{name}\""),
-            false => name.clone(),
+        instead.push_str(&format!("  [[brokers.rule]] {shown}: stage = {list}\n"));
+        let rule = match name.as_deref().filter(|n| types_as_is(n)) {
+            Some(name) => format!("--rule {name}"),
+            None => format!("--rule-number {}", index + 1),
         };
-        command.push_str(&format!(" --rule {name} {}", typed(&list)));
+        command.push_str(&format!(" {rule} {}", typed(&list)));
     }
     if found.is_empty() {
         return None;

@@ -649,9 +649,12 @@ async fn policy(
     elevated_child: bool,
     expected_before: Option<String>,
 ) -> Result<i32, String> {
-    use crate::config_edit::StageEdit;
+    use crate::config_edit::{RuleRef, StageEdit};
     use policy_edit_cmd::{Record, RecordArgs};
-    let stage = |rule, edit, flags| (Record::EditStage { rule, edit }, flags);
+    let stage = |rule: args::RuleArgs, edit, flags| {
+        let rule = rule.into();
+        (Record::EditStage { rule, edit }, flags)
+    };
     let (record, flags) = match action {
         PolicyAction::Check { file } => return admin_cmd::policy_check(layout, file).await,
         PolicyAction::Reload => return admin_cmd::policy_reload(layout).await,
@@ -720,14 +723,22 @@ async fn policy(
         PolicyAction::SetBrokerStages {
             stages,
             rules,
+            numbered,
             flags,
         } => {
-            let rules = rules
+            let mut lists: Vec<(RuleRef, String)> = rules
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|[name, list]| (name.clone(), list.clone()))
+                .map(|[name, list]| (RuleRef::Name(name.clone()), list.clone()))
                 .collect();
+            for [number, list] in numbered.as_chunks::<2>().0 {
+                let number = number
+                    .parse()
+                    .map_err(|_| format!("--rule-number expects a number, got `{number}`"))?;
+                lists.push((RuleRef::Number(number), list.clone()));
+            }
+            let rules = lists;
             (Record::SetStages { top: stages, rules }, flags)
         }
         PolicyAction::RemoveBrokerRule { name, flags } => {

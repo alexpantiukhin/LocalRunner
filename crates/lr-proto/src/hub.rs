@@ -31,6 +31,11 @@ pub struct CapabilitiesQuery {
     pub more_windows_s: Vec<u64>,
 }
 
+/// The largest number of load windows of one [`CapabilitiesQuery`], `load_window_s` included:
+/// each one makes the broker read its stored runs. A hub policy that needs more is refused, and a
+/// broker leaves the windows above it unanswered.
+pub const MAX_LOAD_WINDOWS: usize = 8;
+
 /// One runner in a capabilities reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerCaps {
