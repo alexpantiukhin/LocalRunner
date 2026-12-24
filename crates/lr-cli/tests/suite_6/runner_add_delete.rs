@@ -759,7 +759,7 @@ fn a_runner_that_may_not_open_its_lock_does_not_start() {
     let layout = with(&dir, &["lr-no-such-service"]);
     drop(runner_lock::for_start(&layout, "lr-no-such-service").unwrap());
     let path = layout.root.join("runner-locks").join("lr-no-such-service");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
     if std::fs::File::open(&path).is_ok() {
         return;
     }

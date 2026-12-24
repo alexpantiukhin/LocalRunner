@@ -2170,7 +2170,7 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
     let principal = lr_net::current_os_principal().unwrap();
     let address = layout.runner_ipc(&principal, "r1");
     let _socket = std::os::unix::net::UnixListener::bind(&address).unwrap();
-    std::fs::set_permissions(&address, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&address, std::fs::Permissions::from_mode(0o0)).unwrap();
     if std::os::unix::net::UnixStream::connect(&address).is_ok() {
         return;
     }
