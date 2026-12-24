@@ -6,6 +6,7 @@ mod condition_toml;
 pub mod dist;
 pub mod error;
 pub mod identity;
+mod key_order;
 pub mod matching;
 pub mod model;
 pub mod policy;

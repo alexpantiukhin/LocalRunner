@@ -14,6 +14,7 @@ serde_json.workspace = true
 toml.workspace = true
 thiserror.workspace = true
 ipnet.workspace = true
+if-addrs.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 
 [dev-dependencies]

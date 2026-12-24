@@ -10,8 +10,21 @@ pub fn accepted_risk_lines(file: &PolicyFile) -> Vec<String> {
 }
 
 /// One line per rule of `file` for `policy check`: its number, name, line, condition and the
-/// fields it decides.
+/// fields it decides; then one per `[[routing.rule]]` with its `runner_order`.
 pub fn explain_rules(file: &PolicyFile) -> Vec<String> {
+    let runner_rules = file.routing.rules.iter().enumerate().map(|(i, rule)| {
+        let name = rule
+            .name
+            .iter()
+            .map(|n| format!(" {n}"))
+            .collect::<String>();
+        format!(
+            "runner rule {}{name}: when {}; runner_order {:?}",
+            i + 1,
+            rule.when.describe(),
+            rule.runner_order
+        )
+    });
     file.rules
         .iter()
         .enumerate()
@@ -46,5 +59,6 @@ pub fn explain_rules(file: &PolicyFile) -> Vec<String> {
             }
             format!("{head}: {}", parts.join("; "))
         })
+        .chain(runner_rules)
         .collect()
 }

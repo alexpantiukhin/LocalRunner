@@ -44,17 +44,18 @@ pub use events::{BusEvent, BusEvents};
 pub use local::{ExactLocalUsers, LocalAdmission, LocalClient};
 pub use retention::RETENTION_EVERY_S;
 
+use crate::own_address::{addresses_in, interface_addresses};
 use crate::policy::{ActivePolicy, ListenValue, PolicyFile};
 use conn::{Command, ConnId, Outlet, COMMAND_QUEUE};
 use lr_abstractions::{
     BrokerStore, Clock, JobKey, Level, Listener, LogSink, Meter, Peer, Record, SecretSource,
     TransportError,
 };
-use lr_core::{Endpoint, JobId, NamedNetworks, QueueEntry, ServeLog, Site, Timestamp};
+use lr_core::{Endpoint, JobId, QueueEntry, ServeLog, Site, Timestamp};
 use lr_proto::{OrderSpec, Topic};
 use runners::RunnerSlot;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::net::IpAddr;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
@@ -103,26 +104,6 @@ pub struct BrokerDeps {
     pub version: Option<String>,
 }
 
-/// The addresses this host has inside the ranges of `networks`: a connected UDP socket takes
-/// as its source the address of the interface the range is on. Nothing is sent.
-fn own_addresses(networks: &NamedNetworks) -> Vec<IpAddr> {
-    networks
-        .values()
-        .flatten()
-        .filter_map(|net| {
-            let probe = net.hosts().next().unwrap_or_else(|| net.network());
-            let any: IpAddr = match probe {
-                IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-                IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-            };
-            let socket = UdpSocket::bind((any, 0)).ok()?;
-            socket.connect((probe, 9)).ok()?;
-            let own = socket.local_addr().ok()?.ip();
-            net.contains(&own).then_some(own)
-        })
-        .collect()
-}
-
 pub(crate) fn site_of(file: &PolicyFile) -> Site {
     let mut broker_addrs: Vec<IpAddr> = file
         .listen
@@ -134,7 +115,7 @@ pub(crate) fn site_of(file: &PolicyFile) -> Site {
         })
         .collect();
     if file.listen.addresses.contains(&ListenValue::Container) {
-        broker_addrs.extend(own_addresses(&file.networks));
+        broker_addrs.extend(addresses_in(&file.networks, &interface_addresses()));
     }
     Site {
         broker_addrs,

@@ -241,7 +241,7 @@ pub struct Profile {
     pub variants: Vec<ProfileVariant>,
     /// Per-platform overrides.
     pub platform_overrides: BTreeMap<String, PlatformOverride>,
-    /// Named arguments the submitter fills into the commands.
+    /// Named arguments the submitter fills into the commands, in the order the file has them.
     #[serde(default)]
     pub args: Vec<ArgSpec>,
 }

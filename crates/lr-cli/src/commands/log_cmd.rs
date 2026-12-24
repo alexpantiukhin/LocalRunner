@@ -18,6 +18,7 @@ use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 const MAX_PENDING: usize = 64 * 1024;
 const OWNER_POLL: Duration = Duration::from_secs(1);
@@ -192,16 +193,37 @@ async fn read_log(
     }
 }
 
-async fn hub_holds(client: &IpcClient, job: &JobId, label: &str) -> Result<bool, String> {
+async fn hub_lists(
+    client: &IpcClient,
+    job: &JobId,
+    label: &str,
+    active: bool,
+) -> Result<bool, String> {
     let req = CliRequest::Jobs {
         label: label.to_string(),
-        active: true,
+        active,
     };
     match client.call::<_, CliReply>(&req).await? {
         CliReply::Jobs { jobs } => Ok(jobs.iter().any(|j| j.job == *job)),
         CliReply::Error(e) => Err(e.message),
         other => Err(format!("unexpected answer: {other:?}")),
     }
+}
+
+enum Holding {
+    Held,
+    Over,
+    Unknown,
+}
+
+async fn holding(client: &IpcClient, job: &JobId, label: &str) -> Result<Holding, String> {
+    if hub_lists(client, job, label, true).await? {
+        return Ok(Holding::Held);
+    }
+    Ok(match hub_lists(client, job, label, false).await? {
+        true => Holding::Over,
+        false => Holding::Unknown,
+    })
 }
 
 async fn record(client: &IpcClient, broker: &str, job: &JobId) -> Option<JobSummary> {
@@ -244,11 +266,12 @@ async fn follow_owner(
     q: &LogQuery,
     printer: &LogPrinter,
     out: &mut dyn FnMut(&str),
-) -> Result<Option<String>, String> {
+) -> Result<Option<FoundLog>, String> {
     let mut q = q.clone();
     let mut shown: Option<String> = None;
     let mut label = String::new();
     let mut held = true;
+    let mut waiting: Option<Instant> = None;
     loop {
         let found = find_job(client, None, &q.job).await;
         if let Ok((_, d)) = &found {
@@ -256,6 +279,7 @@ async fn follow_owner(
         }
         match found {
             Ok((b, d)) if !is_moved(&d.summary) || (!held && shown.is_none()) => {
+                let moved = is_moved(&d.summary) && waiting.is_some();
                 match read_log(client, &b, &q, printer.fresh(), out).await? {
                     LogEnd::Ended => {}
                     LogEnd::Refused(_) if shown.is_none() => return Ok(None),
@@ -266,17 +290,43 @@ async fn follow_owner(
                     || record(client, &b, &q.job)
                         .await
                         .is_none_or(|now| !is_moved(&now) && now.queued_at == d.summary.queued_at);
-                shown = Some(b);
                 if over {
-                    return Ok(shown);
+                    return Ok(Some(FoundLog { broker: b, moved }));
                 }
+                shown = Some(b);
                 q.tail = None;
                 held = true;
+                waiting = None;
             }
             Err(_) if shown.is_none() => return Ok(None),
-            _ if !held => return Ok(shown),
+            _ if !held => {
+                return Ok(shown.map(|broker| FoundLog {
+                    broker,
+                    moved: waiting.is_some(),
+                }))
+            }
             _ => {
-                held = hub_holds(client, &q.job, &label).await?;
+                held = match holding(client, &q.job, &label).await? {
+                    Holding::Held => {
+                        waiting = None;
+                        true
+                    }
+                    Holding::Over => {
+                        waiting = None;
+                        false
+                    }
+                    Holding::Unknown => {
+                        let since = waiting.get_or_insert_with(|| {
+                            eprintln!(
+                                "job {} was given back by its broker; waiting up to {} s for its next run",
+                                q.job,
+                                NEXT_RUN_WITHIN.as_secs()
+                            );
+                            Instant::now()
+                        });
+                        since.elapsed() < NEXT_RUN_WITHIN
+                    }
+                };
                 if held {
                     tokio::time::sleep(OWNER_POLL).await;
                 }
@@ -294,10 +344,10 @@ pub async fn find_log_with(
     out: &mut dyn FnMut(&str),
 ) -> Result<FoundLog, String> {
     if q.follow && broker.is_none() {
-        if let Some(b) = follow_owner(client, q, &printer, out).await? {
+        if let Some(found) = follow_owner(client, q, &printer, out).await? {
             let (_, problems) = reachable(client, None).await?;
             warn_unreachable(&problems);
-            return Ok(FoundLog::at(b));
+            return Ok(found);
         }
     }
     let (names, mut problems) = reachable(client, broker).await?;
@@ -346,6 +396,14 @@ pub async fn find_log_with(
         problems.push("use --broker to ask one broker".to_string());
     }
     Err(problems.join("\n"))
+}
+
+/// What `log -f` says when it stops waiting for the next run of a moved order.
+pub fn moved_note(job: &JobId, broker: &str) -> String {
+    format!(
+        "job {job} was given back by broker {broker} (moved) and no next run appeared within {} s; when it runs again, `localrunner log {job} -f` shows it",
+        NEXT_RUN_WITHIN.as_secs()
+    )
 }
 
 fn warn_unreachable(problems: &[String]) {
@@ -475,7 +533,8 @@ pub async fn log_on(
         tail: a.tail,
         follow: a.follow,
     };
-    let described = match a.grep.is_some() || a.regex.is_some() {
+    let searched = a.grep.is_some() || a.regex.is_some();
+    let described = match searched && !a.json {
         true => None,
         false => Some(describe(client, a.broker.as_deref(), &q.job).await),
     };
@@ -515,10 +574,13 @@ pub async fn log_on(
             out(text);
         }
     };
-    let FoundLog { broker, .. } =
+    let FoundLog { broker, moved } =
         find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
     if let Some(header) = header.take() {
         out(&header);
+    }
+    if moved {
+        eprintln!("warn {}", moved_note(&q.job, &broker));
     }
     if a.json {
         let mut last = json!({ "job": q.job, "broker": broker, "end": true });

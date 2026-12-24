@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const PREFIX: &str = "upgrade-window-";
+const CLAIM: &str = "claim";
 
 /// One stop window, shared by `upgrade` and its elevated step through a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,25 +74,39 @@ impl StopWindow {
     }
 
     /// Called by `upgrade` when it stops waiting: `true` when no update has begun, and none will
-    /// begin after this; `false` when one has.
+    /// begin after this; `false` when one has. A window that cannot be claimed (a full disk) is
+    /// taken away instead, so an update that comes later finds none.
     pub fn close(&self) -> bool {
-        self.claim().is_ok()
+        match self.claim() {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            Err(_) => {
+                let gone = self.closed_dir();
+                match std::fs::rename(&self.dir, &gone) {
+                    Ok(()) => !gone.join(CLAIM).exists(),
+                    Err(e) => e.kind() == ErrorKind::NotFound,
+                }
+            }
+        }
     }
 
     /// Removes the window. The directory is renamed first, so an update that begins meanwhile
     /// finds no window instead of an unclaimed one.
     pub fn remove(self) {
-        let gone = self.dir.with_extension("closed");
-        if std::fs::rename(&self.dir, &gone).is_ok() {
-            let _ = std::fs::remove_dir_all(gone);
-        }
+        let gone = self.closed_dir();
+        let _ = std::fs::rename(&self.dir, &gone);
+        let _ = std::fs::remove_dir_all(gone);
+    }
+
+    fn closed_dir(&self) -> PathBuf {
+        self.dir.with_extension("closed")
     }
 
     fn claim(&self) -> std::io::Result<()> {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(self.dir.join("claim"))
+            .open(self.dir.join(CLAIM))
             .map(|_| ())
     }
 }

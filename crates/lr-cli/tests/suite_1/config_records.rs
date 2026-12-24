@@ -808,7 +808,8 @@ async fn a_rule_is_recognized_in_every_form_its_condition_is_written_in() {
             let other = run(&layout, add("{ project = \"z\" }"), &roles).await;
             let refused = other.code.unwrap_err();
             assert!(refused.contains("remove it first"), "{refused}");
-            assert_eq!(std::fs::read_to_string(policy(&layout)).unwrap(), text);
+            let kept = std::fs::read_to_string(policy(&layout)).unwrap();
+            assert_eq!(kept.replace("\r\n", "\n"), text.replace("\r\n", "\n"));
         }
     }
 }

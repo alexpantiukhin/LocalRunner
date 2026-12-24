@@ -366,9 +366,6 @@ fn fill_temp(
     Ok(())
 }
 
-/// Replaces the file `path` with `text` as a whole: through a temporary file beside it that did not
-/// exist before, passed to `prepare` once it is written, and a rename. A failure leaves `path` as
-/// it was and removes that temporary file only.
 pub(crate) fn replace_text(
     path: &Path,
     text: &str,
