@@ -13,6 +13,7 @@ use crate::paths::Layout;
 use lr_core::JobId;
 use lr_obs::{LoggingConfig, Redactor};
 use lr_proto::{CliRead, CliReply, CliRequest, JobSummary, ReadReply, ReadRequest};
+use regex::Regex;
 use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
@@ -361,9 +362,22 @@ pub fn choose_log(found: Vec<(String, String)>) -> Option<(String, String)> {
 /// The lines of `text` that contain `needle`, with `around` lines before and after each one;
 /// groups that do not touch are told apart by a line `--`. Empty when nothing matches.
 pub fn grep_lines(text: &str, needle: &str, around: usize) -> String {
+    matching_lines(text, around, |line| line.contains(needle))
+}
+
+/// [`grep_lines`] for the lines `pattern` matches; a line is matched without its end, so `$`
+/// stands before it.
+pub fn regex_lines(text: &str, pattern: &Regex, around: usize) -> String {
+    matching_lines(text, around, |line| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        pattern.is_match(line.strip_suffix('\r').unwrap_or(line))
+    })
+}
+
+fn matching_lines(text: &str, around: usize, matches: impl Fn(&str) -> bool) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let hits: Vec<usize> = (0..lines.len())
-        .filter(|i| lines[*i].contains(needle))
+        .filter(|i| matches(lines[*i]))
         .collect();
     let mut out = String::new();
     let mut next = 0usize;
@@ -439,9 +453,9 @@ pub async fn log_on(
         tail: a.tail,
         follow: a.follow,
     };
-    let described = match a.grep {
-        Some(_) => None,
-        None => Some(describe(client, a.broker.as_deref(), &q.job).await),
+    let described = match a.grep.is_some() || a.regex.is_some() {
+        true => None,
+        false => Some(describe(client, a.broker.as_deref(), &q.job).await),
     };
     let mut header = described.as_ref().filter(|_| !a.json).map(|d| {
         let args: Vec<(String, String)> = d
@@ -453,12 +467,16 @@ pub async fn log_on(
     });
     let mut print = |text: &str| {
         let filtered;
-        let text = match &a.grep {
-            Some(needle) => {
+        let text = match (&a.grep, &a.regex) {
+            (Some(needle), _) => {
                 filtered = grep_lines(text, needle, a.around);
                 filtered.as_str()
             }
-            None => text,
+            (None, Some(pattern)) => {
+                filtered = regex_lines(text, pattern, a.around);
+                filtered.as_str()
+            }
+            (None, None) => text,
         };
         if text.is_empty() {
             return;

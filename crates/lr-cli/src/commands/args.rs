@@ -1,5 +1,6 @@
 //! Arguments of the grouped commands (spec 11.1).
 
+use clap::error::{ContextKind, ContextValue};
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -772,8 +773,112 @@ pub struct UpgradeArgs {
 /// than the installed `version`, whose instructions (a skill, a README) name it.
 pub fn newer_release_hint(version: &str) -> String {
     format!(
-        "this is localrunner {version}: the flag may belong to a newer release; update with `localrunner upgrade`"
+        "this is localrunner {version}; a newer release may have the flag: `localrunner upgrade`"
     )
+}
+
+/// What the binary says about a flag its command does not have: the flags that look like it (or,
+/// with none, all the long flags of the command), the usage of the command, then
+/// [`newer_release_hint`]. `None` when the unexpected argument of `error` is not a flag.
+pub fn unknown_flag_report(
+    mut cli: clap::Command,
+    args: &[String],
+    error: &clap::Error,
+    version: &str,
+) -> Option<String> {
+    let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    if !flag.starts_with('-') {
+        return None;
+    }
+    cli.build();
+    let command = addressed_command(&cli, args);
+    let longs: Vec<&str> = command
+        .get_arguments()
+        .filter(|a| !a.is_hide_set())
+        .filter_map(|a| a.get_long())
+        .filter(|long| !["help", "version"].contains(long))
+        .collect();
+    let typed = flag.trim_start_matches('-');
+    let mut near: Vec<(usize, &str)> = longs
+        .iter()
+        .filter_map(|long| Some((likeness(typed, long)?, *long)))
+        .collect();
+    near.sort();
+    let dashed = |names: &mut dyn Iterator<Item = &str>| {
+        names
+            .map(|n| format!("--{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut report = format!("error: unexpected argument '{flag}' found\n\n");
+    if !near.is_empty() {
+        let list = dashed(&mut near.iter().take(SIMILAR_FLAGS).map(|(_, n)| *n));
+        report.push_str(&format!("  similar flags: {list}\n\n"));
+    } else if !longs.is_empty() {
+        let name = command.get_bin_name().unwrap_or(command.get_name());
+        let list = dashed(&mut longs.iter().copied());
+        report.push_str(&format!("  flags of `{name}`: {list}\n\n"));
+    }
+    let usage = command.clone().render_usage();
+    report.push_str(&format!("{usage}\n\n  {}", newer_release_hint(version)));
+    Some(report)
+}
+
+const SIMILAR_FLAGS: usize = 3;
+
+fn addressed_command<'a>(cli: &'a clap::Command, args: &[String]) -> &'a clap::Command {
+    let mut command = cli;
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let value_follows = command.get_arguments().any(|a| {
+                a.get_long() == Some(long)
+                    && a.get_action().takes_values()
+                    && !a.is_require_equals_set()
+            });
+            if value_follows {
+                words.next();
+            }
+        } else if let Some(sub) = command.find_subcommand(word) {
+            command = sub;
+        }
+    }
+    command
+}
+
+fn likeness(typed: &str, long: &str) -> Option<usize> {
+    let distance = edit_distance(typed, long);
+    let close = distance <= (typed.chars().count() / 3).max(1);
+    let part = typed.len().min(long.len()) >= 3 && (long.contains(typed) || typed.contains(long));
+    (close || part).then_some(distance)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut rows = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in rows[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let replaced = rows[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut best = replaced.min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = best;
+        }
+    }
+    rows[a.len()][b.len()]
 }
 
 /// The commands whose submitter label is given with `--as`, never `--label`.
