@@ -340,8 +340,10 @@ fn decoded(bytes: &[u8]) -> String {
     match bytes.strip_prefix(&[0xff, 0xfe]) {
         Some(wide) => String::from_utf16_lossy(
             &wide
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
                 .collect::<Vec<_>>(),
         ),
         None => String::from_utf8_lossy(bytes).into_owned(),
