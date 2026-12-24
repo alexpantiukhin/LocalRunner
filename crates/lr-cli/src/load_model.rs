@@ -5,7 +5,8 @@ use crate::ipc_client::IpcClient;
 use lr_abstractions::LoadQuery;
 use lr_core::{Dist, Timestamp};
 use lr_proto::{
-    GroupReport, LoadFilter, LoadReport, LoadView, ReadReply, ReadRequest, RejectedCount, RunLoad,
+    fill_bp, GroupReport, LoadFilter, LoadReport, LoadView, ReadReply, ReadRequest, RejectedCount,
+    RunLoad,
 };
 use std::collections::BTreeMap;
 
@@ -70,8 +71,8 @@ impl Acc {
             runs: self.runs,
             lost: self.lost,
             busy_ms: self.busy_ms,
-            mem_fill_bp: fill(u128::from(self.mem_mb_ms), self.mem_capacity),
-            cpu_fill_bp: fill(u128::from(self.cpu_ms), self.cpu_capacity),
+            mem_fill_bp: fill_bp(u128::from(self.mem_mb_ms), self.mem_capacity),
+            cpu_fill_bp: fill_bp(u128::from(self.cpu_ms), self.cpu_capacity),
             wait_ms: if with_wait {
                 self.wait_ms.summary()
             } else {
@@ -104,13 +105,6 @@ fn merge_rejected(into: &mut Vec<RejectedCount>, from: &[RejectedCount]) {
             None => into.push(r.clone()),
         }
     }
-}
-
-fn fill(used: u128, capacity: u128) -> Option<u32> {
-    if capacity == 0 {
-        return None;
-    }
-    Some(u32::try_from(used * 10_000 / capacity).unwrap_or(u32::MAX))
 }
 
 /// Merges the load views of the brokers into rows per broker, runner and client, and one wait
@@ -147,7 +141,17 @@ pub fn load_report(
                 ..row.report(r.runner.clone(), Some(name.clone()), false)
             });
         }
-        brokers.push(group.report(name, None, false));
+        let figures = view.broker_figures();
+        let mut row = group.report(name, None, false);
+        row.busy_ms = figures.busy_ms;
+        row.runs = figures.runs;
+        row.mem_fill_bp = figures.mem_fill_bp;
+        row.cpu_fill_bp = figures.cpu_fill_bp;
+        if let Some(pool) = view.pool {
+            row.mem_mb = pool.mem_mb;
+            row.cpu = pool.cpu;
+        }
+        brokers.push(row);
         for c in &view.clients {
             let entry = clients.entry(c.client.clone()).or_insert_with(|| {
                 let shown = if c.label.is_empty() {

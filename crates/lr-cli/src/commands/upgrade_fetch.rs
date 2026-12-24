@@ -2,8 +2,12 @@
 //! hand the rest to the downloaded binary, which replaces this one.
 
 use super::args::UpgradeArgs;
+use super::plugin_update::Selection;
+use super::progress::rewrite;
+use super::upgrade_cmd::{parse_version, Version};
 use crate::paths::Layout;
 use crate::release::{fetch_release_with, from_offline, latest_version, Fetch};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Runs the downloaded binary with an argument list and returns its exit code.
@@ -15,18 +19,31 @@ const REPORT_EVERY: u64 = 8 * 1024 * 1024;
 /// silent.
 const REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
+const REWRITE_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Decides which progress lines of a download are printed: one for every 8 MB, one every 2 s, and
 /// one when the file is complete, so a long download is never silent and a short one is not
-/// noisy. A line has the percent, the rate and the time left when the total is known.
+/// noisy. A line has the percent, the rate and the time left when the total is known. A line that
+/// is rewritten in place ([`Progress::in_place`]) is due every 200 ms and at completion.
 #[derive(Debug, Default)]
 pub struct Progress {
     name: String,
     reported: u64,
     began: std::time::Duration,
     last: std::time::Duration,
+    in_place: bool,
 }
 
 impl Progress {
+    /// Progress for a line rewritten in place: it starts with `downloading` instead of the
+    /// file name, so it fits 80 columns.
+    pub fn in_place() -> Progress {
+        Progress {
+            in_place: true,
+            ..Progress::default()
+        }
+    }
+
     /// The line for `done` bytes of `name` (`total` when the server told it) after `elapsed`
     /// since the download began, if one is due.
     pub fn observe(
@@ -43,8 +60,13 @@ impl Progress {
             self.last = elapsed;
         }
         let finished = total == Some(done);
-        let size_due = done - self.reported >= REPORT_EVERY;
-        let time_due = done > self.reported && elapsed.saturating_sub(self.last) >= REPORT_AFTER;
+        let pause = if self.in_place {
+            REWRITE_AFTER
+        } else {
+            REPORT_AFTER
+        };
+        let size_due = !self.in_place && done - self.reported >= REPORT_EVERY;
+        let time_due = done > self.reported && elapsed.saturating_sub(self.last) >= pause;
         if !finished && !size_due && !time_due {
             return None;
         }
@@ -53,6 +75,7 @@ impl Progress {
         let mb = |n: u64| n.div_ceil(1024 * 1024);
         let secs = elapsed.saturating_sub(self.began).as_secs_f64();
         let rate = (secs > 0.0).then(|| done as f64 / secs);
+        let name = if self.in_place { "downloading" } else { name };
         let speed = rate.map_or(String::new(), |r| format!(", {:.1} MB/s", r / 1048576.0));
         Some(match total {
             Some(total) => {
@@ -120,6 +143,9 @@ pub fn relaunch_args(layout: &Layout, args: &UpgradeArgs) -> Vec<String> {
             out.push(flag.to_string());
         }
     }
+    if let Some(selection) = &args.plugins {
+        out.extend(["--plugins".to_string(), selection.to_string()]);
+    }
     for file in &args.compose {
         out.extend(["--compose".to_string(), file.display().to_string()]);
     }
@@ -162,21 +188,94 @@ pub fn fetch_and_relaunch(
     keys: &[String],
     spawn: &Spawn,
 ) -> Result<i32, String> {
+    fetch_and_relaunch_with(
+        layout,
+        args,
+        fetch,
+        keys,
+        &super::upgrade_cmd::installed_version,
+        spawn,
+    )
+}
+
+const PLUGIN_STEP_SINCE: (u64, u64, u64) = (0, 13, 0);
+
+const PLUGINS_FLAG_SINCE: (u64, u64, u64) = (0, 21, 0);
+
+fn for_release(args: &UpgradeArgs, target: Option<&Version>) -> Result<UpgradeArgs, String> {
+    let mut out = args.clone();
+    let (Some(selection), Some(target)) = (&args.plugins, target) else {
+        return Ok(out);
+    };
+    if target.number >= PLUGINS_FLAG_SINCE {
+        return Ok(out);
+    }
+    let updates = target.number >= PLUGIN_STEP_SINCE;
+    let same = match selection {
+        Selection::All => updates,
+        Selection::None => !updates,
+        Selection::Words(words) => {
+            updates
+                && ["claude", "codex"]
+                    .iter()
+                    .all(|a| words.iter().any(|w| w == a))
+        }
+    };
+    if !same {
+        let without = if updates {
+            "would offer to update every outdated plugin copy"
+        } else {
+            "would not update any plugin"
+        };
+        let (major, minor, patch) = PLUGINS_FLAG_SINCE;
+        return Err(format!(
+            "release {} does not know `--plugins` (it came with {major}.{minor}.{patch}) and {without}, not `--plugins {selection}`: nothing changed; run without `--plugins`, or install {major}.{minor}.{patch} or later",
+            target.text
+        ));
+    }
+    out.plugins = None;
+    Ok(out)
+}
+
+/// Reads the version of a binary.
+pub type Probe<'a> = dyn Fn(&Path) -> Option<Version> + 'a;
+
+/// [`fetch_and_relaunch`] with the way the version of an `--offline` binary is read. A release
+/// that cannot take `--plugins` as given is refused: before the download when the version is
+/// asked for, before the binary is started when it comes from `--offline`; so is an `--offline`
+/// binary whose version cannot be read.
+pub fn fetch_and_relaunch_with(
+    layout: &Layout,
+    args: &UpgradeArgs,
+    fetch: &dyn Fetch,
+    keys: &[String],
+    probe: &Probe,
+    spawn: &Spawn,
+) -> Result<i32, String> {
     let dir = scratch_dir()?;
     let run = || {
-        let binary = match &args.offline {
+        let (binary, args) = match &args.offline {
             Some(source) => {
                 println!("verifying {}", source.display());
                 let binary = from_offline(keys, source, &dir)?;
                 println!("the signature and the SHA-256 match");
-                binary
+                let version = probe(&binary);
+                if version.is_none() && args.plugins.is_some() {
+                    return Err(format!(
+                        "the version of the binary in {} cannot be read, so it is not known whether it takes `--plugins`: nothing changed; run without `--plugins`",
+                        source.display()
+                    ));
+                }
+                let args = for_release(args, version.as_ref())?;
+                (binary, args)
             }
             None => {
                 let version = match &args.version {
                     Some(v) => v.trim_start_matches('v').to_string(),
                     None => latest_version(fetch)?,
                 };
-                if version == env!("CARGO_PKG_VERSION") {
+                let args = for_release(args, parse_version(&version).as_ref())?;
+                let binary = if version == env!("CARGO_PKG_VERSION") {
                     println!("{version} is installed: nothing to download");
                     this_binary_copy(&dir)?
                 } else {
@@ -185,27 +284,47 @@ pub fn fetch_and_relaunch(
                     if !note.is_empty() {
                         println!("{note}");
                     }
-                    let mut progress = Progress::default();
+                    let terminal = std::io::stdout().is_terminal();
+                    let mut progress = if terminal {
+                        Progress::in_place()
+                    } else {
+                        Progress::default()
+                    };
+                    let mut open = false;
                     let began = std::time::Instant::now();
-                    let binary = fetch_release_with(
+                    let fetched = fetch_release_with(
                         fetch,
                         keys,
                         &version,
                         &dir,
                         &mut |name, done, total| {
-                            if let Some(line) = progress.observe(name, done, total, began.elapsed())
-                            {
+                            let Some(line) = progress.observe(name, done, total, began.elapsed())
+                            else {
+                                return;
+                            };
+                            if terminal {
+                                print!("{}", rewrite(&line));
+                                open = total != Some(done);
+                                if !open {
+                                    println!();
+                                }
+                            } else {
                                 println!("{line}");
-                                let _ = std::io::Write::flush(&mut std::io::stdout());
                             }
+                            let _ = std::io::stdout().flush();
                         },
-                    )?;
+                    );
+                    if open {
+                        println!();
+                    }
+                    let binary = fetched?;
                     println!("the signature and the SHA-256 match");
                     binary
-                }
+                };
+                (binary, args)
             }
         };
-        spawn(&binary, &relaunch_args(layout, args))
+        spawn(&binary, &relaunch_args(layout, &args))
     };
     let result = run();
     let _ = std::fs::remove_dir_all(&dir);

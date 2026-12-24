@@ -1,5 +1,6 @@
-use lr_cli::needs_rows::needs_rows;
+use lr_cli::needs_rows::{mask_needs, needs_rows};
 use lr_core::{Program, Requirements, VariantWhen, Zone};
+use lr_obs::Redactor;
 use lr_proto::{CardRow, JobNeeds};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +40,7 @@ fn needs() -> JobNeeds {
             env: Default::default(),
         },
         args: BTreeMap::from([("ref".to_string(), "feat/android".to_string())]),
+        bound_args: Vec::new(),
         zones_default: false,
     }
 }
@@ -117,4 +119,18 @@ fn args_are_shown_as_they_are() {
         row(&rows, "args").value,
         "ref=feat/android, token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"
     );
+}
+
+#[test]
+fn arguments_with_a_sensitive_name_are_masked_before_they_are_shown() {
+    let mut n = needs();
+    n.args
+        .insert("token".to_string(), "very secret 123".to_string());
+    n.bound_args = vec![("token".to_string(), "very secret 123".to_string())];
+    mask_needs(&mut n, &Redactor::new(&[]));
+    assert_eq!(n.args["token"], "***");
+    assert_eq!(n.args["ref"], "feat/android");
+    assert_eq!(n.bound_args, [("token".to_string(), "***".to_string())]);
+    let rows = needs_rows(&n);
+    assert_eq!(row(&rows, "args").value, "ref=feat/android, token=***");
 }

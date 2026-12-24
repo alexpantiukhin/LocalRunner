@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 use std::fmt::Write;
 
 const PAGE: &str = include_str!("page.html");
+const LOGO: &str = include_str!("logo.svg");
 /// The page stylesheet, served at `/app.css` and inlined into snapshots.
 pub(crate) const STYLE: &str = include_str!("page.css");
 /// The page code, served at `/app.js` and inlined into snapshots.
@@ -13,6 +14,14 @@ pub(crate) const SCRIPT: &str = concat!(
     include_str!("page_graph.js"),
     include_str!("page.js")
 );
+
+fn icon_link() -> String {
+    use base64::Engine;
+    format!(
+        "<link rel=\"icon\" href=\"data:image/svg+xml;base64,{}\">",
+        base64::engine::general_purpose::STANDARD.encode(LOGO)
+    )
+}
 
 fn csp_hash(text: &str) -> String {
     use base64::Engine;
@@ -164,8 +173,7 @@ pub(crate) enum Mode<'a> {
 pub(crate) fn render(snapshot: &DashboardSnapshot, mode: Mode<'_>) -> String {
     let (style, script, csp, csrf, config) = match mode {
         Mode::Live { csrf } => (
-            "<link rel=\"icon\" href=\"data:,\"><link rel=\"stylesheet\" href=\"/app.css\">"
-                .to_string(),
+            "<link rel=\"stylesheet\" href=\"/app.css\">".to_string(),
             "<script src=\"/app.js\" defer></script>".to_string(),
             String::new(),
             csrf.to_string(),
@@ -205,6 +213,8 @@ pub(crate) fn render(snapshot: &DashboardSnapshot, mode: Mode<'_>) -> String {
         &[
             ("CSP", csp),
             ("CSRF", escape_html(&csrf)),
+            ("ICON", icon_link()),
+            ("LOGO", LOGO.to_string()),
             ("STYLE", style),
             ("TAKEN", escape_html(&snapshot.taken_at.to_string())),
             ("QUEUE_ROWS", queue_rows(snapshot)),
@@ -245,7 +255,7 @@ fn fill(template: &str, values: &[(&str, String)]) -> String {
     out
 }
 
-/// The dashboard as one self-contained HTML file (`status --html`, `Save snapshot`): styles,
+/// The dashboard as one self-contained HTML file (`status --html`): styles,
 /// code and data are inline, nothing is fetched, live updates and actions are off. Logs are
 /// embedded only when `logs` is not empty, since they may hold secrets from profile commands.
 pub fn render_snapshot(snapshot: &DashboardSnapshot, logs: &[(JobId, String)]) -> String {

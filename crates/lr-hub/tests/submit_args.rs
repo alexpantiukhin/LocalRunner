@@ -63,9 +63,19 @@ async fn arg_fills_the_command_and_is_recorded() {
             ("pkg".to_string(), "core".to_string())
         ]
     );
+    let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+        p.iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        first.bound_args,
+        pairs(&[("pkg", "core"), ("target", "alpha")])
+    );
     let second = &local.orders()[1].spec;
     assert_eq!(second.steps[0].command, "cargo test all");
     assert!(second.args.is_empty());
+    assert_eq!(second.bound_args, pairs(&[("target", "all")]));
 }
 
 #[tokio::test]

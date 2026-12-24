@@ -146,7 +146,7 @@ async fn queue_page_lists_jobs_with_project_source_label() {
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(
-        page.contains("<link rel=\"icon\" href=\"data:,\">")
+        page.contains("<link rel=\"icon\" href=\"data:image/svg+xml;base64,")
             && csp.contains("img-src 'self' data:"),
         "an inline icon, so the browser asks for no /favicon.ico"
     );
@@ -184,7 +184,7 @@ async fn queue_page_lists_jobs_with_project_source_label() {
 
 #[tokio::test]
 async fn the_snapshot_route_passes_the_history_window_to_the_source() {
-    use lr_abstractions::HistoryWindow;
+    use lr_abstractions::{HistorySearch, HistoryWindow};
     let source = common::source();
     let dash = dashboard(source.clone());
     let token = dash.launch_token().to_string();
@@ -201,6 +201,7 @@ async fn the_snapshot_route_passes_the_history_window_to_the_source() {
         "/api/snapshot",
         "/api/snapshot?history_offset=100&history_limit=50",
         "/api/snapshot?history_offset=7",
+        "/api/snapshot?history_limit=20&h_text=ab%20c&h_result=failed&h_zone=lan&h_broker=vps&h_period=3600&h_project=",
     ] {
         assert_eq!(send(&router, ask(uri)).await.0, StatusCode::OK, "{uri}");
     }
@@ -217,13 +218,50 @@ async fn the_snapshot_route_passes_the_history_window_to_the_source() {
             HistoryWindow::default(),
             HistoryWindow {
                 offset: 100,
-                limit: Some(50)
+                limit: Some(50),
+                ..Default::default()
             },
             HistoryWindow {
                 offset: 7,
-                limit: None
+                limit: None,
+                ..Default::default()
+            },
+            HistoryWindow {
+                offset: 0,
+                limit: Some(20),
+                search: HistorySearch {
+                    text: Some("ab c".into()),
+                    result: Some("failed".into()),
+                    zone: Some("lan".into()),
+                    broker: Some("vps".into()),
+                    period_s: Some(3600),
+                    ..Default::default()
+                },
             },
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_first_page_carries_twenty_history_runs() {
+    use lr_abstractions::HistoryWindow;
+    let source = common::source();
+    let dash = dashboard(source.clone());
+    let token = dash.launch_token().to_string();
+    let router = dash.router(PORT);
+    let cookie = session(&router, &token).await;
+    let page = Request::get("/")
+        .header(header::HOST, host())
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&router, page).await.0, StatusCode::OK);
+    assert_eq!(
+        source.pages(),
+        [HistoryWindow {
+            limit: Some(20),
+            ..Default::default()
+        }]
     );
 }
 

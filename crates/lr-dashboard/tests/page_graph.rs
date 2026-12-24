@@ -505,3 +505,152 @@ fn a_name_filter_hides_machines_and_runners_that_do_not_match() {
     assert_eq!(v["layout"], serde_json::json!(["home", "far"]), "{v}");
     assert_eq!(v["all"].as_array().unwrap().len(), 3, "{v}");
 }
+
+#[test]
+fn filters_narrow_the_machines_and_keep_the_centre() {
+    let v = run(
+        "filters",
+        r#"var make = function () { return data([
+            { name: "home", zone: "local", runners: [runner("a")] },
+            { name: "vps", runners: [runner("b", { busy: true }), runner("c")] },
+            { name: "off", available: false, runners: [runner("d")] }]); };
+        var see = function (o) {
+          var g = buildGraph(make(), o);
+          return { hidden: g.hidden, machines: g.machines.map(function (m) { return [m.broker, m.matched, names(m.host)]; }), runners: g.totals.runnersAll };
+        };
+        console.log(JSON.stringify({ all: see({ brokers: [], zone: "", state: "" }), vps: see({ brokers: ["vps"] }),
+          busy: see({ state: "busy" }), off: see({ zone: "remote", brokers: ["off"] }) }));"#,
+    );
+    assert_eq!(v["all"]["hidden"], 0, "{v}");
+    assert_eq!(
+        v["vps"]["machines"],
+        serde_json::json!([["home", false, []], ["vps", true, ["b", "c"]]]),
+        "{v}"
+    );
+    assert_eq!(v["vps"]["hidden"], 4, "{v}");
+    assert_eq!(v["vps"]["runners"], 4, "totals stay unfiltered: {v}");
+    assert_eq!(
+        v["busy"]["machines"],
+        serde_json::json!([["home", false, []], ["vps", false, ["b"]]]),
+        "{v}"
+    );
+    assert_eq!(v["busy"]["hidden"], 6, "{v}");
+    assert_eq!(
+        v["off"]["machines"],
+        serde_json::json!([["home", false, []], ["off", true, ["d"]]]),
+        "{v}"
+    );
+}
+
+const FLEET: &str = r#"function fleet(extra) {
+  var three = function (p) { return [runner(p + "1"), runner(p + "2"), runner(p + "3")]; };
+  var vps3 = three("c");
+  for (var i = 0; i < extra; i++) vps3.push(runner("gh" + i, { kind: "unmanaged" }));
+  return buildGraph(data([{ name: "hub", zone: "local", runners: three("a") }, { name: "Honor8x", zone: "lan", runners: [runner("h")] },
+    { name: "vps2", zone: "remote", runners: three("b") }, { name: "vps3", zone: "remote", runners: vps3 }]));
+}
+"#;
+
+#[test]
+fn every_ring_hugs_its_cards() {
+    let v = run(
+        "hug",
+        &format!(
+            r#"{FLEET}
+        var g = fleet(9), l = layoutGraph(g), keys = Object.keys(l.boxes), clashes = [], far = [];
+        var gap = function (a, b) {{ return Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w), a.y - (b.y + b.h), b.y - (a.y + a.h)); }};
+        keys.forEach(function (a, i) {{ keys.slice(i + 1).forEach(function (b) {{ if (overlap(l.boxes[a], l.boxes[b])) clashes.push([a, b]); }}); }});
+        l.rings.forEach(function (r) {{
+          var own = g.machines.filter(function (m) {{ return m.broker !== g.centre && m.zone === r.zone; }});
+          var best = Math.min.apply(null, own.map(function (m) {{
+            return Math.min.apply(null, keys.filter(function (k) {{ return k !== m.broker; }}).map(function (k) {{ return gap(l.boxes[m.broker], l.boxes[k]); }}));
+          }}));
+          if (!(best <= 24)) far.push([r.zone, best]);
+        }});
+        var covered = l.rings.filter(function (r) {{
+          var at = {{ x: r.lx, y: r.ly - 6, w: 1, h: 1 }};
+          return !(r.lx >= 0 && r.ly >= 0) || keys.some(function (k) {{ return overlap(at, l.boxes[k]); }});
+        }}).map(function (r) {{ return r.zone; }});
+        console.log(JSON.stringify({{ rings: l.rings.length, clashes: clashes, far: far, covered: covered, width: l.width, height: l.height }}));"#
+        ),
+    );
+    assert_eq!(v["rings"], 2, "{v}");
+    assert_eq!(v["clashes"], serde_json::json!([]), "{v}");
+    assert_eq!(v["far"], serde_json::json!([]), "{v}");
+    assert_eq!(
+        v["covered"],
+        serde_json::json!([]),
+        "a ring label is under a card: {v}"
+    );
+    assert!(v["width"].as_f64().unwrap() <= 1400.0, "{v}");
+    assert!(v["height"].as_f64().unwrap() <= 1100.0, "{v}");
+}
+
+#[test]
+fn unmanaged_runners_take_one_line_until_opened() {
+    let v = run(
+        "unmanaged-height",
+        &format!(
+            r#"{FLEET}
+        var h = function (extra, open) {{ return layoutGraph(fleet(extra), open).boxes.vps3.h; }};
+        console.log(JSON.stringify({{ plain: h(0), closed: h(9), opened: h(9, {{ vps3: true }}) }}));"#
+        ),
+    );
+    let at = |k: &str| v[k].as_f64().unwrap();
+    assert_eq!(at("closed"), at("plain") + 24.0, "{v}");
+    assert_eq!(at("opened"), at("closed") + 9.0 * 60.0, "{v}");
+}
+
+#[test]
+fn the_view_fits_zooms_and_pans() {
+    let v = run(
+        "view",
+        r#"console.log(JSON.stringify({ big: graphFit(2000, 1000, 1000, 800), small: graphFit(400, 300, 1000, 800),
+          zoom: graphZoom({ k: 0.5, x: 0, y: 150 }, 2, 500, 400), top: graphZoom({ k: 2, x: 0, y: 0 }, 10, 0, 0).k,
+          bottom: graphZoom({ k: 0.1, x: 0, y: 0 }, 0.1, 0, 0).k, pan: graphPan({ k: 1, x: 5, y: 5 }, 10, -5) }));"#,
+    );
+    let view = |name: &str| {
+        let at = |key: &str| v[name][key].as_f64().unwrap();
+        (at("k"), at("x"), at("y"))
+    };
+    assert_eq!(view("big"), (0.5, 0.0, 150.0), "{v}");
+    assert_eq!(view("small"), (1.0, 300.0, 250.0), "{v}");
+    assert_eq!(view("zoom"), (1.0, -500.0, -100.0), "{v}");
+    assert_eq!(view("pan"), (1.0, 15.0, 0.0), "{v}");
+    assert_eq!(v["top"].as_f64(), Some(3.0), "{v}");
+    assert_eq!(v["bottom"].as_f64(), Some(0.05), "{v}");
+}
+
+#[test]
+fn a_machine_takes_its_os_and_disk_from_managed_runners_only() {
+    let v = run(
+        "unmanaged-host",
+        r#"var held = runner("gh", { kind: "unmanaged", noPlatforms: true, disk: 0 });
+        var g = buildGraph(data([{ name: "home", zone: "local", runners: [
+          held, runner("a", { env: "container", os: "Debian GNU/Linux 12 (bookworm)", disk: 4096 })] }]));
+        var m = g.machines[0];
+        console.log(JSON.stringify({ os: m.os, disk: m.diskFreeMb }));"#,
+    );
+    assert_eq!(
+        v,
+        serde_json::json!({"os": "Debian GNU/Linux 12 (bookworm)", "disk": 4096}),
+        "{v}"
+    );
+}
+
+#[test]
+fn ring_labels_do_not_lie_on_each_other() {
+    let v = run(
+        "ring-labels",
+        r#"var box = [runner("a", { env: "container" }), runner("b", { env: "container" })];
+        var g = buildGraph(data([{ name: "local", zone: "local", runners: box },
+          { name: "vps1", zone: "lan", runners: box.slice() }, { name: "vps2", zone: "remote", runners: box.slice() }]));
+        var r = layoutGraph(g).rings;
+        console.log(JSON.stringify({ n: r.length, dx: Math.abs(r[0].lx - r[1].lx), dy: Math.abs(r[0].ly - r[1].ly) }));"#,
+    );
+    assert_eq!(v["n"], 2, "{v}");
+    assert!(
+        v["dx"].as_f64().unwrap() >= 50.0 || v["dy"].as_f64().unwrap() >= 14.0,
+        "{v}"
+    );
+}

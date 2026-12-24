@@ -54,6 +54,10 @@ pub struct OrderSpec {
     /// Absent from older senders and when none were given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<(String, String)>,
+    /// The values the profile arguments had in this order (given or default), in the declared
+    /// order. Absent from older senders and when the profile declares none with a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_args: Vec<(String, String)>,
     /// Labels of the profile; the policy reads them, a runner never does. Absent from older
     /// senders and when the profile has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +67,44 @@ pub struct OrderSpec {
     /// senders and when `--zones` was given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zones_default: bool,
+    /// Set by a sender that can retry the order on another runner after a disk failure.
+    /// Absent from older senders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_retry: Option<DiskRetry>,
+}
+
+/// A runner that already failed an order on a full disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriedRunner {
+    /// The broker, by the name the sender knows it.
+    pub broker: String,
+    /// The runner of that broker.
+    pub runner: String,
+}
+
+/// How an order is retried after a disk failure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskRetry {
+    /// Whether the order may be retried after a step has started (`retry_on_disk` of the profile).
+    #[serde(default)]
+    pub after_start: bool,
+    /// The runners already tried, with the broker names of the hub, which keeps the list.
+    #[serde(default)]
+    pub tried: Vec<TriedRunner>,
+    /// The runners of the receiving broker that must not get the order.
+    #[serde(default)]
+    pub avoid: Vec<String>,
+}
+
+impl DiskRetry {
+    /// Names of the runners of `broker` the order was already tried on.
+    pub fn tried_at(&self, broker: &str) -> Vec<String> {
+        self.tried
+            .iter()
+            .filter(|t| t.broker == broker)
+            .map(|t| t.runner.clone())
+            .collect()
+    }
 }
 
 /// One variant of the profile as the order carries it.
@@ -435,7 +477,8 @@ pub struct NotWaiting {
     pub state: Option<lr_core::JobState>,
 }
 
-/// The broker gives back an accepted order that has not started, with the cause.
+/// The broker gives back an accepted order that has not started, or that failed because its runner
+/// ran out of disk and may be retried on another one (code `disk_insufficient`), with the cause.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Returned {
     /// The job.
@@ -446,4 +489,7 @@ pub struct Returned {
     pub code: ReasonCode,
     /// Text.
     pub detail: Option<String>,
+    /// The runner that had the job, when one did. Absent from older senders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
 }

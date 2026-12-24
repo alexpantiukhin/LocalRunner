@@ -1,13 +1,14 @@
 use async_trait::async_trait;
 use lr_abstractions::fakes::{FakeNetwork, ManualClock};
-use lr_abstractions::{Dialer, Frame, Peer, PeerAccess};
+use lr_abstractions::{Dialer, Frame, Listener, Peer, PeerAccess};
 use lr_cli::admin::{serve, AdminApi};
 use lr_cli::commands::jobs::{missing_label_text, LabelLookup};
 use lr_cli::commands::view::{add_ages, status_json, status_text};
 use lr_core::{Endpoint, JobId, JobState, Timestamp};
 use lr_proto::{
-    AdminReply, AdminRequest, IpcChannel, IpcOpen, IpcOpenReply, JobDetail, JobSummary, PoolLoad,
-    QueueItem, RunningView, StatusView, WireSource, PROTOCOL_VERSION,
+    AdminReply, AdminRequest, BrokerStatus, CliReply, CliRequest, IpcChannel, IpcOpen,
+    IpcOpenReply, JobDetail, JobSummary, PoolLoad, QueueItem, ReadReply, ReadRequest, RunningView,
+    StatusView, WireSource, PROTOCOL_VERSION,
 };
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -824,16 +825,16 @@ fn a_wait_line_names_the_job_the_profile_and_the_state() {
 }
 
 #[test]
-fn a_failed_wait_is_one_line_with_code_1_and_does_not_end_the_others() {
+fn a_failed_wait_is_one_line_with_code_5_and_does_not_end_the_others() {
     use lr_cli::commands::jobs::{wait_result, Ended};
     let job = JobId("j1".into());
     let (line, code) = wait_result(&job, Some("unit"), Err("not found".into()), false);
-    assert_eq!((line.as_str(), code), ("j1 unit Error: not found", 1));
+    assert_eq!((line.as_str(), code), ("j1 unit Error: not found", 5));
     let (json, code) = wait_result(&job, None, Err("not found".into()), true);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         (v["job"].as_str(), v["error"].as_str(), code),
-        (Some("j1"), Some("not found"), 1)
+        (Some("j1"), Some("not found"), 5)
     );
     let ok = Ended::Exit {
         state: JobState::Passed,
@@ -1020,6 +1021,12 @@ fn a_finished_record_of_the_history_gives_the_end_and_the_place_of_a_forgotten_o
     );
     place.runner_os = None;
     assert!(ended_of(&summary("j10", JobState::Running)).is_none());
+    let mut given_back = summary("j11", JobState::Failed);
+    given_back.reason = Some(lr_proto::ReasonCode::Moved);
+    assert!(
+        ended_of(&given_back).is_none(),
+        "the order goes on elsewhere"
+    );
     place.runner = Some("local:kept".into());
     place.fill("local", &s);
     assert_eq!(
@@ -1027,4 +1034,161 @@ fn a_finished_record_of_the_history_gives_the_end_and_the_place_of_a_forgotten_o
         Some("local:kept"),
         "what the events told stays"
     );
+}
+
+#[derive(Clone)]
+struct WaitHub {
+    held_failed: &'static str,
+    lost: &'static str,
+    records: Vec<(&'static str, &'static str, JobState, bool)>,
+    failed_seen: Arc<tokio::sync::Notify>,
+}
+
+impl WaitHub {
+    async fn answer(self, t: Box<dyn lr_abstractions::Transport>) {
+        let Ok(_hello) = t.recv().await else { return };
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        t.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = t.recv().await {
+            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+            let reply = match req {
+                CliRequest::Events => continue,
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: ["local", "vps"]
+                        .map(|name| BrokerStatus {
+                            name: name.into(),
+                            zone: None,
+                            available: true,
+                            outbox: 0,
+                            since: None,
+                            version: None,
+                        })
+                        .to_vec(),
+                },
+                CliRequest::Wait { job } if job.0 == self.held_failed => CliReply::Exit {
+                    job,
+                    state: JobState::Failed,
+                    exit_code: Some(3),
+                    reason: None,
+                },
+                CliRequest::Wait { job } => {
+                    if job.0 == self.lost {
+                        self.failed_seen.notified().await;
+                    }
+                    CliReply::Error(lr_proto::ProtocolError {
+                        code: lr_proto::ProtocolErrorCode::Unavailable,
+                        message: match job.0 == self.lost {
+                            true => "gone".into(),
+                            false => format!("job {job} is not known to this hub"),
+                        },
+                        supported: None,
+                    })
+                }
+                CliRequest::Read(r) => {
+                    let broker = r.broker.unwrap_or_default();
+                    let reply = self.read(&broker, &r.request);
+                    CliReply::Read { broker, reply }
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            if t.send(Frame::json(&reply).unwrap()).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn read(&self, broker: &str, request: &ReadRequest) -> ReadReply {
+        let missing = ReadReply::NotFound {
+            what: "nothing".into(),
+        };
+        let ReadRequest::HistoryShow { job, .. } = request else {
+            return missing;
+        };
+        if job.0 == self.held_failed {
+            self.failed_seen.notify_one();
+        }
+        let Some((_, _, state, moved)) = self
+            .records
+            .iter()
+            .find(|(b, j, _, _)| *b == broker && *j == job.0)
+        else {
+            return missing;
+        };
+        let mut summary = summary(&job.0, *state);
+        summary.reason = moved.then_some(lr_proto::ReasonCode::Moved);
+        ReadReply::Job(Box::new(JobDetail {
+            runner_os: Some("linux".into()),
+            summary,
+            note: None,
+            cwd: None,
+            os_user: None,
+            source: None,
+            github_run_url: None,
+            steps: Vec::new(),
+            secrets: Vec::new(),
+            cancelled_by: None,
+            wait_reason: None,
+            needs: None,
+        }))
+    }
+}
+
+async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
+    use clap::Parser;
+    use lr_cli::commands::Cli;
+    let dir = crate::common::TempDir::new("wait-hub");
+    let state = dir.path().join("state");
+    let config = dir.path().join("config");
+    let layout = lr_cli::paths::Layout::resolve(Some(state.clone()), Some(config.clone())).unwrap();
+    layout.prepare_own_ipc().unwrap();
+    let principal = lr_net::current_os_principal().unwrap();
+    let listener =
+        lr_net::IpcListener::bind(&layout.hub_ipc(&principal), lr_net::IpcAccess::OwnerOnly)
+            .await
+            .expect("hub IPC");
+    let serve = tokio::spawn(async move {
+        while let Ok(t) = listener.accept().await {
+            tokio::spawn(hub.clone().answer(t));
+        }
+    });
+    let mut args = vec![
+        "localrunner",
+        "--state-dir",
+        state.to_str().unwrap(),
+        "--config-dir",
+        config.to_str().unwrap(),
+        "wait",
+        "--json",
+    ];
+    args.extend_from_slice(jobs);
+    let code = lr_cli::commands::run(Cli::try_parse_from(args).unwrap()).await;
+    serve.abort();
+    code
+}
+
+fn wait_hub(records: Vec<(&'static str, &'static str, JobState, bool)>) -> WaitHub {
+    WaitHub {
+        held_failed: "j-failed",
+        lost: "j-gone",
+        records,
+        failed_seen: Arc::new(tokio::sync::Notify::new()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_over_several_jobs_ends_with_the_code_of_the_failed_wait() {
+    let code = waited(wait_hub(Vec::new()), &["j-failed", "j-gone"]).await;
+    assert_eq!(code, 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forgotten_order_is_not_over_at_the_record_that_was_moved() {
+    let moved = ("local", "j1", JobState::Failed, true);
+    assert_eq!(waited(wait_hub(vec![moved]), &["j1"]).await, 5);
+    let running = ("vps", "j1", JobState::Running, false);
+    assert_eq!(waited(wait_hub(vec![moved, running]), &["j1"]).await, 5);
+    let passed = ("vps", "j1", JobState::Passed, false);
+    assert_eq!(waited(wait_hub(vec![moved, passed]), &["j1"]).await, 0);
 }

@@ -25,7 +25,7 @@ docker-skills@docker  installed, enabled  0.3.1    https://github.com/docker/ski
 
 #[test]
 fn the_localrunner_plugins_of_claude_code_are_read_with_scope_and_project() {
-    let found = parse_claude_list(CLAUDE);
+    let found = parse_claude_list(CLAUDE).unwrap();
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(found[0].agent, Agent::Claude);
     assert_eq!(found[0].version, "0.12.0");
@@ -33,7 +33,7 @@ fn the_localrunner_plugins_of_claude_code_are_read_with_scope_and_project() {
     assert_eq!(found[1].version, "0.5.0");
     assert_eq!(found[1].scope.as_deref(), Some("project"));
     assert_eq!(found[1].project, Some(PathBuf::from("D:\\work\\Al.Tabs")));
-    assert!(parse_claude_list("not json").is_empty());
+    assert!(parse_claude_list("not json").is_err());
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn the_installed_localrunner_plugin_of_codex_is_read_and_an_available_one_is_not
 
 #[test]
 fn only_a_plugin_older_than_the_new_version_is_outdated() {
-    let mut all = parse_claude_list(CLAUDE);
+    let mut all = parse_claude_list(CLAUDE).unwrap();
     all.extend(parse_codex_list(CODEX));
     let old = outdated(&all, "0.12.0");
     assert_eq!(old.len(), 2, "{old:?}");
@@ -58,7 +58,7 @@ fn only_a_plugin_older_than_the_new_version_is_outdated() {
 
 #[test]
 fn the_steps_refresh_the_marketplace_then_update_the_plugin_in_its_own_scope() {
-    let claude = &parse_claude_list(CLAUDE)[1];
+    let claude = &parse_claude_list(CLAUDE).unwrap()[1];
     let steps = update_steps(claude);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].program, "claude");
@@ -93,14 +93,23 @@ fn the_steps_refresh_the_marketplace_then_update_the_plugin_in_its_own_scope() {
 struct Fake {
     calls: RefCell<Vec<String>>,
     fail_on: Option<&'static str>,
+    missing: Option<&'static str>,
+    empty: Option<&'static str>,
 }
 
 impl Agents for Fake {
+    fn present(&self, program: &str) -> bool {
+        self.missing != Some(program)
+    }
+
     fn run(&self, step: &Step) -> Result<String, String> {
         let line = format!("{} {}", step.program, step.args.join(" "));
         self.calls.borrow_mut().push(line.clone());
         if self.fail_on.is_some_and(|f| line.contains(f)) {
             return Err("exit 1".into());
+        }
+        if self.empty == Some(step.program.as_str()) {
+            return Ok(String::new());
         }
         Ok(match line.as_str() {
             "claude plugin list --json" => CLAUDE.to_string(),
@@ -115,21 +124,27 @@ fn detection_asks_both_agents_and_an_agent_that_is_not_installed_is_skipped() {
     let both = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     assert_eq!(detect(&both).len(), 3);
     let none = Fake {
         calls: RefCell::new(vec![]),
         fail_on: Some("list"),
+        missing: None,
+        empty: None,
     };
     assert!(detect(&none).is_empty());
 }
 
 #[test]
 fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_command_to_repeat() {
-    let found = parse_claude_list(CLAUDE);
+    let found = parse_claude_list(CLAUDE).unwrap();
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let report = run_updates(&fake, &found[1..]);
     assert!(report[0].starts_with("ok"), "{report:?}");
@@ -137,6 +152,8 @@ fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_comm
     let failing = Fake {
         calls: RefCell::new(vec![]),
         fail_on: Some("plugin update"),
+        missing: None,
+        empty: None,
     };
     let report = run_updates(&failing, &found[1..]);
     assert!(report[0].starts_with("warn"), "{report:?}");
@@ -163,6 +180,8 @@ fn the_offer_lists_the_old_copies_and_updates_them_after_a_yes() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(b"yes\n".to_vec()), Vec::new());
     let lines = offer_updates(
@@ -176,10 +195,7 @@ fn the_offer_lists_the_old_copies_and_updates_them_after_a_yes() {
     assert!(lines.iter().all(|l| l.starts_with("ok")), "{lines:?}");
     let shown = String::from_utf8(out).unwrap();
     assert!(shown.contains("0.5.0 -> 0.12.0"), "{shown}");
-    assert!(
-        shown.contains("update the plugins now? type yes"),
-        "{shown}"
-    );
+    assert!(shown.contains("update the plugins now? [y/N]"), "{shown}");
 }
 
 #[test]
@@ -187,6 +203,8 @@ fn without_a_yes_nothing_is_changed_and_the_lines_name_the_commands() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(b"no\n".to_vec()), Vec::new());
     let lines = offer_updates(
@@ -222,10 +240,12 @@ fn without_a_yes_nothing_is_changed_and_the_lines_name_the_commands() {
 }
 
 #[test]
-fn dry_run_lists_and_current_plugins_say_nothing() {
+fn dry_run_lists_and_current_plugins_say_they_are_current() {
     let fake = Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     };
     let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
     let lines = offer_updates(
@@ -237,22 +257,96 @@ fn dry_run_lists_and_current_plugins_say_nothing() {
     );
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(out.is_empty());
-    assert!(offer_updates(
+    let lines = offer_updates(
         &fake,
         "0.5.0",
         true,
         false,
-        &mut console(true, &mut input, &mut out)
-    )
-    .is_empty());
+        &mut console(true, &mut input, &mut out),
+    );
+    assert_eq!(
+        lines,
+        [
+            "ok    plugins in claude: already current (0.12.0, 0.5.0)",
+            "ok    plugins in codex: already current (0.5.0)"
+        ]
+    );
+}
+
+#[test]
+fn a_failed_list_command_is_reported_and_not_skipped_silently() {
+    let fake = Fake {
+        fail_on: Some("codex plugin list"),
+        ..fresh()
+    };
+    let lines = quiet(&fake, Some(&Selection::All), None);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("warn  plugins in codex: failed: `codex plugin list`: exit 1")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_agent_without_work_still_gets_its_line() {
+    let fake = Fake {
+        missing: Some("codex"),
+        ..fresh()
+    };
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    let lines = offer_updates(
+        &fake,
+        "0.5.0",
+        true,
+        false,
+        &mut console(true, &mut input, &mut out),
+    );
+    assert!(
+        lines.contains(&"ok    plugins in claude: already current (0.12.0, 0.5.0)".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"note  plugins in codex: skipped: codex is not in PATH".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        !fake.calls.borrow().iter().any(|c| c.starts_with("codex")),
+        "{:?}",
+        fake.calls
+    );
+}
+
+#[test]
+fn an_agent_without_the_plugin_says_so() {
+    let fake = Fake {
+        empty: Some("codex"),
+        ..fresh()
+    };
+    let lines = quiet(&fake, Some(&Selection::All), None);
+    assert!(
+        lines.contains(
+            &"note  plugins in codex: skipped: no localrunner plugin is installed".to_string()
+        ),
+        "{lines:?}"
+    );
 }
 
 fn quiet(fake: &Fake, selection: Option<&Selection>, here: Option<&str>) -> Vec<String> {
+    quiet_at(fake, "0.12.0", selection, here)
+}
+
+fn quiet_at(
+    fake: &Fake,
+    new: &str,
+    selection: Option<&Selection>,
+    here: Option<&str>,
+) -> Vec<String> {
     let (mut input, mut out) = (std::io::Cursor::new(b"yes\n".to_vec()), Vec::new());
     let here = here.map(PathBuf::from);
     offer_updates_for(
         fake,
-        "0.12.0",
+        new,
         false,
         false,
         selection,
@@ -265,6 +359,8 @@ fn fresh() -> Fake {
     Fake {
         calls: RefCell::new(vec![]),
         fail_on: None,
+        missing: None,
+        empty: None,
     }
 }
 
@@ -347,7 +443,7 @@ fn a_selection_is_the_answer_and_only_the_named_copies_change() {
 }
 
 #[test]
-fn all_takes_other_projects_and_none_changes_nothing() {
+fn all_takes_other_projects() {
     let fake = fresh();
     let lines = quiet(&fake, Some(&Selection::All), Some("D:\\work\\here"));
     assert!(lines.iter().all(|l| l.starts_with("ok")), "{lines:?}");
@@ -356,8 +452,99 @@ fn all_takes_other_projects_and_none_changes_nothing() {
         .borrow()
         .iter()
         .any(|c| c.contains("--scope project")));
-    let fake = fresh();
-    let lines = quiet(&fake, Some(&Selection::None), None);
-    assert!(lines.iter().all(|l| l.starts_with("note")), "{lines:?}");
-    assert_eq!(fake.calls.borrow().len(), 2, "only the list commands ran");
+}
+
+#[test]
+fn plugins_none_runs_no_plugin_command_and_says_so() {
+    for dry_run in [false, true] {
+        let fake = fresh();
+        let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+        let lines = offer_updates_for(
+            &fake,
+            "0.13.0",
+            true,
+            dry_run,
+            Some(&Selection::None),
+            None,
+            &mut console(true, &mut input, &mut out),
+        );
+        assert_eq!(lines, ["note  plugins: skipped (--plugins none)"]);
+        assert!(fake.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_selection_updates_only_the_copies_it_names_after_the_handover() {
+    for (word, expected) in [
+        ("user", ["--scope user", "codex plugin add"].as_slice()),
+        ("project", ["--scope project"].as_slice()),
+    ] {
+        let passed = Selection::parse(word).unwrap().to_string();
+        let selection = Selection::parse(&passed).unwrap();
+        let fake = fresh();
+        quiet_at(&fake, "0.13.0", Some(&selection), None);
+        let calls = fake.calls.borrow();
+        let updates: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.contains("plugin update") || c.contains("plugin add"))
+            .collect();
+        assert_eq!(updates.len(), expected.len(), "{word}: {updates:?}");
+        assert!(
+            expected.iter().zip(&updates).all(|(e, u)| u.contains(e)),
+            "{word}: {updates:?}"
+        );
+    }
+}
+
+struct ClaudeAnswers(&'static str);
+
+impl Agents for ClaudeAnswers {
+    fn run(&self, step: &Step) -> Result<String, String> {
+        Ok(match step.program.as_str() {
+            "claude" => self.0.to_string(),
+            _ => CODEX.to_string(),
+        })
+    }
+}
+
+fn claude_lines(answer: &'static str) -> Vec<String> {
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    offer_updates(
+        &ClaudeAnswers(answer),
+        "0.5.0",
+        true,
+        false,
+        &mut console(true, &mut input, &mut out),
+    )
+}
+
+#[test]
+fn a_claude_list_that_cannot_be_read_is_a_failure() {
+    for answer in [
+        "not json",
+        "",
+        r#"{"plugins":[]}"#,
+        r#"[{"name":"x"}]"#,
+        "[1]",
+    ] {
+        let lines = claude_lines(answer);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l
+                    .starts_with("warn  plugins in claude: failed: `claude plugin list --json`: ")),
+            "{answer:?}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_claude_list_means_no_plugin_is_installed() {
+    let lines = claude_lines("[]");
+    assert!(
+        lines.contains(
+            &"note  plugins in claude: skipped: no localrunner plugin is installed".to_string()
+        ),
+        "{lines:?}"
+    );
 }

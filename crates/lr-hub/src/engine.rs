@@ -1,8 +1,10 @@
 use crate::client::{self, Pending, Target};
 use crate::deps::HubDeps;
+use crate::ledger::Ledger;
 use crate::limits::{Overflow, Overflows};
 use crate::orders::JobIds;
 use crate::policy::HubPolicy;
+use crate::rank::{BrokerRanker, PolicyRanker};
 use crate::reaper::{Reaper, Timing, Watched};
 use crate::select::Decision;
 use crate::track::{Finished, Link, Stage, Track};
@@ -17,7 +19,7 @@ use lr_proto::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 
@@ -53,7 +55,9 @@ pub(crate) struct Shared {
     pub(crate) name: String,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
+    pub(crate) ranker: Arc<dyn BrokerRanker>,
     pub(crate) pending: Pending,
+    pub(crate) ledger: Mutex<Ledger>,
     pub(crate) bus: broadcast::Sender<DashboardEvent>,
     next_req: AtomicU64,
     pub(crate) overflows: Overflows,
@@ -65,6 +69,10 @@ impl Shared {
         self.next_req
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1)
+    }
+
+    pub(crate) fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn diag(&self, level: Level, message: &str, fields: &[(&str, &str)]) {
@@ -153,6 +161,7 @@ pub struct Hub {
     reload_logging: Option<ReloadLogging>,
     reload_policy: Option<ReloadPolicy>,
     timing: Timing,
+    ranker: Arc<dyn BrokerRanker>,
 }
 
 impl Hub {
@@ -163,7 +172,14 @@ impl Hub {
             reload_logging: None,
             reload_policy: None,
             timing: Timing::default(),
+            ranker: Arc::new(PolicyRanker),
         }
+    }
+
+    /// Ranks brokers with `ranker` instead of [`PolicyRanker`].
+    pub fn with_ranker(mut self, ranker: Arc<dyn BrokerRanker>) -> Hub {
+        self.ranker = ranker;
+        self
     }
 
     /// Runs the dead-submitter rule on the given schedule instead of the production one.
@@ -193,9 +209,11 @@ impl Hub {
         let reload_logging = self.reload_logging;
         let reload_policy = self.reload_policy;
         let timing = self.timing;
+        let ranker = self.ranker;
         let shared = Arc::new(Shared {
             reload_logging,
             reload_policy,
+            ranker,
             clock: d.clock.clone(),
             store: d.store,
             dialer: d.dialer,
@@ -205,6 +223,7 @@ impl Hub {
             meter: d.meter,
             name: d.name,
             pending: Pending::default(),
+            ledger: Mutex::default(),
             bus: crate::bus::new_bus(),
             next_req: AtomicU64::new(0),
             overflows: Overflows::default(),
@@ -437,6 +456,11 @@ impl Engine {
             }
             let mut track = Track::new(o, spec, stage);
             track.cancelled = mine.iter().any(|e| e.kind == OutboxKind::Cancel);
+            if let Some(broker) = &track.order.broker {
+                self.s
+                    .ledger()
+                    .hold(track.order.job.clone(), track.gen, broker.clone());
+            }
             self.tracks.insert(track.order.job.clone(), track);
         }
         for job in broken {
@@ -534,8 +558,12 @@ impl Engine {
                 link.sent.clear();
                 link.flush_later = true;
             }
+            let resume = link.resume_at.take_if(|at| *at <= now).is_some();
             if link.flush_later {
                 self.flush(&name).await;
+            }
+            if resume {
+                self.send_resume(&name);
             }
         }
     }
@@ -626,5 +654,261 @@ impl Engine {
         if let Err(e) = self.s.store.append_log_copy(&path, text.as_bytes()).await {
             self.store_failed("log copy not written", job, &e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::order_payload;
+    use lr_abstractions::fakes::{
+        FakeNetwork, FakeProcessInspector, ManualClock, MemoryFiles, MemoryHubStore, MemoryLogSink,
+        MemoryMeter,
+    };
+    use lr_abstractions::{ActiveOrder, Peer, PeerAccess};
+    use lr_core::{Endpoint, Identity, Requirements, Source};
+    use lr_proto::{decode, CapabilitiesReply, RunnerCaps, WireCapabilities, WireCode};
+
+    const BROKERS: [&str; 2] = ["lan-a", "lan-b"];
+
+    fn order() -> OrderSpec {
+        OrderSpec {
+            profile: "unit".into(),
+            requirements: Requirements {
+                platform: None,
+                timeout_s: 600,
+                mem_mb: 1,
+                cpu: 1,
+                disk_mb: 0,
+                programs: Vec::new(),
+                tags: Default::default(),
+                exclusive: Default::default(),
+                services: Vec::new(),
+                secrets: Default::default(),
+                env: Default::default(),
+                cache: Vec::new(),
+                zones: None,
+                commands: Default::default(),
+                variant_gate: Default::default(),
+            },
+            steps: Vec::new(),
+            zone_steps: Default::default(),
+            variants: Vec::new(),
+            enqueued_at: Timestamp(1),
+            identity: Identity {
+                label: "agent".into(),
+                note: None,
+                os_user: "alex".into(),
+                host: "laptop".into(),
+                sender_pid: 1,
+                sender_start: None,
+                cwd: Default::default(),
+                worktree_root: None,
+                repo_root: None,
+                project: "acme/app".into(),
+                source: Source::Session,
+            },
+            code: WireCode::Own,
+            wanted_priority: None,
+            overrides: Default::default(),
+            args: Vec::new(),
+            bound_args: Vec::new(),
+            labels: Vec::new(),
+            zones_default: true,
+            disk_retry: None,
+        }
+    }
+
+    fn runner() -> RunnerCaps {
+        RunnerCaps {
+            name: "r1".into(),
+            online: true,
+            zone: Zone::Lan,
+            caps: WireCapabilities {
+                platforms: Default::default(),
+                mem_mb: 8192,
+                cpu: 8,
+                disk_mb: 100_000,
+                programs: Default::default(),
+                tags: Default::default(),
+                max_job_timeout_s: None,
+                services: Default::default(),
+                machine: None,
+                accept_min_mem_mb: None,
+                accept_min_free_disk_mb: None,
+                cache_max_mb: None,
+                cache_used_mb: None,
+                service_mem_mb: Default::default(),
+                commands: Default::default(),
+                enforcement: None,
+                version: None,
+                enforce_limit: false,
+                programs_missing: Default::default(),
+                environment: None,
+                os: None,
+                secrets: Default::default(),
+                job_env: Default::default(),
+            },
+        }
+    }
+
+    struct Bench {
+        engine: Engine,
+        events: mpsc::Receiver<Event>,
+        brokers: Vec<mpsc::Receiver<Frame>>,
+        job: JobId,
+    }
+
+    impl Bench {
+        async fn new() -> Bench {
+            let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(Timestamp(1)));
+            let dialer = FakeNetwork::new(clock.clone()).dialer(Peer {
+                endpoint: Endpoint::Ipc {
+                    os_user: "alex".into(),
+                },
+                key: None,
+                access: PeerAccess::Local,
+            });
+            let shared = Arc::new(Shared {
+                clock: clock.clone(),
+                store: Arc::new(MemoryHubStore::new()),
+                dialer: Arc::new(dialer),
+                inspector: Arc::new(FakeProcessInspector::new()),
+                files: Arc::new(MemoryFiles::new()),
+                log: Arc::new(MemoryLogSink::new()),
+                meter: Arc::new(MemoryMeter::new()),
+                name: "laptop".into(),
+                reload_logging: None,
+                reload_policy: None,
+                ranker: Arc::new(PolicyRanker),
+                pending: Pending::default(),
+                ledger: Mutex::default(),
+                bus: crate::bus::new_bus(),
+                next_req: AtomicU64::new(0),
+                overflows: Overflows::default(),
+                _released: oneshot::channel().0,
+            });
+            let (tx, events) = mpsc::channel(EVENT_QUEUE);
+            let mut engine = Engine {
+                s: shared,
+                policy: HubPolicy::default(),
+                links: BTreeMap::new(),
+                tracks: BTreeMap::new(),
+                recent: VecDeque::new(),
+                submitted: BTreeMap::new(),
+                watching: BTreeSet::new(),
+                ids: JobIds::default(),
+                reaper: Reaper::with_timing(clock.now(), Timing::default()),
+                tx,
+                clients: Vec::new(),
+                next_outbox_sample: clock.now(),
+                next_move_check: clock.now(),
+            };
+            let mut brokers = Vec::new();
+            for name in BROKERS {
+                let (out, sent) = mpsc::channel(16);
+                let link = Link {
+                    zone: Some(Zone::Lan),
+                    out: Some(out),
+                    ..Link::default()
+                };
+                engine.links.insert(name.into(), link);
+                brokers.push(sent);
+            }
+            let job = JobId("j1-0".into());
+            let active = ActiveOrder::new(job.clone(), "agent", "alex", 1, None);
+            let payload = serde_json::to_string(&order_payload(&job, &order())).unwrap();
+            engine
+                .s
+                .store
+                .enqueue(active.clone(), OutboxKind::Order, payload, clock.now())
+                .await
+                .unwrap();
+            let track = Track::new(active, Some(order()), Stage::Selecting);
+            engine.tracks.insert(job.clone(), track);
+            Bench {
+                engine,
+                events,
+                brokers,
+                job,
+            }
+        }
+
+        async fn select(&mut self) -> Vec<u64> {
+            self.engine.start_selection(&self.job);
+            let mut asked = Vec::new();
+            for sent in &mut self.brokers {
+                let frame = sent.recv().await.unwrap();
+                match decode::<HubToBroker>(frame.as_bytes()).unwrap() {
+                    HubToBroker::CapabilitiesQuery(q) => asked.push(q.req),
+                    other => panic!("expected a query, got {other:?}"),
+                }
+            }
+            asked
+        }
+
+        async fn choose(&mut self, asked: &[u64], broker: &str) -> (u64, Decision) {
+            for (name, req) in BROKERS.into_iter().zip(asked) {
+                let reply = CapabilitiesReply {
+                    req: *req,
+                    zone: Zone::Lan,
+                    runners: vec![runner()],
+                    start_now: Some(name == broker),
+                    refusal: None,
+                    load: None,
+                };
+                let pending = &self.engine.s.pending;
+                pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));
+            }
+            match self.events.recv().await.unwrap() {
+                Event::Selected { gen, decision, .. } => {
+                    assert_eq!(decision, Decision::Chosen(broker.into()));
+                    (gen, decision)
+                }
+                _ => panic!("expected a decision"),
+            }
+        }
+
+        fn counted(&self) -> [u32; 2] {
+            BROKERS.map(|b| self.engine.s.ledger().unreported(b, &[]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_choice_of_an_old_generation_does_not_touch_the_claim_of_the_new_one() {
+        for stale_first in [false, true] {
+            let mut bench = Bench::new().await;
+            let old = bench.select().await;
+            let new = bench.select().await;
+            let current = bench.choose(&new, "lan-b").await;
+            assert_eq!(bench.counted(), [0, 1]);
+            let stale = bench.choose(&old, "lan-a").await;
+            assert_eq!(bench.counted(), [0, 1], "the late choice claims nothing");
+            let decisions = if stale_first {
+                [stale, current]
+            } else {
+                [current, stale]
+            };
+            let job = bench.job.clone();
+            for (gen, decision) in decisions {
+                bench.engine.on_decision(&job, gen, decision).await;
+                assert_eq!(bench.counted(), [0, 1], "stale first: {stale_first}");
+            }
+            let placed = bench.engine.tracks[&job].order.broker.as_deref();
+            assert_eq!(placed, Some("lan-b"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_choice_that_ends_after_its_order_did_claims_nothing() {
+        let mut bench = Bench::new().await;
+        let asked = bench.select().await;
+        let job = bench.job.clone();
+        bench
+            .engine
+            .final_reject(&job, ReasonCode::CancelledByUser, String::new())
+            .await;
+        bench.choose(&asked, "lan-a").await;
+        assert_eq!(bench.counted(), [0, 0]);
     }
 }

@@ -600,6 +600,7 @@ async fn capabilities_query_reports_runner_zones_relative_to_the_hub() {
     hub.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         req: 4,
         probe: None,
+        load_window_s: None,
     }))
     .await;
     let reply = loop {
@@ -1525,6 +1526,7 @@ fn fits_query(requirements: lr_core::Requirements) -> ReadRequest {
         needs: JobNeeds {
             requirements,
             args: Default::default(),
+            bound_args: Vec::new(),
             zones_default: false,
         },
     }
@@ -1746,4 +1748,40 @@ async fn the_run_keeps_the_system_the_runner_reported_when_it_was_assigned() {
         d.runner_os, None,
         "a runner that reported none leaves the system unknown"
     );
+}
+
+#[tokio::test]
+async fn history_show_gives_the_bound_arguments_of_the_order() {
+    let h = Harness::start("");
+    let _r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    let mut placed = order("j1", req(512, 1, 60));
+    let bound = vec![("ref".to_string(), "main".to_string())];
+    if let HubToBroker::Order(o) = &mut placed {
+        o.spec.bound_args = bound.clone();
+    }
+    alex.send(&placed).await;
+    alex.accepted().await;
+    let ReadReply::Job(d) = alex.read(show("j1")).await else {
+        panic!("own order")
+    };
+    assert_eq!(d.needs.expect("own order has needs").bound_args, bound);
+}
+
+#[tokio::test]
+async fn fits_of_an_order_no_runner_suits_give_each_runner_its_own_reason_only() {
+    let h = Harness::start("");
+    let (_runners, mut alex) = one_fits_of_three(&h).await;
+    let mut needs = emulator_needed();
+    needs.tags.insert("gpu".into());
+    let fits = fits_answer(alex.read(fits_query(needs)).await);
+    assert_eq!(fits.len(), 3);
+    for f in &fits {
+        assert!(!f.fits, "{f:?}");
+        assert!(
+            f.reasons.iter().all(|r| !r.contains("would refuse")),
+            "{f:?}"
+        );
+        assert!(f.reasons.iter().any(|r| r.contains("gpu")), "{f:?}");
+    }
 }

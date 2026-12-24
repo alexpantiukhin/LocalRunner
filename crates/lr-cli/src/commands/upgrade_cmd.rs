@@ -1,15 +1,17 @@
 //! `upgrade [--dir] [--yes] [--dry-run]` (spec 10.5): run by the NEW binary, it replaces the
 //! installed one. It tells the installed and the new version, stops the roles of this
 //! installation that run (runners drain, then the hub and a broker started by hand), copies
-//! itself over the installed binary and starts the same roles again from it. The broker OS
-//! service keeps its own copy of the binary and is left alone.
+//! itself over the installed binary, updates the broker OS service (it keeps its own copy of the
+//! binary) when the user agreed to it, and starts the same roles again.
 
 use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{Console, Stdio};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::up_cmd::{running_roles, starter, up_with, up_with_services, RunningRoles, Spawn};
-use super::upgrade_jobs::{activity, choose, Activity, Mode, WaitProgress};
+use super::upgrade_jobs::{
+    activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
+};
 use super::upgrade_pool::{
     plan_lines, pool, reconnected, report_lines, unset_secret_lines, PoolRunner, Reconnected,
 };
@@ -178,7 +180,7 @@ pub async fn replace_binary(system: &dyn System, copies: &[Action]) -> Result<()
 }
 
 /// The version `path --version` prints; `None` when it does not run or prints none.
-pub fn installed_version(path: &Path) -> Option<Version> {
+pub(crate) fn installed_version(path: &Path) -> Option<Version> {
     let out = std::process::Command::new(path)
         .arg("--version")
         .output()
@@ -310,7 +312,7 @@ fn with_owner_env<T>(
 
 /// Whether this process only fetches the release and hands over to the downloaded binary (it
 /// is the installed one). The downloaded binary does the replacing and asks for the service
-/// update itself, so the installed one must not ask again.
+/// update itself, so the installed one says nothing of the service.
 pub fn is_relay(args: &UpgradeArgs) -> bool {
     let Ok(dir) = args.dir.clone().map_or_else(default_bin_dir, Ok) else {
         return false;
@@ -319,19 +321,19 @@ pub fn is_relay(args: &UpgradeArgs) -> bool {
         .is_ok_and(|exe| super::upgrade_fetch::is_installed(&exe, &dir.join(binary_name())))
 }
 
-/// The plan's line about a broker that runs as an OS service: the step at the end of the run
-/// and what agrees to it.
-pub const BROKER_SERVICE_PLAN: &str = "the broker runs as an OS service with its own copy of the binary: at the end this command updates it with `localrunner broker update-service` (administrator rights: a UAC prompt or sudo; `--yes` agrees to it, `--no-elevate` leaves it to you); the service restarts for a moment and running jobs go on";
+/// The plan's line about a broker that runs as an OS service: the step between the replacement
+/// and the start of the roles, and what agrees to it.
+pub const BROKER_SERVICE_PLAN: &str = "the broker runs as an OS service with its own copy of the binary: while the roles are stopped this command updates it with `localrunner broker update-service` (administrator rights: a UAC prompt or sudo; `--yes` agrees to it, `--no-elevate` leaves it to you); the service restarts for a moment and the jobs on other machines go on";
 
-/// Whether `upgrade` ends with the offer to update the broker service: only the process that
-/// replaced the binaries, after a real run, on a machine whose broker is a service.
+/// Whether `upgrade` ends with a look at the version of the broker service: only the process
+/// that replaced the binaries, after a real run, on a machine whose broker is a service.
 pub fn offers_service_update(relay: bool, dry_run: bool, broker_is_service: bool) -> bool {
     !relay && !dry_run && broker_is_service
 }
 
-/// Whether the offer to update the broker service follows an `upgrade` that ended as
+/// Whether the look at the version of the broker service follows an `upgrade` that ended as
 /// `result`: after a finished run, also one that ended with a warning (a role that did not come
-/// back is no reason to leave the service old), not after a refusal.
+/// back is no reason to be silent about an old service), not after a refusal.
 pub fn offers_service_update_after(result: &Result<i32, String>) -> bool {
     result.is_ok()
 }
@@ -505,6 +507,9 @@ impl Job<'_> {
         let protocol_changed = match verdict(self.old, self.new) {
             Verdict::UpToDate => {
                 println!("already up to date");
+                if !self.dry_run && self.service_update_agreed(roles, console) {
+                    update_service(roles).await;
+                }
                 return Ok(0);
             }
             Verdict::Downgrade => {
@@ -516,13 +521,13 @@ impl Job<'_> {
             println!(
                 "warning: the major protocol version changes: upgrade the broker, the hubs and the runners of other machines in the same window"
             );
-            if self.layout.broker_is_service() {
+            if roles.broker_is_service() {
                 println!(
-                    "the broker service keeps answering on the old protocol until it is updated: this command updates it at its end with `localrunner broker update-service` (administrator rights), and the new hub and runners cannot use it before that"
+                    "the broker service keeps answering on the old protocol until it is updated: this command updates it while the roles are stopped with `localrunner broker update-service` (administrator rights), and the new hub and runners cannot use it before that"
                 );
             }
         }
-        let service = self.layout.broker_is_service();
+        let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let stop = stop_names(self.running, service);
         let mut services = std::collections::BTreeSet::new();
@@ -627,23 +632,37 @@ impl Job<'_> {
                 roles.say(&line);
             }
         }
+        let agreed = self.service_update_agreed(roles, console);
         let _lock = write(
             self.layout,
             &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
         )?;
-        if !self.stop_roles(roles, mode, &blocking, interrupt).await? {
+        if !self
+            .stop_roles(roles, mode, &blocking, agreed, interrupt)
+            .await?
+        {
             if !self.running.runners.is_empty() {
                 let _ = up_with(self.layout, Some(RoleArg::Runner), STARTED_WITHIN, start).await;
             }
             return Ok(1);
         }
         let replaced = replace_binary(system, &copies).await;
+        if agreed && replaced.is_ok() {
+            update_service(roles).await;
+        }
         let mut code = 0;
         for role in again {
             code = code.max(
-                up_with_services(self.layout, Some(role), STARTED_WITHIN, start, false)
-                    .await
-                    .unwrap_or(1),
+                up_with_services(
+                    self.layout,
+                    Some(role),
+                    STARTED_WITHIN,
+                    start,
+                    false,
+                    || roles.answering_roles(self.layout),
+                )
+                .await
+                .unwrap_or(1),
             );
         }
         replaced?;
@@ -731,6 +750,10 @@ impl Job<'_> {
         Ok(code)
     }
 
+    fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
+        roles.broker_is_service() && roles.agree_service_update(self.yes, console)
+    }
+
     /// Waits up to [`RECONNECT_WITHIN`] for the runners started again (all but `services`, the
     /// OS services that stay stopped) to be online on the new version, asking every [`RECONNECT_POLL`]; a failed answer while the hub restarts counts as
     /// not back yet, and a question still unanswered at the deadline ends the wait with what
@@ -797,11 +820,13 @@ impl Job<'_> {
     /// Stops the runners (draining or cancelling), waits for them, and only then the hub and a
     /// broker started by hand, so nothing but the runners is down while jobs finish. `false`
     /// when the wait ended early: the hub and the broker are untouched and nothing is replaced.
+    /// `agreed` tells the user during the wait that the broker service is updated after it.
     async fn stop_roles(
         &self,
         roles: &dyn Roles,
         mode: Mode,
         blocking: &super::upgrade_jobs::Activity,
+        agreed: bool,
         interrupt: impl Future<Output = ()>,
     ) -> Result<bool, String> {
         let cancel = mode == Mode::Cancel;
@@ -824,10 +849,19 @@ impl Job<'_> {
             let (progress, first) = WaitProgress::start(blocking);
             if watching {
                 for line in first {
-                    println!("{line}");
+                    roles.say(&line);
+                }
+                if roles.is_live() {
+                    let restart = restart_summary(self.running, roles.broker_is_service());
+                    roles.say(&after_wait_line(agreed, &restart));
                 }
             }
-            let shown = Mutex::new((progress, started + JOBS_REFRESH));
+            let shown = Mutex::new(Shown {
+                progress,
+                next: started + JOBS_REFRESH,
+                jobs: blocking.running_jobs.clone(),
+                frame: 0,
+            });
             let (names, shown) = (&runners, &shown);
             let local = &self.running.runners;
             let any_answers = move || async move {
@@ -844,10 +878,19 @@ impl Job<'_> {
                 }
                 if any && watching {
                     refresh_jobs(roles, shown, started, local, &answering).await;
+                    if roles.is_live() {
+                        let mut shown = shown.lock().unwrap();
+                        roles.live(&spinner_line(shown.frame, &shown.jobs));
+                        shown.frame += 1;
+                    }
                 }
                 any
             };
-            match wait_for_runners(any_answers, cancel, self.wait_timeout, interrupt).await {
+            let waited = wait_for_runners(any_answers, cancel, self.wait_timeout, interrupt).await;
+            if watching && roles.is_live() {
+                roles.live_end();
+            }
+            match waited {
                 Waited::Gone => {
                     if watching && !self.jobs_ended(roles, blocking).await {
                         return Ok(false);
@@ -876,7 +919,7 @@ impl Job<'_> {
                 }
             }
         }
-        let rest: Vec<String> = stop_names(self.running, self.layout.broker_is_service())
+        let rest: Vec<String> = stop_names(self.running, roles.broker_is_service())
             .into_iter()
             .filter(|n| !runners.contains(n))
             .collect();
@@ -895,6 +938,12 @@ impl Job<'_> {
             return Err("the hub or the broker did not stop: nothing replaced; start them with `localrunner up`".into());
         }
         Ok(true)
+    }
+}
+
+async fn update_service(roles: &dyn Roles) {
+    if let Err(e) = roles.update_broker_service().await {
+        roles.say(&format!("warn  broker service not updated: {e}"));
     }
 }
 
@@ -966,25 +1015,36 @@ impl Job<'_> {
     }
 }
 
+struct Shown {
+    progress: WaitProgress,
+    next: tokio::time::Instant,
+    jobs: Vec<RunningJob>,
+    frame: usize,
+}
+
 /// Asks for the running jobs every [`JOBS_REFRESH`] and prints the progress line when they
 /// changed or a minute passed.
 async fn refresh_jobs(
     roles: &dyn Roles,
-    shown: &Mutex<(WaitProgress, tokio::time::Instant)>,
+    shown: &Mutex<Shown>,
     started: tokio::time::Instant,
     local: &std::collections::BTreeSet<String>,
     answering: &[String],
 ) {
     let now = tokio::time::Instant::now();
-    if now < shown.lock().unwrap().1 {
+    if now < shown.lock().unwrap().next {
         return;
     }
     let jobs = roles.running_job_list().await;
     let mut shown = shown.lock().unwrap();
-    shown.1 = now + JOBS_REFRESH;
+    shown.next = now + JOBS_REFRESH;
     let Some(jobs) = jobs else { return };
-    let jobs = super::upgrade_jobs::own(jobs, local);
-    if let Some(line) = shown.0.observe_with(&jobs, now - started, answering) {
-        println!("{line}");
+    shown.jobs = super::upgrade_jobs::own(jobs, local);
+    let Shown { progress, jobs, .. } = &mut *shown;
+    if let Some(line) = progress.observe_with(jobs, now - started, answering) {
+        if roles.is_live() {
+            roles.live_end();
+        }
+        roles.say(&line);
     }
 }

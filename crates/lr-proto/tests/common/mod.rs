@@ -116,8 +116,10 @@ pub fn order_spec() -> OrderSpec {
         wanted_priority: Some(5),
         overrides: ResourceOverride::default(),
         args: Vec::new(),
+        bound_args: Vec::new(),
         labels: Vec::new(),
         zones_default: false,
+        disk_retry: None,
         zone_steps: Default::default(),
         variants: Default::default(),
     }
@@ -423,6 +425,7 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
         HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
             req: 1,
             probe: None,
+            load_window_s: None,
         }),
         HubToBroker::Order(Order {
             job: job(1),
@@ -483,6 +486,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             }],
             start_now: None,
             refusal: None,
+            load: None,
         }),
         BrokerToHub::Accepted(Accepted {
             job: job(1),
@@ -517,6 +521,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             seq: 6,
             code: ReasonCode::RunnerRemoved,
             detail: Some("runner removed".into()),
+            runner: None,
         }),
         BrokerToHub::NotWaiting(NotWaiting {
             job: job(1),

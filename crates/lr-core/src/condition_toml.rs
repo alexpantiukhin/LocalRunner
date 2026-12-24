@@ -1,4 +1,4 @@
-use lr_core::{Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
+use crate::condition::{Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -94,10 +94,10 @@ impl<'de> Deserialize<'de> for NumSpec {
     }
 }
 
-/// The `when` table of a `[[rule]]` as written in the file.
+/// The `when` table of a rule as written in a policy file.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawWhen {
+pub struct RawWhen {
     client_label: Option<StrSpec>,
     client_key: Option<StrSpec>,
     machine_id: Option<StrSpec>,
@@ -106,6 +106,7 @@ pub(crate) struct RawWhen {
     submitter_label: Option<StrSpec>,
     platform: Option<StrSpec>,
     label: Option<StrSpec>,
+    profile: Option<StrSpec>,
     tag: Option<StrSpec>,
     min_mem_mb: Option<u64>,
     mem_mb: Option<NumSpec>,
@@ -188,7 +189,7 @@ fn num_terms(attr: NumAttr, spec: NumSpec, out: &mut Vec<Term>) -> Result<(), St
 
 impl RawWhen {
     /// Converts the table to a [`Condition`]; `Err` carries what is wrong, without the rule.
-    pub(crate) fn into_condition(self) -> Result<Condition, String> {
+    pub fn into_condition(self) -> Result<Condition, String> {
         let mut c = Condition {
             min_mem_mb: self.min_mem_mb,
             ..Condition::default()
@@ -203,6 +204,7 @@ impl RawWhen {
             (StrAttr::Platform, self.platform),
             (StrAttr::Tag, self.tag),
             (StrAttr::Label, self.label),
+            (StrAttr::Profile, self.profile),
         ];
         for (attr, spec) in strs {
             match spec {
@@ -216,7 +218,7 @@ impl RawWhen {
                     StrAttr::Project => c.project = Some(v),
                     StrAttr::SubmitterLabel => c.submitter_label = Some(v),
                     StrAttr::Tag => c.tag = Some(v),
-                    StrAttr::Platform | StrAttr::Label => {
+                    StrAttr::Platform | StrAttr::Label | StrAttr::Profile => {
                         c.terms.push(Term::Str(attr, StrTest::Eq(v)))
                     }
                 },

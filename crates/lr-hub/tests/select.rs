@@ -4,7 +4,7 @@ use common::broker::{caps, OnOrder, Script};
 use common::*;
 use lr_abstractions::HubStore;
 use lr_core::{JobState, Zone};
-use lr_hub::{BrokerStrategy, ZoneQuery};
+use lr_hub::{BrokerStrategy, ZoneOrder, ZoneQuery};
 use lr_proto::{CliReply, ProtocolError, ProtocolErrorCode, ReasonCode, RejectReason, RunnerCaps};
 
 fn no_runner() -> ReasonCode {
@@ -50,7 +50,8 @@ async fn broker_choice_follows_order_and_zone_preference() {
 #[tokio::test]
 async fn reversed_zone_order_prefers_remote() {
     let mut rig = Rig::new();
-    rig.policy.brokers.broker_zone_order = vec![Zone::Remote, Zone::Lan, Zone::Local];
+    rig.policy.brokers.broker_zone_order =
+        ZoneOrder::Ranked(vec![Zone::Remote, Zone::Lan, Zone::Local]);
     rig.join("far").await;
     rig.join("lan-a").await;
     let far = rig.broker("far", Zone::Remote, Script::linux(Zone::Remote));
@@ -63,6 +64,26 @@ async fn reversed_zone_order_prefers_remote() {
         .await;
     until(&far, "order placed", || far.orders().len() == 1).await;
     assert_eq!(lan.queries(), 0);
+}
+
+#[tokio::test]
+async fn zone_order_any_lets_the_broker_order_decide_across_zones() {
+    let mut rig = Rig::new();
+    rig.policy.brokers.broker_zone_order = ZoneOrder::Any;
+    rig.policy.brokers.order = vec!["far".into(), "lan-a".into()];
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker("far", Zone::Remote, Script::linux(Zone::Remote));
+    let lan = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    rig.cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&far, "order placed", || far.orders().len() == 1).await;
+    settle().await;
+    assert!(lan.orders().is_empty());
 }
 
 #[tokio::test]

@@ -1,15 +1,17 @@
-//! Broker choice (spec 3.1): the order's zone boundary first, then the zones in
-//! `broker_zone_order`, the brokers of a zone queried in parallel, the choice among suitable
-//! ones by `[brokers] strategy`.
+//! Broker choice (spec 3.1): the order's zone boundary first, then the zone groups of the
+//! order's preference (`[brokers]` with the matching `[[brokers.rule]]`), the brokers of a group
+//! queried in parallel, the choice among suitable ones by its strategy.
 
 use crate::engine::Shared;
+use crate::ledger::{Ledger, Placement};
 use crate::policy::{BrokerStrategy, BrokersPolicy, ZoneQuery};
+use crate::rank::BrokerCandidate;
 use crate::LOCAL_BROKER;
 use lr_abstractions::Frame;
-use lr_core::{satisfies, Requirements, Zone};
+use lr_core::{satisfies, JobId, QueueEntry, Requirements, Zone};
 use lr_proto::{
-    BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode, RejectReason,
-    RunnerCaps,
+    BrokerLoad, BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode,
+    RejectReason, RunnerCaps,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -95,8 +97,9 @@ pub fn fits_when_back(runners: &[RunnerCaps], req: &Requirements) -> bool {
 pub enum Answer {
     /// No reply within `query_timeout_s`, or not connected.
     Unavailable,
-    /// The broker's runners, and whether it would start the probed order now.
-    Runners(Vec<RunnerCaps>, Option<bool>),
+    /// The broker's runners, whether it would start the probed order now, and its load when the
+    /// query asked for it.
+    Runners(Vec<RunnerCaps>, Option<bool>, Option<BrokerLoad>),
     /// The broker would refuse the probed order at intake: the code and text it would send.
     Refused(ReasonCode, String),
 }
@@ -119,9 +122,18 @@ pub(crate) struct Candidate {
     pub(crate) out: Option<mpsc::Sender<Frame>>,
 }
 
+#[derive(Clone, Copy)]
+enum Fit {
+    Now,
+    Later,
+    WhenBack,
+}
+
 pub(crate) struct Choice {
+    pub(crate) job: Option<(JobId, u64)>,
     pub(crate) policy: BrokersPolicy,
     pub(crate) req: Requirements,
+    pub(crate) entry: QueueEntry,
     pub(crate) probe: Option<Box<OrderSpec>>,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) shared: Arc<Shared>,
@@ -138,28 +150,45 @@ enum Pass {
 impl Choice {
     fn groups(&self) -> Vec<Vec<Candidate>> {
         let allowed = allowed_zones(&self.req);
-        self.policy
-            .broker_zone_order
+        let within: Vec<&Candidate> = self
+            .candidates
             .iter()
-            .filter(|z| allowed.contains(z))
-            .map(|z| {
-                let names = self
-                    .candidates
-                    .iter()
-                    .filter(|c| c.zone == *z)
-                    .map(|c| c.name.clone())
-                    .collect();
-                ranked(names, &self.policy.order)
-                    .into_iter()
-                    .filter_map(|n| self.candidates.iter().find(|c| c.name == n).cloned())
+            .filter(|c| allowed.contains(&c.zone))
+            .collect();
+        let brokers: Vec<(String, Zone)> =
+            within.iter().map(|c| (c.name.clone(), c.zone)).collect();
+        self.shared
+            .ranker
+            .zone_groups(&self.policy, &self.entry, &brokers)
+            .into_iter()
+            .map(|g| {
+                g.into_iter()
+                    .filter_map(|n| within.iter().find(|c| c.name == n).map(|c| (*c).clone()))
                     .collect::<Vec<_>>()
             })
-            .filter(|g: &Vec<Candidate>| !g.is_empty())
+            .filter(|g| !g.is_empty())
             .collect()
+    }
+
+    fn tried_at(&self, broker: &str) -> Vec<String> {
+        self.probe
+            .as_ref()
+            .and_then(|spec| spec.disk_retry.as_ref())
+            .map_or_else(Vec::new, |r| r.tried_at(broker))
+    }
+
+    fn probe_for(&self, broker: &str) -> Option<Box<OrderSpec>> {
+        let mut probe = self.probe.clone()?;
+        if let Some(retry) = &mut probe.disk_retry {
+            retry.avoid = retry.tried_at(broker);
+        }
+        Some(probe)
     }
 
     async fn query(&self, brokers: &[Candidate]) -> BTreeMap<String, Answer> {
         let s = &self.shared;
+        let balanced = self.policy.preference(&self.entry).strategy == BrokerStrategy::Balanced;
+        let load_window_s = balanced.then_some(self.policy.balance_window_s);
         let mut waits = Vec::new();
         let mut out = BTreeMap::new();
         for b in brokers {
@@ -171,7 +200,8 @@ impl Choice {
             let rx = s.pending.register(req, &b.name);
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
                 req,
-                probe: self.probe.clone(),
+                probe: self.probe_for(&b.name),
+                load_window_s,
             }))
             .ok()
             .is_some_and(|f| tx.try_send(f).is_ok());
@@ -189,7 +219,12 @@ impl Choice {
                 r = rx => match r {
                     Ok(BrokerToHub::CapabilitiesReply(reply)) => match reply.refusal {
                         Some(r) => Answer::Refused(r.code, r.detail),
-                        None => Answer::Runners(reply.runners, reply.start_now),
+                        None => {
+                            let tried = self.tried_at(&name);
+                            let mut runners = reply.runners;
+                            runners.retain(|r| !tried.contains(&r.name));
+                            Answer::Runners(runners, reply.start_now, reply.load)
+                        }
                     },
                     _ => Answer::Unavailable,
                 },
@@ -201,35 +236,76 @@ impl Choice {
         out
     }
 
-    /// The broker of `group` to place the order at; with `only_now`, only one that said it
-    /// would start the order at once.
     fn pick(
         &self,
         group: &[Candidate],
         answers: &BTreeMap<String, Answer>,
-        only_now: bool,
+        fit: Fit,
     ) -> Option<String> {
-        let fits: Vec<(&str, usize)> = group
+        let first = self.first(&self.shared.ledger(), group, answers, fit)?;
+        Some(first.0)
+    }
+
+    fn place(
+        &self,
+        group: &[Candidate],
+        answers: &BTreeMap<String, Answer>,
+        fit: Fit,
+    ) -> Option<String> {
+        let mut ledger = self.shared.ledger();
+        let (name, ranked) = self.first(&ledger, group, answers, fit)?;
+        if let Some((job, gen)) = &self.job {
+            let rule = self.policy.preference(&self.entry).rule;
+            let placement = Placement { rule, ranked };
+            ledger.claim(job, *gen, name.clone(), placement);
+        }
+        Some(name)
+    }
+
+    fn first(
+        &self,
+        ledger: &Ledger,
+        group: &[Candidate],
+        answers: &BTreeMap<String, Answer>,
+        fit: Fit,
+    ) -> Option<(String, Vec<(String, String)>)> {
+        let fitting: Vec<BrokerCandidate> = group
             .iter()
-            .filter_map(|c| match answers.get(&c.name) {
-                Some(Answer::Runners(r, now)) if !only_now || *now == Some(true) => {
-                    suitable(r, &self.req).ok().map(|n| (c.name.as_str(), n))
-                }
-                _ => None,
+            .filter_map(|c| {
+                let Some(Answer::Runners(runners, now, load)) = answers.get(&c.name) else {
+                    return None;
+                };
+                let count = match fit {
+                    Fit::Now if *now != Some(true) => None,
+                    Fit::Now | Fit::Later => suitable(runners, &self.req).ok(),
+                    Fit::WhenBack => fits_when_back(runners, &self.req).then_some(0),
+                }?;
+                let (running, own): (u32, &[JobId]) = load
+                    .as_ref()
+                    .map_or((0, &[]), |l| (l.running, l.own_running.as_slice()));
+                Some(BrokerCandidate {
+                    name: c.name.clone(),
+                    zone: c.zone,
+                    runners: count,
+                    in_work: running.saturating_add(ledger.unreported(&c.name, own)),
+                    load: load.clone(),
+                })
             })
             .collect();
-        let best = match self.policy.strategy {
-            BrokerStrategy::First => fits.first().copied(),
-            BrokerStrategy::LeastLoaded => {
-                fits.iter()
-                    .copied()
-                    .fold(None, |acc: Option<(&str, usize)>, x| match acc {
-                        Some(a) if a.1 >= x.1 => Some(a),
-                        _ => Some(x),
-                    })
-            }
-        };
-        best.map(|(n, _)| n.to_string())
+        if fitting.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = fitting.iter().map(|c| c.name.clone()).collect();
+        let ranked: Vec<(String, String)> = self
+            .shared
+            .ranker
+            .rank(&self.policy, &self.entry, fitting)
+            .into_iter()
+            .map(|r| (r.candidate.name, r.reason))
+            .filter(|(name, _)| names.contains(name))
+            .collect();
+        let chosen = ranked.first()?.0.clone();
+        Some((chosen, ranked))
     }
 
     async fn pass(&self) -> Pass {
@@ -244,42 +320,37 @@ impl Choice {
             if self.policy.zone_query == ZoneQuery::Sequential {
                 answers.extend(self.query(group).await);
             }
-            if let Some(name) = self.pick(group, &answers, true) {
+            if let Some(name) = self.place(group, &answers, Fit::Now) {
                 return Pass::Chosen(name);
             }
-            if nearest.is_none() {
-                nearest = self.pick(group, &answers, false);
-            }
-            if nearest.is_none() {
+            if self.pick(group, &answers, Fit::Later).is_none() {
                 continue;
             }
+            nearest = Some(group);
             let rest = &groups[i + 1..];
             let busy = group.iter().any(|c| {
                 matches!(
                     answers.get(&c.name),
-                    Some(Answer::Runners(r, Some(false))) if suitable(r, &self.req).is_ok()
+                    Some(Answer::Runners(r, Some(false), _)) if suitable(r, &self.req).is_ok()
                 )
             });
             if busy && self.policy.zone_query == ZoneQuery::Sequential && !rest.is_empty() {
                 let farther: Vec<Candidate> = rest.iter().flatten().cloned().collect();
                 answers.extend(self.query(&farther).await);
             }
-            if let Some(name) = rest.iter().find_map(|g| self.pick(g, &answers, true)) {
+            if let Some(name) = rest.iter().find_map(|g| self.place(g, &answers, Fit::Now)) {
                 return Pass::Chosen(name);
             }
             break;
         }
-        if let Some(name) = nearest {
+        if let Some(name) = nearest.and_then(|g| self.place(g, &answers, Fit::Later)) {
             return Pass::Chosen(name);
         }
-        let back = groups.iter().flatten().find(|c| {
-            matches!(
-                answers.get(&c.name),
-                Some(Answer::Runners(r, _)) if fits_when_back(r, &self.req)
-            )
-        });
-        if let Some(c) = back {
-            return Pass::Chosen(c.name.clone());
+        let back = groups
+            .iter()
+            .find_map(|g| self.place(g, &answers, Fit::WhenBack));
+        if let Some(name) = back {
+            return Pass::Chosen(name);
         }
         let unavailable: Vec<String> = answers
             .iter()
@@ -313,7 +384,7 @@ impl Choice {
         let figures: Vec<String> = answers
             .iter()
             .filter_map(|(n, a)| match a {
-                Answer::Runners(r, _) => suitable(r, &self.req).err().map(|w| format!("{n}: {w}")),
+                Answer::Runners(r, ..) => suitable(r, &self.req).err().map(|w| format!("{n}: {w}")),
                 Answer::Refused(_, detail) => {
                     Some(format!("{n}: the broker would refuse the order: {detail}"))
                 }
@@ -333,7 +404,7 @@ impl Choice {
         let mut out = Vec::new();
         for c in &all {
             match answers.get(&c.name) {
-                Some(Answer::Runners(runners, _)) if !runners.is_empty() => {
+                Some(Answer::Runners(runners, ..)) if !runners.is_empty() => {
                     for r in runners {
                         let (fits, note) = match (
                             r.online,
@@ -374,18 +445,18 @@ impl Choice {
         out
     }
 
-    /// The broker, other than `from`, that would start the order now, nearest zone first. Only
-    /// when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
+    /// The broker, other than `from`, that would start the order now, the preferred zone group
+    /// first. Only when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
     pub(crate) async fn move_target(&self, from: &str) -> Option<String> {
         let groups = self.groups();
         let all: Vec<Candidate> = groups.iter().flatten().cloned().collect();
         let answers = self.query(&all).await;
-        if !matches!(answers.get(from), Some(Answer::Runners(_, Some(_)))) {
+        if !matches!(answers.get(from), Some(Answer::Runners(_, Some(_), _))) {
             return None;
         }
         groups.iter().find_map(|group| {
             let others: Vec<Candidate> = group.iter().filter(|c| c.name != from).cloned().collect();
-            self.pick(&others, &answers, true)
+            self.pick(&others, &answers, Fit::Now)
         })
     }
 

@@ -54,6 +54,7 @@ enum Seq {
     New,
     Repeat,
     Dropped,
+    Unstored,
 }
 
 async fn accept(s: &mut Session<'_>, job: &JobId, seq: u64) -> Seq {
@@ -73,7 +74,7 @@ async fn accept(s: &mut Session<'_>, job: &JobId, seq: u64) -> Seq {
                 "received seq not stored, message dropped",
                 &[("job", &job.0), ("error", &e.to_string())],
             );
-            Seq::Dropped
+            Seq::Unstored
         }
     }
 }
@@ -163,7 +164,7 @@ pub(crate) async fn on_assign(s: &mut Session<'_>, mut a: Assign) {
     };
     match accept(s, &a.job, a.seq).await {
         Seq::New => {}
-        Seq::Repeat | Seq::Dropped => return,
+        Seq::Repeat | Seq::Dropped | Seq::Unstored => return,
     }
     shared.diag.event(
         Level::Info,
@@ -317,7 +318,8 @@ pub(crate) async fn on_cancel(s: &mut Session<'_>, c: RunnerCancel) {
         Seq::New => {
             s.ack(&c.job, c.seq).await;
         }
-        Seq::Repeat | Seq::Dropped => return,
+        Seq::Unstored if running => {}
+        Seq::Repeat | Seq::Dropped | Seq::Unstored => return,
     }
     if !running {
         s.shared.diag.event(
@@ -404,6 +406,9 @@ async fn execute(shared: &Shared, a: Assign, signal: lr_abstractions::StopSignal
         None => f,
     };
     crate::hooks::run_cleanup(shared, &job, CleanupOn::of(f.state, f.reason.as_ref())).await;
+    if f.reason == Some(ReasonCode::DiskInsufficient) {
+        shared.sweep_after_disk_failure().await;
+    }
     finish(shared, &job, f).await;
     shared.release_disk().await;
     shared.deps.awake.release();

@@ -4,7 +4,7 @@ use crate::matching::Capabilities;
 use crate::model::{JobId, Timestamp, Zone};
 use crate::requirements::Requirements;
 use crate::zone::Endpoint;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Attributes the order declares about itself; the client may name them as it likes, so they
 /// never raise priority on their own (spec 3.5).
@@ -18,12 +18,16 @@ pub struct Declared {
     pub label: Option<String>,
     /// Labels of the profile.
     pub labels: Vec<String>,
+    /// Name of the profile.
+    pub profile: Option<String>,
 }
 
 impl Declared {
-    /// Declared attributes of a submitter identity and the labels of its profile.
-    pub fn from_spec(id: &Identity, labels: &[String]) -> Declared {
+    /// Declared attributes of a submitter identity, the name of its profile and the profile's
+    /// labels.
+    pub fn from_spec(id: &Identity, profile: &str, labels: &[String]) -> Declared {
         Declared {
+            profile: Some(profile.to_string()),
             labels: labels.to_vec(),
             ..Declared::from_identity(id)
         }
@@ -42,6 +46,7 @@ impl Declared {
             project: Some(id.project.clone()),
             label: Some(id.label.clone()),
             labels: Vec::new(),
+            profile: None,
         }
     }
 }
@@ -60,6 +65,9 @@ pub struct Order {
     pub declared: Declared,
     /// Priority the order wishes; only a wish, the policy decides.
     pub wanted_priority: Option<i64>,
+    /// Names of the runners of this broker that must not get the order: they ran out of disk for
+    /// it before. Empty for an order that was not tried yet, a slot or a reservation.
+    pub avoid: BTreeSet<String>,
 }
 
 /// Trusted attributes of the client, from its key record, and its connection.

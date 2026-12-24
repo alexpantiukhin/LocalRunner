@@ -22,7 +22,6 @@ const READ: &[&str] = &[
     "/",
     "/app.js",
     "/app.css",
-    "/snapshot.html",
     "/api/snapshot",
     "/api/log/{job}",
     "/api/explain/{job}",

@@ -221,6 +221,7 @@ pub fn compute_load(
     }
     LoadView {
         rejected: None,
+        pool: None,
         now,
         since,
         truncated,

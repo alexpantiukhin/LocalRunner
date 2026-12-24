@@ -147,3 +147,34 @@ fn load_rows_of_an_older_peer_parse_without_the_fit_counts_and_none_are_sent() {
     let sent = keys(&serde_json::to_value(&row).unwrap());
     assert!(!sent.contains(&"only_here".to_string()) && !sent.contains(&"any".to_string()));
 }
+
+#[test]
+fn an_order_without_disk_retry_still_reads() {
+    let spec = order_spec();
+    let v = serde_json::to_value(&spec).unwrap();
+    assert!(!keys(&v).contains(&"disk_retry".to_string()));
+    let old: OrderSpec = serde_json::from_value(v).unwrap();
+    assert_eq!(old.disk_retry, None);
+
+    let back: Returned =
+        serde_json::from_value(json!({"job": "j", "seq": 1, "code": "moved", "detail": null}))
+            .unwrap();
+    assert_eq!(back.runner, None);
+    assert!(!keys(&serde_json::to_value(&back).unwrap()).contains(&"runner".to_string()));
+
+    let retry: DiskRetry = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(retry, DiskRetry::default());
+}
+
+#[test]
+fn bound_args_are_optional_on_the_wire() {
+    let v = serde_json::to_value(order_spec()).unwrap();
+    assert!(!keys(&v).contains(&"bound_args".to_string()), "{v}");
+    let old: OrderSpec = serde_json::from_value(v).unwrap();
+    assert!(old.bound_args.is_empty());
+
+    let mut newer = order_spec();
+    newer.bound_args = vec![("ref".into(), "main".into())];
+    let parsed: OrderSpec = serde_json::from_value(serde_json::to_value(&newer).unwrap()).unwrap();
+    assert_eq!(parsed, newer);
+}

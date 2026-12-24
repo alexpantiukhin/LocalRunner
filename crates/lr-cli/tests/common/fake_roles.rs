@@ -1,11 +1,19 @@
 use async_trait::async_trait;
+use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_pool::PoolRunner;
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// A scripted update of the broker service.
+pub type Update = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+/// What [`FakeRoles`] records when the live line is removed.
+pub const LIVE_END: &str = "<live end>";
 
 /// An installation in `dir` with runner `r1`.
 pub fn with_runner(dir: &super::TempDir) -> Layout {
@@ -20,6 +28,8 @@ pub fn with_runner(dir: &super::TempDir) -> Layout {
 /// never exit); the broker is an OS service when `service`.
 pub struct FakeRoles {
     pub service: bool,
+    pub is_live: bool,
+    pub lived: Mutex<Vec<String>>,
     answers_left: AtomicUsize,
     pub told: Mutex<Vec<(String, DownMode)>>,
     pub reasons: Mutex<Vec<Option<DrainReason>>>,
@@ -47,12 +57,22 @@ pub struct FakeRoles {
     pub dashboard: bool,
     pub dashboard_fails: bool,
     pub dashboard_starts: AtomicUsize,
+    /// What the roles were told, in order; shared with the other fakes of a test.
+    pub events: Arc<Mutex<Vec<String>>>,
+    pub agrees: bool,
+    pub update_fails: bool,
+    /// The update of the broker service, run instead of the plain answer when set.
+    pub update: Mutex<Option<Update>>,
+    /// The roles that answer after they were started.
+    pub answering: Mutex<RunningRoles>,
 }
 
 impl FakeRoles {
     pub fn new(service: bool, answers_left: usize) -> FakeRoles {
         FakeRoles {
             service,
+            is_live: false,
+            lived: Mutex::new(Vec::new()),
             answers_left: AtomicUsize::new(answers_left),
             told: Mutex::new(Vec::new()),
             reasons: Mutex::new(Vec::new()),
@@ -79,6 +99,11 @@ impl FakeRoles {
             dashboard: false,
             dashboard_fails: false,
             dashboard_starts: AtomicUsize::new(0),
+            events: Arc::default(),
+            agrees: true,
+            update_fails: false,
+            update: Mutex::new(None),
+            answering: Mutex::default(),
         }
     }
 
@@ -102,6 +127,10 @@ impl FakeRoles {
     pub fn broker_stops(&self) -> usize {
         self.broker_stops.load(Ordering::SeqCst)
     }
+
+    fn event(&self, line: impl Into<String>) {
+        self.events.lock().unwrap().push(line.into());
+    }
 }
 
 #[async_trait]
@@ -112,6 +141,7 @@ impl Roles for FakeRoles {
         mode: DownMode,
         reason: Option<DrainReason>,
     ) -> Result<bool, String> {
+        self.event(format!("drain {name}"));
         self.told.lock().unwrap().push((name.to_string(), mode));
         self.reasons.lock().unwrap().push(reason);
         if let Some(path) = self.lock_file.lock().unwrap().as_ref() {
@@ -169,6 +199,18 @@ impl Roles for FakeRoles {
         self.said.lock().unwrap().push(line.to_string());
     }
 
+    fn is_live(&self) -> bool {
+        self.is_live
+    }
+
+    fn live(&self, line: &str) {
+        self.lived.lock().unwrap().push(line.to_string());
+    }
+
+    fn live_end(&self) {
+        self.lived.lock().unwrap().push(LIVE_END.to_string());
+    }
+
     async fn runner_answers(&self, _name: &str) -> bool {
         let left = self.answers_left.load(Ordering::SeqCst);
         if left == usize::MAX {
@@ -182,6 +224,7 @@ impl Roles for FakeRoles {
     }
 
     async fn stop_hub(&self) -> Result<bool, String> {
+        self.event("stop hub");
         self.hub_stops.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
@@ -199,6 +242,27 @@ impl Roles for FakeRoles {
 
     fn broker_is_service(&self) -> bool {
         self.service
+    }
+
+    async fn answering_roles(&self, _layout: &Layout) -> RunningRoles {
+        self.answering.lock().unwrap().clone()
+    }
+
+    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+        self.event("agree service");
+        self.agrees
+    }
+
+    async fn update_broker_service(&self) -> Result<(), String> {
+        self.event("update service");
+        let update = self.update.lock().unwrap().take();
+        if let Some(update) = update {
+            return update.await;
+        }
+        match self.update_fails {
+            true => Err("administrator rights were not granted".into()),
+            false => Ok(()),
+        }
     }
 
     fn say_err(&self, line: &str) {

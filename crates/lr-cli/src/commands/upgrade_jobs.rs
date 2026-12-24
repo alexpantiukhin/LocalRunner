@@ -1,7 +1,7 @@
 //! The jobs `upgrade` meets: what runs and waits now, and what the user decides about it —
 //! wait for the running jobs, cancel them, or give up.
 
-use super::confirm::{proceed, Console};
+use super::confirm::{pick, proceed, Console, Strength};
 use super::timefmt::{format_ms, now};
 use super::upgrade_pool::is_own_name;
 use super::view::{known_brokers, read};
@@ -388,6 +388,31 @@ impl WaitProgress {
     }
 }
 
+/// The live line of a wait, turned by one step per `frame`: the jobs still waited for, or the
+/// runners once no job is left.
+pub fn spinner_line(frame: usize, jobs: &[RunningJob]) -> String {
+    let turn = ['|', '/', '-', '\\'][frame % 4];
+    if jobs.is_empty() {
+        return format!("{turn} waiting for the runners to stop");
+    }
+    let ids: Vec<&str> = jobs.iter().map(|j| j.job.as_str()).collect();
+    format!(
+        "{turn} waiting for {}: {}",
+        jobs_word(jobs.len()),
+        ids.join(", ")
+    )
+}
+
+/// What follows the jobs that `upgrade` waits for: the replacement, the update of the broker
+/// OS service when `service`, and the roles `restart` started again.
+pub fn after_wait_line(service: bool, restart: &str) -> String {
+    let service = match service {
+        true => " and the broker service updated",
+        false => "",
+    };
+    format!("after the jobs: the binary is replaced{service}, then these start again: {restart}")
+}
+
 fn jobs_word(n: usize) -> String {
     match n {
         1 => "1 job".into(),
@@ -440,45 +465,38 @@ pub fn choose(
     let mode = if cancel { Mode::Cancel } else { Mode::Wait };
     let action = "upgrade stops the roles and replaces the binary";
     if !activity.busy() {
-        return Ok(proceed(action, question, yes, console)?.then_some(Mode::Wait));
+        return Ok(proceed(action, question, Strength::Normal, yes, console)?.then_some(Mode::Wait));
     }
     let n = activity.running.len();
     if yes {
         return Ok(Some(mode));
     }
-    if !console.terminal {
-        return Err(format!(
-            "{n} job(s) run: upgrade waits for them or cancels them; confirm with --yes (wait) or --yes --cancel (cancel the running jobs)"
-        ));
-    }
+    let refusal = format!(
+        "{n} job(s) run: upgrade waits for them or cancels them; confirm with --yes (wait) or --yes --cancel (cancel the running jobs)"
+    );
     if cancel {
+        if !console.terminal {
+            return Err(refusal);
+        }
         let (here, elsewhere) = activity.split(local);
         let others = match elsewhere.len() {
             0 => String::new(),
             k => format!(" ({k} on other runners keep running)"),
         };
         let q = format!("cancel {} running job(s){others} and upgrade?", here.len());
-        return Ok(
-            proceed("upgrade cancels the running jobs", &q, false, console)?
-                .then_some(Mode::Cancel),
-        );
+        return Ok(proceed(
+            "upgrade cancels the running jobs",
+            &q,
+            Strength::Destructive,
+            false,
+            console,
+        )?
+        .then_some(Mode::Cancel));
     }
-    let _ = write!(
-        console.out,
-        "{n} job(s) run. Wait for them to finish (it can take long; Ctrl+C stops waiting and nothing is replaced), cancel them now, or abort? [w]ait / [c]ancel / [a]bort: "
+    let q = format!(
+        "{n} job(s) run. Wait for them to finish (w; it can take long, Ctrl+C stops waiting and nothing is replaced), cancel them now (c), or abort?"
     );
-    let _ = console.out.flush();
-    let mut line = String::new();
-    console
-        .input
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    Ok(match line.trim().to_ascii_lowercase().as_str() {
-        "w" | "wait" => Some(Mode::Wait),
-        "c" | "cancel" => Some(Mode::Cancel),
-        _ => {
-            let _ = writeln!(console.out, "aborted");
-            None
-        }
-    })
+    let modes = [Mode::Wait, Mode::Cancel];
+    let choice = pick(&refusal, &q, &[('w', "wait"), ('c', "cancel")], console)?;
+    Ok(choice.map(|i| modes[i]))
 }

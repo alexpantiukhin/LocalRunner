@@ -700,17 +700,127 @@ fn without_a_unit_the_text_names_this_shell_not_the_runner_process() {
 #[test]
 fn the_disk_warning_comes_before_the_runner_stops_taking_orders() {
     use lr_cli::doctor::disk_note;
-    assert!(disk_note(50_000, Some(10_000)).is_none());
-    assert!(disk_note(15_000, Some(10_000))
+    assert!(disk_note(50_000, Some(10_000), None).is_none());
+    let mut own = lr_runner::RunnerSettings::new("r", "/s".into());
+    own.accept_min_free_disk_mb = Some(10_000);
+    assert!(disk_note(15_000, Some(10_000), Some(&own))
         .unwrap()
         .contains("close to min_free_disk_mb 10000"));
-    let stopped = disk_note(0, Some(10_000)).unwrap();
+    let stopped = disk_note(0, Some(10_000), Some(&own)).unwrap();
     assert!(stopped.contains("takes no orders"), "{stopped}");
     assert!(stopped.contains("runner cache clean"), "{stopped}");
-    assert!(disk_note(1_000, None)
+    assert!(disk_note(1_000, None, None)
         .unwrap()
         .contains("no [accept] min_free_disk_mb"));
-    assert!(disk_note(100_000, None).is_none());
+    assert!(disk_note(100_000, None, None).is_none());
+}
+
+#[test]
+fn the_disk_warning_names_the_setting_that_sets_the_floor() {
+    use lr_cli::doctor::disk_note;
+    let mut own = lr_runner::RunnerSettings::new("r", "/s".into());
+    own.accept_min_free_disk_mb = Some(1000);
+    own.cache_min_free_gb = Some(20);
+    let text = disk_note(0, Some(20_480), Some(&own)).unwrap();
+    assert!(
+        text.contains("below [cache] min_free_gb (20480 MB)"),
+        "{text}"
+    );
+    assert!(!text.contains("min_free_disk_mb"), "{text}");
+    let unknown = disk_note(0, Some(20_480), None).unwrap();
+    assert!(
+        unknown.contains("min_free_disk_mb or [cache] min_free_gb"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn a_cache_limit_that_cannot_fit_is_warned() {
+    use lr_cli::doctor::{cache_fit_note, runner_disk_checks, Status};
+    use lr_proto::{RunnerInfo, RunnerKind, WireCapabilities};
+    let note = cache_fit_note(100_000, 50_000, 153_600).unwrap();
+    assert!(note.contains("max_size_gb 150 does not fit"), "{note}");
+    assert!(note.contains("150000 MB"), "{note}");
+    assert!(cache_fit_note(103_600, 50_000, 153_600).is_none());
+    assert!(cache_fit_note(0, 50_000, 153_600).is_none());
+
+    let runner = |online: bool, kind: Option<RunnerKind>| RunnerInfo {
+        zone: None,
+        name: "r".into(),
+        online,
+        caps: WireCapabilities {
+            environment: None,
+            os: None,
+            secrets: Default::default(),
+            job_env: Default::default(),
+            platforms: Default::default(),
+            mem_mb: 1,
+            cpu: 1,
+            disk_mb: 100_000,
+            programs: Default::default(),
+            tags: Default::default(),
+            max_job_timeout_s: None,
+            services: Default::default(),
+            machine: None,
+            accept_min_mem_mb: None,
+            accept_min_free_disk_mb: None,
+            cache_max_mb: Some(153_600),
+            cache_used_mb: Some(50_000),
+            service_mem_mb: Default::default(),
+            commands: Default::default(),
+            enforcement: None,
+            version: None,
+            enforce_limit: false,
+            programs_missing: Default::default(),
+        },
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        unmanaged: None,
+    };
+    let checks = runner_disk_checks(&[("b".to_string(), vec![runner(true, None)])], &[]);
+    let found = find(&checks, "broker b runner r cache");
+    assert_eq!(found.status, Status::Warn);
+    let skipped = vec![(
+        "b".to_string(),
+        vec![
+            runner(false, None),
+            runner(true, Some(RunnerKind::Unmanaged)),
+        ],
+    )];
+    assert!(runner_disk_checks(&skipped, &[]).is_empty());
+}
+
+#[tokio::test]
+async fn the_start_warning_measures_the_cache_folder_and_names_a_failed_measurement() {
+    use lr_abstractions::fakes::MemoryFiles;
+    use lr_cli::build::cache_fit_start_warning;
+    let root = std::path::Path::new("/jobs");
+    let files = MemoryFiles::new();
+    files.put(&root.join("cache/c/f"), &vec![0; 3 * 1024 * 1024]);
+    files.put(&root.join("workspace/f"), &vec![0; 5 * 1024 * 1024]);
+    let note = cache_fit_start_warning(&files, root, 1_000, 1)
+        .await
+        .unwrap();
+    assert!(note.contains("1000 MB free and 3 MB of cache"), "{note}");
+    assert!(cache_fit_start_warning(&files, root, 1_021, 1)
+        .await
+        .is_none());
+    files.fail(Some("access denied"));
+    let failed = cache_fit_start_warning(&files, root, 1_000, 1)
+        .await
+        .unwrap();
+    assert!(failed.contains("max_size_gb is not checked"), "{failed}");
+    assert!(failed.contains("access denied"), "{failed}");
 }
 
 mod unmanaged_doctor {

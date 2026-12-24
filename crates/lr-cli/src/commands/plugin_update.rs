@@ -75,12 +75,22 @@ pub trait Agents {
     /// Runs `step` and gives its standard output, or the reason it failed (the program is not
     /// installed, it exited with an error).
     fn run(&self, step: &Step) -> Result<String, String>;
+
+    /// Whether `program` is installed.
+    fn present(&self, _program: &str) -> bool {
+        true
+    }
 }
 
 /// The agents of this machine.
 pub struct OsAgents;
 
 impl Agents for OsAgents {
+    fn present(&self, program: &str) -> bool {
+        let search = std::env::var("PATH").unwrap_or_default();
+        crate::runner_config::find_in_path(program, &search).is_some()
+    }
+
     fn run(&self, step: &Step) -> Result<String, String> {
         let mut cmd = if cfg!(windows) {
             let mut c = std::process::Command::new("cmd");
@@ -108,31 +118,37 @@ impl Agents for OsAgents {
     }
 }
 
-/// The `localrunner` plugins in `claude plugin list --json`.
-pub fn parse_claude_list(json: &str) -> Vec<Installed> {
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(json) else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|p| {
-            let id = p.get("id")?.as_str()?;
-            id.starts_with("localrunner@").then(|| Installed {
-                agent: Agent::Claude,
-                id: id.to_string(),
-                version: p
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .into(),
-                scope: p.get("scope").and_then(|v| v.as_str()).map(String::from),
-                project: p
-                    .get("projectPath")
-                    .and_then(|v| v.as_str())
-                    .map(PathBuf::from),
-            })
-        })
-        .collect()
+/// The `localrunner` plugins in `claude plugin list --json`; an error when the answer is not a
+/// list of plugins with an `id` each.
+pub fn parse_claude_list(json: &str) -> Result<Vec<Installed>, String> {
+    let unreadable = |why: String| format!("the answer is not a list of plugins: {why}");
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|e| unreadable(e.to_string()))?;
+    let mut found = Vec::new();
+    for p in &items {
+        let id = p
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| unreadable("an entry has no `id`".into()))?;
+        if !id.starts_with("localrunner@") {
+            continue;
+        }
+        found.push(Installed {
+            agent: Agent::Claude,
+            id: id.to_string(),
+            version: p
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .into(),
+            scope: p.get("scope").and_then(|v| v.as_str()).map(String::from),
+            project: p
+                .get("projectPath")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from),
+        });
+    }
+    Ok(found)
 }
 
 /// The installed `localrunner` plugins in the table of `codex plugin list`.
@@ -198,17 +214,79 @@ pub fn update_steps(plugin: &Installed) -> Vec<Step> {
     }
 }
 
+/// What one agent answered about its `localrunner` plugins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listing {
+    /// The agent is not installed.
+    NotInstalled,
+    /// Its list command failed or its answer could not be read, with the command and the reason.
+    Failed(String),
+    /// The installed copies, empty when there is none.
+    Found(Vec<Installed>),
+}
+
+type Parse = fn(&str) -> Result<Vec<Installed>, String>;
+
+/// Asks each agent for its installed `localrunner` plugins.
+pub fn survey(agents: &dyn Agents) -> [(Agent, Listing); 2] {
+    let ask = |agent: Agent, args: &[&str], parse: Parse| {
+        if !agents.present(agent.program()) {
+            return (agent, Listing::NotInstalled);
+        }
+        let step = Step::new(agent.program(), args, None);
+        match agents.run(&step).and_then(|out| parse(&out)) {
+            Ok(found) => (agent, Listing::Found(found)),
+            Err(e) => (agent, Listing::Failed(format!("`{}`: {e}", step.line()))),
+        }
+    };
+    [
+        ask(
+            Agent::Claude,
+            &["plugin", "list", "--json"],
+            parse_claude_list,
+        ),
+        ask(Agent::Codex, &["plugin", "list"], |text| {
+            Ok(parse_codex_list(text))
+        }),
+    ]
+}
+
+fn copies(listings: &[(Agent, Listing)]) -> Vec<Installed> {
+    listings
+        .iter()
+        .filter_map(|(_, listing)| match listing {
+            Listing::Found(found) => Some(found.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 /// The installed `localrunner` plugins of both agents; an agent that is not installed or does
-/// not answer is skipped.
+/// not answer adds nothing.
 pub fn detect(agents: &dyn Agents) -> Vec<Installed> {
-    let mut found = Vec::new();
-    if let Ok(out) = agents.run(&Step::new("claude", &["plugin", "list", "--json"], None)) {
-        found.extend(parse_claude_list(&out));
-    }
-    if let Ok(out) = agents.run(&Step::new("codex", &["plugin", "list"], None)) {
-        found.extend(parse_codex_list(&out));
-    }
-    found
+    copies(&survey(agents))
+}
+
+fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
+    let name = agent.program();
+    Some(match listing {
+        Listing::NotInstalled => {
+            format!("note  plugins in {name}: skipped: {name} is not in PATH")
+        }
+        Listing::Failed(why) => format!("warn  plugins in {name}: failed: {why}"),
+        Listing::Found(found) if found.is_empty() => {
+            format!("note  plugins in {name}: skipped: no localrunner plugin is installed")
+        }
+        Listing::Found(found) if outdated(found, new).is_empty() => {
+            let versions: Vec<&str> = found.iter().map(|p| p.version.as_str()).collect();
+            format!(
+                "ok    plugins in {name}: already current ({})",
+                versions.join(", ")
+            )
+        }
+        Listing::Found(_) => return None,
+    })
 }
 
 /// One line for the plan of `upgrade`.
@@ -257,6 +335,16 @@ pub enum Selection {
     None,
     /// The copies that match one of the words.
     Words(Vec<String>),
+}
+
+impl std::fmt::Display for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Selection::All => f.write_str("all"),
+            Selection::None => f.write_str("none"),
+            Selection::Words(words) => f.write_str(&words.join(",")),
+        }
+    }
 }
 
 impl Selection {
@@ -322,7 +410,9 @@ pub fn offer_updates(
 /// question. Without it the copies of other repositories (project scope, a project other than
 /// `here`) are listed apart and left alone, and the person confirms (`yes`, or `yes` typed) the
 /// rest. Without a terminal and without `--yes`, or after a no, the lines say what is left and
-/// the commands to run. Nothing is printed when no copy is older.
+/// the commands to run. An agent with no older copy has one line that says why: it is not in
+/// `PATH`, its list command failed, it has no copy, or its copies are current. With
+/// `--plugins none` no agent is asked and one line says that the step is skipped.
 pub fn offer_updates_for(
     agents: &dyn Agents,
     new: &str,
@@ -332,10 +422,34 @@ pub fn offer_updates_for(
     here: Option<&std::path::Path>,
     console: &mut super::confirm::Console<'_>,
 ) -> Vec<String> {
-    let all_old = outdated(&detect(agents), new);
-    if all_old.is_empty() {
-        return Vec::new();
+    if let Some(Selection::None) = selection {
+        return vec!["note  plugins: skipped (--plugins none)".to_string()];
     }
+    let listings = survey(agents);
+    let all_old = outdated(&copies(&listings), new);
+    let status = listings
+        .iter()
+        .filter_map(|(agent, listing)| agent_line(*agent, listing, new));
+    let mut lines = if all_old.is_empty() {
+        Vec::new()
+    } else {
+        offer_copies(agents, all_old, new, yes, dry_run, selection, here, console)
+    };
+    lines.extend(status);
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
+fn offer_copies(
+    agents: &dyn Agents,
+    all_old: Vec<Installed>,
+    new: &str,
+    yes: bool,
+    dry_run: bool,
+    selection: Option<&Selection>,
+    here: Option<&std::path::Path>,
+    console: &mut super::confirm::Console<'_>,
+) -> Vec<String> {
     let (old, left): (Vec<Installed>, Vec<Installed>) = match selection {
         Some(s) => all_old.into_iter().partition(|p| s.takes(p)),
         None => all_old
@@ -373,9 +487,6 @@ pub fn offer_updates_for(
     if old.is_empty() {
         return apart;
     }
-    if let Some(Selection::None) = selection {
-        return apart;
-    }
     if selection.is_some() {
         let mut report = run_updates(agents, &old);
         report.extend(apart);
@@ -387,6 +498,7 @@ pub fn offer_updates_for(
     let go = super::confirm::confirm(
         "the plugins are older than the binary",
         "update the plugins now?",
+        super::confirm::Strength::Normal,
         yes,
         console,
     );

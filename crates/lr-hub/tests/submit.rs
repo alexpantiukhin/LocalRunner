@@ -4,7 +4,9 @@ use common::broker::{OnOrder, Script};
 use common::*;
 use lr_abstractions::OutboxKind;
 use lr_core::{JobState, Zone};
-use lr_proto::{Accepted, BrokerToHub, CliReply, CliRequest, ProtocolErrorCode, WireCode};
+use lr_proto::{
+    Accepted, BrokerToHub, CliReply, CliRequest, DiskRetry, ProtocolErrorCode, WireCode,
+};
 
 #[tokio::test]
 async fn submit_returns_jobid_and_keeps_order_in_outbox_until_accepted() {
@@ -497,4 +499,34 @@ async fn the_flags_fill_what_the_profile_leaves_out() {
         (120, 512, 2)
     );
     assert_eq!(spec.steps[0].timeout_s, 120);
+}
+
+#[tokio::test]
+async fn a_submitted_order_offers_the_disk_retry() {
+    let mut rig = Rig::new();
+    rig.files.put(
+        &repo_root().join(".localrunner").join("profiles.toml"),
+        PROFILES
+            .replacen("make test", "make test\"\nretry_on_disk = true\n# \"", 1)
+            .as_bytes(),
+    );
+    let local = rig.local_broker(Script::local_runner());
+    rig.start();
+    let cli = rig.cli().await;
+    cli.submit(submit("unit", None)).await;
+    cli.submit(submit("local-only", None)).await;
+    until(&local, "orders sent", || local.orders().len() == 2).await;
+    for order in local.orders() {
+        let after_start = order.spec.profile == "unit";
+        assert_eq!(
+            order.spec.disk_retry,
+            Some(DiskRetry {
+                after_start,
+                tried: vec![],
+                avoid: vec![],
+            }),
+            "{}",
+            order.spec.profile
+        );
+    }
 }

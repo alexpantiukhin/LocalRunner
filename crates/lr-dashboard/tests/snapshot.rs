@@ -8,6 +8,11 @@ use sha2::Digest;
 fn assert_self_contained(html: &str) {
     assert!(html.starts_with("<!doctype html>"), "{}", &html[..40]);
     let lower = html.to_ascii_lowercase();
+    let lower = lower.replacen(
+        "<link rel=\"icon\" href=\"data:image/svg+xml;base64,",
+        "<icon ",
+        1,
+    );
     for external in [" src=", "<link", "<iframe", "<object", "<embed", "<img"] {
         assert!(!lower.contains(external), "external resource `{external}`");
     }
@@ -44,45 +49,38 @@ fn assert_self_contained(html: &str) {
     }
 }
 
-fn csv_cell_source() -> &'static str {
-    let script = include_str!("../src/page.js");
-    let start = script.find("function csvCell(").unwrap();
-    let end = start + script[start..].find('\n').unwrap();
-    &script[start..end]
+#[test]
+fn the_page_has_no_pause_export_or_save_controls() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    for gone in [
+        "id=\"pause\"",
+        "id=\"export-csv\"",
+        "id=\"export-json\"",
+        "id=\"save-snapshot\"",
+        "snapshot.html",
+        "exportRows",
+        "csvCell",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
 }
 
 #[test]
-fn csv_export_defuses_formulas() {
-    let cases = [
-        "=HYPERLINK(\"http://x\")",
-        "+1",
-        "-2",
-        "@SUM(A1)",
-        "\tx",
-        "\rx",
-        "a,b",
-        "plain",
-    ];
-    let program = format!(
-        "{}\nconsole.log(JSON.stringify({}.map(csvCell)));",
-        csv_cell_source(),
-        serde_json::to_string(&cases).unwrap()
+fn the_logo_is_inline_in_the_header_and_is_the_favicon() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    assert!(html.contains("<link rel=\"icon\" href=\"data:image/svg+xml;base64,"));
+    let header = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
+    assert!(
+        header.contains("<svg") && header.contains("class=\"logo\""),
+        "{header}"
     );
-    let out = common::node::run(&program, "csv_export_defuses_formulas");
-    let cells: Vec<String> = serde_json::from_value(out).unwrap();
-    assert_eq!(
-        cells,
-        [
-            "\"'=HYPERLINK(\"\"http://x\"\")\"",
-            "'+1",
-            "'-2",
-            "'@SUM(A1)",
-            "'\tx",
-            "\"'\rx\"",
-            "\"a,b\"",
-            "plain",
-        ]
-    );
+    assert_self_contained(&html);
+    let logo = &header[header.find("<svg").unwrap()..header.find("</svg>").unwrap()];
+    assert_eq!(logo.matches("<circle").count(), 3, "{logo}");
+    assert_eq!(logo.matches("fill=\"none\"").count(), 3, "{logo}");
+    for dark in ["#161b22", "#0d1117", "<polygon"] {
+        assert!(!logo.contains(dark), "{dark}: {logo}");
+    }
 }
 
 #[test]
@@ -245,4 +243,58 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
         assert!(runner.contains(want), "{want}");
     }
     assert!(html.contains("\"holds the pool\""));
+}
+
+#[test]
+fn the_style_turns_rows_into_cards_on_narrow_screens() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
+    for want in [
+        "@media (max-width: 640px)",
+        "content: attr(data-label)",
+        ".menu-item",
+        "[hidden] { display: none !important; }",
+    ] {
+        assert!(style.contains(want), "{want}");
+    }
+    let header = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
+    assert!(header.contains("id=\"menu-toggle\""), "{header}");
+    assert!(!header.contains("live-only"), "a snapshot has the menu too");
+    for want in [
+        "class=\"filters menu-item\" id=\"filters\"",
+        "id=\"ld-controls\" class=\"ld-controls menu-item\"",
+        "id=\"sort-bar\" class=\"bar menu-item\"",
+    ] {
+        assert!(html.contains(want), "{want}");
+    }
+}
+
+#[test]
+fn the_phone_menu_is_one_popup_and_long_names_wrap() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let menu = &html[html.find("id=\"menu\"").unwrap()..html.find("<main>").unwrap()];
+    for id in [
+        "menu-close",
+        "filters",
+        "sort-bar",
+        "ld-controls",
+        "menu-nodes",
+    ] {
+        assert!(menu.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+    let style = &html[html.find("<style>").unwrap()..html.find("</style>").unwrap()];
+    for want in [
+        "body.menu-open .menu { display: block; position: fixed;",
+        ".node-filters label, .ld-controls label { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }",
+    ] {
+        assert!(style.contains(want), "{want}");
+    }
+}
+
+#[test]
+fn a_wrapped_link_in_a_card_starts_at_the_left() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    let rule = &html[html.find(".lnk {").unwrap()..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    assert!(rule.contains("text-align: left"), "{rule}");
 }

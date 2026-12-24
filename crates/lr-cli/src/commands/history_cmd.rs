@@ -7,7 +7,7 @@ use super::timefmt::{format_ms, format_time, now};
 use super::view::{print_json, problem, reachable, read, source_name};
 use super::{HistoryFilters, ResultArg, ShowArgs, SourceArg};
 use crate::ipc_client::IpcClient;
-use crate::needs_rows::needs_rows;
+use crate::needs_rows::{mask_needs, needs_rows};
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
 use lr_core::{JobId, JobState, Timestamp};
@@ -53,7 +53,13 @@ pub fn is_rejected(s: &JobSummary) -> bool {
 /// Whether the record is the one a broker closed when it gave the order back: the order was not
 /// cancelled, it continues at another broker.
 pub fn is_moved(s: &JobSummary) -> bool {
-    s.state == JobState::Cancelled && s.reason == Some(ReasonCode::Moved)
+    matches!(s.state, JobState::Cancelled | JobState::Failed) && s.reason == Some(ReasonCode::Moved)
+}
+
+/// The `finished` of every JSON: the state is final and the record is not one of an order that
+/// was given back (`moved`) and continues elsewhere.
+pub fn is_over(state: JobState, reason: Option<&ReasonCode>) -> bool {
+    state.is_final() && reason != Some(&ReasonCode::Moved)
 }
 
 /// The broker that holds the order a moved record continues at: another row of `rows` with the
@@ -600,7 +606,10 @@ pub async fn show(layout: &Layout, a: ShowArgs) -> Result<i32, String> {
         _ => None,
     };
     client.close().await;
-    let (broker, detail) = found?;
+    let (broker, mut detail) = found?;
+    if let Some(needs) = detail.needs.as_mut() {
+        mask_needs(needs, &super::log_cmd::cli_redactor(layout));
+    }
     if a.json {
         print_json(
             &json!({ "broker": broker, "runner_os": os, "stopped": stopped, "job": detail }),

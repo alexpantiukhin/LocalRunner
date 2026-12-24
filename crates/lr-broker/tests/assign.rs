@@ -456,3 +456,25 @@ async fn the_same_result_of_a_started_job_is_final() {
     r.send(&refused_for_drain("a", 2)).await;
     h.until_state(ALEX, "a", JobState::Failed).await;
 }
+
+#[tokio::test]
+async fn runner_order_of_the_policy_decides_the_assignment() {
+    let h = Harness::start("[routing]\nrunner_order = [\"local:lr2\"]\n");
+    let mut lr1 = h.local_runner("alex", "lr1", linux()).await;
+    let mut lr2 = h.local_runner("alex", "lr2", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&order("j1", req(512, 1, 60))).await;
+    hub.accepted().await;
+    assert_eq!(lr2.assign().await.job, JobId("j1".into()));
+    lr1.quiet().await;
+    let ReadReply::Explain { text, .. } = hub
+        .read(ReadRequest::Explain {
+            job: JobId("j1".into()),
+            client: None,
+        })
+        .await
+    else {
+        panic!("explain")
+    };
+    assert!(text.contains("runner order"), "{text}");
+}

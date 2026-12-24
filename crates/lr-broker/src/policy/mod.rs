@@ -11,7 +11,6 @@ mod resources;
 mod rules;
 mod sections;
 mod validate;
-mod when;
 
 pub use admission::{AdmissionSection, ForeignLoad};
 pub use error::{PolicyError, PolicyWarning};
@@ -42,6 +41,8 @@ pub fn rule_policy(file: &PolicyFile, host: &HostResources) -> RulePolicy {
         max_job_timeout_s: file.limits.max_job_timeout_s.map(|v| v.get()),
         runner_zone_order: file.routing.runner_zone_order.clone(),
         admission: file.admission.admission(),
+        runner_order: file.routing.runner_order.clone(),
+        runner_rules: file.routing.rules.clone(),
     }
 }
 

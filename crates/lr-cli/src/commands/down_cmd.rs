@@ -5,17 +5,21 @@
 //! wait: the draining runners and the broker keep running. With `--cancel` the wait is at
 //! most 30 s, also before a broker run by the OS service manager, which answers that it stays.
 
-use super::confirm::{proceed, Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
+use super::stop_window::StopWindow;
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
-use crate::os_service::{service_installed, Os};
+use crate::os_service::{service_binary, service_installed, Os};
 use crate::paths::Layout;
 use async_trait::async_trait;
+use lr_abstractions::Clock;
 use lr_proto::{
     AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason,
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -23,9 +27,79 @@ const POLL: Duration = Duration::from_millis(200);
 const ROLE_GONE_WITHIN: Duration = Duration::from_secs(15);
 const STOPPED_WITHIN: Duration = Duration::from_secs(3);
 const CANCELLED_EXIT_WITHIN: Duration = Duration::from_secs(30);
-/// How long `upgrade` waits for the step that starts the runner services again (the rights
-/// prompt and the service manager together).
+/// How long `upgrade` waits for a step on OS services: the one that updates the broker service
+/// and the one that starts the runner services again (the rights prompt and the service manager
+/// together).
 pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
+
+/// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
+/// has begun: the roles do not start while the service is being replaced.
+pub const SERVICE_UPDATE_WITHIN: Duration = Duration::from_secs(900);
+
+/// The command line, after the program, of the elevated update of the broker service in
+/// `window`.
+pub fn update_service_args(layout: &Layout, window: &StopWindow) -> Vec<String> {
+    let mut args = super::rights::layout_args(layout);
+    args.extend(["broker".into(), "update-service".into()]);
+    args.extend(window.args());
+    args
+}
+
+/// Runs the update of the broker service, which asks for the rights and may wait for an answer
+/// for as long as nobody gives one. `run` gets the [`StopWindow`] in which the update may begin.
+/// After [`SERVICES_WITHIN`] the window is closed: an update that has not begun never will, and
+/// one that has is waited for up to [`SERVICE_UPDATE_WITHIN`] more.
+pub async fn update_service_within(
+    clock: &dyn Clock,
+    root: &Path,
+    run: impl FnOnce(&StopWindow) -> Result<i32, String> + Send + 'static,
+) -> Result<(), String> {
+    let window = StopWindow::open(root, clock, SERVICES_WITHIN)?;
+    let (tx, mut ended) = tokio::sync::oneshot::channel();
+    let given = window.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(run(&given));
+    });
+    let mut done = tokio::select! {
+        done = &mut ended => Some(done),
+        _ = clock.sleep(SERVICES_WITHIN) => None,
+    };
+    if done.is_none() {
+        if window.close() {
+            window.remove();
+            return Err(format!(
+                "no answer within {} s from the rights prompt; a prompt answered now changes nothing",
+                SERVICES_WITHIN.as_secs()
+            ));
+        }
+        eprintln!(
+            "the update of the broker service has begun and is not finished: the roles start after it (waiting up to {} s more)",
+            SERVICE_UPDATE_WITHIN.as_secs()
+        );
+        done = tokio::select! {
+            done = &mut ended => Some(done),
+            _ = clock.sleep(SERVICE_UPDATE_WITHIN) => None,
+        };
+    }
+    let Some(done) = done else {
+        return Err(format!(
+            "its update began and did not finish within {} s: the roles start while it may still run; check `localrunner doctor`",
+            (SERVICES_WITHIN + SERVICE_UPDATE_WITHIN).as_secs()
+        ));
+    };
+    window.remove();
+    match done {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(code)) => Err(format!("`broker update-service` ended with code {code}")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("`broker update-service` ended without a result".into()),
+    }
+}
+
+const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
+    what: "broker update-service",
+    why: "replace the broker service's copy of the binary and restart the service",
+};
 
 /// Runs `work` on its own thread and waits at most `limit` for its result; `None` when it did
 /// not finish (the thread is left to end on its own, the process does not wait for it).
@@ -365,6 +439,14 @@ pub trait Roles: Send + Sync {
     fn say(&self, line: &str) {
         println!("{line}");
     }
+    /// Whether a line can be rewritten in place, so a wait is shown live.
+    fn is_live(&self) -> bool {
+        false
+    }
+    /// Shows `line` in place of the previous live line.
+    fn live(&self, _line: &str) {}
+    /// Removes the live line before other output.
+    fn live_end(&self) {}
     /// Whether runner `name` still answers on its control channel.
     async fn runner_answers(&self, name: &str) -> bool;
     /// Stops the hub; `false` when it does not run.
@@ -408,6 +490,20 @@ pub trait Roles: Send + Sync {
     /// the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String]) -> Vec<String> {
         Vec::new()
+    }
+    /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
+    /// stopped; asked before anything stops. `false` also when the service needs no update.
+    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+        false
+    }
+    /// Replaces the binary of the broker OS service with this one and restarts the service,
+    /// asking the OS for administrator rights; why the service was not updated as an error.
+    async fn update_broker_service(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// The roles of `layout` that answer now.
+    async fn answering_roles(&self, layout: &Layout) -> super::up_cmd::RunningRoles {
+        super::up_cmd::running_roles(layout).await
     }
 }
 
@@ -473,6 +569,20 @@ pub struct IpcRoles<'a> {
 
 #[async_trait]
 impl Roles for IpcRoles<'_> {
+    fn is_live(&self) -> bool {
+        std::io::stdout().is_terminal()
+    }
+
+    fn live(&self, line: &str) {
+        print!("{}", super::progress::rewrite(line));
+        let _ = std::io::stdout().flush();
+    }
+
+    fn live_end(&self) {
+        print!("{}", super::progress::erase());
+        let _ = std::io::stdout().flush();
+    }
+
     async fn stop_runner(
         &self,
         name: &str,
@@ -580,50 +690,48 @@ impl Roles for IpcRoles<'_> {
             |_| "localrunner runner restart-service".to_string(),
             |exe| crate::config_edit::elevated_command_line_as(Os::current(), &exe, &args, None),
         );
-        let started = within(SERVICES_WITHIN, move || {
-            let Ok(exe) = std::env::current_exe() else {
-                return Vec::new();
-            };
-            let mut stdio = Stdio::new();
-            let mut console = stdio.console();
-            let mut err = std::io::stderr();
-            let outcome = super::rights::ask_for_rights_consent(
-                &need,
-                &session,
-                &args,
-                &mut console,
-                &crate::config_edit::OsElevator,
-                Os::current(),
-                &exe,
-                None,
-                yes,
-                &mut err,
-            );
-            let done = match outcome {
-                Ok(super::rights::Outcome::Here) => {
-                    super::service_cmd::restart_runner_services_on(
-                        &crate::os_service::OsSystem,
-                        Os::current(),
-                        &names,
-                    ) == 0
-                }
-                Ok(super::rights::Outcome::Elevated(code)) => code == 0,
-                _ => false,
-            };
-            if done {
-                names
-            } else {
-                Vec::new()
-            }
+        let restarted = names.clone();
+        let done = within(SERVICES_WITHIN, move || {
+            super::rights::run_with_rights_consent(&need, &session, &args, yes, || {
+                Ok(super::service_cmd::restart_runner_services_on(
+                    &crate::os_service::OsSystem,
+                    Os::current(),
+                    &names,
+                ))
+            })
         })
         .await;
-        started.unwrap_or_else(|| {
-            eprintln!(
-                "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
-                SERVICES_WITHIN.as_secs()
-            );
-            Vec::new()
+        match done {
+            Some(Ok(0)) => restarted,
+            Some(_) => Vec::new(),
+            None => {
+                eprintln!(
+                    "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
+                    SERVICES_WITHIN.as_secs()
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    fn agree_service_update(&self, yes: bool, console: &mut Console<'_>) -> bool {
+        let os = Os::current();
+        let current = super::upgrade_cmd::installed_version(&service_binary(os))
+            .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
+    }
+
+    async fn update_broker_service(&self) -> Result<(), String> {
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        let layout = self.layout.clone();
+        update_service_within(&lr_exec::SystemClock, &self.layout.root, move |window| {
+            let args = update_service_args(&layout, window);
+            super::rights::run_with_rights_consent(&UPDATE_SERVICE, &session, &args, true, || {
+                super::service_cmd::update_service(false, Some(window))
+            })
         })
+        .await
     }
 
     async fn broker_service_state(&self) -> ServiceState {
@@ -729,6 +837,7 @@ fn cancel_confirmed(cancel: bool, yes: bool, console: &mut Console<'_>) -> Resul
     proceed(
         "down --cancel kills the running jobs",
         "cancel the running jobs and stop the roles? The jobs are lost.",
+        Strength::Destructive,
         yes,
         console,
     )

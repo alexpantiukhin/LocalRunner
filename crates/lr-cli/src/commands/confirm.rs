@@ -1,6 +1,7 @@
-//! Confirmation of commands that destroy something (`uninstall --purge`, `down --cancel`,
-//! `runner remove`, `client remove`, `cancel --mine`): `--yes`, or `yes` typed at a prompt;
-//! without a terminal only `--yes` confirms.
+//! Every question the CLI asks: a yes or no ([`confirm`]) or a choice ([`pick`]). A command that
+//! destroys something (`uninstall --purge`, `down --cancel`, `runner remove`, `client remove`,
+//! `cancel --mine`, `upgrade --cancel`) takes only `yes`; without a terminal only `--yes`
+//! confirms.
 
 use std::io::{BufRead, IsTerminal, Write};
 
@@ -14,11 +15,22 @@ pub struct Console<'a> {
     pub out: &'a mut dyn Write,
 }
 
-/// Whether the action may go on: `yes`, or `yes` (any case) typed after `question`. Without a
-/// terminal nothing is read and the result is an error `"{action}; confirm with --yes"`.
+/// How much the answer is allowed to destroy, which decides what says yes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strength {
+    /// Nothing is lost: the prompt reads `[y/N]` and `y` or `yes` says yes.
+    Normal,
+    /// Something is destroyed: the prompt reads `type yes` and only `yes` says yes.
+    Destructive,
+}
+
+/// Whether the action may go on: `yes`, or the answer `strength` accepts (any case) typed after
+/// `question`. Without a terminal nothing is read and the result is an error
+/// `"{action}; confirm with --yes"`.
 pub fn confirm(
     action: &str,
     question: &str,
+    strength: Strength,
     yes: bool,
     console: &mut Console<'_>,
 ) -> Result<bool, String> {
@@ -28,53 +40,61 @@ pub fn confirm(
     if !console.terminal {
         return Err(format!("{action}; confirm with --yes"));
     }
-    let _ = write!(console.out, "{question} type yes: ");
-    let _ = console.out.flush();
-    let mut line = String::new();
-    console
-        .input
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    Ok(line.trim().eq_ignore_ascii_case("yes"))
+    let hint = match strength {
+        Strength::Normal => "[y/N]",
+        Strength::Destructive => "type yes",
+    };
+    let answer = ask(&format!("{question} {hint}: "), console)?;
+    Ok(answer == "yes" || (strength == Strength::Normal && answer == "y"))
 }
 
-/// [`confirm`] for a question that is not destructive (the rights of the OS): the prompt reads
-/// `[y/N]` and `y` or `yes` (any case) says yes.
-pub fn confirm_short(
-    action: &str,
-    question: &str,
-    yes: bool,
-    console: &mut Console<'_>,
-) -> Result<bool, String> {
-    if yes {
-        return Ok(true);
-    }
-    if !console.terminal {
-        return Err(format!("{action}; confirm with --yes"));
-    }
-    let _ = write!(console.out, "{question} [y/N]: ");
-    let _ = console.out.flush();
-    let mut line = String::new();
-    console
-        .input
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    let answer = line.trim();
-    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
-}
-
-/// [`confirm`] that also prints `aborted` when the answer is not `yes`.
+/// [`confirm`] that also prints `aborted` when the answer is no.
 pub fn proceed(
     action: &str,
     question: &str,
+    strength: Strength,
     yes: bool,
     console: &mut Console<'_>,
 ) -> Result<bool, String> {
-    let ok = confirm(action, question, yes, console)?;
+    let ok = confirm(action, question, strength, yes, console)?;
     if !ok {
         let _ = writeln!(console.out, "aborted");
     }
     Ok(ok)
+}
+
+/// The index of the choice typed after `question`: its key or its whole word, in any case.
+/// Anything else prints `aborted` and gives `None`. Without a terminal nothing is read and the
+/// result is the error `refusal`.
+pub fn pick(
+    refusal: &str,
+    question: &str,
+    choices: &[(char, &str)],
+    console: &mut Console<'_>,
+) -> Result<Option<usize>, String> {
+    if !console.terminal {
+        return Err(refusal.to_string());
+    }
+    let keys: String = choices.iter().map(|(key, _)| format!("{key}/")).collect();
+    let answer = ask(&format!("{question} [{keys}N]: "), console)?;
+    let found = choices.iter().position(|(key, word)| {
+        answer == key.to_ascii_lowercase().to_string() || answer.eq_ignore_ascii_case(word)
+    });
+    if found.is_none() {
+        let _ = writeln!(console.out, "aborted");
+    }
+    Ok(found)
+}
+
+fn ask(prompt: &str, console: &mut Console<'_>) -> Result<String, String> {
+    let _ = write!(console.out, "{prompt}");
+    let _ = console.out.flush();
+    let mut line = String::new();
+    console
+        .input
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line.trim().to_ascii_lowercase())
 }
 
 /// The standard input and output of the process, for building a [`Console`].

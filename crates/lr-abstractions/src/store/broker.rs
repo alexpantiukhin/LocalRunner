@@ -130,6 +130,9 @@ pub trait BrokerStore: Send + Sync {
     /// [`JobFilter::by_finish`]); `limit` keeps the first runs of that order.
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError>;
 
+    /// The smallest start time of the stored runs; `None` when no stored run has started.
+    async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError>;
+
     /// Statistics of final runs, as [`super::compute_stats`] defines them.
     async fn stats(&self, query: &StatsQuery) -> Result<Stats, StoreError>;
 

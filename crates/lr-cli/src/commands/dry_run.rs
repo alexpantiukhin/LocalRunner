@@ -1,5 +1,6 @@
 //! `submit --dry-run`: what the hub found out about an order it did not place.
 
+use crate::needs_rows::masked_value;
 use lr_core::Requirements;
 use lr_obs::Redactor;
 use lr_proto::{DryRunRunner, DryRunVerdict, OrderSpec};
@@ -49,6 +50,22 @@ pub fn claims_line(r: &Requirements) -> String {
         list(r.secrets.iter().cloned()),
         zones.map_or("any".to_string(), list),
     )
+}
+
+/// `spec` as it may be printed: the values of arguments under a sensitive name hidden, also
+/// where a command repeats them.
+pub fn masked(spec: &OrderSpec, redactor: &Redactor) -> OrderSpec {
+    let mut shown = spec.clone();
+    for (name, value) in &mut shown.args {
+        let masked = masked_value(redactor, name, value);
+        if masked != *value && !value.is_empty() {
+            for step in &mut shown.steps {
+                step.command = step.command.replace(value.as_str(), &masked);
+            }
+            *value = masked;
+        }
+    }
+    shown
 }
 
 /// The lines of a dry run, with the values the redactor masks hidden.

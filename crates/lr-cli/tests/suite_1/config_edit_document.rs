@@ -197,3 +197,24 @@ fn unset_last_key_keeps_commented_table_and_drops_plain_one() {
     assert!(doc.unset("hub.addr").unwrap());
     assert!(!doc.render().contains("[hub]"));
 }
+
+#[test]
+fn zone_order_switches_between_list_and_any() {
+    let mut doc = ConfigDoc::parse(
+        "[brokers]\nbroker_zone_order = [\"local\", \"lan\", \"remote\"] # keep\n",
+    )
+    .unwrap();
+    doc.set("brokers.broker_zone_order", "any", false).unwrap();
+    assert_eq!(doc.get("brokers.broker_zone_order").unwrap(), "\"any\"");
+    assert!(doc.render().contains("# keep"), "{}", doc.render());
+    doc.set(
+        "brokers.broker_zone_order",
+        "[\"remote\", \"lan\", \"local\"]",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        doc.get("brokers.broker_zone_order").unwrap(),
+        "[\"remote\", \"lan\", \"local\"]"
+    );
+}

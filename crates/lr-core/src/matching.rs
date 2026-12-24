@@ -161,6 +161,8 @@ pub enum MismatchReason {
         /// Name of the virtual runner the slot belongs to.
         runner: String,
     },
+    /// The runner already had this order and ran out of disk for it (`avoid` of the order).
+    OutOfDiskBefore,
 }
 
 impl fmt::Display for MismatchReason {
@@ -222,6 +224,7 @@ impl fmt::Display for MismatchReason {
             Self::SlotOfAnotherRunner { runner } => {
                 write!(f, "the slot runs only on its own runner {runner}")
             }
+            Self::OutOfDiskBefore => write!(f, "ran out of disk for this order before"),
         }
     }
 }

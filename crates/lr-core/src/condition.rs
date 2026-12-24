@@ -21,6 +21,8 @@ pub enum StrAttr {
     Tag,
     /// Declared: any label of the profile.
     Label,
+    /// Declared: name of the profile.
+    Profile,
 }
 
 /// A numeric attribute a condition can test; all are declared by the client.
@@ -128,6 +130,7 @@ impl StrAttr {
             StrAttr::Platform => "platform",
             StrAttr::Tag => "tag",
             StrAttr::Label => "label",
+            StrAttr::Profile => "profile",
         }
     }
 
@@ -148,6 +151,7 @@ impl StrAttr {
                 .map(String::as_str)
                 .collect(),
             StrAttr::Label => order.declared.labels.iter().map(String::as_str).collect(),
+            StrAttr::Profile => order.declared.profile.as_deref().into_iter().collect(),
         }
     }
 }
@@ -245,6 +249,35 @@ impl Condition {
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// Sorted, deduplicated keys of the trusted attributes named anywhere in the tree.
+    pub fn trusted_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        self.collect_trusted(&mut names);
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    fn collect_trusted(&self, out: &mut Vec<&'static str>) {
+        let flat = [
+            (&self.client_label, StrAttr::ClientLabel),
+            (&self.client_key, StrAttr::ClientKey),
+            (&self.machine_id, StrAttr::MachineId),
+        ];
+        out.extend(
+            flat.iter()
+                .filter(|(v, _)| v.is_some())
+                .map(|(_, a)| a.name()),
+        );
+        out.extend(self.terms.iter().filter_map(|t| match t {
+            Term::Str(attr, _) if attr.is_trusted() => Some(attr.name()),
+            _ => None,
+        }));
+        for child in self.any.iter().chain(self.not.as_deref()) {
+            child.collect_trusted(out);
+        }
     }
 
     fn collect_declared(&self, out: &mut Vec<&'static str>) {

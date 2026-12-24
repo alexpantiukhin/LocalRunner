@@ -1,11 +1,13 @@
 use super::{Client, Engine};
 use lr_core::{
-    routing::suitable_for, ClientView, Declared, JobId, Order, QueueEntry, Requirements,
+    routing::suitable_for, ClientView, Declared, JobId, MismatchReason, Order, QueueEntry,
+    Requirements,
 };
 use lr_proto::{
     IntakeRefusal, OrderSpec, ReasonCode, RejectReason, ResourceOverride, RunnerFit,
     RunnerLiveness, LONG_OFFLINE_S,
 };
+use std::collections::BTreeSet;
 
 pub(crate) fn client_view(client: &Client) -> ClientView {
     ClientView {
@@ -54,6 +56,7 @@ impl Engine {
                 enqueued_at: now,
                 declared: Declared::default(),
                 wanted_priority: None,
+                avoid: Default::default(),
             },
             client: client_view(client),
             accepted_at: now,
@@ -74,8 +77,12 @@ impl Engine {
     ) -> Vec<RunnerFit> {
         let mut fits = self.fit_list(&client_view(client), req);
         if let Some(r) = self.intake_refusal_of(client, req) {
+            let repeats_runners = r.code == ReasonCode::Rejected(RejectReason::NoMatchingRunner);
             for fit in &mut fits {
                 fit.fits = false;
+                if repeats_runners && !fit.reasons.is_empty() {
+                    continue;
+                }
                 fit.reasons.insert(
                     0,
                     format!("the broker would refuse the order: {}", r.detail),
@@ -85,7 +92,12 @@ impl Engine {
         fits
     }
 
-    fn verdicts(&self, client: &ClientView, req: &Requirements) -> Vec<(RunnerFit, bool)> {
+    fn verdicts(
+        &self,
+        client: &ClientView,
+        req: &Requirements,
+        avoid: &BTreeSet<String>,
+    ) -> Vec<(RunnerFit, bool)> {
         let now = self.now();
         self.runner_views()
             .iter()
@@ -100,10 +112,13 @@ impl Engine {
                     None if view.slots_only => (RunnerLiveness::Online, false),
                     None => return None,
                 };
-                let reasons = match suitable_for(client, req, view, &self.site) {
+                let mut reasons: Vec<String> = match suitable_for(client, req, view, &self.site) {
                     Ok(_) => Vec::new(),
                     Err(m) => m.reasons.iter().map(ToString::to_string).collect(),
                 };
+                if avoid.contains(&view.name) {
+                    reasons.push(MismatchReason::OutOfDiskBefore.to_string());
+                }
                 let fit = RunnerFit {
                     runner: view.name.clone(),
                     fits: reasons.is_empty(),
@@ -121,19 +136,31 @@ impl Engine {
     /// `client`: the client of the order while it is queued or running, the client that asks for
     /// a finished job or a bare requirements query (as `RunnerInfo.zone` is).
     pub(crate) fn fit_list(&self, client: &ClientView, req: &Requirements) -> Vec<RunnerFit> {
-        self.verdicts(client, req)
+        self.fit_list_avoiding(client, req, &BTreeSet::new())
+    }
+
+    pub(crate) fn fit_list_of(&self, entry: &QueueEntry) -> Vec<RunnerFit> {
+        let order = &entry.order;
+        self.fit_list_avoiding(&entry.client, &order.requirements, &order.avoid)
+    }
+
+    fn fit_list_avoiding(
+        &self,
+        client: &ClientView,
+        req: &Requirements,
+        avoid: &BTreeSet<String>,
+    ) -> Vec<RunnerFit> {
+        self.verdicts(client, req, avoid)
             .into_iter()
             .filter(|(_, long_offline)| !long_offline)
             .map(|(fit, _)| fit)
             .collect()
     }
 
-    /// The runners that do not suit `req`, long offline ones included, as `name: reasons`,
-    /// sorted. The virtual runners of unmanaged registrations are left out: they take only
-    /// their own slot, never an order, and a held slot is named by the wait itself.
-    pub(crate) fn refused(&self, client: &ClientView, req: &Requirements) -> Vec<String> {
+    pub(crate) fn refused(&self, entry: &QueueEntry) -> Vec<String> {
+        let order = &entry.order;
         let mut refused: Vec<String> = self
-            .verdicts(client, req)
+            .verdicts(&entry.client, &order.requirements, &order.avoid)
             .into_iter()
             .filter(|(fit, _)| !fit.fits && !self.unmanaged.contains_key(&fit.runner))
             .map(|(fit, _)| format!("{}: {}", fit.runner, fit.reasons.join("; ")))

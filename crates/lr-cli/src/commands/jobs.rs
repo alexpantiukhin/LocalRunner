@@ -1,7 +1,7 @@
 //! `submit`, `run`, `wait`, `jobs` and `cancel` (spec 7, 11.1): the CLI collects the identity
 //! and talks to its hub over the local CLI channel.
 
-use super::confirm::{proceed, Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use super::log_cmd::{cli_redactor, LogPrinter};
 use super::wait_events::Place;
 use super::OrderArgs;
@@ -86,6 +86,9 @@ pub enum Ended {
 pub const EXIT_LOST: i32 = 3;
 /// The exit code of a wait that ended because `--timeout` ran out.
 pub const EXIT_TIMED_OUT: i32 = 4;
+/// The exit code of a wait that itself failed: the hub cannot be reached, refuses the wait or
+/// does not know the job.
+pub const EXIT_WAIT_FAILED: i32 = 5;
 
 /// How long `wait` tries to get the hub back before it gives up with [`EXIT_LOST`].
 pub const RECONNECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -105,9 +108,29 @@ impl Ended {
         }
     }
 
+    /// The exit code of `wait --json`: 0 passed, 1 did not pass (refused included), else as
+    /// [`Ended::process_code`]; the job's own code is in the JSON line.
+    pub fn json_code(&self) -> i32 {
+        match self {
+            Ended::Exit {
+                state: JobState::Passed,
+                ..
+            } => 0,
+            Ended::Exit { .. } | Ended::Rejected => 1,
+            Ended::Lost { .. } => EXIT_LOST,
+            Ended::TimedOut => EXIT_TIMED_OUT,
+        }
+    }
+
     /// Whether the order is over (the wait stopped for no other reason).
     pub fn finished(&self) -> bool {
-        matches!(self, Ended::Exit { .. } | Ended::Rejected)
+        match self {
+            Ended::Exit { state, reason, .. } => {
+                super::history_cmd::is_over(*state, reason.as_ref())
+            }
+            Ended::Rejected => true,
+            Ended::Lost { .. } | Ended::TimedOut => false,
+        }
     }
 
     /// Why a wait that did not see the end stopped: `connection_lost` or `timeout`.
@@ -245,7 +268,7 @@ pub fn ended_of(s: &lr_proto::JobSummary) -> Option<Ended> {
     if super::history_cmd::is_rejected(s) {
         return Some(Ended::Rejected);
     }
-    s.state.is_final().then(|| Ended::Exit {
+    super::history_cmd::is_over(s.state, s.reason.as_ref()).then(|| Ended::Exit {
         state: s.state,
         exit_code: s.exit_code,
         reason: s.reason.clone(),
@@ -270,6 +293,9 @@ async fn from_history(
                 place.runner_os = os;
                 Ok((ended, place))
             }
+            None if super::history_cmd::is_moved(&s) => Err(format!(
+                "job {job} is not known to this hub; broker {broker} gave it back to be placed at another broker and no broker lists its end: see: localrunner history show {job}"
+            )),
             None => Err(format!(
                 "job {job} is not known to this hub, but broker {broker} lists it as {:?}: see: localrunner history show {job}",
                 s.state
@@ -526,6 +552,7 @@ pub async fn submit_on(
             runners,
             warnings,
         } => {
+            let spec = super::dry_run::masked(&spec, redactor);
             let text = match json {
                 true => format!(
                     "{}\n",
@@ -560,7 +587,10 @@ pub async fn submit_on(
         return Ok(0);
     }
     eprintln!("job {job}");
-    follow(&client, &job, redactor, out).await
+    follow(&client, &job, redactor, out).await.or_else(|e| {
+        eprintln!("error: {e}");
+        Ok(EXIT_WAIT_FAILED)
+    })
 }
 
 /// Follows `job` on `client` until it ends; when the connection drops, asks the hub again for
@@ -723,7 +753,10 @@ pub async fn wait(
     if json {
         println!("{}", ended_json_at(&job, &ended, &place));
     }
-    Ok(ended.process_code())
+    Ok(match json {
+        true => ended.json_code(),
+        false => ended.process_code(),
+    })
 }
 
 /// The log of an order the hub answered without streaming it (it had finished before `wait`
@@ -830,8 +863,8 @@ pub fn wait_line(job: &JobId, profile: Option<&str>, ended: &Ended) -> String {
 }
 
 /// The line and the exit code of one job of a `wait` over several jobs. A job whose wait failed
-/// (the hub dropped it, the job is unknown) is reported as such with code 1 and does not stop
-/// the wait for the others.
+/// (the hub dropped it, the job is unknown) is reported as such with code [`EXIT_WAIT_FAILED`]
+/// and does not stop the wait for the others.
 pub fn wait_result(
     job: &JobId,
     profile: Option<&str>,
@@ -850,21 +883,35 @@ pub fn wait_result_at(
     json: bool,
 ) -> (String, i32) {
     match (ended, json) {
-        (Ok(e), true) => (ended_json_at(job, &e, place).to_string(), e.process_code()),
+        (Ok(e), true) => (ended_json_at(job, &e, place).to_string(), e.json_code()),
         (Ok(e), false) => (wait_line(job, profile, &e), e.process_code()),
         (Err(why), true) => (
             serde_json::json!({ "job": job, "state": null, "exit_code": null, "reason": null, "error": why })
                 .to_string(),
-            1,
+            EXIT_WAIT_FAILED,
         ),
-        (Err(why), false) => (format!("{job} {} Error: {why}", profile.unwrap_or("-")), 1),
+        (Err(why), false) => (
+            format!("{job} {} Error: {why}", profile.unwrap_or("-")),
+            EXIT_WAIT_FAILED,
+        ),
+    }
+}
+
+/// The exit code of a `wait` over several jobs after one more of them: `so_far` of the jobs
+/// before it, `job_code` of this one. It is the first non-zero code, except that with `json` a
+/// wait that did not see the end ([`EXIT_LOST`], [`EXIT_TIMED_OUT`], [`EXIT_WAIT_FAILED`])
+/// replaces the 1 of a job that did not pass.
+pub fn combined_code(so_far: i32, job_code: i32, json: bool) -> i32 {
+    match (so_far, job_code) {
+        (0, _) => job_code,
+        (1, EXIT_LOST | EXIT_TIMED_OUT | EXIT_WAIT_FAILED) if json => job_code,
+        _ => so_far,
     }
 }
 
 /// `wait [jobs...] [--as LABEL] [--json]`. One job: [`wait`] (its output, its exit code).
 /// Several: waits for all of them at once and prints a line per job when it ends, without the
-/// log (`log <job>` has it; `full` changes nothing there); the code is the first non-zero one,
-/// else 0.
+/// log (`log <job>` has it; `full` changes nothing there); the code is [`combined_code`] of all.
 pub async fn wait_jobs(
     layout: &Layout,
     ids: Vec<String>,
@@ -949,9 +996,7 @@ pub async fn wait_jobs(
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
                     pulse.spoke();
-                    if code == 0 {
-                        code = job_code;
-                    }
+                    code = combined_code(code, job_code, json);
                 }
                 Ok(code)
             };
@@ -1161,6 +1206,7 @@ pub async fn cancel_asked(
         && !proceed(
             "cancel --mine cancels all your active jobs",
             &format!("cancel all active jobs of label {label}?"),
+            Strength::Destructive,
             yes,
             console,
         )?

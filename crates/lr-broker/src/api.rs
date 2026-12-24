@@ -268,6 +268,7 @@ pub(crate) fn stored_needs(rec: &JobRecord) -> Option<JobNeeds> {
     Some(JobNeeds {
         requirements: spec.requirements,
         args: spec.args.into_iter().collect(),
+        bound_args: spec.bound_args,
         zones_default: spec.zones_default,
     })
 }

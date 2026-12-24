@@ -1,26 +1,33 @@
 use clap::Parser;
+use lr_abstractions::fakes::{channel_pair, ManualClock};
+use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::history_cmd::{
     history_filter, history_lines, newest_first, overlaps, show_lines,
 };
-use lr_cli::commands::log_cmd::LogPrinter;
+use lr_cli::commands::jobs::{ended_json, Ended};
+use lr_cli::commands::log_cmd::{log_header, log_on, LogPrinter};
 use lr_cli::commands::read_cmd::{
     hidden_long_offline_text, pool_runner_lines, runner_card, runner_lines, runners_document,
     stats_lines, without_long_offline,
 };
 use lr_cli::commands::timefmt::{format_ms, format_time, parse_since, parse_time, Since};
 use lr_cli::commands::view::{
-    add_runners, is_plain_missing, job_lines, missing_job_error, not_serving_lines,
-    runner_note_lines, runner_note_lines_for, runners_of, runners_up_lines, unknown_queue_lines,
+    add_runners, is_plain_missing, job_lines, job_status_document, missing_job_error,
+    not_serving_lines, runner_note_lines, runner_note_lines_for, runners_of, runners_up_lines,
+    status_json, unknown_queue_lines,
 };
 use lr_cli::commands::{Cli, Command, HistoryAction, OutboxAction, RunnerAction};
+use lr_cli::ipc_client::IpcClient;
 use lr_cli::render::Out;
-use lr_core::{JobId, JobState, StepState, Timestamp};
+use lr_core::{Endpoint, JobId, JobState, Requirements, StepState, Timestamp, Zone};
 use lr_proto::{
-    HistoryFilter, JobDetail, JobSummary, PoolInfo, ProfileStatsView, ReadReply, RunnerInfo,
-    RunnerKind, RunnerLiveness, SpreadView, StatsView, StepView, UnmanagedInfo, UnmanagedKind,
-    UnmanagedState, WireCapabilities, WireSource,
+    BrokerStatus, CliRead, CliReply, CliRequest, HistoryFilter, IpcChannel, IpcOpenReply,
+    JobDetail, JobNeeds, JobSummary, PoolInfo, PoolLoad, ProfileStatsView, ReadReply, ReadRequest,
+    RunnerInfo, RunnerKind, RunnerLiveness, SpreadView, StatsView, StatusView, StepView,
+    UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities, WireSource, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 const H: u64 = 3_600_000;
 
@@ -1039,6 +1046,97 @@ fn status_with_a_job_id_parses_and_prints_its_state_and_reason() {
 }
 
 #[test]
+fn status_of_a_job_has_a_top_level_state_and_finished() {
+    let mut detail = JobDetail {
+        runner_os: None,
+        summary: summary("j2", H),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: Some(WireSource::Session),
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+    };
+    for (state, name, finished) in [
+        (JobState::Queued, "queued", false),
+        (JobState::Running, "running", false),
+        (JobState::Cancelling, "cancelling", false),
+        (JobState::Passed, "passed", true),
+        (JobState::Failed, "failed", true),
+    ] {
+        detail.summary.state = state;
+        let v = job_status_document("office", "j2", "any text", Some(&detail));
+        assert_eq!(
+            (v["state"].as_str(), v["finished"].as_bool()),
+            (Some(name), Some(finished))
+        );
+        assert_eq!(
+            (v["broker"].as_str(), v["job"].as_str(), v["text"].as_str()),
+            (Some("office"), Some("j2"), Some("any text"))
+        );
+        assert!(v["detail"].is_object());
+    }
+    let bare = job_status_document("office", "j2", "any text", None);
+    assert!(bare["state"].is_null() && bare["finished"].is_null() && bare["detail"].is_null());
+}
+
+#[test]
+fn a_record_moved_for_a_disk_retry_is_not_finished() {
+    let mut moved = summary("j2", H);
+    moved.state = JobState::Failed;
+    moved.reason = Some(lr_proto::ReasonCode::Moved);
+    let detail = JobDetail {
+        runner_os: None,
+        summary: moved.clone(),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: Some(WireSource::Session),
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+    };
+    let one = job_status_document("office", "j2", "any text", Some(&detail));
+    assert_eq!(one["finished"], false, "status <job> --json: {one}");
+
+    let view = StatusView {
+        slots: Vec::new(),
+        waiting_slots: Vec::new(),
+        running: Vec::new(),
+        queue: Vec::new(),
+        recent: vec![moved],
+        pool: PoolLoad {
+            used_mem_mb: 0,
+            total_mem_mb: 1024,
+            used_cpu: 0,
+            total_cpu: 1,
+        },
+        next: None,
+        queue_total: None,
+    };
+    let all = status_json(&[("office".to_string(), view)]);
+    assert_eq!(
+        all["brokers"][0]["recent"][0]["finished"], false,
+        "status --json: {all}"
+    );
+
+    let ended = Ended::Exit {
+        state: JobState::Failed,
+        exit_code: None,
+        reason: Some(lr_proto::ReasonCode::Moved),
+    };
+    let waited = ended_json(&JobId("j2".into()), &ended);
+    assert_eq!(waited["finished"], false, "wait --json: {waited}");
+}
+
+#[test]
 fn status_lists_offline_and_stale_runners_with_last_seen() {
     let per = vec![(
         "office".to_string(),
@@ -2041,4 +2139,208 @@ fn a_runner_whose_process_runs_and_is_not_online_is_starting() {
         ["r1".to_string(), "r2".to_string()]
     );
     assert!(starting_text("r2").contains("starting"));
+}
+
+fn requirements() -> Requirements {
+    Requirements {
+        platform: None,
+        timeout_s: 60,
+        mem_mb: 128,
+        cpu: 1,
+        disk_mb: 0,
+        programs: Vec::new(),
+        tags: Default::default(),
+        exclusive: Default::default(),
+        services: Vec::new(),
+        secrets: Default::default(),
+        cache: Vec::new(),
+        zones: None,
+        commands: Default::default(),
+        variant_gate: Default::default(),
+        env: Default::default(),
+    }
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect()
+}
+
+fn record(given: &[(&str, &str)], bound: &[(&str, &str)]) -> JobDetail {
+    JobDetail {
+        runner_os: None,
+        summary: summary("j1", H),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: Some(JobNeeds {
+            requirements: requirements(),
+            args: pairs(given).into_iter().collect(),
+            bound_args: pairs(bound),
+            zones_default: false,
+        }),
+    }
+}
+
+async fn log_hub(detail: JobDetail) -> IpcClient {
+    let peer = |user: &str| Peer {
+        endpoint: Endpoint::Ipc {
+            os_user: user.into(),
+        },
+        key: None,
+        access: PeerAccess::Local,
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp(0)));
+    let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+    tokio::spawn(async move {
+        let _hello = hub.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = hub.recv().await {
+            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+            let reply = match &req {
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: vec![BrokerStatus {
+                        name: "office".into(),
+                        zone: Some(Zone::Lan),
+                        available: true,
+                        outbox: 0,
+                        since: None,
+                        version: None,
+                    }],
+                },
+                CliRequest::Read(CliRead {
+                    request: ReadRequest::HistoryShow { .. },
+                    ..
+                }) => CliReply::Read {
+                    broker: "office".into(),
+                    reply: ReadReply::Job(Box::new(detail.clone())),
+                },
+                CliRequest::Read(CliRead {
+                    request: ReadRequest::Log { .. },
+                    ..
+                }) => CliReply::LogChunk {
+                    broker: "office".into(),
+                    text: "=== step build ===\nb1\n".into(),
+                    end: true,
+                },
+                other => panic!("log asked {other:?}"),
+            };
+            hub.send(Frame::json(&reply).unwrap()).await.unwrap();
+        }
+    });
+    IpcClient::open(Box::new(cli), IpcChannel::Cli)
+        .await
+        .expect("the fake hub opens the channel")
+}
+
+async fn printed_log(detail: JobDetail, flags: &[&str]) -> String {
+    printed_log_with(Arc::new(lr_obs::Redactor::new(&[])), detail, flags).await
+}
+
+async fn printed_log_with(
+    redactor: Arc<lr_obs::Redactor>,
+    detail: JobDetail,
+    flags: &[&str],
+) -> String {
+    let client = log_hub(detail).await;
+    let mut argv = vec!["log", "j1"];
+    argv.extend_from_slice(flags);
+    let Command::Log(a) = parse(&argv) else {
+        panic!("log");
+    };
+    let mut printed = String::new();
+    log_on(&client, &a, &redactor, &mut |text| printed.push_str(text))
+        .await
+        .expect("the log is printed");
+    printed
+}
+
+#[tokio::test]
+async fn a_log_starts_with_the_job_the_profile_and_the_arguments() {
+    let bound = [("ref", "main"), ("abis", "x86 arm64")];
+    for flags in [&[][..], &["--full"], &["--tail", "1"], &["-f"]] {
+        assert_eq!(
+            printed_log(record(&[], &bound), flags).await,
+            "=== job j1 | profile unit | args ref=main abis=x86 arm64 ===\n=== step build ===\nb1\n",
+            "{flags:?}"
+        );
+    }
+    let printed = printed_log(record(&[], &bound), &["--json"]).await;
+    assert!(!printed.contains("=== job "), "{printed}");
+    let last: serde_json::Value = serde_json::from_str(printed.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        last,
+        serde_json::json!({"job": "j1", "broker": "office", "end": true,
+            "profile": "unit", "args": {"ref": "main", "abis": "x86 arm64"}})
+    );
+}
+
+#[tokio::test]
+async fn the_header_masks_secrets_and_stays_one_line() {
+    let bound = [
+        ("token", "abc def"),
+        ("password", "first\nsecond third"),
+        ("note", "a\nb"),
+    ];
+    let printed = printed_log(record(&[], &bound), &[]).await;
+    assert_eq!(
+        printed,
+        "=== job j1 | profile unit | args token=***(name: token) password=***(name: password) note=a b ===\n=== step build ===\nb1\n"
+    );
+    let json = printed_log(record(&[], &bound), &["--json"]).await;
+    let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        last["args"],
+        serde_json::json!({"token": "***", "password": "***", "note": "a\nb"})
+    );
+    for leaked in ["abc", "def", "first", "second", "third"] {
+        assert!(!json.contains(leaked), "{leaked}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("zzprofilezz");
+    redactor.protect("zznamezz");
+    let mut detail = record(&[], &[("zznamezz", "v"), ("token", "abc def")]);
+    detail.summary.profile = Some("zzprofilezz".into());
+    let printed = printed_log_with(redactor, detail, &[]).await;
+    assert_eq!(
+        printed,
+        "=== job j1 | profile *** | args ***=v token=***(name: token) ===\n=== step build ===\nb1\n"
+    );
+}
+
+#[tokio::test]
+async fn the_header_without_arguments_or_record() {
+    let job = JobId("j1".into());
+    assert_eq!(
+        log_header(&job, Some("unit"), &[]),
+        "=== job j1 | profile unit ===\n"
+    );
+    assert_eq!(log_header(&job, None, &[]), "=== job j1 ===\n");
+    assert_eq!(
+        printed_log(record(&[], &[]), &["--grep", "b1"]).await,
+        "b1\n"
+    );
+}
+
+#[tokio::test]
+async fn the_header_falls_back_to_the_given_args() {
+    let printed = printed_log(record(&[("ref", "x")], &[]), &[]).await;
+    assert!(
+        printed.starts_with("=== job j1 | profile unit | args ref=x ===\n"),
+        "{printed}"
+    );
 }

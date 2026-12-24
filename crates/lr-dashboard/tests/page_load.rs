@@ -160,6 +160,21 @@ fn the_common_filter_bar_is_hidden_on_the_stats_tab_only() {
 }
 
 #[test]
+fn the_nodes_tab_has_no_job_filters() {
+    let out = run(
+        r##"
+  press("g"); press("n"); await tick();
+  out.nodes = $("filters").hidden;
+  press("g"); press("h"); await tick();
+  out.history = $("filters").hidden;
+"##,
+        "the_nodes_tab_has_no_job_filters",
+    );
+    assert_eq!(out["nodes"], true, "{out}");
+    assert_eq!(out["history"], false, "{out}");
+}
+
+#[test]
 fn the_ask_carries_period_and_filters() {
     let out = run(
         r##"
@@ -418,11 +433,16 @@ fn the_choice_is_kept_in_the_address_and_restored() {
 
 #[test]
 fn there_is_no_profile_on_the_tab() {
-    let start = HTML.find("<section id=\"tab-stats\"").unwrap();
-    let end = start + HTML[start..].find("</section>").unwrap();
-    let markup = &HTML[start..end];
-    assert!(markup.contains("id=\"ld-group\""), "{markup}");
-    assert!(!markup.to_lowercase().contains("profile"), "{markup}");
+    let part = |from: &str, to: &str| {
+        let start = HTML.find(from).unwrap();
+        &HTML[start..start + HTML[start..].find(to).unwrap()]
+    };
+    let controls = part("<div id=\"ld-controls\"", "<div id=\"menu-nodes\"");
+    let section = part("<section id=\"tab-stats\"", "</section>");
+    assert!(controls.contains("id=\"ld-group\""), "{controls}");
+    for markup in [controls, section] {
+        assert!(!markup.to_lowercase().contains("profile"), "{markup}");
+    }
     let out = run(
         r##"
   location.hash = "#tab=stats&profile=zzz"; handlers.hashchange(); await tick();
@@ -467,38 +487,6 @@ fn an_error_from_the_route_shows_its_text_and_keeps_the_last_report() {
         shown.contains("home (2 runners)"),
         "the last report stays: {shown}"
     );
-}
-
-#[test]
-fn the_export_of_the_stats_tab_is_the_rows_of_the_report() {
-    let out = run(
-        r##"
-  var blobs = [];
-  globalThis.Blob = function (parts) { this.text = parts.join(""); };
-  globalThis.URL = { createObjectURL: function (b) { blobs.push(b.text); return "blob:x"; }, revokeObjectURL: function () {} };
-  loadFail = { status: 503, text: "down" };
-  press("g"); press("s"); await tick();
-  $("export-json").fire("click");
-  loadFail = null;
-  $("ld-refresh").fire("click"); await tick();
-  set("ld-group", "runner");
-  $("export-json").fire("click");
-  $("export-csv").fire("click");
-  out.blobs = blobs;
-"##,
-        "the_export_of_the_stats_tab",
-    );
-    let blobs = out["blobs"].as_array().unwrap();
-    assert_eq!(blobs[0], "[]", "nothing loaded, nothing exported: {out}");
-    let rows: Value = serde_json::from_str(blobs[1].as_str().unwrap()).unwrap();
-    let names: Vec<&str> = rows
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["box-1", "box-2", "vps-1"], "{out}");
-    assert_eq!(blobs[2].as_str().unwrap().lines().count(), 4, "{out}");
 }
 
 #[test]
@@ -783,4 +771,43 @@ fn a_custom_period_under_an_hour_is_clamped_to_one_and_written_back_to_the_input
     );
     assert_eq!(out["ask"], "/api/load?period=3600", "{out}");
     assert_eq!(out["input"], "1", "{out}");
+}
+
+#[test]
+fn load_table_cells_name_their_column() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  var hub = find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-block"] === "hub"; })[0];
+  out.rows = find(hub, function (n) { return n.tagName === "TD"; }).map(function (n) { return n.getAttribute("data-label"); }).slice(0, 7);
+"##,
+        "load_table_cells_name_their_column",
+    );
+    assert_eq!(
+        out["rows"],
+        json!(["wait", "orders", "min", "avg", "median", "p95", "max"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_phone_chart_stacks_label_bar_and_value_and_a_wider_window_redraws_it_in_a_row() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  var chart = function () { return find($("ld-blocks"), function (n) { return n.tagName === "SVG"; })[0]; };
+  var y = function (tag, i) { return Number(find(chart(), function (n) { return n.tagName === tag; })[i].attrs.y); };
+  out.phone = Number(chart().attrs.width);
+  out.order = [y("TEXT", 0), y("RECT", 0), y("TEXT", 1)];
+  narrow.matches = false; narrow.listeners.forEach(function (f) { f(); }); await tick();
+  out.wide = Number(chart().attrs.width);
+  out.asks = asks().length;
+"##,
+        "a_phone_chart_stacks",
+    );
+    assert_eq!(out["phone"], 320, "{out}");
+    let order: Vec<f64> = serde_json::from_value(out["order"].clone()).unwrap();
+    assert!(order[0] < order[1] && order[1] < order[2], "{out}");
+    assert_eq!(out["wide"], 640, "{out}");
+    assert_eq!(out["asks"], 1, "a redraw does not ask again: {out}");
 }

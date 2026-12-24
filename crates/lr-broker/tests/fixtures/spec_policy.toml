@@ -79,6 +79,12 @@ api_requests_per_min  = 1200           # заказов и запросов чт
 
 [routing]
 runner_zone_order = ["local", "shared", "lan", "remote"]  # предпочтение между раннерами одного брокера
+runner_order      = ["box-1", "box-2"]  # имена, которые важнее зон; по умолчанию пусто
+
+[[routing.rule]]                       # первое правило, подошедшее заказу, заменяет runner_order
+name         = "big-box"
+when         = { profile = "rust-unit" }
+runner_order = ["box-big"]
 
 [history]
 keep_days      = 180                   # хранение логов брокера по возрасту (по умолчанию 30)

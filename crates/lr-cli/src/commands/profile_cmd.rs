@@ -304,6 +304,7 @@ pub async fn hub_fits(
                 needs: JobNeeds {
                     requirements: requirements.clone(),
                     args: shape.args.iter().cloned().collect(),
+                    bound_args: Vec::new(),
                     zones_default: false,
                 },
             };

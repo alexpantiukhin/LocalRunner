@@ -1,5 +1,5 @@
 use super::document::ConfigDoc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 const OPEN_WHEN_EMPTY: &[&str] = &["services.allow"];
@@ -332,5 +332,65 @@ pub fn remove_shared(doc: &mut ConfigDoc, members: &[String]) -> Result<bool, St
         return Ok(false);
     };
     list_mut(doc, "shared")?.remove(index);
+    Ok(true)
+}
+
+fn rule_index(doc: &DocumentMut, path: &str, name: &str) -> Result<Option<usize>, String> {
+    Ok(rows(doc, path)?
+        .iter()
+        .position(|r| r.name.as_deref() == Some(name)))
+}
+
+fn plain(value: &Value) -> Option<toml::Value> {
+    let mut value = value.clone();
+    value.decor_mut().clear();
+    toml::from_str::<toml::Table>(&format!("v = {value}"))
+        .ok()?
+        .remove("v")
+}
+
+/// Appends the rule `name` with `fields` to the list of tables at `path` (`brokers.rule`,
+/// `routing.rule`): the first matching rule wins, so a new one goes last. False when a rule of
+/// that name with the same values exists; one with other values is an error.
+pub fn add_rule(
+    doc: &mut ConfigDoc,
+    path: &str,
+    name: &str,
+    fields: &[(&str, Value)],
+) -> Result<bool, String> {
+    let doc = doc.inner_mut();
+    let mut all = vec![("name", Value::from(name))];
+    all.extend_from_slice(fields);
+    let Some(index) = rule_index(doc, path, name)? else {
+        list_mut(doc, path)?.push(&all);
+        return Ok(true);
+    };
+    let entry = entry_mut(doc, path, index)?;
+    let found: BTreeMap<String, Option<toml::Value>> = entry
+        .iter()
+        .map(|(key, item)| {
+            let value = item.clone().into_value().ok();
+            (key.to_string(), value.as_ref().and_then(plain))
+        })
+        .collect();
+    let wanted: BTreeMap<String, Option<toml::Value>> = all
+        .iter()
+        .map(|(key, value)| (key.to_string(), plain(value)))
+        .collect();
+    match found == wanted {
+        true => Ok(false),
+        false => Err(format!(
+            "rule `{name}` is already there with other values: remove it first"
+        )),
+    }
+}
+
+/// Removes the rule `name` from the list of tables at `path`. False when there is none.
+pub fn remove_rule(doc: &mut ConfigDoc, path: &str, name: &str) -> Result<bool, String> {
+    let doc = doc.inner_mut();
+    let Some(index) = rule_index(doc, path, name)? else {
+        return Ok(false);
+    };
+    list_mut(doc, path)?.remove(index);
     Ok(true)
 }

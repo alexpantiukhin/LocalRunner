@@ -321,6 +321,7 @@ fn one(
     let go = super::confirm::confirm(
         "the Docker runners are on an older version",
         "update the compose file and recreate these services now?",
+        super::confirm::Strength::Normal,
         inputs.yes,
         console,
     );

@@ -209,6 +209,10 @@ impl BrokerStore for MemoryBrokerStore {
         Ok(self.lock().jobs(filter))
     }
 
+    async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
+        Ok(self.lock().oldest_run_start())
+    }
+
     async fn stats(&self, query: &StatsQuery) -> Result<Stats, StoreError> {
         let all = self.lock().jobs(&JobFilter::default());
         Ok(compute_stats(&all, query))

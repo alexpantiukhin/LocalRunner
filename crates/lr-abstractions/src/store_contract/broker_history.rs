@@ -322,3 +322,16 @@ pub async fn prune_never_touches_active_runs(store: &dyn BrokerStore) {
     assert_eq!(report.rows_removed, 0);
     assert_eq!(store.read_log(&key).await.unwrap().len(), 2_000_000);
 }
+
+/// The oldest start is none on an empty store and the smallest start of the stored runs after.
+pub async fn oldest_run_start_is_the_first_start(store: &dyn BrokerStore) {
+    assert_eq!(store.oldest_run_start().await.unwrap(), None);
+    store
+        .accept(intake("c1", "waiting", "lint", at(1)))
+        .await
+        .unwrap();
+    assert_eq!(store.oldest_run_start().await.unwrap(), None);
+    finished(store, "c1", "late", "check", (2, 7, 8), JobState::Passed).await;
+    finished(store, "c2", "early", "check", (3, 5, 9), JobState::Failed).await;
+    assert_eq!(store.oldest_run_start().await.unwrap(), Some(at(5)));
+}

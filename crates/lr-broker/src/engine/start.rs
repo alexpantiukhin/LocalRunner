@@ -1,8 +1,8 @@
 use super::retry::{transient, Retry};
 use super::{Cancel, Engine, Job};
 use lr_abstractions::{Applied, OutboxKind, StoreError, Transition};
-use lr_core::{JobState, Timestamp};
-use lr_proto::{BrokerToHub, JobResult, QueueEvent, ReasonCode, StartedNotice};
+use lr_core::{JobState, StepState, Timestamp};
+use lr_proto::{BrokerToHub, JobResult, QueueEvent, ReasonCode, Returned, StartedNotice};
 
 pub(crate) enum StartWrite {
     Saved,
@@ -116,6 +116,32 @@ impl Engine {
         );
     }
 
+    async fn goes_back(&self, job: &Job, r: &JobResult) -> Result<bool, StoreError> {
+        let Some(retry) = &job.spec.disk_retry else {
+            return Ok(false);
+        };
+        if r.state != JobState::Failed
+            || r.reason != Some(ReasonCode::DiskInsufficient)
+            || job.cancel.is_some()
+        {
+            return Ok(false);
+        }
+        if retry.after_start {
+            return Ok(true);
+        }
+        let Some(rec) = self.store.job(&job.key).await? else {
+            return Ok(false);
+        };
+        let ran_or_unknown = rec
+            .steps
+            .iter()
+            .filter(|s| (s.ord as usize) < job.spec.steps.len())
+            .any(|s| {
+                s.started_at.is_some() || matches!(s.state, StepState::Queued | StepState::Running)
+            });
+        Ok(!ran_or_unknown)
+    }
+
     fn park_result(&mut self, what: &str, e: &StoreError, job: Job, r: &JobResult, at: Timestamp) {
         self.retry_later(what, e, Retry::Result(job, Box::new(r.clone()), at));
     }
@@ -146,6 +172,10 @@ impl Engine {
                 }
             }
         }
+        let back = match self.goes_back(&job, r).await {
+            Ok(back) => back,
+            Err(e) => return self.park_result("read the steps of a run", &e, job, r, now),
+        };
         let reason = r
             .reason
             .clone()
@@ -167,7 +197,22 @@ impl Engine {
                 t.cancelled_by = stopped_by(r);
             }
         }
+        if back {
+            let failure = t.cancel_reason.take().unwrap_or_default();
+            t.cancel_reason = Some(format!("{}: {failure}", ReasonCode::Moved));
+        }
         match self.store.transition(&job.key, t).await {
+            Ok(Applied::Changed) if back => {
+                let msg = BrokerToHub::Returned(Returned {
+                    job: job.key.job.clone(),
+                    seq: 0,
+                    code: ReasonCode::DiskInsufficient,
+                    detail: r.detail.clone(),
+                    runner: job.runner.clone(),
+                });
+                self.close_run(&job, r.state, Some(ReasonCode::Moved), &msg)
+                    .await
+            }
             Ok(Applied::Changed) => {
                 let peaks = (r.peak_mem_mb, r.peak_disk_mb);
                 self.finish_with_peaks(&job, r.state, r.exit_code, reason, r.detail.clone(), peaks)

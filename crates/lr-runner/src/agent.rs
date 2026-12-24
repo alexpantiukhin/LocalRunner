@@ -187,6 +187,7 @@ impl AgentControl {
         older_than_days: Option<u64>,
         dry_run: bool,
     ) -> Result<(u64, u64), String> {
+        let _serial = self.shared.sweep_lock.lock().await;
         let in_use = self.shared.state().in_use.clone();
         self.shared
             .caches()
@@ -320,6 +321,9 @@ impl Shared {
             runner: &self.fixed.name,
             layout: CacheLayout::new(self.fixed.job_root.clone()),
             cache: live.cache,
+            disk: self.deps.disk.as_ref(),
+            job_root: &self.fixed.job_root,
+            min_free_mb: live.cache_min_free_mb(),
         }
     }
 
@@ -362,6 +366,16 @@ impl Shared {
         let _serial = self.sweep_lock.lock().await;
         let in_use = self.state().in_use.clone();
         self.caches().sweep(self.now(), &in_use).await;
+    }
+
+    pub(crate) async fn sweep_after_disk_failure(&self) {
+        let _serial = self.sweep_lock.lock().await;
+        self.state().in_use.clear();
+        let caches = Caches {
+            min_free_mb: self.deps.settings.get().disk_floor_mb(),
+            ..self.caches()
+        };
+        caches.sweep(self.now(), &[]).await;
     }
 
     pub(crate) fn stop_job(&self, stop: Stop, reason: ReasonCode, text: &str) {

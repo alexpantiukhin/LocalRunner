@@ -6,7 +6,9 @@ use lr_cli::commands::policy_edit_cmd::{edit_with, Record, RecordArgs};
 use lr_cli::config_edit::{
     add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared, ConfigDoc,
 };
+use lr_cli::init::HUB_POLICY_TEMPLATE;
 use lr_cli::paths::Layout;
+use lr_hub::policy::{parse_hub_policy, ZoneOrder};
 use std::path::PathBuf;
 
 struct Run {
@@ -656,4 +658,112 @@ async fn remove_reports_nothing_removed_when_the_apply_fails() {
     assert!(r.out.contains("would remove 2 occurrences"), "{}", r.out);
     assert!(!r.out.contains(": removed"), "{}", r.out);
     assert_eq!(std::fs::read_to_string(policy(&layout)).unwrap(), start);
+}
+
+fn hub_policy(layout: &Layout) -> PathBuf {
+    layout.config_file("hub-policy.toml")
+}
+
+fn heavy_rule(when: &str) -> Record {
+    Record::AddBrokerRule {
+        name: "heavy".into(),
+        when: when.into(),
+        order: Vec::new(),
+        zone_order: Some("any".into()),
+        strategy: None,
+    }
+}
+
+fn remove_heavy() -> Record {
+    Record::RemoveBrokerRule {
+        name: "heavy".into(),
+    }
+}
+
+#[tokio::test]
+async fn add_and_remove_broker_rule_edits_hub_policy() {
+    let dir = TempDir::new("records-broker-rule");
+    let layout = layout_with(&dir, "");
+    std::fs::write(hub_policy(&layout), HUB_POLICY_TEMPLATE).unwrap();
+    let roles = FakeControl::new(false, true);
+    let read = || std::fs::read_to_string(hub_policy(&layout)).unwrap();
+
+    let r = run(&layout, heavy_rule("{ mem_mb = { ge = 4096 } }"), &roles).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let text = read();
+    assert!(text.contains(HUB_POLICY_TEMPLATE), "{text}");
+    let parsed = parse_hub_policy(&text).unwrap();
+    assert_eq!(parsed.brokers.rules.len(), 1);
+    assert_eq!(parsed.brokers.rules[0].name.as_deref(), Some("heavy"));
+    assert_eq!(
+        parsed.brokers.rules[0].broker_zone_order,
+        Some(ZoneOrder::Any)
+    );
+
+    let again = run(&layout, heavy_rule("{ mem_mb = { ge = 4096 } }"), &roles).await;
+    assert_eq!(again.code, Ok(0), "{} {}", again.out, again.err);
+    assert!(again.out.contains("already present"), "{}", again.out);
+    assert_eq!(read(), text);
+    let other = run(&layout, heavy_rule("{ cpu = { ge = 8 } }"), &roles).await;
+    let refused = other.code.unwrap_err();
+    assert!(refused.contains("remove it first"), "{refused}");
+    assert_eq!(read(), text);
+
+    let r = run(&layout, remove_heavy(), &roles).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(parse_hub_policy(&read()).unwrap().brokers.rules.is_empty());
+    assert_eq!(read(), HUB_POLICY_TEMPLATE);
+    let missing = run(&layout, remove_heavy(), &roles).await.code.unwrap_err();
+    assert!(
+        missing.contains(&hub_policy(&layout).display().to_string()),
+        "{missing}"
+    );
+}
+
+#[tokio::test]
+async fn a_broker_rule_with_client_label_is_not_written() {
+    let dir = TempDir::new("records-broker-rule-trusted");
+    let layout = layout_with(&dir, "");
+    let start = "[brokers]\nstrategy = \"first\"\n";
+    std::fs::write(hub_policy(&layout), start).unwrap();
+    let roles = FakeControl::new(false, true);
+    for when in ["{ client_label = \"ci\" }", "project = 1", "{ bogus = 1 }"] {
+        let r = run(&layout, heavy_rule(when), &roles).await;
+        assert!(r.code.is_err(), "{when}: {} {}", r.out, r.err);
+        assert_eq!(std::fs::read_to_string(hub_policy(&layout)).unwrap(), start);
+    }
+}
+
+#[tokio::test]
+async fn add_runner_rule_edits_broker_policy() {
+    let dir = TempDir::new("records-runner-rule");
+    let start = "# mine\n[routing]\nrunner_order = [\"local:r1\"] # keep\n";
+    let layout = layout_with(&dir, start);
+    let roles = FakeControl::new(false, true);
+    let add = |runners: &[&str]| Record::AddRunnerRule {
+        name: "gpu".into(),
+        when: "{ project = \"x\" }".into(),
+        runners: runners.iter().map(|s| s.to_string()).collect(),
+    };
+    let read = || std::fs::read_to_string(policy(&layout)).unwrap();
+
+    let r = run(&layout, add(&["local:r2", "r3"]), &roles).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let text = read();
+    assert!(text.starts_with(start), "{text}");
+    let rules = loaded(&text).routing.rules;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].name.as_deref(), Some("gpu"));
+    assert_eq!(rules[0].runner_order, ["local:r2", "r3"]);
+    let again = run(&layout, add(&["local:r2", "r3"]), &roles).await;
+    assert!(again.out.contains("already present"), "{}", again.out);
+    let refused = run(&layout, add(&["r3"]), &roles).await.code.unwrap_err();
+    assert!(refused.contains("remove it first"), "{refused}");
+    assert_eq!(read(), text);
+
+    let remove = Record::RemoveRunnerRule { name: "gpu".into() };
+    let r = run(&layout, remove, &roles).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(loaded(&read()).routing.rules.is_empty());
+    assert!(read().starts_with(start), "{}", read());
 }

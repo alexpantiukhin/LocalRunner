@@ -430,6 +430,10 @@ pub struct JobNeeds {
     /// The profile arguments (`--arg`), as given.
     #[serde(default)]
     pub args: BTreeMap<String, String>,
+    /// The values the profile arguments had (see [`OrderSpec::bound_args`]). Absent from an
+    /// older broker.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_args: Vec<(String, String)>,
     /// The submitter gave no `--zones`; see [`OrderSpec::zones_default`]. Absent from an older
     /// broker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -28,6 +28,19 @@ pub fn bind_args(
     Ok(())
 }
 
+/// The value of every declared argument that has one (given or default), in declared order;
+/// the values of a `many` argument are joined with its `join`.
+pub fn bound_values(
+    specs: &[ArgSpec],
+    given: &[(String, String)],
+) -> Result<Vec<(String, String)>, ProfileError> {
+    let mut values = resolve(specs, given)?;
+    Ok(specs
+        .iter()
+        .filter_map(|s| values.remove_entry(&s.name))
+        .collect())
+}
+
 /// Like [`bind_args`] for `profile check`: nothing is given (`all_given` false) or every
 /// argument is given a sample value (the first of `one_of`, else the default, else `<name>`).
 /// Samples are not checked against `one_of` or `pattern`.

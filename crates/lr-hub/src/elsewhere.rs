@@ -66,6 +66,9 @@ impl Engine {
                 s.pending.forget(req, &name);
                 if let Some(BrokerToHub::ReadReply(a)) = answer {
                     if let ReadReply::Job(d) = a.reply {
+                        if d.summary.reason == Some(ReasonCode::Moved) {
+                            continue;
+                        }
                         found = Some(Found {
                             broker: name,
                             state: d.summary.state,
@@ -127,6 +130,7 @@ impl Engine {
         );
         self.log_copy(job, &line).await;
         if found.state.is_final() {
+            self.s.ledger().hold(job.clone(), gen, found.broker.clone());
             return self
                 .final_result(job, found.state, found.exit_code, found.reason)
                 .await;
@@ -139,6 +143,9 @@ impl Engine {
             l.forget(job);
         }
         if let Some(track) = self.tracks.get_mut(job) {
+            self.s
+                .ledger()
+                .hold(job.clone(), track.gen, found.broker.clone());
             track.order.broker = Some(found.broker.clone());
             track.asked_back = 0;
             track.order.last_seq = 0;

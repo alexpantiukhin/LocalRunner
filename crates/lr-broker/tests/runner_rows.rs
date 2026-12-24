@@ -111,6 +111,7 @@ async fn after_a_restart_runners_are_offline_with_the_pool_as_capacity_and_remot
         .send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
             req: 1,
             probe: None,
+            load_window_s: None,
         }))
         .await;
     let zone = loop {
@@ -140,6 +141,7 @@ async fn after_a_restart_runners_are_offline_with_the_pool_as_capacity_and_remot
     hub.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         req: 2,
         probe: None,
+        load_window_s: None,
     }))
     .await;
     let reply = loop {

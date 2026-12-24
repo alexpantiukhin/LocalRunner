@@ -247,3 +247,118 @@ fn secret_has_set_list_and_remove() {
         Cli::try_parse_from(["localrunner", "secret", "set", "r1", "TOKEN", "s3cret"]).is_err()
     );
 }
+
+#[test]
+fn wait_json_codes_tell_a_job_that_did_not_pass_from_a_failed_wait() {
+    use lr_cli::commands::jobs::{wait_result, Ended, EXIT_WAIT_FAILED};
+    use lr_core::{JobId, JobState};
+    let job = JobId("j-4".into());
+    let end = |state, exit_code| Ended::Exit {
+        state,
+        exit_code,
+        reason: None,
+    };
+    assert_eq!(EXIT_WAIT_FAILED, 5);
+    assert_eq!(end(JobState::Passed, Some(0)).json_code(), 0);
+    assert_eq!(end(JobState::Failed, Some(3)).json_code(), 1);
+    assert_eq!(end(JobState::Timeout, None).json_code(), 1);
+    assert_eq!(end(JobState::Cancelled, None).json_code(), 1);
+    assert_eq!(Ended::Rejected.json_code(), 1);
+    let lost = Ended::Lost {
+        why: "closed".into(),
+    };
+    assert_eq!(lost.json_code(), 3);
+    assert_eq!(Ended::TimedOut.json_code(), 4);
+    let failed = end(JobState::Failed, Some(3));
+    assert_eq!(wait_result(&job, None, Ok(failed.clone()), true).1, 1);
+    assert_eq!(wait_result(&job, None, Ok(failed), false).1, 3);
+}
+
+#[tokio::test]
+async fn a_wait_that_cannot_reach_the_hub_exits_5_with_and_without_json() {
+    let dir = crate::common::TempDir::new("wait-nohub");
+    let state = dir.path().join("state");
+    let config = dir.path().join("config");
+    for extra in [&[][..], &["--json"][..]] {
+        let mut args = vec![
+            "localrunner",
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "wait",
+            "j1",
+        ];
+        args.extend_from_slice(extra);
+        assert_eq!(
+            lr_cli::commands::run(Cli::try_parse_from(args).unwrap()).await,
+            5,
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_wait_outranks_a_failed_job() {
+    use lr_cli::commands::jobs::{combined_code, wait_result, Ended};
+    use lr_core::{JobId, JobState};
+    let job = JobId("j-5".into());
+    let code = |ended| wait_result(&job, None, ended, true).1;
+    let failed = code(Ok(Ended::Exit {
+        state: JobState::Failed,
+        exit_code: Some(3),
+        reason: None,
+    }));
+    let lost = Ended::Lost {
+        why: "closed".into(),
+    };
+    for (other, expected) in [
+        (code(Err("not found".into())), 5),
+        (code(Ok(lost)), 3),
+        (code(Ok(Ended::TimedOut)), 4),
+    ] {
+        assert_eq!(
+            combined_code(combined_code(0, failed, true), other, true),
+            expected
+        );
+        assert_eq!(
+            combined_code(combined_code(0, other, true), failed, true),
+            expected
+        );
+    }
+    assert_eq!(combined_code(combined_code(0, 1, false), 5, false), 1);
+}
+
+#[test]
+fn cli_surface_lists_preference_rules() {
+    for line in [
+        &["add-broker-rule", "n", "--when", "{}", "--order", "a,b"][..],
+        &[
+            "add-broker-rule",
+            "n",
+            "--when",
+            "{}",
+            "--zone-order",
+            "any",
+            "--strategy",
+            "first",
+        ],
+        &["remove-broker-rule", "n"],
+        &["add-runner-rule", "n", "--when", "{}", "--runners", "a,b"],
+        &["remove-runner-rule", "n"],
+    ] {
+        let words = ["localrunner", "policy"]
+            .into_iter()
+            .chain(line.iter().copied());
+        Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+    }
+    assert!(Cli::try_parse_from([
+        "localrunner",
+        "policy",
+        "add-runner-rule",
+        "n",
+        "--when",
+        "{}"
+    ])
+    .is_err());
+}

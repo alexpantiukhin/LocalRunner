@@ -463,3 +463,17 @@ async fn a_runner_that_reports_a_container_shows_it_in_the_runner_list() {
     assert_eq!(environment("in-box"), Some(RunnerEnvironment::Container));
     assert_eq!(environment("on-host"), None);
 }
+
+#[tokio::test]
+async fn a_broker_listening_in_a_container_still_knows_the_networks_it_stands_in() {
+    let h = Harness::start(
+        "[listen]\naddress = \"container\"\n\n[networks]\nlan = [\"127.0.0.0/8\"]\n",
+    );
+    let _r1 = h.local_runner("alex", "r1", linux()).await;
+    let mut hub = h.member_hub("m1", "ci-box", "127.0.0.5").await;
+    let reply = hub.read(ReadRequest::Runners).await;
+    let ReadReply::Runners { runners, .. } = reply else {
+        panic!("expected runners, got {reply:?}")
+    };
+    assert_eq!(runners[0].zone, Some(Zone::Lan), "{runners:?}");
+}

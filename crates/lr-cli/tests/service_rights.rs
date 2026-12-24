@@ -1,12 +1,14 @@
 mod common;
 
 use common::TempDir;
+use lr_abstractions::fakes::ManualClock;
 use lr_cli::commands::service_cmd::{
     admin_left, autostart, autostart_with, broker_left_for_admin, elevated_command,
     install_service, install_service_with, report_lines, runner_service_command,
-    runner_service_for, runner_service_with, update_service_on, update_service_with, version_line,
-    ServiceContext, UpdateReport,
+    runner_service_for, runner_service_with, update_service_before, update_service_on,
+    update_service_with, version_line, Deadline, ServiceContext, UpdateReport,
 };
+use lr_cli::commands::stop_window::StopWindow;
 use lr_cli::commands::{RoleArg, Switch};
 use lr_cli::doctor::same_user_risk_for;
 use lr_cli::os_service::runner_service::{
@@ -15,10 +17,16 @@ use lr_cli::os_service::runner_service::{
 use lr_cli::os_service::{service_installed, Os};
 use lr_cli::os_service::{Action, System};
 use lr_cli::paths::Layout;
+use lr_core::Timestamp;
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
+
+const NO_DEADLINE: Deadline<'static> = Deadline {
+    window: None,
+    clock: &lr_exec::SystemClock,
+};
 
 const INSTALL: &str =
     "broker install-service needs administrator rights (run it elevated or with sudo)";
@@ -610,7 +618,7 @@ fn a_run_for_all_roles_leaves_only_the_broker_service_to_an_administrator() {
 
 #[test]
 fn updating_the_service_needs_administrator_rights_and_an_installed_service() {
-    let refused = update_service_with(false, false, true).unwrap_err();
+    let refused = update_service_with(false, false, true, &NO_DEADLINE).unwrap_err();
     assert!(
         refused.starts_with("broker update-service needs administrator rights; run: "),
         "{refused}"
@@ -622,7 +630,7 @@ fn updating_the_service_needs_administrator_rights_and_an_installed_service() {
         )),
         "{refused}"
     );
-    assert!(update_service_with(false, true, false)
+    assert!(update_service_with(false, true, false, &NO_DEADLINE)
         .unwrap_err()
         .contains("install-service"));
 }
@@ -668,7 +676,7 @@ fn the_error_without_rights_contains_the_exact_command_for_each_os() {
 
 #[test]
 fn dry_run_needs_no_rights_and_prints_the_version_change() {
-    assert_eq!(update_service_with(true, false, true), Ok(0));
+    assert_eq!(update_service_with(true, false, true, &NO_DEADLINE), Ok(0));
     assert_eq!(
         version_line(Some("0.1.0"), "0.1.1"),
         "service: 0.1.0 -> 0.1.1"
@@ -812,4 +820,42 @@ fn autostart_status_lines_say_what_starts_how() {
     assert_eq!(json[1]["kind"], "service");
     assert_eq!(json[1]["running"], true);
     assert_eq!(json[2]["on"], false);
+}
+
+#[test]
+fn the_service_is_left_alone_once_the_deadline_has_passed() {
+    let clock = ManualClock::new(Timestamp(1_795_459_151_000));
+    let root = TempDir::new("deadline");
+    let open = || StopWindow::open(root.path(), &clock, Duration::from_secs(300)).unwrap();
+    let update = |window: Option<&StopWindow>| {
+        let system = Recorder::default();
+        let result = update_service_before(
+            &Deadline {
+                window,
+                clock: &clock,
+            },
+            &system,
+            Os::Linux,
+            Path::new("/new/localrunner"),
+            Path::new("/svc/localrunner"),
+            &|_: &Path| Some("0.1.0".to_string()),
+            "0.1.1",
+        );
+        let applied = system.0.lock().unwrap().len();
+        (result, applied)
+    };
+    let window = open();
+    clock.advance(Duration::from_secs(300));
+    assert_eq!(update(Some(&window)).1, 3, "the last moment still counts");
+    let window = open();
+    clock.advance(Duration::from_millis(300_001));
+    let (late, applied) = update(Some(&window));
+    assert_eq!(applied, 0);
+    let late = late.unwrap_err();
+    assert!(
+        late.contains("the service was not touched")
+            && late.contains("localrunner broker update-service"),
+        "{late}"
+    );
+    assert_eq!(update(None).1, 3, "a step nobody waits for has no deadline");
 }

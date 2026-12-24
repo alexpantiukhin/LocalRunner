@@ -2,6 +2,7 @@
 
 pub mod admission;
 mod condition;
+mod condition_toml;
 pub mod dist;
 pub mod error;
 pub mod identity;
@@ -14,6 +15,7 @@ mod profile_args;
 mod profile_bind;
 mod profile_parse;
 pub mod queue;
+pub mod ranking;
 pub mod requirements;
 pub mod routing;
 pub mod scheduler;
@@ -25,6 +27,7 @@ pub use admission::{
     same_host, Admission, ForeignLoadMode, LoadResource, MachineLoad, DEFAULT_MEM_HEADROOM_MB,
 };
 pub use condition::{glob_match, Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
+pub use condition_toml::RawWhen;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
 pub use identity::{
@@ -34,7 +37,8 @@ pub use identity::{
 pub use matching::{satisfies, Accept, Capabilities, Mismatch, MismatchReason, ServiceStatus};
 pub use model::{JobId, JobState, StepState, Timestamp, Zone, MAX_FRAME_BYTES};
 pub use policy::{
-    GroupBy, Policy, PriorityOrigin, PriorityRule, Quota, Reserve, Rule, RulePolicy, Strategy,
+    GroupBy, Policy, PriorityOrigin, PriorityRule, Quota, Reserve, Rule, RulePolicy, RunnerRule,
+    Strategy,
 };
 pub use predict::{earliest_start, pick_next, Plan, QueueState};
 pub use profile::{
@@ -42,7 +46,7 @@ pub use profile::{
     StepSpec, VariantWhen, ZoneSteps,
 };
 pub use profile_args::{declared_list, ArgSpec};
-pub use profile_bind::{arg_use, bind_args, preview_args, ArgUse};
+pub use profile_bind::{arg_use, bind_args, bound_values, preview_args, ArgUse};
 pub use profile_parse::{
     field_since, ignored_sections, parse_profile_file, parse_profiles, BrokenProfile, ProfileFile,
 };
@@ -50,6 +54,7 @@ pub use queue::{
     Assignment, ClientView, Declared, GroupUsage, Order, QueueEntry, Reservation, RunnerView,
     RunningJob, ServeLog, SLOT_PREFIX,
 };
+pub use ranking::Ranked;
 pub use requirements::{cache_env_var, MachineRef, Requirements};
 pub use routing::{check_runners, sort_by_preference, suitable, suitable_for};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};

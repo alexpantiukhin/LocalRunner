@@ -149,3 +149,22 @@ fn json_keeps_a_moved_record_whose_continuation_is_not_in_the_page() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["outcome"], "moved");
 }
+
+#[test]
+fn a_record_given_back_for_a_disk_retry_is_moved_although_it_failed() {
+    let failed = summary("j1", JobState::Failed, Some(ReasonCode::Moved));
+    assert!(is_moved(&failed));
+    assert_eq!(shown_state(&failed), "moved");
+    let rows = vec![
+        ("local".to_string(), failed),
+        ("vps".to_string(), summary("j1", JobState::Running, None)),
+    ];
+    assert_eq!(
+        continues_at(&rows, "local", &rows[0].1),
+        Some("vps".to_string())
+    );
+    let entries = json_entries(&rows);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["moved_from"], "local");
+    assert!(!is_moved(&summary("j2", JobState::Failed, None)));
+}

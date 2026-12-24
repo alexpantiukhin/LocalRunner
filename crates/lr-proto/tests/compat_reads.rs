@@ -175,6 +175,7 @@ fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
         runners: vec![],
         clients: vec![],
         rejected: None,
+        pool: None,
     };
     let mut v = serde_json::to_value(&view).unwrap();
     v["from_a_newer_minor"] = json!(1);

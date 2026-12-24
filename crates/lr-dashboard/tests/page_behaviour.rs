@@ -113,10 +113,6 @@ const CLOCK: &str = r#"
   clock += 5000;
   tickSecond();
   out.after = { grid: cell(), card: bar() };
-  $("pause").fire("click");
-  clock += 5000;
-  tickSecond();
-  out.paused = { grid: cell(), card: bar() };
 "#;
 
 #[test]
@@ -126,7 +122,6 @@ fn the_time_of_a_running_job_ticks_in_the_grid_and_in_the_card_without_a_new_sna
     assert_eq!(out["before"]["card"], "30s / 10m0s");
     assert_eq!(out["after"]["grid"], "35s / 20m0s", "{out}");
     assert_eq!(out["after"]["card"], "35s / 10m0s");
-    assert_eq!(out["paused"], out["after"], "a paused page stands still");
 }
 
 const RESTART: &str = r#"
@@ -351,7 +346,7 @@ fn the_history_pager_shows_the_position_and_asks_the_server_for_the_page_wanted(
     let mut done = v["jobs"][0].clone();
     done["list"] = serde_json::json!("history");
     v["jobs"].as_array_mut().unwrap().push(done);
-    v["history_page"] = serde_json::json!({"offset": 0, "limit": 100, "total": 250});
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 250});
     v["queue_count"] = serde_json::json!({"shown": 1, "total": 7});
     let scenario = r##"
       var urls = [], plainFetch = globalThis.fetch;
@@ -382,17 +377,283 @@ fn the_history_pager_shows_the_position_and_asks_the_server_for_the_page_wanted(
         "{out}"
     );
     assert_eq!(out["noteHidden"], false, "{out}");
-    assert_eq!(out["text"], "shown 1 of 250 runs, page 1 of 3", "{out}");
+    assert_eq!(out["text"], "shown 1 of 250 runs, page 1 of 13", "{out}");
     assert_eq!(out["prevDisabled"], true, "{out}");
     assert_eq!(out["nextDisabled"], false, "{out}");
     assert_eq!(
-        out["next"][0], "/api/snapshot?history_offset=100&history_limit=100",
+        out["next"][0], "/api/snapshot?history_offset=20&history_limit=20",
         "{out}"
     );
     assert_eq!(
         out["size"][0], "/api/snapshot?history_offset=0&history_limit=50",
         "a new page size starts from the first page: {out}"
     );
+}
+
+const LATER: &str = r##"
+  var later = [], plainTimeout = setTimeout;
+  globalThis.setTimeout = function (f, ms) { if (ms === 300) { later.push(f); return 0; } return plainTimeout(f, ms); };
+  var run_later = async function () { later.splice(0).forEach(function (f) { f(); }); await tick(); };
+  var set = function (id, value) { $(id).value = value; $(id).fire("input"); };
+  var jobs = function (id) { return $(id).children.map(function (r) { return r.attrs["data-job"]; }); };
+"##;
+
+#[test]
+fn history_asks_twenty_rows_and_sends_its_filters() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Passed,
+    ))
+    .unwrap();
+    let mut done = v["jobs"][0].clone();
+    done["list"] = serde_json::json!("history");
+    v["jobs"].as_array_mut().unwrap().push(done);
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 250});
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  sources[0].onopen(); await tick();
+  out.queueResult = $("f-result").hidden;
+  location.hash = "#tab=history";
+  handlers.hashchange(); await run_later();
+  out.historyResult = $("f-result").hidden;
+  out.first = urls[urls.length - 1];
+  $("hp-next").fire("click"); await tick();
+  set("f-result", "failed");
+  set("f-broker", "home");
+  set("f-zone", "lan");
+  await run_later();
+  out.filtered = urls[urls.length - 1];
+  out.rows = jobs("history-body").length;
+  set("f-text", "a b&c");
+  set("f-period", "3600");
+  await run_later();
+  out.encoded = urls[urls.length - 1];
+  location.hash = "#tab=history&project=alpha";
+  handlers.hashchange(); await run_later();
+  out.hashed = urls[urls.length - 1];
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "history_filters",
+    );
+    assert_eq!(out["queueResult"], true, "{out}");
+    assert_eq!(out["historyResult"], false, "{out}");
+    assert_eq!(
+        out["first"], "/api/snapshot?history_offset=0&history_limit=20",
+        "{out}"
+    );
+    assert_eq!(
+        out["filtered"],
+        "/api/snapshot?history_offset=0&history_limit=20&h_zone=lan&h_broker=home&h_result=failed",
+        "{out}"
+    );
+    assert_eq!(
+        out["rows"], 1,
+        "the server filtered the live history, the page does not filter it again: {out}"
+    );
+    assert_eq!(
+        out["encoded"],
+        "/api/snapshot?history_offset=0&history_limit=20&h_text=a%20b%26c&h_zone=lan&h_broker=home&h_period=3600&h_result=failed",
+        "{out}"
+    );
+    assert_eq!(
+        out["hashed"], "/api/snapshot?history_offset=0&history_limit=20&h_project=alpha",
+        "{out}"
+    );
+}
+
+#[test]
+fn queue_filters_by_zone_and_broker_and_has_no_state_or_profile() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Running,
+    ))
+    .unwrap();
+    v["jobs"][1]["broker"] = serde_json::json!("vps");
+    v["jobs"][1]["detail"]["summary"]["zone"] = serde_json::json!("remote");
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  var options = function () { return $("f-broker").children.map(function (o) { return o.attrs.value; }); };
+  out.all = jobs("queue-body");
+  out.brokers = options();
+  set("f-broker", "vps");
+  out.broker = jobs("queue-body");
+  out.chosen = { options: options(), value: $("f-broker").value };
+  set("f-broker", ""); set("f-zone", "remote");
+  out.zone = jobs("queue-body");
+  set("f-zone", ""); set("f-result", "passed");
+  out.result = jobs("queue-body");
+  location.hash = "#tab=queue&profile=zzz&state=zzz";
+  handlers.hashchange(); await run_later();
+  out.old = jobs("queue-body");
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "queue_filters",
+    );
+    let all = serde_json::json!(["j-run", "j-queued", "j-xss"]);
+    assert_eq!(out["all"], all, "{out}");
+    assert_eq!(out["brokers"], serde_json::json!(["", "home"]), "{out}");
+    assert_eq!(out["broker"], serde_json::json!(["j-queued"]), "{out}");
+    assert_eq!(
+        out["chosen"],
+        serde_json::json!({"options": ["", "home", "vps"], "value": "vps"}),
+        "a chosen broker the hub does not list stays: {out}"
+    );
+    assert_eq!(out["zone"], serde_json::json!(["j-queued"]), "{out}");
+    assert_eq!(out["result"], all, "the result filters history only: {out}");
+    assert_eq!(out["old"], all, "{out}");
+    let page = include_str!("../src/page.html");
+    assert!(!page.contains("f-profile") && !page.contains("f-state"));
+}
+
+#[test]
+fn a_saved_page_filters_its_history_by_zone_broker_and_result() {
+    let mut v: Value = serde_json::from_str(&running(
+        StepState::Queued,
+        StepState::Queued,
+        JobState::Running,
+    ))
+    .unwrap();
+    for (id, broker, zone, state) in [
+        ("ok", "home", "lan", "passed"),
+        ("bad", "home", "lan", "failed"),
+        ("far", "vps", "remote", "failed"),
+    ] {
+        let mut j = v["jobs"][0].clone();
+        j["list"] = serde_json::json!("history");
+        j["broker"] = serde_json::json!(broker);
+        j["detail"]["summary"]["job"] = serde_json::json!(id);
+        j["detail"]["summary"]["zone"] = serde_json::json!(zone);
+        j["detail"]["summary"]["state"] = serde_json::json!(state);
+        v["jobs"].as_array_mut().unwrap().push(j);
+    }
+    let scenario = format!(
+        "{LATER}{}",
+        r##"
+  location.hash = "#tab=history&result=failed";
+  handlers.hashchange();
+  out.failed = jobs("history-body").sort();
+  set("f-zone", "lan");
+  out.lan = jobs("history-body");
+  set("f-zone", ""); set("f-broker", "vps");
+  out.vps = jobs("history-body");
+"##
+    );
+    let out = run_snapshot(
+        "{ live: false, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "saved_history_filters",
+    );
+    assert_eq!(out["failed"], serde_json::json!(["bad", "far"]), "{out}");
+    assert_eq!(out["lan"], serde_json::json!(["bad"]), "{out}");
+    assert_eq!(out["vps"], serde_json::json!(["far"]), "{out}");
+}
+
+#[test]
+fn an_answer_that_arrives_after_a_newer_one_is_dropped() {
+    let older = running(StepState::Queued, StepState::Queued, JobState::Running);
+    let mut newer: Value = serde_json::from_str(&older).unwrap();
+    newer["queue_count"] = serde_json::json!({"shown": 3, "total": 9});
+    let scenario = format!(
+        r##"
+  var answers = [];
+  globalThis.fetch = function () {{
+    return new Promise(function (done) {{ answers.push(function (d) {{ done({{ ok: true, json: function () {{ return Promise.resolve(d); }} }}); }}); }});
+  }};
+  sources[0].onopen(); sources[0].onopen();
+  answers[1]({newer}); await tick();
+  answers[0]({older}); await tick();
+  out.note = $("queue-note").textContent;
+"##
+    );
+    let out = run(&scenario, "a_late_snapshot_answer_is_dropped");
+    assert_eq!(
+        out["note"], "shown 3 of 9 queued orders; the broker's list limit cut the rest",
+        "{out}"
+    );
+}
+
+const HELD: &str = r##"
+  var answers = [], asked = [];
+  globalThis.fetch = function (u) {
+    asked.push(String(u));
+    return new Promise(function (done) { answers.push(function (d) { done({ ok: true, json: function () { return Promise.resolve(d); } }); }); });
+  };
+  var note = function () { return $("queue-note").textContent; };
+"##;
+
+fn counted(total: u64) -> String {
+    let base = running(StepState::Queued, StepState::Queued, JobState::Running);
+    let mut v: Value = serde_json::from_str(&base).unwrap();
+    v["queue_count"] = serde_json::json!({"shown": 3, "total": total});
+    v.to_string()
+}
+
+fn cut(total: u64) -> String {
+    format!("shown 3 of {total} queued orders; the broker's list limit cut the rest")
+}
+
+#[test]
+fn a_slow_answer_is_shown_although_a_newer_request_is_already_on_its_way() {
+    let scenario = format!(
+        r##"{LATER}{HELD}
+  sources[0].onopen();
+  sources[0].listeners.update(); await run_later();
+  out.requests = asked.length;
+  answers[0]({first}); await tick();
+  out.first = note();
+  answers[1]({second}); await tick();
+  out.second = note();
+"##,
+        first = counted(8),
+        second = counted(9),
+    );
+    let out = run(&scenario, "a_slow_snapshot_answer_is_shown");
+    assert_eq!(out["requests"], 2, "{out}");
+    assert_eq!(out["first"], cut(8), "{out}");
+    assert_eq!(out["second"], cut(9), "{out}");
+}
+
+#[test]
+fn an_answer_for_filters_or_a_page_that_changed_is_dropped_before_the_next_request() {
+    let scenario = format!(
+        r##"{LATER}{HELD}
+  sources[0].onopen();
+  set("f-project", "a");
+  out.requests = asked.length;
+  answers[0]({stale}); await tick();
+  out.typed = note();
+  await run_later();
+  answers[1]({fresh}); await tick();
+  out.fresh = note();
+  sources[0].onopen();
+  $("hp-next").fire("click");
+  answers[2]({stale}); await tick();
+  out.paged = note();
+"##,
+        stale = counted(8),
+        fresh = counted(9),
+    );
+    let out = run(&scenario, "a_snapshot_answer_for_old_parameters_is_dropped");
+    assert_eq!(
+        out["requests"], 1,
+        "the new request waits for the timer: {out}"
+    );
+    assert_eq!(out["typed"], "", "{out}");
+    assert_eq!(out["fresh"], cut(9), "{out}");
+    assert_eq!(out["paged"], cut(9), "{out}");
 }
 
 #[test]
@@ -800,6 +1061,46 @@ fn unmanaged_runner(name: &str, state: &str, seen: bool) -> Value {
 }
 
 #[test]
+fn unmanaged_runners_collapse_into_one_line_that_expands() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
+    runners.push(unmanaged_runner("gh-held", "held", true));
+    runners.push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var rows = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === name; }}).length; }};
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var look = function () {{ return {{ text: $("tab-nodes").text(), held: rows("gh-held"), idle: rows("gh-idle"), expanded: more().attrs["aria-expanded"], card: $("node-card").hidden }}; }};
+  out.closed = look();
+  more().fire("click");
+  out.opened = look();
+  more().fire("click");
+  out.again = look();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "unmanaged_runners_collapse",
+    );
+    let text = out["closed"]["text"].as_str().unwrap();
+    assert!(text.contains("unmanaged: 2 · 1 busy"), "{text}");
+    for (step, rows, expanded) in [
+        ("closed", 0, "false"),
+        ("opened", 1, "true"),
+        ("again", 0, "false"),
+    ] {
+        assert_eq!(out[step]["held"], rows, "{step}: {out}");
+        assert_eq!(out[step]["idle"], rows, "{step}: {out}");
+        assert_eq!(out[step]["expanded"], expanded, "{step}: {out}");
+        assert_eq!(out[step]["card"], true, "{step}: {out}");
+    }
+}
+
+#[test]
 fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
     let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
@@ -809,6 +1110,7 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     let scenario = r##"
   location.hash = "#tab=nodes";
   handlers.hashchange();
+  (function walk(n) { if (n.className === "rn-more") n.fire("click"); (n.children || []).forEach(walk); })($("tab-nodes"));
   out.text = $("tab-nodes").text();
   var rows = [];
   (function walk(n) { if (n.attrs && n.attrs["data-runner"]) rows.push(n); (n.children || []).forEach(walk); })($("tab-nodes"));
@@ -863,6 +1165,7 @@ fn the_card_of_an_unmanaged_runner_has_no_empty_description_or_capability_rows()
         r##"{WALK}
   location.hash = "#tab=nodes";
   handlers.hashchange();
+  find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0].fire("click");
   var open = function (name) {{
     find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === name; }})[0].fire("click");
     return $("node-card-fields").text();
@@ -968,6 +1271,292 @@ fn the_nodes_tab_follows_a_live_event_that_changes_a_runner() {
         out["after"].as_str().unwrap().contains("Runners working0"),
         "{out}"
     );
+}
+
+#[test]
+fn a_live_update_keeps_the_zoomed_view() {
+    let mut after: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    after["runners"][0]["runners"][1]["busy"] = false.into();
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (pred) {{ return find($("tab-nodes"), pred)[0]; }};
+  var shown = function () {{ return one(function (n) {{ return n.className === "graph"; }}).style.transform; }};
+  var press = function (id) {{ one(function (n) {{ return n.attrs && n.attrs.id === id; }}).fire("click"); }};
+  press("g-full");
+  out.fit = shown();
+  press("g-in");
+  out.zoomed = shown();
+  nextData = {after}; sources[0].onopen(); await tick();
+  out.live = shown();
+  out.text = $("tab-nodes").text();
+  press("g-out");
+  out.back = shown();
+  press("g-in");
+  press("g-fit");
+  out.again = shown();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_live_update_keeps_the_zoomed_view",
+    );
+    let fit = out["fit"].as_str().unwrap();
+    assert!(
+        fit.starts_with("translate(") && fit.contains("scale("),
+        "{out}"
+    );
+    assert_ne!(out["zoomed"], out["fit"], "{out}");
+    assert_eq!(out["live"], out["zoomed"], "{out}");
+    assert!(
+        out["text"].as_str().unwrap().contains("Runners working0"),
+        "{out}"
+    );
+    assert_ne!(out["back"], out["live"], "{out}");
+    assert_eq!(out["again"], out["fit"], "{out}");
+}
+
+#[test]
+fn a_drag_pans_the_graph_and_swallows_the_click_after_it() {
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.className === name; }})[0]; }};
+  var view = one("graph-view"), shown = function () {{ return one("graph").style.transform; }};
+  var send = function (type, e) {{
+    var seen = {{ stopped: false }};
+    e.preventDefault = function () {{}};
+    e.stopPropagation = function () {{ seen.stopped = true; }};
+    (view.listeners[type] || []).forEach(function (f) {{ f(e); }});
+    return seen.stopped;
+  }};
+  var at = function (x, y) {{ return {{ pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }}; }};
+  find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "g-full"; }})[0].fire("click");
+  out.start = shown();
+  send("pointerdown", at(100, 100)); send("pointermove", at(102, 101));
+  out.nudged = shown();
+  send("pointerup", at(102, 101));
+  out.clickAfterNudge = send("click", {{}});
+  send("pointerdown", at(100, 100)); send("pointermove", at(150, 130));
+  out.dragged = shown();
+  send("pointerup", at(150, 130));
+  out.clickAfterDrag = send("click", {{}});
+  out.nextClick = send("click", {{}});
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_drag_pans_the_graph",
+    );
+    assert_eq!(out["nudged"], out["start"], "{out}");
+    assert_ne!(out["dragged"], out["start"], "{out}");
+    assert_eq!(out["clickAfterNudge"], false, "{out}");
+    assert_eq!(out["clickAfterDrag"], true, "{out}");
+    assert_eq!(out["nextClick"], false, "{out}");
+}
+
+#[test]
+fn the_graph_takes_the_height_left_below_it_in_the_window() {
+    let scenario = format!(
+        r##"{WALK}
+  var top = 260;
+  El.prototype.getBoundingClientRect = function () {{ return {{ left: 0, top: top }}; }};
+  window.innerHeight = 800;
+  Object.defineProperty(El.prototype, "clientHeight", {{ get: function () {{ return parseInt(this.style.height, 10) || 0; }} }});
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (name) {{ return find($("tab-nodes"), function (n) {{ return n.className === name; }})[0]; }};
+  var look = function () {{ return [one("graph-view").style.height, one("graph").style.transform]; }};
+  out.first = look();
+  top = 300; window.innerHeight = 600; handlers.resize();
+  out.resized = look();
+  window.innerHeight = 900; handlers.resize();
+  out.taller = look();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "the_graph_takes_the_height_left",
+    );
+    assert_eq!(out["first"][0], "528px", "{out}");
+    assert_eq!(out["resized"][0], "288px", "{out}");
+    assert_ne!(out["resized"][1], out["first"][1], "{out}");
+    assert_eq!(out["taller"][0], "588px", "{out}");
+}
+
+#[test]
+fn the_graph_is_fixed_until_it_is_expanded_to_the_full_screen() {
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var one = function (pred) {{ return find($("tab-nodes"), pred)[0]; }};
+  var view = one(function (n) {{ return n.className === "graph-view"; }});
+  var shown = function () {{ return one(function (n) {{ return n.className === "graph"; }}).style.transform; }};
+  var button = function (id) {{ return one(function (n) {{ return n.attrs && n.attrs.id === id; }}); }};
+  var state = function () {{
+    var full = button("g-full");
+    return {{ view: view.className, label: full.textContent, title: full.attrs.title,
+      hidden: ["g-in", "g-out", "g-fit"].map(function (id) {{ return button(id).hidden; }}) }};
+  }};
+  var prevented = false;
+  var send = function (type, e) {{
+    e.preventDefault = function () {{ prevented = true; }};
+    e.stopPropagation = function () {{}};
+    (view.listeners[type] || []).forEach(function (f) {{ f(e); }});
+  }};
+  var at = function (x, y) {{ return {{ pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }}; }};
+  var move = function () {{
+    send("wheel", {{ deltaY: -1, clientX: 10, clientY: 10 }});
+    send("pointerdown", at(100, 100)); send("pointermove", at(150, 130)); send("pointerup", at(150, 130));
+  }};
+  out.small = state(); out.fit = shown();
+  move(); out.moved = shown(); out.wheelTaken = prevented;
+  button("g-full").fire("click");
+  out.big = state();
+  move(); out.bigMoved = shown(); out.bigWheelTaken = prevented;
+  button("g-full").fire("click");
+  out.closed = state(); out.after = shown();
+  button("g-full").fire("click");
+  handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "BODY" }} }});
+  out.escaped = state();
+  button("g-full").fire("click");
+  $("help-dialog").open = true;
+  handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "BODY" }} }});
+  out.underDialog = state();
+  $("help-dialog").open = false;
+  location.hash = "#tab=queue";
+  handlers.hashchange();
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.returned = state();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "the_graph_is_fixed_until_it_is_expanded",
+    );
+    assert_eq!(out["small"]["view"], "graph-view", "{out}");
+    assert_eq!(out["small"]["label"], "Expand", "{out}");
+    assert_eq!(out["small"]["title"], "Expand to full screen", "{out}");
+    assert_eq!(
+        out["small"]["hidden"],
+        serde_json::json!([true, true, true]),
+        "{out}"
+    );
+    assert_eq!(out["moved"], out["fit"], "{out}");
+    assert_eq!(out["wheelTaken"], false, "{out}");
+    assert_eq!(out["big"]["view"], "graph-view full", "{out}");
+    assert_eq!(out["big"]["label"], "Collapse", "{out}");
+    assert_eq!(out["big"]["title"], "Exit full screen", "{out}");
+    assert_eq!(
+        out["big"]["hidden"],
+        serde_json::json!([false, false, false]),
+        "{out}"
+    );
+    assert_ne!(out["bigMoved"], out["fit"], "{out}");
+    assert_eq!(out["bigWheelTaken"], true, "{out}");
+    assert_eq!(out["closed"]["view"], "graph-view", "{out}");
+    assert_eq!(out["after"], out["fit"], "{out}");
+    assert_eq!(out["escaped"]["view"], "graph-view", "{out}");
+    assert_eq!(out["underDialog"]["view"], "graph-view full", "{out}");
+    assert_eq!(out["returned"]["view"], "graph-view", "{out}");
+}
+
+#[test]
+fn a_graph_far_down_the_page_takes_the_height_of_the_window() {
+    let scenario = format!(
+        r##"{WALK}
+  El.prototype.getBoundingClientRect = function () {{ return {{ left: 0, top: 700 }}; }};
+  window.innerHeight = 800;
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.height = find($("tab-nodes"), function (n) {{ return n.className === "graph-view"; }})[0].style.height;
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &nodes_snapshot(),
+        &scenario,
+        "a_graph_far_down_the_page",
+    );
+    assert_eq!(out["height"], "776px", "{out}");
+}
+
+#[test]
+fn a_search_that_matches_an_unmanaged_runner_opens_its_group() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    let runners = v["runners"][0]["runners"].as_array_mut().unwrap();
+    runners.push(unmanaged_runner("gh-held", "held", true));
+    runners.push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var rows = function () {{ return find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-runner"] === "gh-idle"; }}).length; }};
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var search = function (text) {{
+    var box = find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs.id === "node-search"; }})[0];
+    box.value = text; box.fire("input");
+  }};
+  search("gh-idle"); out.found = rows();
+  more().fire("click"); out.closedByHand = rows();
+  search("gh-idl"); out.again = rows();
+  search("home"); out.machine = rows();
+  search(""); out.cleared = rows();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "a_search_that_matches_an_unmanaged",
+    );
+    assert_eq!(out["found"], 1, "{out}");
+    assert_eq!(out["closedByHand"], 0, "{out}");
+    assert_eq!(out["again"], 1, "{out}");
+    assert_eq!(out["machine"], 0, "{out}");
+    assert_eq!(out["cleared"], 0, "{out}");
+}
+
+#[test]
+fn the_toggle_of_the_unmanaged_group_keeps_the_focus() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    v["runners"][0]["runners"]
+        .as_array_mut()
+        .unwrap()
+        .push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = format!(
+        r##"{WALK}
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  var more = function () {{ return find($("tab-nodes"), function (n) {{ return n.className === "rn-more"; }})[0]; }};
+  var press = function () {{ var b = more(); b.focus(); b.fire("click"); return [b !== more(), document.activeElement === more()]; }};
+  out.opened = press();
+  out.closed = press();
+  nextData = JSON.parse(JSON.stringify(nextData)); sources[0].onopen(); await tick();
+  out.live = document.activeElement === more();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "the_toggle_of_the_unmanaged_group",
+    );
+    assert_eq!(out["opened"], serde_json::json!([true, true]), "{out}");
+    assert_eq!(out["closed"], serde_json::json!([true, true]), "{out}");
+    assert_eq!(out["live"], true, "{out}");
 }
 
 #[test]
@@ -1536,6 +2125,48 @@ fn the_tab_is_on_a_queued_a_running_and_a_finished_job() {
             "{out}"
         );
     }
+}
+
+#[test]
+fn the_runners_tab_leaves_out_unmanaged_runners() {
+    let mut v: Value = serde_json::from_str(&cards_snapshot()).unwrap();
+    v["runners"][0]["runners"]
+        .as_array_mut()
+        .unwrap()
+        .push(unmanaged_runner("gh-idle", "idle", true));
+    let scenario = r##"
+  var idle = { broker: "home", runner: "gh-idle", fits: false, reasons: ["busy"], state: "online" };
+  routes["/api/explain/"] = { body: { fits: [
+    { broker: "home", runner: "box-1", fits: true, state: "online" }, idle
+  ] } };
+  var open = async function (key, row) {
+    row.fire("click"); await tick();
+    $("card-tab-runners").fire("click"); await tick();
+    out[key] = find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (n) { return n.attrs["data-runner"]; });
+  };
+  await open("queued", $("queue-body").children[1]);
+  location.hash = "#tab=history"; handlers.hashchange();
+  await open("finished", $("history-body").children[0]);
+  routes["/api/explain/"] = { body: { fits: [idle] } };
+  await open("only", $("history-body").children[1]);
+  out.text = $("card-runners").text();
+"##;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &format!("{NAV}\n  sources[0].onopen(); await tick();\n{scenario}"),
+        "the_runners_tab_leaves_out_unmanaged",
+    );
+    assert_eq!(out["queued"], serde_json::json!(["box-1"]), "{out}");
+    assert_eq!(out["finished"], serde_json::json!(["box-1"]), "{out}");
+    assert_eq!(out["only"], serde_json::json!([]), "{out}");
+    assert!(
+        out["text"]
+            .as_str()
+            .unwrap()
+            .contains("The broker knows no runner."),
+        "{out}"
+    );
 }
 
 #[test]
@@ -2258,4 +2889,302 @@ fn the_nodes_tab_shows_the_same_nodes_as_a_table_after_the_switch() {
     );
     let sorted = out["sorted"].as_array().unwrap();
     assert_eq!(sorted.len(), rows.len(), "{out}");
+}
+
+#[test]
+fn node_filters_apply_to_graph_and_table_and_live_in_the_address() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    for (name, available, runner) in [("vps", true, "far-1"), ("off", false, "gone-1")] {
+        v["brokers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": name, "zone": "remote", "available": available}));
+        let mut group = v["runners"][0].clone();
+        group["broker"] = name.into();
+        group["runners"].as_array_mut().unwrap().truncate(1);
+        group["runners"][0]["name"] = runner.into();
+        v["runners"].as_array_mut().unwrap().push(group);
+    }
+    let scenario = r##"
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  var tab = function (pred) { return find($("tab-nodes"), pred); };
+  var nodes = function () { return tab(function (n) { return n.attrs && n.attrs["data-node"]; }).map(function (n) { return n.attrs["data-node"]; }); };
+  var rows = function () { return tab(function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }).map(function (n) { return n.children[0].text(); }); };
+  var boxes = function () { return tab(function (n) { return n.tagName === "INPUT" && n.attrs.type === "checkbox" && n.attrs["data-broker"]; }); };
+  var select = function (label) { return tab(function (n) { return n.tagName === "SELECT" && n.attrs["aria-label"] === label; })[0]; };
+  location.hash = "#tab=nodes&n_broker=vps";
+  handlers.hashchange();
+  out.graph = nodes();
+  out.graphText = $("tab-nodes").text();
+  out.boxes = boxes().map(function (b) { return [b.attrs["data-broker"], b.checked]; });
+  tab(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  out.rows = rows();
+  out.tableText = $("tab-nodes").text();
+  var state = select("State");
+  out.states = state.children.map(function (o) { return o.attrs.value; });
+  state.value = "busy";
+  state.fire("change");
+  out.stateHash = location.hash;
+  var zone = select("Zone");
+  zone.value = "remote";
+  zone.fire("change");
+  var off = boxes()[2];
+  off.checked = true;
+  off.fire("change");
+  out.allHash = location.hash;
+  location.hash = "#tab=nodes";
+  handlers.hashchange();
+  out.reset = rows();
+  var box = boxes()[0];
+  box.checked = false;
+  box.fire("change");
+  out.uncheckedHash = location.hash;
+"##;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        scenario,
+        "node_filters_apply_to_graph_and_table",
+    );
+    assert_eq!(out["graph"], serde_json::json!(["home", "vps"]), "{out}");
+    for key in ["graphText", "tableText"] {
+        assert!(
+            out[key].as_str().unwrap().contains("hidden by filter: 5"),
+            "{out}"
+        );
+    }
+    assert_eq!(
+        out["boxes"],
+        serde_json::json!([["home", false], ["vps", true], ["off", false]]),
+        "{out}"
+    );
+    assert_eq!(out["rows"], serde_json::json!(["far-1", "vps"]), "{out}");
+    for state in ["online", "offline", "busy"] {
+        assert!(
+            out["states"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(state)),
+            "options come from the unfiltered rows: {out}"
+        );
+    }
+    let hash = out["stateHash"].as_str().unwrap();
+    assert!(hash.contains("n_state=busy"), "{out}");
+    assert!(hash.contains("n_broker=vps"), "{out}");
+    let all = out["allHash"].as_str().unwrap();
+    assert!(all.contains("n_zone=remote"), "{out}");
+    assert!(all.contains("n_broker=vps&n_broker=off"), "{out}");
+    assert!(
+        out["reset"].as_array().unwrap().len() > 5,
+        "no filter left: {out}"
+    );
+    let unchecked = out["uncheckedHash"].as_str().unwrap();
+    assert!(
+        unchecked.contains("n_broker=vps&n_broker=off") && !unchecked.contains("n_broker=home"),
+        "{out}"
+    );
+}
+
+const CELLS: &str = r##"
+  var labels = function (rows) { return rows.map(function (tr) { return tr.children.map(function (td) { return td.getAttribute("data-label"); }); }); };
+  out.queue = labels($("queue-body").children);
+  location.hash = "#tab=history";
+  handlers.hashchange();
+  out.history = labels($("history-body").children);
+  toNodes();
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  out.nodes = labels(find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }));
+  toQueue();
+  $("queue-body").children[0].fire("click"); await tick();
+  $("card-tab-runners").fire("click"); await tick();
+  out.fits = labels(find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }));
+"##;
+
+#[test]
+fn every_cell_names_its_column() {
+    let out = nav(CELLS, "every_cell_names_its_column");
+    for table in ["queue", "history", "nodes", "fits"] {
+        let rows = out[table].as_array().unwrap();
+        assert!(!rows.is_empty(), "{table}: {out}");
+        for row in rows {
+            let cells = row.as_array().unwrap();
+            assert!(!cells.is_empty(), "{table}: {out}");
+            for cell in cells {
+                assert!(!cell.as_str().unwrap().is_empty(), "{table}: {out}");
+            }
+        }
+    }
+    assert_eq!(out["queue"][0][0], "#", "{out}");
+    assert_eq!(out["queue"][0][1], "Job", "{out}");
+    assert_eq!(out["history"][0][1], "Result", "{out}");
+    assert_eq!(out["nodes"][0][0], "Name", "{out}");
+    assert_eq!(
+        out["fits"][0],
+        serde_json::json!(["Runner", "Zone", "Verdict", "Why not"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_menu_button_counts_the_filters_and_opens() {
+    let scenario = r##"
+  var text = function () { return $("menu-toggle").textContent; };
+  var open = function () { return document.body.className.split(" ").indexOf("menu-open") >= 0; };
+  out.initial = text();
+  $("f-project").value = "alpha"; $("f-project").fire("input");
+  $("f-zone").value = "local"; $("f-zone").fire("input");
+  out.two = text();
+  $("menu-toggle").fire("click");
+  out.opened = [open(), $("menu-toggle").getAttribute("aria-expanded")];
+  $("menu-toggle").fire("click");
+  out.closed = [open(), $("menu-toggle").getAttribute("aria-expanded")];
+  location.hash = "#tab=nodes&n_zone=lan";
+  handlers.hashchange();
+  out.nodes = text();
+  location.hash = "#tab=stats&ld_broker=home&ld_client=c-1";
+  handlers.hashchange();
+  out.stats = text();
+"##;
+    let out = nav(scenario, "the_menu_button_counts_the_filters_and_opens");
+    assert_eq!(out["initial"], "Filters", "{out}");
+    assert_eq!(out["two"], "Filters (2)", "{out}");
+    assert_eq!(out["opened"], serde_json::json!([true, "true"]), "{out}");
+    assert_eq!(out["closed"], serde_json::json!([false, "false"]), "{out}");
+    assert_eq!(out["nodes"], "Filters (1)", "{out}");
+    assert_eq!(out["stats"], "Filters (2)", "{out}");
+}
+
+#[test]
+fn the_sort_menu_sorts_like_a_header() {
+    let scenario = r##"
+  var ids = function () { return $("queue-body").children.map(function (r) { return r.attrs["data-job"]; }); };
+  var options = function () { return $("sort-col").children.map(function (o) { return o.attrs.value; }); };
+  var head = document.querySelectorAll("th[data-sort]").filter(function (th) { return th.dataset.sort === "project"; })[0];
+  head.fire("click");
+  out.header = ids();
+  out.headerHash = location.hash;
+  toQueue();
+  out.unsorted = { rows: ids(), col: $("sort-col").value, locked: $("sort-dir").disabled };
+  out.queueOptions = options();
+  $("sort-col").value = "project"; $("sort-col").fire("change");
+  out.picked = { rows: ids(), hash: location.hash, col: $("sort-col").value, locked: $("sort-dir").disabled };
+  $("sort-dir").fire("click");
+  out.flipped = location.hash;
+  location.hash = "#tab=history";
+  handlers.hashchange();
+  out.history = { col: $("sort-col").value, locked: $("sort-dir").disabled, options: options() };
+  $("sort-dir").fire("click");
+  out.historyFlipped = location.hash;
+  location.hash = "#tab=stats";
+  handlers.hashchange();
+  out.statsHidden = $("sort-bar").hidden;
+  toNodes();
+  out.graphHidden = $("sort-bar").hidden;
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click");
+  var rows = function () { return find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0; }).map(function (n) { return n.children[0].text(); }); };
+  out.table = { hidden: $("sort-bar").hidden, col: $("sort-col").value, options: options(), rows: rows() };
+  $("sort-dir").fire("click");
+  out.tableDown = rows();
+  $("sort-col").value = "kind"; $("sort-col").fire("change");
+  out.byKind = find($("tab-nodes"), function (n) { return n.tagName === "TH" && n.className === "asc"; }).map(function (n) { return n.textContent; });
+"##;
+    let out = nav(scenario, "the_sort_menu_sorts_like_a_header");
+    assert_eq!(out["picked"]["rows"], out["header"], "{out}");
+    assert_eq!(out["picked"]["hash"], out["headerHash"], "{out}");
+    assert_ne!(out["unsorted"]["rows"], out["header"], "{out}");
+    assert_eq!(out["unsorted"]["col"], "", "{out}");
+    assert_eq!(out["unsorted"]["locked"], true, "{out}");
+    assert_eq!(out["picked"]["col"], "project", "{out}");
+    assert_eq!(out["picked"]["locked"], false, "{out}");
+    let hash = out["picked"]["hash"].as_str().unwrap();
+    assert!(hash.contains("sort=project"), "{out}");
+    let flipped = out["flipped"].as_str().unwrap();
+    assert!(flipped.contains("sort=-project"), "{out}");
+    assert_eq!(out["queueOptions"][0], "", "{out}");
+    assert_eq!(out["queueOptions"][1], "position", "{out}");
+    assert_eq!(out["history"]["col"], "finished", "{out}");
+    assert_eq!(out["history"]["locked"], false, "{out}");
+    assert_eq!(out["history"]["options"][1], "job", "{out}");
+    let history = out["historyFlipped"].as_str().unwrap();
+    assert!(
+        history.contains("sort=finished") && !history.contains("sort=-finished"),
+        "{out}"
+    );
+    assert_eq!(out["statsHidden"], true, "{out}");
+    assert_eq!(out["graphHidden"], true, "{out}");
+    assert_eq!(out["table"]["hidden"], false, "{out}");
+    assert_eq!(out["table"]["col"], "name", "{out}");
+    assert_eq!(out["table"]["options"][0], "name", "{out}");
+    let up = out["table"]["rows"].as_array().unwrap();
+    let mut down = out["tableDown"].as_array().unwrap().clone();
+    down.reverse();
+    assert_eq!(up, &down, "{out}");
+    assert_eq!(out["byKind"], serde_json::json!(["Kind"]), "{out}");
+}
+
+const MENU: &str = r##"
+  var body = function () { return document.body.className.split(" ").indexOf("menu-open") >= 0; };
+  var open = function () { $("menu-toggle").fire("click"); };
+  var filtersIn = function (id) { return find($(id), function (n) { return (n.className || "").indexOf("node-filters") >= 0; }).length; };
+  var placed = function () { return { menu: filtersIn("menu-nodes"), tab: filtersIn("tab-nodes") }; };
+"##;
+
+#[test]
+fn the_phone_menu_closes_on_its_button_outside_tap_and_escape() {
+    let scenario = format!(
+        r##"{MENU}
+  open(); out.opened = body();
+  $("menu").listeners.click[0]({{ target: $("filters") }});
+  out.inside = body();
+  $("menu").fire("click");
+  out.outside = body();
+  open(); $("menu-close").fire("click");
+  out.button = body();
+  open(); handlers["doc:keydown"]({{ key: "Escape", target: {{ tagName: "INPUT", blur: function () {{}} }} }});
+  out.escape = body();
+  open(); narrow.matches = false; narrow.listeners.forEach(function (f) {{ f(narrow); }});
+  out.widened = body();
+  handlers["doc:keydown"]({{ key: "/", target: {{ tagName: "BODY" }}, preventDefault: function () {{}} }});
+  out.slashOnDesktop = body();
+"##
+    );
+    let out = nav(&scenario, "the_phone_menu_closes");
+    assert_eq!(out["opened"], true, "{out}");
+    assert_eq!(out["inside"], true, "{out}");
+    for closed in ["outside", "button", "escape", "widened", "slashOnDesktop"] {
+        assert_eq!(out[closed], false, "{closed}: {out}");
+    }
+}
+
+#[test]
+fn the_controls_of_the_current_tab_are_in_the_phone_menu() {
+    let scenario = format!(
+        r##"{MENU}
+  out.queue = $("ld-controls").hidden;
+  toNodes();
+  out.closed = placed();
+  open();
+  out.opened = placed();
+  var select = find($("menu-nodes"), function (n) {{ return n.tagName === "SELECT" && n.attrs["aria-label"] === "State"; }})[0];
+  select.value = "busy"; select.fire("change");
+  out.changed = placed();
+  $("menu-close").fire("click");
+  out.shut = placed();
+  open();
+  toQueue();
+  out.left = placed();
+  location.hash = "#tab=stats"; handlers.hashchange();
+  out.stats = $("ld-controls").hidden;
+"##
+    );
+    let out = nav(&scenario, "the_controls_of_the_current_tab");
+    let inline = serde_json::json!({"menu": 0, "tab": 1});
+    let popped = serde_json::json!({"menu": 1, "tab": 0});
+    assert_eq!(out["closed"], inline, "{out}");
+    assert_eq!(out["opened"], popped, "{out}");
+    assert_eq!(out["changed"], popped, "{out}");
+    assert_eq!(out["shut"], inline, "{out}");
+    assert_eq!(out["left"]["menu"], 0, "{out}");
+    assert_eq!(out["queue"], true, "{out}");
+    assert_eq!(out["stats"], false, "{out}");
 }

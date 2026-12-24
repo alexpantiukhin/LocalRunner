@@ -15,6 +15,7 @@ pub mod plugin_update;
 pub mod policy_edit_cmd;
 pub mod profile_cmd;
 pub mod profile_summary;
+pub mod progress;
 pub mod read_args;
 pub mod read_cmd;
 pub mod reload_cmd;
@@ -30,6 +31,7 @@ pub mod setup;
 pub mod slot_cmd;
 pub mod slow;
 pub mod snapshot_cmd;
+pub mod stop_window;
 pub mod timefmt;
 pub mod unmanaged_cmd;
 pub mod up_cmd;
@@ -178,6 +180,11 @@ pub enum Command {
     },
     /// Watch jobs; interrupting cancels nothing. One job prints the last 50 lines of its log
     /// (`--full`: all of it) and ends with its exit code; several jobs (or `--as` alone) print one result line per job.
+    ///
+    /// Exit code without `--json`: the job's own code. With `--json`: 0 passed, 1 did not pass
+    /// (rejected included), 3 the connection to the hub was lost, 4 `--timeout` ran out, 5 the
+    /// wait itself failed (also without `--json`). Several jobs: the first non-zero code; with
+    /// `--json` 3, 4 and 5 win over 1.
     Wait {
         /// The jobs; with none, the active jobs of `--as` (else its last job).
         #[arg(required_unless_present = "label")]
@@ -268,7 +275,8 @@ pub enum Command {
             conflicts_with_all = ["job", "html"]
         )]
         recent: Option<timefmt::Recent>,
-        /// Print JSON.
+        /// Print JSON; with `JOB` it has a top-level `state` and `finished` (both `null` when the
+        /// broker gave no record).
         #[arg(long)]
         json: bool,
         /// The HTML snapshot instead of text.
@@ -660,6 +668,42 @@ async fn policy(
         PolicyAction::RemoveLocalUser { name, flags } => (Record::RemoveLocalUser { name }, flags),
         PolicyAction::AddShared { members, flags } => (Record::AddShared { members }, flags),
         PolicyAction::RemoveShared { members, flags } => (Record::RemoveShared { members }, flags),
+        PolicyAction::AddBrokerRule {
+            name,
+            when,
+            order,
+            zone_order,
+            strategy,
+            flags,
+        } => (
+            Record::AddBrokerRule {
+                name,
+                when,
+                order,
+                zone_order,
+                strategy,
+            },
+            flags,
+        ),
+        PolicyAction::RemoveBrokerRule { name, flags } => {
+            (Record::RemoveBrokerRule { name }, flags)
+        }
+        PolicyAction::AddRunnerRule {
+            name,
+            when,
+            runners,
+            flags,
+        } => (
+            Record::AddRunnerRule {
+                name,
+                when,
+                runners,
+            },
+            flags,
+        ),
+        PolicyAction::RemoveRunnerRule { name, flags } => {
+            (Record::RemoveRunnerRule { name }, flags)
+        }
     };
     let args = RecordArgs {
         record,
@@ -773,7 +817,12 @@ pub async fn run(cli: Cli) -> i32 {
             full,
             broker,
             timeout,
-        } => jobs::wait_jobs(&layout, jobs, label, json, full, broker, timeout).await,
+        } => jobs::wait_jobs(&layout, jobs, label, json, full, broker, timeout)
+            .await
+            .or_else(|e| {
+                eprintln!("error: {e}");
+                Ok(jobs::EXIT_WAIT_FAILED)
+            }),
         Command::Jobs {
             label,
             active,
@@ -927,20 +976,31 @@ pub async fn run(cli: Cli) -> i32 {
                     service_cmd::install_service_opts(&layout, dry_run, no_start)
                 })
             }
-            BrokerAction::UpdateService { dry_run } => {
+            BrokerAction::UpdateService {
+                dry_run,
+                not_after,
+                window,
+            } => {
+                let window = not_after
+                    .zip(window)
+                    .map(|(ms, dir)| stop_window::StopWindow {
+                        not_after: lr_core::Timestamp(ms),
+                        dir,
+                    });
                 let need = rights::Need {
                     what: "broker update-service",
                     why: "replace the broker service's copy of the binary and restart the service",
                 };
                 let mut args = rights::layout_args(&layout);
                 args.extend(["broker".into(), "update-service".into()]);
+                args.extend(window.iter().flat_map(stop_window::StopWindow::args));
                 if !dry_run && !elevated_child {
                     let running = upgrade_jobs::activity(&layout).await.running_jobs.len();
                     println!("{}", service_cmd::jobs_line(running));
                 }
                 let session = rights::session(dry_run, no_elevate, elevated_child);
                 rights::run_with_rights(&need, &session, &args, || {
-                    service_cmd::update_service(dry_run)
+                    service_cmd::update_service(dry_run, window.as_ref())
                 })
             }
             BrokerAction::Add {
@@ -1184,21 +1244,13 @@ pub async fn run(cli: Cli) -> i32 {
                     }
                 }
             }
-            let offered =
+            let checked =
                 upgrade_cmd::offers_service_update(relay, dry_run, layout.broker_is_service())
                     && upgrade_cmd::offers_service_update_after(&code);
-            if !offered {
+            if !checked {
                 code
             } else {
-                let need = rights::Need {
-                    what: "broker update-service",
-                    why: "replace the broker service's copy of the binary and restart the service",
-                };
-                let mut args = rights::layout_args(&layout);
-                args.extend(["broker".into(), "update-service".into()]);
-                let session = rights::session(false, no_elevate, elevated_child);
                 let upgraded = code.unwrap_or(0);
-                let updated = rights::offer_consent(&need, &session, &args, yes);
                 let os = crate::os_service::Os::current();
                 let read = upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
                     .map(|v| v.text);
@@ -1218,7 +1270,7 @@ pub async fn run(cli: Cli) -> i32 {
                 }
                 Ok(upgrade_cmd::exit_with_service(
                     upgraded,
-                    updated.unwrap_or(0),
+                    0,
                     warning.is_some(),
                 ))
             }

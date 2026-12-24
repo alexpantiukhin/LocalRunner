@@ -9,6 +9,9 @@ use lr_core::{JobId, Timestamp, Zone};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 #[derive(Default)]
 struct HubState {
@@ -17,6 +20,7 @@ struct HubState {
     brokers: BTreeMap<String, BrokerLink>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     failures: BTreeMap<&'static str, usize>,
+    holds: BTreeMap<&'static str, Hold>,
     job_id_floor: u64,
 }
 
@@ -51,15 +55,35 @@ impl MemoryHubStore {
         }
     }
 
-    /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`) fail with
-    /// [`StoreError::Io`] and change nothing.
+    /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`, `set_spec`,
+    /// `rebroker`, `finish`) fail with [`StoreError::Io`] and change nothing.
     pub fn fail(&self, op: &'static str, times: usize) {
         self.state.lock().unwrap().failures.insert(op, times);
+    }
+
+    /// Stops the next call of the operation `op` (`rebroker`, `set_spec`) before it changes anything: the
+    /// first channel reports that the call is made, a send on the second one lets it go on.
+    pub fn hold(&self, op: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, on_entered) = oneshot::channel();
+        let (release, on_release) = oneshot::channel();
+        let mut s = self.state.lock().unwrap();
+        s.holds.insert(op, (entered, on_release));
+        (on_entered, release)
     }
 
     /// Content of a log copy written with `append_log_copy`.
     pub fn file(&self, path: &Path) -> Option<Vec<u8>> {
         self.state.lock().unwrap().files.get(path).cloned()
+    }
+}
+
+impl MemoryHubStore {
+    async fn held(&self, op: &'static str) {
+        let held = self.state.lock().unwrap().holds.remove(op);
+        if let Some((entered, release)) = held {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
     }
 }
 
@@ -109,6 +133,15 @@ impl HubStore for MemoryHubStore {
         Ok(())
     }
 
+    async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError> {
+        self.held("set_spec").await;
+        let mut s = self.state.lock().unwrap();
+        s.injected("set_spec")?;
+        let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
+        order.spec_json = Some(spec_json.to_string());
+        Ok(())
+    }
+
     async fn accept_seq(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
         let mut s = self.state.lock().unwrap();
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
@@ -117,6 +150,7 @@ impl HubStore for MemoryHubStore {
 
     async fn finish(&self, job: &JobId) -> Result<(), StoreError> {
         let mut s = self.state.lock().unwrap();
+        s.injected("finish")?;
         s.active.remove(job).ok_or_else(|| missing(job))?;
         s.outbox.discard("", job);
         Ok(())
@@ -161,7 +195,9 @@ impl HubStore for MemoryHubStore {
         payload: String,
         at: Timestamp,
     ) -> Result<u64, StoreError> {
+        self.held("rebroker").await;
         let mut s = self.state.lock().unwrap();
+        s.injected("rebroker")?;
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
         order.broker = None;
         order.last_seq = 0;

@@ -191,6 +191,10 @@ pub struct Profile {
     /// The profile of the full run whose values bound this one (`full = "<profile>"`).
     #[serde(default)]
     pub full: Option<String>,
+    /// Whether the job may be retried on another runner after a disk failure that happened
+    /// after a step had started.
+    #[serde(default)]
+    pub retry_on_disk: bool,
     /// Memory in MB.
     pub mem_mb: Option<u64>,
     /// CPU count.

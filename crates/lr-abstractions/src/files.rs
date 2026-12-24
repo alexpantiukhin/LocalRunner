@@ -44,4 +44,12 @@ pub trait Files: Send + Sync {
 
     /// Names of the files directly inside `dir`, sorted; a missing directory has none.
     async fn list_files(&self, dir: &Path) -> Result<Vec<String>, FilesError>;
+
+    /// Whether `path` itself is a symbolic link or, on Windows, a junction; a missing path is
+    /// not one.
+    async fn is_link(&self, path: &Path) -> Result<bool, FilesError>;
+
+    /// Names of the directories directly inside `dir`, sorted; symbolic links are not
+    /// followed and are not listed; a missing directory has none.
+    async fn list_dirs(&self, dir: &Path) -> Result<Vec<String>, FilesError>;
 }

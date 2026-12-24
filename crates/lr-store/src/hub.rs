@@ -190,6 +190,22 @@ impl HubStore for SqliteHubStore {
             .await
     }
 
+    async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError> {
+        let (job, spec_json) = (job.clone(), spec_json.to_string());
+        self.db
+            .run(move |c| {
+                let n = c.execute(
+                    "UPDATE active_order SET spec_json = ?2 WHERE job_id = ?1",
+                    params![job.0, spec_json],
+                )?;
+                if n == 0 {
+                    return Err(not_found(format!("active order {job}")));
+                }
+                Ok(())
+            })
+            .await
+    }
+
     async fn accept_seq(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
         let job = job.clone();
         self.db

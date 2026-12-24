@@ -348,7 +348,7 @@ fn entry(name: &str, bytes: u64, last_used: u64) -> CacheEntry {
             project: "p".into(),
             name: name.into(),
         },
-        path: format!("/c/{name}"),
+        path: state_dir().join("cache").join(name).display().to_string(),
         bytes,
         last_used: Timestamp(last_used),
     }

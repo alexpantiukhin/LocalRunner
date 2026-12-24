@@ -1,7 +1,9 @@
 mod common;
 
 use common::{client, entry, entry_with, req, set};
-use lr_core::{glob_match, ClientView, Condition, NumAttr, NumTest, Order, StrAttr, StrTest, Term};
+use lr_core::{
+    glob_match, ClientView, Condition, NumAttr, NumTest, Order, RawWhen, StrAttr, StrTest, Term,
+};
 
 fn order() -> Order {
     entry("j", "ci", 0).order
@@ -304,5 +306,37 @@ fn describe_names_every_part() {
          tag glob \"x*\", platform != \"mac\", cpu < 4, disk_mb in [1, 2], timeout_s <= 9, \
          mem_mb > 1, mem_mb >= 2, mem_mb = 3, mem_mb != 4, \
          any of (client_label = \"a\" | project = \"p\"), not (tag = \"t\")"
+    );
+}
+
+fn when(text: &str) -> Condition {
+    toml::from_str::<RawWhen>(text)
+        .unwrap()
+        .into_condition()
+        .unwrap()
+}
+
+#[test]
+fn profile_is_a_declared_attribute() {
+    let cond = when(r#"profile = "rust-gate""#);
+    let mut o = order();
+    o.declared.profile = Some("rust-gate".into());
+    assert!(cond.matches(&o, &c("ci")));
+    o.declared.profile = Some("rust-fmt".into());
+    assert!(!cond.matches(&o, &c("ci")));
+    assert_eq!(cond.declared_names(), vec!["profile"]);
+}
+
+#[test]
+fn trusted_names_walks_the_tree() {
+    let cond = when(
+        r#"
+any = [{ client_key = "k" }, { not = { machine_id = "m" } }]
+client_label = { prefix = "c" }
+"#,
+    );
+    assert_eq!(
+        cond.trusted_names(),
+        vec!["client_key", "client_label", "machine_id"]
     );
 }

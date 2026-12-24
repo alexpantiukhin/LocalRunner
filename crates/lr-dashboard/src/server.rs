@@ -1,12 +1,12 @@
 use crate::guard::{data_error, guard, random_hex, AppState, LaunchTokens};
-use crate::snapshot::{render, render_snapshot, Mode, SCRIPT, STYLE};
+use crate::snapshot::{render, Mode, SCRIPT, STYLE};
 use crate::{actions, sse};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
-use lr_abstractions::{DataSource, HistoryWindow, LoadQuery};
+use lr_abstractions::{DataSource, HistorySearch, HistoryWindow, LoadQuery};
 use lr_core::JobId;
 use lr_proto::DashboardSnapshot;
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,18 @@ struct IndexQuery {
 struct SnapshotQuery {
     history_offset: Option<u64>,
     history_limit: Option<u64>,
+    h_text: Option<String>,
+    h_project: Option<String>,
+    h_source: Option<String>,
+    h_label: Option<String>,
+    h_runner: Option<String>,
+    h_zone: Option<String>,
+    h_broker: Option<String>,
+    h_result: Option<String>,
+    h_period: Option<String>,
 }
+
+const HISTORY_PAGE: u64 = 20;
 
 impl<D> Dashboard<D>
 where
@@ -197,7 +208,6 @@ where
             .route("/", get(index::<D>))
             .route("/app.js", get(script))
             .route("/app.css", get(style))
-            .route("/snapshot.html", get(snapshot_file::<D>))
             .route("/api/snapshot", get(snapshot_json::<D>))
             .route("/api/log/{job}", get(log::<D>))
             .route("/api/explain/{job}", get(explain::<D>))
@@ -309,7 +319,11 @@ where
         )
             .into_response();
     }
-    match state.source.snapshot().await {
+    let first = HistoryWindow {
+        limit: Some(HISTORY_PAGE),
+        ..Default::default()
+    };
+    match state.source.snapshot_page(first).await {
         Ok(snapshot) => html(render(&snapshot, Mode::Live { csrf: &state.csrf })),
         Err(e) => data_error(&e),
     }
@@ -338,29 +352,29 @@ async fn snapshot_json<D>(
 where
     D: DataSource<Snapshot = DashboardSnapshot> + 'static,
 {
+    let period_s = match named(query.h_period).map(|p| p.parse::<u64>()) {
+        Some(Err(_)) => {
+            return (StatusCode::BAD_REQUEST, "h_period is a number of seconds").into_response()
+        }
+        period => period.and_then(Result::ok),
+    };
     let window = HistoryWindow {
         offset: query.history_offset.unwrap_or(0),
         limit: query.history_limit,
+        search: HistorySearch {
+            text: named(query.h_text),
+            project: named(query.h_project),
+            source: named(query.h_source),
+            label: named(query.h_label),
+            runner: named(query.h_runner),
+            zone: named(query.h_zone),
+            broker: named(query.h_broker),
+            result: named(query.h_result),
+            period_s,
+        },
     };
     match state.source.snapshot_page(window).await {
         Ok(snapshot) => Json(snapshot).into_response(),
-        Err(e) => data_error(&e),
-    }
-}
-
-async fn snapshot_file<D>(State(state): State<Arc<AppState<D>>>) -> Response
-where
-    D: DataSource<Snapshot = DashboardSnapshot> + 'static,
-{
-    match state.source.snapshot().await {
-        Ok(snapshot) => {
-            let mut resp = html(render_snapshot(&snapshot, &[]));
-            resp.headers_mut().insert(
-                header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"queue.html\""),
-            );
-            resp
-        }
         Err(e) => data_error(&e),
     }
 }

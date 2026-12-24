@@ -97,6 +97,9 @@ pub trait HubStore: Send + Sync {
     /// Sets or clears the broker of an active order.
     async fn set_broker(&self, job: &JobId, broker: Option<&str>) -> Result<(), StoreError>;
 
+    /// Replaces the stored order (`spec_json`) of an active order; `NotFound` without one.
+    async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError>;
+
     /// Records message `seq` received from the broker: `true` for the next seq
     /// (`last_seq + 1`, which it becomes), `false` for a repeat (`seq <= last_seq`),
     /// [`StoreError::SeqGap`] beyond the next. After [`HubStore::finish`] the order is gone

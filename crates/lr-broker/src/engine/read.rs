@@ -29,6 +29,7 @@ fn needs_of(job: &super::Job) -> JobNeeds {
     JobNeeds {
         requirements: job.entry.order.requirements.clone(),
         args: job.spec.args.iter().cloned().collect(),
+        bound_args: job.spec.bound_args.clone(),
         zones_default: job.spec.zones_default,
     }
 }
@@ -474,7 +475,7 @@ impl Engine {
         };
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => {
-                let refused = self.refused(&j.entry.client, &j.entry.order.requirements);
+                let refused = self.refused(&j.entry);
                 if refused.is_empty() {
                     text
                 } else {
@@ -499,13 +500,21 @@ impl Engine {
             }
             _ => text,
         };
+        let preferred = self
+            .find(key)
+            .filter(|_| a.sees_fields())
+            .and_then(|j| self.policy.policy().runner_order_reason(&j.entry));
+        let text = match preferred {
+            Some(reason) => format!("{text}\nrunner order: {reason}"),
+            None => text,
+        };
         let detail = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => self.wait_detail(viewer, key),
             _ => None,
         };
         let fits = match (a.sees_fields(), self.find(key)) {
             (false, _) => None,
-            (true, Some(j)) => Some(self.fit_list(&j.entry.client, &j.entry.order.requirements)),
+            (true, Some(j)) => Some(self.fit_list_of(&j.entry)),
             (true, None) => crate::api::stored_needs(&rec)
                 .map(|needs| self.fit_list_for_intake(asker, &needs.requirements)),
         };

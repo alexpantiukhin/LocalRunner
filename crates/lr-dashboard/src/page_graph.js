@@ -1,9 +1,7 @@
 var GRAPH_ZONES = ["shared", "lan", "remote"];
 var GRAPH_TAGS_SHOWN = 4;
 var GRAPH_LONG_OFFLINE_S = 7 * 24 * 3600;
-var GRAPH_RING = { shared: 260, lan: 340, remote: 420 };
-var GRAPH_ANGLE = { shared: -62, lan: 18, remote: -138 };
-var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, pad: 10, gap: 8, minW: 260, margin: 12 };
+var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, more: 24, ringStep: 4, pad: 10, gap: 8, minW: 260, margin: 12 };
 
 function graphZone(zone) {
   return zone === "local" || zone === "shared" || zone === "lan" ? zone : "remote";
@@ -91,6 +89,7 @@ function graphMachine(name, entry, jobs, showAll) {
     containerOs: null,
     roles: ["broker"],
     hidden: 0,
+    matched: true,
     host: [],
     container: []
   };
@@ -104,9 +103,10 @@ function graphMachine(name, entry, jobs, showAll) {
     for (var i = 0; i < runners.length; i++) { if (runners[i].caps_os) return runners[i].caps_os; }
     return runners.length ? runners[0].os : null;
   };
-  m.containerOs = m.container.length ? firstOs(m.container) : null;
-  m.os = m.host.length ? firstOs(m.host) : m.containerOs;
-  [m.host, m.container].forEach(function (runners) {
+  var host = m.host.filter(graphManaged), container = m.container.filter(graphManaged);
+  m.containerOs = container.length ? firstOs(container) : null;
+  m.os = host.length ? firstOs(host) : m.containerOs;
+  [host, container].forEach(function (runners) {
     if (m.diskFreeMb !== null) return;
     runners.forEach(function (r) {
       if (r.diskMb !== null && (m.diskFreeMb === null || r.diskMb > m.diskFreeMb)) m.diskFreeMb = r.diskMb;
@@ -150,7 +150,26 @@ function buildGraph(data, opts) {
   machines.forEach(function (m) { if (centre === null && m.zone === "local") centre = m.broker; });
   machines.forEach(function (m) { if (m.broker === centre) m.roles.push("hub"); });
   var totals = graphTotals(machines, data.jobs || []);
-  return { centre: centre, machines: graphFilter(machines, centre, opts && opts.query), totals: totals };
+  var narrowed = graphNarrow(machines, centre, opts || {});
+  return { centre: centre, machines: graphFilter(narrowed.machines, centre, opts && opts.query), totals: totals, hidden: narrowed.hidden };
+}
+
+function graphNarrow(machines, centre, opts) {
+  var brokers = opts.brokers || [], zone = opts.zone || "", state = opts.state || "", hidden = 0;
+  var kept = machines.filter(function (m) {
+    var chosen = !brokers.length || brokers.indexOf(m.broker) >= 0;
+    var keep = function (r) {
+      var passes = chosen && (!zone || (r.zone || m.zone) === zone) && (!state || r.state === state);
+      if (!passes) hidden += 1;
+      return passes;
+    };
+    m.matched = chosen && (!zone || m.zone === zone) && (!state || m.state === state);
+    if (!m.matched) hidden += 1;
+    m.host = m.host.filter(keep);
+    m.container = m.container.filter(keep);
+    return m.matched || m.broker === centre || m.host.length + m.container.length > 0;
+  });
+  return { machines: kept, hidden: hidden };
 }
 
 function graphFilter(machines, centre, query) {
@@ -166,12 +185,22 @@ function graphFilter(machines, centre, query) {
   });
 }
 
-function graphSize(m) {
-  var c = GRAPH_CARD, cols = (m.host.length ? 1 : 0) + (m.container.length ? 1 : 0);
-  var rows = Math.max(m.host.length, m.container.length);
+function graphUnmanaged(r) {
+  return r.kind === "unmanaged";
+}
+
+function graphManaged(r) {
+  return r.kind !== "unmanaged";
+}
+
+function graphSize(m, open) {
+  var c = GRAPH_CARD, host = m.host.filter(graphManaged), container = m.container.filter(graphManaged);
+  var cols = (host.length ? 1 : 0) + (container.length ? 1 : 0), rows = Math.max(host.length, container.length);
+  var other = m.host.length + m.container.length - host.length - container.length;
   return {
     w: Math.max(c.minW, cols * (c.runnerW + c.gap) - c.gap + 2 * c.pad),
-    h: c.head + (rows ? c.section + rows * (c.runnerH + c.gap) - c.gap : 0) + c.pad
+    h: c.head + (rows ? c.section + rows * (c.runnerH + c.gap) - c.gap : 0) +
+      (other ? c.more + (open ? other * (c.runnerH + c.gap) : 0) : 0) + c.pad
   };
 }
 
@@ -180,39 +209,56 @@ function graphClash(a, b) {
   return a.x < b.x + b.w + g && b.x < a.x + a.w + g && a.y < b.y + b.h + g && b.y < a.y + a.h + g;
 }
 
-function graphPlace(list, sizes, zone, scale) {
-  var rx = GRAPH_RING[zone] * 1.45 * scale, ry = GRAPH_RING[zone] * 0.85 * scale;
-  return list.map(function (m, i) {
-    var a = (GRAPH_ANGLE[zone] + i * 360 / list.length) * Math.PI / 180, s = sizes[m.broker];
-    return { broker: m.broker, x: Math.cos(a) * rx - s.w / 2, y: Math.sin(a) * ry - s.h / 2, w: s.w, h: s.h };
+function graphPlace(list, sizes, angles, rx) {
+  return list.map(function (m) {
+    var a = angles[m.broker], s = sizes[m.broker];
+    return { broker: m.broker, x: Math.cos(a) * rx - s.w / 2, y: Math.sin(a) * rx * 0.6 - s.h / 2, w: s.w, h: s.h };
   });
 }
 
-function layoutGraph(model) {
-  var sizes = {}, boxes = {}, placed = [], rings = [], reach = 0;
-  model.machines.forEach(function (m) { sizes[m.broker] = graphSize(m); });
+function graphFit(w, h, vw, vh) {
+  var k = Math.min(1, vw / w, vh / h);
+  return { k: k, x: (vw - w * k) / 2, y: (vh - h * k) / 2 };
+}
+
+function graphZoom(view, factor, cx, cy) {
+  var k = Math.min(3, Math.max(0.05, view.k * factor)), r = k / view.k;
+  return { k: k, x: cx - (cx - view.x) * r, y: cy - (cy - view.y) * r };
+}
+
+function graphPan(view, dx, dy) {
+  return { k: view.k, x: view.x + dx, y: view.y + dy };
+}
+
+function layoutGraph(model, open) {
+  var sizes = {}, boxes = {}, placed = [], rings = [], angles = {}, rx = 0;
+  model.machines.forEach(function (m) { sizes[m.broker] = graphSize(m, !!(open && open[m.broker])); });
   if (model.centre !== null) {
     var s = sizes[model.centre], c = { broker: model.centre, x: -s.w / 2, y: -s.h / 2, w: s.w, h: s.h };
     boxes[c.broker] = c; placed.push(c);
   }
-  GRAPH_ZONES.forEach(function (zone) {
-    var list = model.machines.filter(function (m) {
-      return m.broker !== model.centre && (m.zone === zone || (zone === "shared" && m.zone === "local"));
-    });
-    if (!list.length) return;
-    var scale = Math.max(1, reach * 1.12 / (GRAPH_RING[zone] * 1.45)), tries = 0, put;
+  var lists = GRAPH_ZONES.map(function (zone) {
+    return {
+      zone: zone,
+      list: model.machines.filter(function (m) {
+        return m.broker !== model.centre && (m.zone === zone || (zone === "shared" && m.zone === "local"));
+      })
+    };
+  }).filter(function (ring) { return ring.list.length; });
+  var around = lists.reduce(function (all, ring) { return all.concat(ring.list); }, []);
+  around.forEach(function (m, i) { angles[m.broker] = i * 2 * Math.PI / around.length; });
+  lists.forEach(function (ring) {
+    var put, clash;
     do {
-      put = graphPlace(list, sizes, zone, scale);
-      var clash = put.some(function (b, i) {
+      rx += GRAPH_CARD.ringStep;
+      put = graphPlace(ring.list, sizes, angles, rx);
+      clash = put.some(function (b, i) {
         return placed.some(function (p) { return graphClash(b, p); }) ||
           put.some(function (o, j) { return j > i && graphClash(b, o); });
       });
-      if (clash) scale *= 1.12;
-      tries += 1;
-    } while (clash && tries < 80);
+    } while (clash);
     put.forEach(function (b) { boxes[b.broker] = b; placed.push(b); });
-    reach = GRAPH_RING[zone] * 1.45 * scale;
-    rings.push({ zone: zone, cx: 0, cy: 0, rx: reach, ry: GRAPH_RING[zone] * 0.85 * scale });
+    rings.push({ zone: ring.zone, cx: 0, cy: 0, rx: rx, ry: rx * 0.6 });
   });
   var lo = { x: 0, y: 0 }, hi = { x: 0, y: 0 };
   placed.forEach(function (b) {
@@ -227,11 +273,30 @@ function layoutGraph(model) {
   Object.keys(boxes).forEach(function (k) {
     var b = boxes[k]; out[k] = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
   });
+  var spots = [0, -90, 90, 180, -45, 45, -135, 135, -67, 67, -112, 112, -22, 22, -157, 157];
+  var taken = [];
+  var label = function (r) {
+    var at = spots.map(function (deg) {
+      var a = deg * Math.PI / 180;
+      return { x: dx + r.rx * Math.cos(a), y: dy + r.ry * Math.sin(a) - 6 };
+    });
+    var free = at.filter(function (p) {
+      var text = { x: p.x - 25, y: p.y - 14, w: 50, h: 18 };
+      return !Object.keys(out).some(function (k) { return graphClash(text, out[k]); }) &&
+        !taken.some(function (o) { return Math.abs(o.x - p.x) < 50 && Math.abs(o.y - p.y) < 18; });
+    });
+    var put = free[0] || at[0];
+    taken.push(put);
+    return put;
+  };
   return {
     width: hi.x - lo.x + 2 * pad,
     height: hi.y - lo.y + 2 * pad,
     centre: { x: dx, y: dy },
-    rings: rings.map(function (r) { return { zone: r.zone, cx: dx, cy: dy, rx: r.rx, ry: r.ry }; }),
+    rings: rings.map(function (r) {
+      var p = label(r);
+      return { zone: r.zone, cx: dx, cy: dy, rx: r.rx, ry: r.ry, lx: p.x, ly: p.y };
+    }),
     boxes: out
   };
 }

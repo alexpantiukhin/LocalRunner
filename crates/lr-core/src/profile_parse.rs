@@ -134,6 +134,8 @@ struct RawProfile {
     steps: Option<Vec<RawStep>>,
     timeout_s: Option<u64>,
     full: Option<String>,
+    #[serde(default)]
+    retry_on_disk: bool,
     mem_mb: Option<u64>,
     cpu: Option<u32>,
     disk_mb: Option<u64>,
@@ -579,6 +581,7 @@ fn build(
         platforms: needs.platforms.unwrap_or_default(),
         timeout_s: declared_timeout,
         full: raw.full,
+        retry_on_disk: raw.retry_on_disk,
         mem_mb: needs.mem_mb,
         cpu: needs.cpu,
         disk_mb: needs.disk_mb,
@@ -811,6 +814,7 @@ const FIELD_SINCE: &[(&str, &str)] = &[
     ("zones", "0.6.0"),
     ("variant", "0.12.0"),
     ("full", "0.15.0"),
+    ("retry_on_disk", "0.34.0"),
 ];
 
 /// The version that introduced `field`, when the table knows it.

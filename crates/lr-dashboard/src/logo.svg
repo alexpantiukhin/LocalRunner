@@ -1,0 +1,11 @@
+<svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-2 -2 104 104">
+  <g stroke="#f29a3a" stroke-width="3">
+    <line x1="27.48" y1="37" x2="23.15" y2="34.5"/>
+    <line x1="72.52" y1="37" x2="76.85" y2="34.5"/>
+    <line x1="50" y1="76" x2="50" y2="81"/>
+  </g>
+  <circle cx="15.36" cy="30" r="9" fill="none" stroke="#f29a3a" stroke-width="3"/>
+  <circle cx="84.64" cy="30" r="9" fill="none" stroke="#f29a3a" stroke-width="3"/>
+  <circle cx="50" cy="90" r="9" fill="none" stroke="#f29a3a" stroke-width="3"/>
+  <path d="M24 50a26 26 0 1 0 52 0a26 26 0 1 0 -52 0Z M42 38L64 50L42 62Z" fill="#f29a3a" fill-rule="evenodd"/>
+</svg>

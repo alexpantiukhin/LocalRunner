@@ -627,3 +627,9 @@ fn python_writes_utf8_unless_job_env_says_otherwise() {
     );
     assert!(!lower.contains_key("PYTHONIOENCODING"), "{lower:?}");
 }
+
+#[test]
+fn min_free_gb_is_a_known_cache_key() {
+    let table: toml::Table = toml::from_str("[cache]\nmin_free_gb = 5\n").unwrap();
+    assert!(lr_cli::runner_keys::unknown_keys(&table).is_empty());
+}

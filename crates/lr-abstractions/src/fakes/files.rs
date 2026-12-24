@@ -14,6 +14,8 @@ enum Node {
 struct State {
     nodes: BTreeMap<PathBuf, Node>,
     failing: Option<String>,
+    stuck: Vec<PathBuf>,
+    links: Vec<PathBuf>,
 }
 
 /// A file system in memory: directories and files by path. Clones share the same tree.
@@ -61,6 +63,20 @@ impl MemoryFiles {
         self.state.lock().unwrap().failing = reason.map(str::to_string);
     }
 
+    /// Makes [`Files::remove_dir_all`] of `path` fail and leave it in place.
+    pub fn refuse_removal(&self, path: &Path) {
+        self.state.lock().unwrap().stuck.push(path.to_path_buf());
+    }
+
+    /// Marks `path` as a link: it is listed neither as a file nor as a directory, while what
+    /// lies under it is reached through it.
+    pub fn link(&self, path: &Path) {
+        let mut s = self.state.lock().unwrap();
+        add_parents(&mut s.nodes, path);
+        s.nodes.entry(path.to_path_buf()).or_insert(Node::Dir);
+        s.links.push(path.to_path_buf());
+    }
+
     fn check(&self) -> Result<std::sync::MutexGuard<'_, State>, FilesError> {
         let s = self.state.lock().unwrap();
         match &s.failing {
@@ -99,6 +115,9 @@ impl Files for MemoryFiles {
 
     async fn remove_dir_all(&self, path: &Path) -> Result<(), FilesError> {
         let mut s = self.check()?;
+        if s.stuck.iter().any(|p| p == path) {
+            return Err(FilesError(format!("{} is locked", path.display())));
+        }
         s.nodes.retain(|p, _| !p.starts_with(path));
         Ok(())
     }
@@ -144,6 +163,21 @@ impl Files for MemoryFiles {
         Ok(s.nodes
             .iter()
             .filter(|(p, n)| matches!(n, Node::File(_)) && p.parent() == Some(dir))
+            .filter(|(p, _)| !s.links.contains(p))
+            .filter_map(|(p, _)| p.file_name()?.to_str().map(str::to_string))
+            .collect())
+    }
+
+    async fn is_link(&self, path: &Path) -> Result<bool, FilesError> {
+        Ok(self.check()?.links.iter().any(|p| p == path))
+    }
+
+    async fn list_dirs(&self, dir: &Path) -> Result<Vec<String>, FilesError> {
+        let s = self.check()?;
+        Ok(s.nodes
+            .iter()
+            .filter(|(p, n)| matches!(n, Node::Dir) && p.parent() == Some(dir))
+            .filter(|(p, _)| !s.links.contains(p))
             .filter_map(|(p, _)| p.file_name()?.to_str().map(str::to_string))
             .collect())
     }

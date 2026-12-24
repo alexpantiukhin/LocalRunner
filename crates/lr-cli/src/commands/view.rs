@@ -1,12 +1,13 @@
 //! `status` and `brokers` (spec 9.1, 11.1): text for people, `--json` for agents. Every job of
 //! the JSON carries its project, source and label (absent values are `null`).
 
-use super::history_cmd::{reason_text, show_lines, shown_state};
+use super::history_cmd::{is_over, reason_text, show_lines, shown_state};
 use super::jobs::hub;
 use super::log_cmd::cli_redactor;
 use super::timefmt::{format_ms, format_time, Recent};
 use super::SourceArg;
 use crate::ipc_client::IpcClient;
+use crate::needs_rows::mask_needs;
 use crate::paths::Layout;
 use crate::render::{Cell, Out, Table, Tone};
 use lr_core::{JobId, Timestamp};
@@ -24,7 +25,10 @@ fn item(summary: &JobSummary, extra: Value) -> Value {
         o.extend(e);
     }
     if let Value::Object(o) = &mut v {
-        o.insert("finished".into(), json!(summary.state.is_final()));
+        o.insert(
+            "finished".into(),
+            json!(is_over(summary.state, summary.reason.as_ref())),
+        );
     }
     v
 }
@@ -63,12 +67,21 @@ pub fn status_json(views: &[(String, StatusView)]) -> Value {
     json!({ "brokers": brokers })
 }
 
-/// Masks the last lines of running jobs with `redactor` before anything prints them.
+/// Masks the last lines of running jobs and the arguments of running and queued ones with
+/// `redactor` before anything prints them.
 pub fn mask_status(views: &mut [(String, StatusView)], redactor: &Redactor) {
     for (_, v) in views.iter_mut() {
         for r in v.running.iter_mut() {
             for l in r.last_lines.iter_mut() {
                 *l = redactor.redact_job_text(l);
+            }
+            if let Some(needs) = r.needs.as_mut() {
+                mask_needs(needs, redactor);
+            }
+        }
+        for q in v.queue.iter_mut() {
+            if let Some(needs) = q.needs.as_mut() {
+                mask_needs(needs, redactor);
             }
         }
     }
@@ -715,6 +728,24 @@ pub fn job_lines(broker: &str, job: &JobId, text: &str, detail: Option<&JobDetai
     out
 }
 
+/// The JSON of `status <job> --json`: the `explain` text, the record of `history show` and, from
+/// that record, `state` and `finished` (both `null` without one).
+pub fn job_status_document(
+    broker: &str,
+    job: &str,
+    text: &str,
+    detail: Option<&JobDetail>,
+) -> Value {
+    json!({
+        "broker": broker,
+        "job": job,
+        "text": text,
+        "detail": detail,
+        "state": detail.map(|d| d.summary.state),
+        "finished": detail.map(|d| is_over(d.summary.state, d.summary.reason.as_ref())),
+    })
+}
+
 /// `status <job>`: the answer of the first broker that has the job.
 pub async fn status_job(
     layout: &Layout,
@@ -726,9 +757,12 @@ pub async fn status_job(
     let client = hub(layout).await?;
     let found = find_job(&client, &JobId(job.clone()), broker.as_deref(), run_client).await;
     client.close().await;
-    let (b, text, detail) = found?;
+    let (b, text, mut detail) = found?;
+    if let Some(needs) = detail.as_mut().and_then(|d| d.needs.as_mut()) {
+        mask_needs(needs, &cli_redactor(layout));
+    }
     if json_out {
-        print_json(&json!({ "broker": b, "job": job, "text": text, "detail": detail }))?;
+        print_json(&job_status_document(&b, &job, &text, detail.as_ref()))?;
     } else {
         for l in job_lines(&b, &JobId(job), &text, detail.as_ref()) {
             println!("{l}");

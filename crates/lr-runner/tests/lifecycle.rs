@@ -922,3 +922,46 @@ path = \"/usr/bin\"
     let e = RunnerSettings::from_toml(&zero, PathBuf::from("/state")).unwrap_err();
     assert!(e.0.contains("min_free_disk_mb"), "{}", e.0);
 }
+
+#[test]
+fn min_free_gb_is_read_raises_the_floor_and_zero_is_refused() {
+    let parse = |text: &str| {
+        RunnerSettings::from_toml(&format!("name = \"r\"\n{text}"), PathBuf::from("/state"))
+    };
+    let s = parse("[accept]\nmin_free_disk_mb = 1000\n[cache]\nmin_free_gb = 20\n").unwrap();
+    assert_eq!(s.cache_min_free_gb, Some(20));
+    assert_eq!(s.capabilities(None).accept_min_free_disk_mb, Some(20480));
+    let higher = parse("[accept]\nmin_free_disk_mb = 40960\n[cache]\nmin_free_gb = 20\n").unwrap();
+    assert_eq!(higher.disk_floor_mb(), Some(40960));
+    let none = parse("").unwrap();
+    assert_eq!(none.cache_min_free_gb, None);
+    assert_eq!(none.capabilities(None).accept_min_free_disk_mb, None);
+    let e = parse("[cache]\nmin_free_gb = 0\n").unwrap_err();
+    assert!(
+        e.0.contains("[cache] min_free_gb must be above 0"),
+        "{}",
+        e.0
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_stops_the_job_also_when_the_store_cannot_record_it() {
+    let rig = Rig::new();
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.script("job-1", JobScript::new(vec![StepScript::new(600 * SEC, 0)]));
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign(
+        "job-1",
+        1,
+        worktree_spec("/w/tree", vec![step("b", "make", 600)], 600),
+    )
+    .await;
+    b.next_job_msg().await.unwrap();
+    rig.fail_accept_seq
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel("job-1", 2, ReasonCode::CancelledByUser).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.state, JobState::Cancelled);
+    assert_eq!(r.reason, Some(ReasonCode::CancelledByUser));
+}

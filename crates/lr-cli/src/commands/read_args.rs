@@ -193,7 +193,8 @@ pub struct LogArgs {
     /// Only this broker.
     #[arg(long)]
     pub broker: Option<String>,
-    /// Print JSON lines `{job, text, end: false}`, then `{job, broker, end: true}`.
+    /// Print JSON lines `{job, text, end: false}`, then `{job, broker, end: true, profile, args}`
+    /// (no `profile` and `args` with `--grep`).
     #[arg(long)]
     pub json: bool,
 }

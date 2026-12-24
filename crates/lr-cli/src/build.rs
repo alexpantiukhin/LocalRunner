@@ -9,7 +9,7 @@ use crate::net::{MergedListener, NetAdmission, RoutingDialer};
 use crate::paths::Layout;
 use crate::runner_config::{check_runner_name, elevation_allowed, RunnerConfig};
 use crate::secrets::ConfigSecrets;
-use lr_abstractions::{Clock, Dialer, Listener, Role};
+use lr_abstractions::{Clock, Dialer, Files, Listener, Role};
 use lr_broker::policy::{ActivePolicy, HostResources};
 use lr_broker::{Broker, BrokerDeps, BrokerHandle};
 use lr_exec::{ExecRunner, OsProcessInspector, SystemClock};
@@ -374,6 +374,27 @@ pub fn broker_address(dir: &Path, layout: &Layout) -> Result<BrokerAddress, Stri
     }
 }
 
+/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the disk of
+/// `job_root` with `free_mb` free ([`crate::doctor::cache_fit_note`]), or that this was not
+/// checked because the cache folder could not be measured.
+pub async fn cache_fit_start_warning(
+    files: &dyn Files,
+    job_root: &Path,
+    free_mb: u64,
+    max_gb: u64,
+) -> Option<String> {
+    match files.size(&job_root.join("cache")).await {
+        Ok(used) => crate::doctor::cache_fit_note(
+            free_mb,
+            used / (1024 * 1024),
+            max_gb.saturating_mul(1024),
+        ),
+        Err(e) => Some(format!(
+            "max_size_gb is not checked: the cache folder cannot be measured: {e}"
+        )),
+    }
+}
+
 /// The facts the assembly adds to a parsed `runner.toml` (home, temp, free disk, the disk
 /// ledger, the process, version and enforcement) and the `[programs]` checks; returns the
 /// problems the checks found.
@@ -442,6 +463,14 @@ pub async fn runner(
         eprintln!("runner {name}: warning: {risk}");
     }
     let problems = finish_settings(layout, &mut cfg);
+    if let Some(max_gb) = cfg.settings.cache.max_size_gb {
+        let root = &cfg.settings.job_root;
+        if let Some(note) =
+            cache_fit_start_warning(&StdFiles, root, cfg.settings.disk_mb, max_gb).await
+        {
+            eprintln!("runner {name}: warning: {note}");
+        }
+    }
     let clock = clock();
     let logger = logger(layout, &dir, Role::Runner, clock.clone(), foreground)?;
     let store =

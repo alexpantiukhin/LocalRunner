@@ -1,4 +1,4 @@
-use crate::engine::{refusal, CliEvent, ConnId, Engine, LOCAL_BROKER};
+use crate::engine::{refusal, CliEvent, ConnId, Engine, Shared, LOCAL_BROKER};
 use crate::handles::{handle_path, log_path, write_handle};
 use crate::limits::Overflow;
 use crate::orders::{build, order_payload, Refusal};
@@ -509,8 +509,8 @@ impl Engine {
                 s.pending.forget(req, &name);
                 let msg = match answer {
                     Some(lr_proto::BrokerToHub::ReadReply(a)) => CliReply::Read {
+                        reply: with_routing(&s, &name, a.reply),
                         broker: name,
-                        reply: a.reply,
                     },
                     _ => error(
                         ProtocolErrorCode::Unavailable,
@@ -598,4 +598,14 @@ impl Engine {
         });
         CliReply::orders_within_frame(orders)
     }
+}
+
+fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_proto::ReadReply {
+    if let lr_proto::ReadReply::Explain { job, text, .. } = &mut reply {
+        if let Some(routing) = s.ledger().routing(job, broker) {
+            text.push('\n');
+            text.push_str(&routing);
+        }
+    }
+    reply
 }

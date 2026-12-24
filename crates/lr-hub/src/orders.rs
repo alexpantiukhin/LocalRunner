@@ -4,7 +4,9 @@ use lr_core::{
     bind_args, parse_profile_file, resolve_for_platform, validate_label, BrokenProfile, JobId,
     Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
 };
-use lr_proto::{HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode};
+use lr_proto::{
+    DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -376,6 +378,8 @@ pub(crate) async fn build(
     )?;
     let run = RunResources::of(req);
     require_flags(&resolved, run)?;
+    let bound_args =
+        lr_core::bound_values(&profile.args, &req.args).map_err(|e| invalid(e.to_string()))?;
     let job_timeout_s = resolved.job_timeout_s();
     let mut spec = OrderSpec {
         profile: profile.name.clone(),
@@ -389,8 +393,13 @@ pub(crate) async fn build(
         wanted_priority: None,
         overrides: ResourceOverride::default(),
         args: req.args.clone(),
+        bound_args,
         labels: profile.labels.clone(),
         zones_default: req.zones.is_none(),
+        disk_retry: Some(DiskRetry {
+            after_start: profile.retry_on_disk,
+            ..DiskRetry::default()
+        }),
     };
     lower_timeout(&mut spec, job_timeout_s, run.timeout_s)?;
     override_resources(&mut spec, run)?;

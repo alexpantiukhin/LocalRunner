@@ -51,3 +51,12 @@ fn a_recorded_order_without_a_log_is_not_reported_as_missing() {
     assert!(said.contains("rejected: no matching runner"), "{said}");
     assert!(!said.contains("not found"), "{said}");
 }
+
+#[test]
+fn no_log_error_takes_its_reason_from_above_the_routing_block() {
+    let said = no_log_error(
+        &lr_core::JobId("j1".into()),
+        "finished: cancelled\nrouting: default preference\n  1. local: configured order\n",
+    );
+    assert_eq!(said, "job j1 has no log: finished: cancelled");
+}

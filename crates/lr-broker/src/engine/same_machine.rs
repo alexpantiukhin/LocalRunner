@@ -71,6 +71,7 @@ impl Engine {
             seq: 0,
             code: code.clone(),
             detail: Some(hint.into()),
+            runner: None,
         });
         self.notify_hub(&job.key.client, &job.key.job, OutboxKind::JobResult, &msg)
             .await;

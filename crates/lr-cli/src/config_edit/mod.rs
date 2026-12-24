@@ -23,9 +23,11 @@ pub use elevate::{
     attach_elevated_output, channel_pipes, child_args, command_words, elevated_command_line,
     elevated_command_line_as, new_channel, rerun_elevated, rerun_elevated_as, sudo_probe_args,
     sudo_route, untrusted_text, Elevator, OsElevator, SudoProbe, SudoRoute, ELEVATED_CHILD,
+    NOT_AFTER, WINDOW,
 };
 pub use records::{
-    add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared,
+    add_local_user, add_name, add_rule, add_shared, remove_local_user, remove_name, remove_rule,
+    remove_shared,
 };
 pub use target::{resolve, resolve_with, Target};
 pub use validate::validate;

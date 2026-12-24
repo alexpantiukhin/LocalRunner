@@ -7,18 +7,17 @@
 {{CSP}}
 <meta name="lr-csrf" content="{{CSRF}}">
 <title>LocalRunner queue</title>
+{{ICON}}
 {{STYLE}}
 </head>
 <body>
 <header class="bar">
+  {{LOGO}}
   <h1>LocalRunner</h1>
   <span id="conn" class="conn" role="status">snapshot {{TAKEN}}</span>
   <span id="conn-hint" class="conn down" hidden></span>
   <span class="grow"></span>
-  <button type="button" id="pause" class="live-only">Pause</button>
-  <button type="button" id="export-csv">CSV</button>
-  <button type="button" id="export-json">JSON</button>
-  <a id="save-snapshot" class="button live-only" href="/snapshot.html" download="queue.html">Save snapshot</a>
+  <button type="button" id="menu-toggle" aria-expanded="false">Filters</button>
   <button type="button" id="help" aria-label="Keyboard shortcuts">?</button>
 </header>
 <nav class="tabs" role="tablist">
@@ -27,16 +26,49 @@
   <button type="button" role="tab" data-tab="stats">Stats</button>
   <button type="button" role="tab" data-tab="nodes">Nodes</button>
 </nav>
-<section class="filters" id="filters" aria-label="Filters">
+<div id="menu" class="menu">
+<div class="menu-box" role="group" aria-label="Filters and sorting">
+<div class="bar menu-head"><strong>Filters and sorting</strong><span class="grow"></span><button type="button" id="menu-close" aria-label="Close">×</button></div>
+<section class="filters menu-item" id="filters" aria-label="Filters">
   <input id="f-text" type="search" placeholder="Search ( / )" aria-label="Search">
   <input id="f-project" placeholder="project" aria-label="Project">
   <select id="f-source" aria-label="Source"><option value="">any source</option><option>session</option><option>github</option></select>
   <input id="f-label" placeholder="client label" aria-label="Client label (--as)">
   <input id="f-runner" placeholder="runner" aria-label="Runner">
-  <input id="f-profile" placeholder="profile" aria-label="Profile">
-  <input id="f-state" placeholder="state" aria-label="State or result">
+  <select id="f-zone" aria-label="Zone"><option value="">any zone</option><option>local</option><option>shared</option><option>lan</option><option>remote</option></select>
+  <select id="f-broker" aria-label="Broker"><option value="">any broker</option></select>
   <select id="f-period" aria-label="Period"><option value="">any time</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option></select>
+  <select id="f-result" aria-label="Result" hidden><option value="">any result</option><option>passed</option><option>failed</option><option>timeout</option><option>cancelled</option><option>rejected</option><option>lost</option></select>
 </section>
+<div id="sort-bar" class="bar menu-item">
+  <label>Sort by <select id="sort-col"></select></label>
+  <button type="button" id="sort-dir"></button>
+</div>
+<div id="ld-controls" class="ld-controls menu-item">
+  <div class="bar ld-head"><button type="button" id="ld-refresh">Refresh</button><span id="ld-stamp" class="hint" role="status"></span><span class="hint">Nothing here updates by itself: the data is asked for when the tab is opened and when you press Refresh. Changing the period or a filter also asks again.</span></div>
+  <div class="bar">
+    <label>Group by <select id="ld-group"><option value="broker">broker</option><option value="runner">runner</option><option value="client">client</option></select></label>
+    <label>Metric <select id="ld-metric"><option value="busy">busy time</option><option value="runs">runs</option><option value="fill" id="ld-metric-fill">resource fill (brokers only)</option></select></label>
+    <label>Period <select id="ld-period"><option value="3600">1 hour</option><option value="86400">24 hours</option><option value="604800">7 days</option><option value="custom">custom…</option></select></label>
+    <label id="ld-hours-label" hidden>Hours <input id="ld-hours" type="number" min="1" max="8784" step="1" value="24"></label>
+  </div>
+  <div class="bar">
+    <label>Broker <select id="ld-broker"><option value="">all</option></select></label>
+    <label>Runner <select id="ld-runner"><option value="">all</option></select></label>
+    <label>Client <select id="ld-client"><option value="">all</option></select></label>
+  </div>
+  <div class="bar">
+    <span>Show</span>
+    <label><input type="checkbox" id="ld-show-hub" checked> hub wait</label>
+    <label><input type="checkbox" id="ld-show-jobs" checked> jobs and resources</label>
+    <label><input type="checkbox" id="ld-show-lost" checked> lost runs</label>
+    <label><input type="checkbox" id="ld-show-why" checked> why the skew</label>
+    <label><input type="checkbox" id="ld-show-rejected" checked> rejected orders</label>
+  </div>
+</div>
+<div id="menu-nodes"></div>
+</div>
+</div>
 <main>
   <section id="tab-queue" class="tab">
     <p id="queue-note" class="note" role="status" hidden></p>
@@ -49,7 +81,7 @@
     <div id="history-pager" class="bar">
       <button type="button" id="hp-prev" class="live-only">Previous</button>
       <button type="button" id="hp-next" class="live-only">Next</button>
-      <label class="live-only">Runs per page <select id="hp-size"><option>50</option><option selected>100</option><option>250</option></select></label>
+      <label class="live-only">Runs per page <select id="hp-size"><option selected>20</option><option>50</option><option>100</option></select></label>
       <span id="hp-text" role="status"></span>
     </div>
     <div class="scroll"><table id="history-table">
@@ -58,28 +90,6 @@
     </table></div>
   </section>
   <section id="tab-stats" class="tab" hidden>
-    <div id="ld-controls" class="ld-controls">
-      <div class="bar ld-head"><button type="button" id="ld-refresh">Refresh</button><span id="ld-stamp" class="hint" role="status"></span><span class="hint">Nothing here updates by itself: the data is asked for when the tab is opened and when you press Refresh. Changing the period or a filter also asks again.</span></div>
-      <div class="bar">
-        <label>Group by <select id="ld-group"><option value="broker">broker</option><option value="runner">runner</option><option value="client">client</option></select></label>
-        <label>Metric <select id="ld-metric"><option value="busy">busy time</option><option value="runs">runs</option><option value="fill" id="ld-metric-fill">resource fill (brokers only)</option></select></label>
-        <label>Period <select id="ld-period"><option value="3600">1 hour</option><option value="86400">24 hours</option><option value="604800">7 days</option><option value="custom">custom…</option></select></label>
-        <label id="ld-hours-label" hidden>Hours <input id="ld-hours" type="number" min="1" max="8784" step="1" value="24"></label>
-      </div>
-      <div class="bar">
-        <label>Broker <select id="ld-broker"><option value="">all</option></select></label>
-        <label>Runner <select id="ld-runner"><option value="">all</option></select></label>
-        <label>Client <select id="ld-client"><option value="">all</option></select></label>
-      </div>
-      <div class="bar">
-        <span>Show</span>
-        <label><input type="checkbox" id="ld-show-hub" checked> hub wait</label>
-        <label><input type="checkbox" id="ld-show-jobs" checked> jobs and resources</label>
-        <label><input type="checkbox" id="ld-show-lost" checked> lost runs</label>
-        <label><input type="checkbox" id="ld-show-why" checked> why the skew</label>
-        <label><input type="checkbox" id="ld-show-rejected" checked> rejected orders</label>
-      </div>
-    </div>
     <p id="ld-note" class="note" role="status" hidden></p>
     <div id="ld-blocks"></div>
   </section>

@@ -79,7 +79,7 @@ pub struct BrokerRunners {
 }
 
 /// Everything the dashboard page shows at one moment (spec 9.1, 9.3); one model feeds the
-/// live page, the HTML snapshot and the JSON export.
+/// live page and the HTML snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     /// When the snapshot was taken.
@@ -115,16 +115,15 @@ pub struct RunnerCardRows {
     pub rows: Vec<CardRow>,
 }
 
-/// The part of the history a snapshot carries: `shown` runs from run number `offset` (from 0,
-/// newest first) of `total`, asked as pages of `limit`. With several brokers each one is paged
-/// by the same offset and limit and the totals add up.
+/// The part of the history a snapshot carries: up to `limit` runs from run number `offset` (from
+/// 0, newest first) of the `total` runs of all brokers together that the search matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryPage {
-    /// Runs skipped on each broker.
+    /// Runs skipped of the merged history.
     pub offset: u64,
-    /// Page size asked of each broker.
+    /// Page size.
     pub limit: u64,
-    /// Runs the brokers hold in all.
+    /// Runs of all brokers that the search matches.
     pub total: u64,
 }
 

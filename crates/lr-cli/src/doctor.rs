@@ -739,16 +739,35 @@ pub fn runner_program_checks(
         .collect()
 }
 
-/// What `doctor` says about the free disk of a runner: it takes no orders below its `[accept]
-/// min_free_disk_mb`, and a warning comes before that, at twice the floor (at 2 GB when none
-/// is set).
-pub fn disk_note(free_mb: u64, floor_mb: Option<u64>) -> Option<String> {
+fn floor_setting(floor: u64, own: Option<&lr_runner::RunnerSettings>) -> String {
+    if let Some(s) = own {
+        if s.accept_min_free_disk_mb == Some(floor) {
+            return format!("min_free_disk_mb {floor}");
+        }
+        if s.cache_min_free_gb.map(|gb| gb.saturating_mul(1024)) == Some(floor) {
+            return format!("[cache] min_free_gb ({floor} MB)");
+        }
+    }
+    format!("the free disk floor {floor} MB (min_free_disk_mb or [cache] min_free_gb)")
+}
+
+/// What `doctor` says about the free disk of a runner: it takes no orders below its floor
+/// (`[accept] min_free_disk_mb` or `[cache] min_free_gb`, the larger), and a warning comes
+/// before that, at twice the floor (at 2 GB when none is set). `own` is the `runner.toml` of a
+/// runner of this installation.
+pub fn disk_note(
+    free_mb: u64,
+    floor_mb: Option<u64>,
+    own: Option<&lr_runner::RunnerSettings>,
+) -> Option<String> {
     match floor_mb {
         Some(floor) if free_mb < floor => Some(format!(
-            "{free_mb} MB free, below min_free_disk_mb {floor}: takes no orders; clear it with: localrunner runner cache clean"
+            "{free_mb} MB free, below {}: takes no orders; clear it with: localrunner runner cache clean",
+            floor_setting(floor, own)
         )),
         Some(floor) if free_mb < floor.saturating_mul(2) => Some(format!(
-            "{free_mb} MB free, close to min_free_disk_mb {floor}: clear it with: localrunner runner cache clean"
+            "{free_mb} MB free, close to {}: clear it with: localrunner runner cache clean",
+            floor_setting(floor, own)
         )),
         None if free_mb < 2048 => Some(format!(
             "{free_mb} MB free and no [accept] min_free_disk_mb: jobs fail when the disk is full; set it and clear the cache with: localrunner runner cache clean"
@@ -757,22 +776,67 @@ pub fn disk_note(free_mb: u64, floor_mb: Option<u64>) -> Option<String> {
     }
 }
 
-/// The disk warnings of the runners in `per`.
-pub fn runner_disk_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+/// What `doctor` and a runner start say when the cache limit `max_mb` is more than the cache
+/// disk can hold: its free space `free_mb` and the `used_mb` of cache already on it. A free
+/// space of 0 counts as not measured.
+pub fn cache_fit_note(free_mb: u64, used_mb: u64, max_mb: u64) -> Option<String> {
+    let sum = free_mb.saturating_add(used_mb);
+    (free_mb != 0 && max_mb > sum).then(|| {
+        format!(
+            "max_size_gb {} does not fit on the cache disk: {free_mb} MB free and {used_mb} MB of cache make {sum} MB; lower it: localrunner config set runner:<name> cache.max_size_gb <GB>, or set cache.min_free_gb",
+            max_mb / 1024
+        )
+    })
+}
+
+/// The disk warnings of the runners in `per`; `own` holds the settings of the runners of this
+/// installation by name.
+pub fn runner_disk_checks(
+    per: &[(String, Vec<lr_proto::RunnerInfo>)],
+    own: &[(String, lr_runner::RunnerSettings)],
+) -> Vec<Check> {
     per.iter()
         .flat_map(|(broker, runners)| {
             runners
                 .iter()
                 .filter(|r| r.online && !crate::commands::read_cmd::is_unmanaged(r))
-                .filter_map(move |r| {
-                    disk_note(r.caps.disk_mb, r.caps.accept_min_free_disk_mb).map(|note| {
+                .flat_map(move |r| {
+                    let mine = own
+                        .iter()
+                        .find(|(n, _)| crate::commands::upgrade_pool::is_own_name(&r.name, n))
+                        .map(|(_, s)| s);
+                    let disk = disk_note(r.caps.disk_mb, r.caps.accept_min_free_disk_mb, mine)
+                        .map(|note| ("disk", note));
+                    let cache = r
+                        .caps
+                        .cache_used_mb
+                        .zip(r.caps.cache_max_mb)
+                        .and_then(|(used, max)| cache_fit_note(r.caps.disk_mb, used, max))
+                        .map(|note| ("cache", note));
+                    disk.into_iter().chain(cache).map(move |(what, note)| {
                         check(
-                            format!("broker {broker} runner {} disk", r.name),
+                            format!("broker {broker} runner {} {what}", r.name),
                             Status::Warn,
                             note,
                         )
                     })
                 })
+        })
+        .collect()
+}
+
+fn own_runner_settings(layout: &Layout) -> Vec<(String, lr_runner::RunnerSettings)> {
+    let host = crate::host::resources();
+    layout
+        .runner_names()
+        .into_iter()
+        .filter_map(|name| {
+            let text = crate::build::runner_config_path(layout, &name, None)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            let dir = layout.runner_dir(&name);
+            let cfg = RunnerConfig::parse(&text, Some(&name), &name, dir, host).ok()?;
+            Some((name, cfg.settings))
         })
         .collect()
 }
@@ -1050,7 +1114,7 @@ pub async fn runner_listing_checks(
     let mut out = unmanaged_unreachable_for(layout, problems).await;
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
-    out.extend(runner_disk_checks(&per));
+    out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
     out.extend(unmanaged_checks_in(&per, &HostHookFacts));
     out
 }

@@ -2,9 +2,10 @@
 //! from the answers of every reachable broker and the hub's own orders.
 
 use crate::commands::view::{known_brokers, read, read_all};
+use crate::dashboard_history::history_slice;
 use crate::ipc_client::IpcClient;
-use crate::needs_rows::needs_rows;
-use crate::runner_rows::{runner_jobs, runner_rows};
+use crate::needs_rows::{mask_needs, needs_rows};
+use crate::runner_rows::{runner_jobs, runner_rows, FINISHED_JOBS};
 use lr_abstractions::HistoryWindow;
 use lr_core::{JobId, JobState, Timestamp};
 use lr_obs::Redactor;
@@ -149,8 +150,21 @@ pub async fn finished_page(
     broker: &str,
     filter: HistoryFilter,
 ) -> (Vec<JobDetail>, Option<u64>) {
+    let (cards, total) = read_history(client, broker, filter).await;
+    let cards = cards
+        .into_iter()
+        .filter(|d| d.summary.state.is_final())
+        .collect();
+    (cards, total)
+}
+
+pub(crate) async fn read_history(
+    client: &IpcClient,
+    broker: &str,
+    filter: HistoryFilter,
+) -> (Vec<JobDetail>, Option<u64>) {
     let details = read(client, broker, ReadRequest::HistoryDetails(filter.clone())).await;
-    let (cards, total) = match details {
+    match details {
         Ok(ReadReply::Details { jobs, total, .. }) => (jobs, total),
         _ => match read(client, broker, ReadRequest::History(filter)).await {
             Ok(ReadReply::History { jobs, total, .. }) => (
@@ -161,12 +175,7 @@ pub async fn finished_page(
             ),
             _ => (Vec::new(), None),
         },
-    };
-    let cards = cards
-        .into_iter()
-        .filter(|d| d.summary.state.is_final())
-        .collect();
-    (cards, total)
+    }
 }
 
 /// The model of the dashboard and of `status --html` from every reachable broker: running jobs
@@ -183,9 +192,9 @@ pub async fn build_snapshot(
 }
 
 /// As [`build_snapshot`], with the part of the history that `window` names (none without
-/// history). Every broker is asked for the same offset and size; the totals add up. A broker
-/// that does not report its total cannot page: it gives its first page only, and the snapshot
-/// then carries no paging.
+/// history), searched and paged over all brokers together ([`history_slice`]). A broker that
+/// does not report its total cannot page: it gives its first page only, and the snapshot then
+/// carries no paging.
 pub async fn build_snapshot_page(
     client: &IpcClient,
     filter: &StatusFilter,
@@ -194,13 +203,11 @@ pub async fn build_snapshot_page(
 ) -> Result<DashboardSnapshot, String> {
     let brokers = known_brokers(client).await?;
     let limit = effective_limit(
-        window.and_then(|w| w.limit),
+        window.as_ref().and_then(|w| w.limit),
         HISTORY_LIMIT,
         HISTORY_LIMIT_MAX,
     );
-    let offset = window.map_or(0, |w| w.offset);
     let (mut queue_shown, mut queue_all, mut queue_known) = (0u64, 0u64, true);
-    let (mut history_all, mut history_known, mut history_asked) = (0u64, true, false);
     let mut snap = DashboardSnapshot {
         taken_at: now(),
         brokers: brokers.clone(),
@@ -217,6 +224,8 @@ pub async fn build_snapshot_page(
         asked.push((b.name.clone(), ReadRequest::Runners));
     }
     let mut answers = read_all(client, asked).await.into_iter();
+    let mut answered = Vec::new();
+    let mut read_from = Vec::new();
     for b in live {
         let name = b.name.as_str();
         let (status, runners_reply) = (answers.next(), answers.next());
@@ -227,11 +236,12 @@ pub async fn build_snapshot_page(
                     Some(Err(e)) => e,
                     _ => "the broker gave no status".to_string(),
                 };
-                snap.runners.push(unread_runners(name, &why));
+                answered.push((name, Err(why)));
                 continue;
             }
         };
-        for r in status.running {
+        read_from.push(name.to_string());
+        for mut r in status.running {
             let mut j = job(
                 name,
                 DashboardList::Running,
@@ -243,7 +253,10 @@ pub async fn build_snapshot_page(
                 .map(|l| redactor.redact_text(l))
                 .collect();
             j.requested = r.requested;
-            j.needs = r.needs.as_ref().map(needs_rows).unwrap_or_default();
+            if let Some(needs) = r.needs.as_mut() {
+                mask_needs(needs, redactor);
+                j.needs = needs_rows(needs);
+            }
             snap.jobs.push(j);
         }
         queue_shown += status.queue.len() as u64;
@@ -251,7 +264,10 @@ pub async fn build_snapshot_page(
             Some(t) => queue_all += u64::from(t),
             None => queue_known = false,
         }
-        for q in status.queue {
+        for mut q in status.queue {
+            if let Some(needs) = q.needs.as_mut() {
+                mask_needs(needs, redactor);
+            }
             let wait = crate::commands::view::wait_text(&q);
             let mut j = job(
                 name,
@@ -265,27 +281,42 @@ pub async fn build_snapshot_page(
             j.needs = q.needs.as_ref().map(needs_rows).unwrap_or_default();
             snap.jobs.push(j);
         }
-        if window.is_some() {
-            let finished = HistoryFilter {
-                project: filter.project.clone(),
-                source: filter.source,
-                label: filter.label.clone(),
-                limit: Some(limit),
-                offset: (offset > 0).then_some(offset),
-                ..HistoryFilter::default()
-            };
-            let (cards, total) = finished_page(client, name, finished).await;
-            history_asked = true;
-            match total {
-                Some(t) => history_all += t,
-                None => history_known = false,
+        snap.jobs
+            .extend(status.slots.into_iter().map(|s| slot_job(name, s)));
+        snap.jobs.extend(
+            status
+                .waiting_slots
+                .into_iter()
+                .map(|s| waiting_slot_job(name, s)),
+        );
+        answered.push((name, Ok((status.pool, runners_reply))));
+    }
+    if let Some(window) = window.as_ref().filter(|_| !read_from.is_empty()) {
+        let slice = history_slice(client, &read_from, filter, window, snap.taken_at).await;
+        for (broker, mut d) in slice.runs {
+            if let Some(needs) = d.needs.as_mut() {
+                mask_needs(needs, redactor);
             }
-            if offset == 0 || total.is_some() {
-                for d in cards {
-                    snap.jobs.push(job(name, DashboardList::History, d));
-                }
-            }
+            snap.jobs.push(job(&broker, DashboardList::History, d));
         }
+        snap.history_page = slice.total.map(|total| HistoryPage {
+            offset: window.offset,
+            limit,
+            total,
+        });
+    }
+    let mut recent = match window {
+        Some(_) => finished_on_runners(client, filter, &answered).await,
+        None => Vec::new(),
+    };
+    for (name, answer) in answered {
+        let (pool, runners_reply) = match answer {
+            Ok(read) => read,
+            Err(why) => {
+                snap.runners.push(unread_runners(name, &why));
+                continue;
+            }
+        };
         let runners_reply = match runners_reply {
             Some(Ok(reply)) => Ok(reply),
             Some(Err(e)) => Err(e),
@@ -296,50 +327,45 @@ pub async fn build_snapshot_page(
             Ok(other) => Err(crate::commands::view::problem(name, &other)),
             Err(e) => Err(e),
         };
-        if let Err(why) = &runners_reply {
-            snap.runners.push(unread_runners(name, why));
-        }
-        if let Ok(runners) = runners_reply {
-            let on_broker: Vec<JobSummary> = snap
-                .jobs
-                .iter()
-                .filter(|j| j.broker.as_deref() == Some(name))
-                .map(|j| j.detail.summary.clone())
-                .collect();
-            snap.runner_cards
-                .extend(runners.iter().map(|r| RunnerCardRows {
+        match runners_reply {
+            Err(why) => snap.runners.push(unread_runners(name, &why)),
+            Ok(runners) => {
+                let on_broker: Vec<JobSummary> = snap
+                    .jobs
+                    .iter()
+                    .filter(|j| {
+                        j.broker.as_deref() == Some(name)
+                            && j.list != DashboardList::History
+                            && j.slot.is_none()
+                            && j.waiting_slot.is_none()
+                    })
+                    .map(|j| j.detail.summary.clone())
+                    .chain(
+                        recent
+                            .extract_if(.., |(broker, _)| broker == name)
+                            .map(|(_, s)| s),
+                    )
+                    .collect();
+                snap.runner_cards
+                    .extend(runners.iter().map(|r| RunnerCardRows {
+                        broker: name.to_string(),
+                        runner: r.name.clone(),
+                        rows: runner_rows(r, &runner_jobs(&r.name, &on_broker)),
+                    }));
+                snap.runners.push(BrokerRunners {
                     broker: name.to_string(),
-                    runner: r.name.clone(),
-                    rows: runner_rows(r, &runner_jobs(&r.name, &on_broker)),
-                }));
-            snap.runners.push(BrokerRunners {
-                broker: name.to_string(),
-                pool: status.pool,
-                runners,
-                stale: false,
-                note: None,
-            });
+                    pool,
+                    runners,
+                    stale: false,
+                    note: None,
+                });
+            }
         }
-        snap.jobs
-            .extend(status.slots.into_iter().map(|s| slot_job(name, s)));
-        snap.jobs.extend(
-            status
-                .waiting_slots
-                .into_iter()
-                .map(|s| waiting_slot_job(name, s)),
-        );
     }
     if queue_known && brokers.iter().any(|b| b.available) {
         snap.queue_count = Some(GridCount {
             shown: queue_shown,
             total: queue_all,
-        });
-    }
-    if history_asked && history_known {
-        snap.history_page = Some(HistoryPage {
-            offset,
-            limit,
-            total: history_all,
         });
     }
     add_hub_orders(&mut snap, hub_orders(client).await, filter);
@@ -348,6 +374,47 @@ pub async fn build_snapshot_page(
     number_queue(&mut snap, &order);
     Ok(snap)
 }
+
+async fn finished_on_runners(
+    client: &IpcClient,
+    filter: &StatusFilter,
+    answered: &[Answered<'_>],
+) -> Vec<(String, JobSummary)> {
+    let mut asked = Vec::new();
+    for (name, answer) in answered {
+        let Ok((_, Some(Ok(ReadReply::Runners { runners, .. })))) = answer else {
+            continue;
+        };
+        for r in runners {
+            let finished = HistoryFilter {
+                project: filter.project.clone(),
+                source: filter.source,
+                label: filter.label.clone(),
+                runner: Some(r.name.clone()),
+                limit: Some(FINISHED_JOBS as u64 * 4),
+                ..HistoryFilter::default()
+            };
+            asked.push((name.to_string(), ReadRequest::History(finished)));
+        }
+    }
+    let brokers: Vec<String> = asked.iter().map(|(b, _)| b.clone()).collect();
+    let mut found = Vec::new();
+    for (broker, reply) in brokers.iter().zip(read_all(client, asked).await) {
+        if let Ok(ReadReply::History { jobs, .. }) = reply {
+            found.extend(
+                jobs.into_iter()
+                    .filter(|s| s.state.is_final())
+                    .map(|s| (broker.clone(), s)),
+            );
+        }
+    }
+    found
+}
+
+type Answered<'a> = (
+    &'a str,
+    Result<(PoolLoad, Option<Result<ReadReply, String>>), String>,
+);
 
 /// An order that moved between brokers has a record at each: the one the first broker closed
 /// as `moved` and the live one. A card and its `follow` take the first record of a job id, so

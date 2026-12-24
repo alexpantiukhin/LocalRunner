@@ -1,6 +1,7 @@
 //! `broker install-service` and `autostart on|off [role]` (spec 3.12, 10, 11.1). Everything the
 //! OS does goes through a plan of [`crate::os_service::Action`]s; `--dry-run` prints it.
 
+use super::stop_window::StopWindow;
 use super::{RoleArg, Switch};
 use crate::init::{self, NodeRole};
 use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
@@ -12,6 +13,7 @@ use crate::os_service::{
 };
 use crate::paths::{service_root, Layout};
 use crate::runner_config::SecretFrom;
+use lr_abstractions::Clock;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -182,19 +184,38 @@ pub fn install_service_started(
     Ok(0)
 }
 
-/// `broker update-service [--dry-run]`.
-pub fn update_service(dry_run: bool) -> Result<i32, String> {
+/// The stop window of the `upgrade` that runs this step, as the step sees it.
+#[derive(Clone, Copy)]
+pub struct Deadline<'a> {
+    /// The window; `None` for a step nobody waits for.
+    pub window: Option<&'a StopWindow>,
+    /// The clock of the step.
+    pub clock: &'a dyn Clock,
+}
+
+/// `broker update-service [--dry-run]`; `window` is the stop window of `upgrade`.
+pub fn update_service(dry_run: bool, window: Option<&StopWindow>) -> Result<i32, String> {
     update_service_with(
         dry_run,
         crate::host::is_elevated(),
         service_installed(Os::current()),
+        &Deadline {
+            window,
+            clock: &lr_exec::SystemClock,
+        },
     )
 }
 
 /// `broker update-service` in a process whose rights are `elevated`, on a machine where the
 /// service `installed` or not: it replaces the service's own copy of the binary with this one
-/// and restarts the service. Without administrator rights it is refused before any change.
-pub fn update_service_with(dry_run: bool, elevated: bool, installed: bool) -> Result<i32, String> {
+/// and restarts the service. Without administrator rights, or past `deadline`, it is refused
+/// before any change.
+pub fn update_service_with(
+    dry_run: bool,
+    elevated: bool,
+    installed: bool,
+    deadline: &Deadline<'_>,
+) -> Result<i32, String> {
     let os = Os::current();
     let this = exe()?;
     if !dry_run && !elevated {
@@ -216,7 +237,7 @@ pub fn update_service_with(dry_run: bool, elevated: bool, installed: bool) -> Re
         println!("{}", version_line(read(&binary).as_deref(), new));
         return apply(&plans::update_service(os, &this, &binary), true).map(|()| 0);
     }
-    let report = update_service_on(&OsSystem, os, &this, &binary, &read, new)?;
+    let report = update_service_before(deadline, &OsSystem, os, &this, &binary, &read, new)?;
     for line in report_lines(&report) {
         println!("{line}");
     }
@@ -302,6 +323,22 @@ pub fn report_lines(report: &UpdateReport) -> Vec<String> {
         ));
     }
     out
+}
+
+/// [`update_service_on`] unless `upgrade` no longer waits for the step: then nothing is applied.
+pub fn update_service_before(
+    deadline: &Deadline<'_>,
+    system: &dyn System,
+    os: Os,
+    exe: &Path,
+    binary: &Path,
+    read: &dyn Fn(&Path) -> Option<String>,
+    new: &str,
+) -> Result<UpdateReport, String> {
+    if let Some(window) = deadline.window {
+        window.begin(deadline.clock)?;
+    }
+    update_service_on(system, os, exe, binary, read, new)
 }
 
 /// Stops the service, replaces its binary and starts it again through `system`, timing the

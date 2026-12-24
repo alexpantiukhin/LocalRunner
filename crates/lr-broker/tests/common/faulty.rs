@@ -18,6 +18,7 @@ pub struct FaultyStore {
     pub accept_entered: Notify,
     pub accept_release: Notify,
     pub fail_accept_seq: AtomicBool,
+    pub fail_update_step: AtomicBool,
     pub fail_transition: AtomicBool,
     pub fail_requeue: AtomicBool,
     pub fail_push_result: AtomicBool,
@@ -48,6 +49,7 @@ impl FaultyStore {
             accept_entered: Notify::new(),
             accept_release: Notify::new(),
             fail_accept_seq: AtomicBool::new(false),
+            fail_update_step: AtomicBool::new(false),
             fail_transition: AtomicBool::new(false),
             fail_requeue: AtomicBool::new(false),
             fail_push_result: AtomicBool::new(false),
@@ -152,6 +154,9 @@ impl BrokerStore for FaultyStore {
         self.inner.replace_spec(key, spec).await
     }
     async fn update_step(&self, key: &JobKey, update: StepUpdate) -> Result<Applied, StoreError> {
+        if self.fail_update_step.load(Ordering::SeqCst) {
+            return Err(io());
+        }
         self.inner.update_step(key, update).await
     }
     async fn accept_seq(&self, key: &JobKey, from: Inbound, seq: u64) -> Result<bool, StoreError> {
@@ -184,6 +189,9 @@ impl BrokerStore for FaultyStore {
     }
     async fn job(&self, key: &JobKey) -> Result<Option<JobRecord>, StoreError> {
         self.inner.job(key).await
+    }
+    async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
+        self.inner.oldest_run_start().await
     }
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError> {
         self.filters.lock().unwrap().push(filter.clone());

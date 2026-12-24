@@ -1,17 +1,19 @@
 //! `policy allow-secret|remove-secret|allow-service|remove-service|add-local-user|
-//! remove-local-user|add-shared|remove-shared`: one record of a list of tables in the broker
-//! policy, through the same change flow as `config set`.
+//! remove-local-user|add-shared|remove-shared|add-runner-rule|remove-runner-rule` on the broker
+//! policy and `policy add-broker-rule|remove-broker-rule` on the hub policy: one record of a
+//! list of tables, through the same change flow as `config set`.
 
 use crate::commands::config_cmd::elevated_dirs;
 use crate::config_edit::{
-    add_local_user, add_name, add_shared, plan, remove_local_user, remove_name, remove_shared,
-    resolve, run_change_with, ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles, OsElevator,
-    RoleControl, Target,
+    add_local_user, add_name, add_rule, add_shared, plan, remove_local_user, remove_name,
+    remove_rule, remove_shared, resolve, run_change_with, ApplyOpts, Change, ConfigDoc, Elevator,
+    LiveRoles, OsElevator, RoleControl, Target,
 };
 use crate::paths::Layout;
 use std::io::Write;
+use toml_edit::{Array, Value};
 
-/// A record of `policy.toml` that a command adds or removes.
+/// A record of `policy.toml` or `hub-policy.toml` that a command adds or removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
     /// Allow secret `name` for `label` in `[[secrets.allow]]`.
@@ -64,10 +66,65 @@ pub enum Record {
         /// Its members.
         members: Vec<String>,
     },
+    /// Append a `[[brokers.rule]]` to the hub policy.
+    AddBrokerRule {
+        /// Name of the rule.
+        name: String,
+        /// Its `when` condition as a TOML inline table.
+        when: String,
+        /// `order`; empty: not set by the rule.
+        order: Vec<String>,
+        /// `broker_zone_order`: `any` or zones separated by commas.
+        zone_order: Option<String>,
+        /// `strategy`.
+        strategy: Option<String>,
+    },
+    /// Remove the `[[brokers.rule]]` of this name.
+    RemoveBrokerRule {
+        /// Name of the rule.
+        name: String,
+    },
+    /// Append a `[[routing.rule]]` to the broker policy.
+    AddRunnerRule {
+        /// Name of the rule.
+        name: String,
+        /// Its `when` condition as a TOML inline table.
+        when: String,
+        /// `runner_order`.
+        runners: Vec<String>,
+    },
+    /// Remove the `[[routing.rule]]` of this name.
+    RemoveRunnerRule {
+        /// Name of the rule.
+        name: String,
+    },
 }
 
 const SECRETS: &str = "secrets.allow";
 const SERVICES: &str = "services.allow";
+const BROKER_RULES: &str = "brokers.rule";
+const RUNNER_RULES: &str = "routing.rule";
+
+fn condition(text: &str) -> Result<Value, String> {
+    text.trim()
+        .parse::<Value>()
+        .ok()
+        .filter(Value::is_inline_table)
+        .ok_or_else(|| {
+            format!("--when expects an inline table such as {{ project = \"x\" }}, got `{text}`")
+        })
+}
+
+fn names(items: &[String]) -> Value {
+    Value::Array(items.iter().map(String::as_str).collect::<Array>())
+}
+
+fn zones(text: &str) -> Value {
+    match text.trim() {
+        "any" => Value::from("any"),
+        list => Value::Array(list.split(',').map(str::trim).collect::<Array>()),
+    }
+}
 
 impl Record {
     /// The dotted key of the list the record belongs to.
@@ -77,6 +134,16 @@ impl Record {
             Record::AllowService { .. } | Record::RemoveService { .. } => SERVICES,
             Record::AddLocalUser { .. } | Record::RemoveLocalUser { .. } => "local_user",
             Record::AddShared { .. } | Record::RemoveShared { .. } => "shared",
+            Record::AddBrokerRule { .. } | Record::RemoveBrokerRule { .. } => BROKER_RULES,
+            Record::AddRunnerRule { .. } | Record::RemoveRunnerRule { .. } => RUNNER_RULES,
+        }
+    }
+
+    /// The file the record belongs to.
+    pub fn target(&self) -> Target {
+        match self {
+            Record::AddBrokerRule { .. } | Record::RemoveBrokerRule { .. } => Target::Hub,
+            _ => Target::Broker,
         }
     }
 
@@ -87,6 +154,8 @@ impl Record {
                 | Record::AllowService { .. }
                 | Record::AddLocalUser { .. }
                 | Record::AddShared { .. }
+                | Record::AddBrokerRule { .. }
+                | Record::AddRunnerRule { .. }
         )
     }
 
@@ -114,6 +183,43 @@ impl Record {
             Record::RemoveShared { members } => std::iter::once("remove-shared".to_string())
                 .chain(members.iter().cloned())
                 .collect(),
+            Record::AddBrokerRule {
+                name,
+                when,
+                order,
+                zone_order,
+                strategy,
+            } => {
+                let mut out: Vec<String> = ["add-broker-rule", name, "--when", when]
+                    .map(String::from)
+                    .to_vec();
+                if !order.is_empty() {
+                    out.extend(["--order".to_string(), order.join(",")]);
+                }
+                if let Some(zones) = zone_order {
+                    out.extend(["--zone-order".to_string(), zones.clone()]);
+                }
+                if let Some(strategy) = strategy {
+                    out.extend(["--strategy".to_string(), strategy.clone()]);
+                }
+                out
+            }
+            Record::RemoveBrokerRule { name } => vec!["remove-broker-rule".into(), name.clone()],
+            Record::AddRunnerRule {
+                name,
+                when,
+                runners,
+            } => [
+                "add-runner-rule",
+                name,
+                "--when",
+                when,
+                "--runners",
+                &runners.join(","),
+            ]
+            .map(String::from)
+            .to_vec(),
+            Record::RemoveRunnerRule { name } => vec!["remove-runner-rule".into(), name.clone()],
         }
     }
 
@@ -130,6 +236,12 @@ impl Record {
             }
             Record::AddShared { members } | Record::RemoveShared { members } => {
                 format!("shared block [{}]", members.join(", "))
+            }
+            Record::AddBrokerRule { name, .. } | Record::RemoveBrokerRule { name } => {
+                format!("broker rule `{name}`")
+            }
+            Record::AddRunnerRule { name, .. } | Record::RemoveRunnerRule { name } => {
+                format!("runner rule `{name}`")
             }
         }
     }
@@ -149,18 +261,48 @@ impl Record {
             Record::RemoveLocalUser { name } => remove_local_user(doc, name).map(one),
             Record::AddShared { members } => add_shared(doc, members).map(one),
             Record::RemoveShared { members } => remove_shared(doc, members).map(one),
+            Record::AddBrokerRule {
+                name,
+                when,
+                order,
+                zone_order,
+                strategy,
+            } => {
+                let mut fields = vec![("when", condition(when)?)];
+                if !order.is_empty() {
+                    fields.push(("order", names(order)));
+                }
+                if let Some(text) = zone_order {
+                    fields.push(("broker_zone_order", zones(text)));
+                }
+                if let Some(strategy) = strategy {
+                    fields.push(("strategy", Value::from(strategy.as_str())));
+                }
+                add_rule(doc, self.key(), name, &fields).map(one)
+            }
+            Record::AddRunnerRule {
+                name,
+                when,
+                runners,
+            } => {
+                let fields = [("when", condition(when)?), ("runner_order", names(runners))];
+                add_rule(doc, self.key(), name, &fields).map(one)
+            }
+            Record::RemoveBrokerRule { name } | Record::RemoveRunnerRule { name } => {
+                remove_rule(doc, self.key(), name).map(one)
+            }
         }
     }
 }
 
-/// One record command on the broker policy.
+/// One record command on a policy file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordArgs {
     /// The record.
     pub record: Record,
     /// Print the change and write nothing.
     pub dry_run: bool,
-    /// Restart the broker when the list applies only at its next start.
+    /// Restart the role when the list applies only at its next start.
     pub restart: bool,
     /// In the elevated re-run: the SHA-256 of the file text the parent showed the diff for.
     pub expected_before: Option<String>,
@@ -178,14 +320,15 @@ pub fn child_command(layout: &Layout, args: &RecordArgs, change: &Change) -> Vec
     out
 }
 
-/// Reads the broker policy, applies the record and validates the result; nothing is written.
+/// Reads the policy file of the record, applies the record and validates the result; nothing is written.
 /// The count is how many records or names the command added or removed: 0 when an add found
 /// the record already there. A remove of a record the file does not have is an error that names
 /// the file.
 pub fn plan_record(layout: &Layout, args: &RecordArgs) -> Result<(Change, usize), String> {
-    let path = resolve(layout, &Target::Broker)?;
+    let target = args.record.target();
+    let path = resolve(layout, &target)?;
     let mut count = 0;
-    let change = plan(layout, &Target::Broker, |doc| {
+    let change = plan(layout, &target, |doc| {
         count = args.record.apply(doc)?;
         match count > 0 || args.record.is_add() {
             true => Ok(()),
@@ -215,7 +358,7 @@ pub async fn edit(layout: &Layout, args: RecordArgs, elevated_child: bool) -> Re
 }
 
 /// A record command with the given elevation, roles and output. An add of a record that is
-/// already there says so and goes on like any command that changes nothing: the broker is
+/// already there says so and goes on like any command that changes nothing: the role is
 /// still reloaded.
 pub async fn edit_with(
     layout: &Layout,
@@ -249,7 +392,7 @@ pub async fn edit_with(
     };
     let result = run_change_with(
         layout,
-        &Target::Broker,
+        &args.record.target(),
         change,
         opts,
         elevator,
