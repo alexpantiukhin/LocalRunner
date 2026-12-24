@@ -840,6 +840,7 @@ dependencies = [
  "lr-proto",
  "lr-runner",
  "lr-store",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
