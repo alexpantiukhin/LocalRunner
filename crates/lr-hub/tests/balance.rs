@@ -405,14 +405,24 @@ async fn answer_explain(lan: &Lan, broker: usize, job: &JobId, asked: Explaining
                 text: "waits: no free runner".into(),
                 detail: None,
                 fits: None,
+                wait: Some(Box::new(lr_proto::WaitParts {
+                    reason: "no free runner".into(),
+                    ..Default::default()
+                })),
             },
         }))
         .await;
     match cli.reply().await {
         CliReply::Read {
-            reply: ReadReply::Explain { text, .. },
+            reply: ReadReply::Explain { text, wait, .. },
             ..
-        } => text,
+        } => {
+            assert_eq!(
+                wait.and_then(|w| w.routing),
+                text.split_once('\n').map(|(_, routing)| routing.to_string())
+            );
+            text
+        }
         other => panic!("expected an explain, got {other:?}"),
     }
 }

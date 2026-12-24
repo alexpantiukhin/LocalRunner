@@ -874,6 +874,36 @@ async fn explain_gives_the_structured_detail_and_the_upper_bound_of_the_wait() {
 }
 
 #[tokio::test]
+async fn explain_gives_the_parts_of_a_wait_apart_from_the_text() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    alex.send(&order("j1", req(512, 1, 600))).await;
+    alex.accepted().await;
+    r.assign().await;
+    r.send(&started("j1", 1)).await;
+    alex.send(&order_labelled("j2", req(512, 1, 300), &["work"]))
+        .await;
+    alex.accepted().await;
+    let ReadReply::Explain { wait, text, .. } = alex.read(explain_of("j2")).await else {
+        panic!("explain")
+    };
+    let wait = wait.expect("a waiting order has the parts of its wait");
+    assert!(
+        text.starts_with(&format!("waits: {} with order j1", wait.reason)),
+        "{text}"
+    );
+    assert!(!wait.reason.contains("order j1"), "{wait:?}");
+    assert_eq!(wait.labels, vec!["work"]);
+    assert!(wait.priority.is_some(), "{wait:?}");
+    assert_eq!(wait.routing, None);
+    let ReadReply::Explain { wait, .. } = alex.read(explain_of("j1")).await else {
+        panic!("explain")
+    };
+    assert_eq!(wait, None, "a running order has no wait");
+}
+
+#[tokio::test]
 async fn the_bound_sums_foreign_jobs_a_client_may_not_see_without_naming_them() {
     let h = Harness::start("[visibility]\nothers_orders = \"none\"\n");
     let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;

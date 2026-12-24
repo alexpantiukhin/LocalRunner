@@ -1885,6 +1885,120 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
     assert!(other_broker_lines("vps", &rows[1..2]).is_empty());
 }
 
+fn waiting() -> (lr_proto::WaitParts, lr_proto::WaitDetail) {
+    let parts = lr_proto::WaitParts {
+        reason: "the runner is busy".into(),
+        unsuited: vec!["r9: bash not found".into(), "r8: no tag x".into()],
+        labels: vec!["work".into()],
+        priority: Some("no rule sets a priority: 0".into()),
+        runner_order: Some("rule `near`".into()),
+        routing: Some("routing: default preference\n  1. local: configured order".into()),
+    };
+    let ahead = |job: &str, running, elapsed_s, timeout_s| lr_proto::BlockingJob {
+        job: JobId(job.into()),
+        label: Some("dev".into()),
+        profile: Some("unit".into()),
+        running,
+        elapsed_s,
+        timeout_s,
+        slot: None,
+    };
+    let detail = lr_proto::WaitDetail {
+        blocking: vec![ahead("j1", true, 180, 1800), ahead("j22", false, 0, 600)],
+        unnamed: 2,
+        bound_s: 1860,
+        typical_s: None,
+    };
+    (parts, detail)
+}
+
+fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
+    let row = |broker: &str, runner: &str, fits: bool| lr_cli::dashboard::FitRow {
+        broker: broker.into(),
+        fit: lr_proto::RunnerFit {
+            runner: runner.into(),
+            fits,
+            reasons: if fits { vec![] } else { vec!["busy".into()] },
+            state: RunnerLiveness::Online,
+        },
+    };
+    vec![
+        row("local", "a", false),
+        row("vps", "b", true),
+        row("vps", "d", false),
+        row("office-lan", "c", false),
+    ]
+}
+
+#[test]
+fn explain_of_a_waiting_order_is_split_into_short_blocks() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let (parts, detail) = waiting();
+    let lines = waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), false)
+        .lines(&Out::plain());
+    assert_eq!(
+        lines,
+        vec![
+            "why            the runner is busy",
+            "job            j3",
+            "broker         local",
+            "queue ahead    j1   running  3 min of 30 min  profile unit, label dev",
+            "               j22  queued   timeout 10 min   profile unit, label dev",
+            "               2 more ahead that you may not see",
+            "               no later than 31 min",
+            "other brokers  vps         fits: b",
+            "               office-lan  does not fit",
+            "details        localrunner explain j3 --verbose",
+        ]
+    );
+}
+
+#[test]
+fn explain_verbose_adds_the_details_of_the_wait() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let (parts, detail) = waiting();
+    let text = waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), true)
+        .lines(&Out::plain())
+        .join("\n");
+    for line in [
+        "bound           no later than 31 min: the remaining timeouts",
+        "other brokers   broker vps, runner b: fits",
+        "                broker office-lan, runner c: does not fit: busy",
+        "not suitable    r9: bash not found",
+        "                r8: no tag x",
+        "profile labels  work",
+        "priority        no rule sets a priority: 0",
+        "runner order    rule `near`",
+        "routing         default preference",
+        "                  1. local: configured order",
+    ] {
+        assert!(text.contains(line), "{line:?} not in\n{text}");
+    }
+    assert!(!text.contains("--verbose"), "{text}");
+}
+
+#[test]
+fn explain_of_a_waiting_order_without_a_queue_or_other_brokers_has_neither_block() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let parts = lr_proto::WaitParts {
+        reason: "no suitable runner is online".into(),
+        ..Default::default()
+    };
+    let text = waiting_card("j3", "local", &parts, None, &[], false)
+        .lines(&Out::plain())
+        .join("\n");
+    assert!(!text.contains("queue ahead"), "{text}");
+    assert!(!text.contains("other brokers"), "{text}");
+}
+
+#[test]
+fn explain_takes_verbose() {
+    let Command::Explain(e) = parse(&["explain", "j2", "--verbose"]) else {
+        panic!("explain");
+    };
+    assert!(e.verbose);
+}
+
 #[test]
 fn the_pool_line_names_the_reservations_for_load_outside_the_broker() {
     let mut pool = default_pool();
@@ -2092,7 +2206,7 @@ fn a_job_stopped_for_a_ceiling_is_named_with_the_claim_the_peak_and_the_ceiling(
     let text = "finished: failed, declared resources exceeded (resource_exceeded); declared mem_mb exceeded: declared 6144 MB, ceiling 7680 MB, peak 7900 MB; raise mem_mb in the profile; memory peak 7900 MB, disk peak 40 MB";
     assert_eq!(
         exceeded_line(text).as_deref(),
-        Some("stopped: memory above the runner ceiling (claim 6144 MB, peak 7900 MB, ceiling 7680 MB); raise mem_mb in the profile")
+        Some("stopped: memory above the runner ceiling (claim 6144 MB, peak 7900 MB, ceiling 7680 MB); ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile")
     );
     let disk = "finished: failed; declared disk_mb exceeded: declared 100 MB, ceiling 125 MB, peak 130 MB; raise disk_mb in the profile";
     assert!(exceeded_line(disk)

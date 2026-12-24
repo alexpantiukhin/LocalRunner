@@ -592,11 +592,11 @@ mod tests {
         );
         assert_eq!(
             kill_line(&ex),
-            "localrunner: killed: memory ceiling 1250 MB exceeded (declared mem_mb 1000 MB, peak 1500 MB; raise mem_mb in the profile)\n"
+            "localrunner: killed: memory ceiling 1250 MB exceeded (declared mem_mb 1000 MB, peak 1500 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile)\n"
         );
         assert_eq!(
             held_line(&ex),
-            "localrunner: failed at the memory ceiling: declared mem_mb 1000 MB, ceiling 1250 MB, peak 1500 MB\n"
+            "localrunner: failed at the memory ceiling: declared mem_mb 1000 MB, ceiling 1250 MB, peak 1500 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held there\n"
         );
         let disk = Exceeded {
             resource: LimitedResource::Disk,

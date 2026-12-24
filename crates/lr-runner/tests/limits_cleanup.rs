@@ -295,7 +295,7 @@ async fn exceeded_job_fails_with_the_resource_reason() {
     assert_eq!(r.reason, Some(ReasonCode::ResourceExceeded));
     assert_eq!(
         r.detail.as_deref(),
-        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; raise mem_mb in the profile")
+        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile")
     );
     assert_eq!(r.peak_mem_mb, Some(5200));
 }

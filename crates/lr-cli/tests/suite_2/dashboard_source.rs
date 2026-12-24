@@ -1125,12 +1125,14 @@ async fn the_verdict_of_a_job_covers_the_runners_of_every_broker() {
                     text: "waits".into(),
                     detail: None,
                     fits: Some(vec![fit_of("r-home", true)]),
+                    wait: None,
                 },
                 (ReadRequest::Explain { job, .. }, "old") if job.0 == "j2" => ReadReply::Explain {
                     job: job.clone(),
                     text: "waits".into(),
                     detail: None,
                     fits: None,
+                    wait: None,
                 },
                 (ReadRequest::HistoryShow { job, .. }, "home") if job.0 == "j1" => {
                     let mut detail = detail_of_job(job.0.as_str());

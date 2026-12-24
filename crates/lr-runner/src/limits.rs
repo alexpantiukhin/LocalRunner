@@ -232,7 +232,7 @@ mod tests {
         };
         assert_eq!(
             exceeded_detail(&e),
-            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; raise mem_mb in the profile"
+            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile"
         );
         let d = Exceeded {
             resource: LimitedResource::Disk,
