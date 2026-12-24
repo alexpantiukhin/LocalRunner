@@ -592,3 +592,32 @@ async fn new_tags_reach_the_broker_while_a_job_is_running() {
     };
     assert!(update.capabilities.tags.contains("gpu"));
 }
+
+async fn heartbeat_free_disk(job_mb: u64, cache_mb: u64) -> Option<u64> {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.load.set(Some(lr_abstractions::LoadSample {
+        free_mem_mb: 2048,
+        cpu_busy_percent: 40,
+        cpu_cores: 8,
+    }));
+    rig.disk.set(std::path::Path::new("/"), job_mb);
+    rig.disk
+        .set(&common::state_dir().join("cache"), cache_mb);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.advance(15 * SEC).await;
+    match b
+        .until(|m| matches!(m, RunnerToBroker::Heartbeat { .. }))
+        .await
+    {
+        RunnerToBroker::Heartbeat { load: Some(l) } => l.free_disk_mb,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_short_cache_volume_lowers_the_free_disk_of_the_heartbeat() {
+    assert_eq!(heartbeat_free_disk(12_288, 100).await, Some(100));
+    assert_eq!(heartbeat_free_disk(12_288, 5000).await, Some(12_288));
+}

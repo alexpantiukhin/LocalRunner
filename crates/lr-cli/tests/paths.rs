@@ -1,4 +1,6 @@
 use lr_cli::commands::setup::default_bin_dir;
+use lr_cli::commands::up_cmd::startable;
+use lr_cli::init::NodeRole;
 use lr_cli::paths::{
     default_root, service_ipc_dir, service_root, writable_or, Layout, CONFIG_DIR_ENV, STATE_DIR_ENV,
 };
@@ -122,6 +124,7 @@ fn default_and_service_roots_follow_the_os_table_and_flags_beat_the_environment(
     os_table(&base);
     resolve_order(&base);
     ipc_names(&base);
+    service_broker_needs_a_definition();
 }
 
 #[test]
@@ -141,4 +144,14 @@ fn the_socket_directory_falls_back_when_the_preferred_one_is_not_writable() {
     assert_eq!(writable_or(good.clone(), fallback), good);
     assert!(good.is_dir());
     let _ = std::fs::remove_dir_all(&base);
+}
+
+fn service_broker_needs_a_definition() {
+    let layout = Layout::service();
+    assert!(!layout.broker_is_service_with(false));
+    assert!(layout.broker_is_service_with(true));
+    assert_eq!(
+        startable(vec![NodeRole::Broker], layout.broker_is_service_with(false)),
+        vec![NodeRole::Broker]
+    );
 }

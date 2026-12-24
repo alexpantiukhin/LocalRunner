@@ -974,3 +974,29 @@ async fn a_foreign_entry_that_cannot_be_forgotten_still_counts_against_the_limit
     rig.settle().await;
     assert!(!rig.files.exists(&cache_dir("mine")).await.unwrap());
 }
+
+async fn after_a_job_with_a_separate_cache_volume(job_mb: u64, cache_mb: u64) -> Rig {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.disk.set(Path::new("/"), job_mb);
+    rig.disk.set(&state_dir().join("cache"), cache_mb);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    run_one_job(&b, cached_job("target")).await;
+    rig
+}
+
+#[tokio::test]
+async fn low_free_space_is_measured_on_the_volume_of_the_cache_folder() {
+    let rig = after_a_job_with_a_separate_cache_volume(5000, 100).await;
+    assert!(!rig.files.exists(&cache_dir("unused")).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_full_job_volume_does_not_evict_the_cache_of_another_volume() {
+    let rig = after_a_job_with_a_separate_cache_volume(100, 5000).await;
+    assert!(rig.files.is_dir(&cache_dir("unused")));
+}
