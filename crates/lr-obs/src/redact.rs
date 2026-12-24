@@ -12,7 +12,9 @@
 //!    its closing quote, a nested `{..}`/`[..]` value as a whole, an unquoted value after
 //!    `=` up to the next space or `,` `;` `&` `)` `}` `]` `"` `'`, after `:` up to the end of
 //!    the line, and the value of an `Authorization`/`auth` name up to the end of the line
-//!    (`token ..`, `Digest ..`, `Basic ..`);
+//!    (`token ..`, `Digest ..`, `Basic ..`). The `::` of a path (`env::tests`) is not a
+//!    separator, and neither is the `:` before a line number after a source file name
+//!    (`src/env.rs:12:5`);
 //! 7. the whole value of a field whose name is sensitive.
 //!
 //! A name is sensitive when the segments of one of [`BUILTIN_FIELDS`] or of the configured
