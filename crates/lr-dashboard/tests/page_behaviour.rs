@@ -3188,3 +3188,226 @@ fn the_controls_of_the_current_tab_are_in_the_phone_menu() {
     assert_eq!(out["queue"], true, "{out}");
     assert_eq!(out["stats"], false, "{out}");
 }
+
+fn moved_snapshot() -> Value {
+    let mut v: Value = serde_json::from_str(&cards_snapshot()).unwrap();
+    let base = v["jobs"].as_array().unwrap().last().unwrap().clone();
+    let run = |broker: &str, state: &str, reason: Option<&str>, finished: u64| {
+        let mut j = base.clone();
+        j["broker"] = broker.into();
+        let s = &mut j["detail"]["summary"];
+        s["job"] = "m1".into();
+        s["state"] = state.into();
+        s["reason"] = reason.map_or(Value::Null, Value::from);
+        s["runner"] = Value::Null;
+        s["finished_at"] = finished.into();
+        j
+    };
+    let mut moved = run("home", "cancelled", Some("moved"), 1_700_000_100_000);
+    moved["detail"]["cancelled_by"] = "broker".into();
+    moved["ending"] = "moved: not cancelled".into();
+    let mut gone = run("vps", "cancelled", Some("sender_gone"), 1_700_000_200_000);
+    gone["detail"]["cancelled_by"] = "agent-1".into();
+    gone["ending"] = "cancelled by the hub: the words of the model (sender_gone)".into();
+    gone["moved_from"] = serde_json::json!(["home", "office"]);
+    v["jobs"] = vec![moved, gone].into();
+    v
+}
+
+const FIELDS: &str = r##"
+  var fields = function () {
+    var kids = $("card-fields").children, got = {};
+    for (var i = 0; i + 1 < kids.length; i += 2) got[kids[i].textContent] = kids[i + 1].text();
+    return got;
+  };
+  var toHistory = function () { location.hash = "#tab=history"; handlers.hashchange(); };
+"##;
+
+#[test]
+fn a_click_opens_the_record_of_its_row_and_the_card_says_who_and_why_in_words() {
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &moved_snapshot().to_string(),
+        &format!(
+            r#"{NAV}{FIELDS}
+  sources[0].onopen(); await tick();
+  toHistory();
+  var state = function (tr) {{ return tr.children.filter(function (c) {{ return c.attrs["data-col"] === "state"; }})[0]; }};
+  out.states = $("history-body").children.map(function (tr) {{ return state(tr).textContent; }});
+  out.classes = $("history-body").children.map(function (tr) {{ return state(tr).className; }});
+  $("history-body").children[1].fire("click"); await tick();
+  out.moved = {{ title: $("card-title").textContent, fields: fields() }};
+  sources[0].onopen(); await tick();
+  out.refreshed = $("card-title").textContent;
+  $("history-body").children[0].fire("click"); await tick();
+  out.gone = {{ title: $("card-title").textContent, fields: fields() }};
+  out.marks = $("history-body").children.map(function (tr) {{ return tr.classList.contains("sel"); }});
+"#
+        ),
+        "moved_card",
+    );
+    assert_eq!(out["states"], serde_json::json!(["cancelled", "moved"]));
+    assert_eq!(out["classes"][1], "state-moved", "{out}");
+    assert_eq!(out["moved"]["title"], "m1 · moved", "{out}");
+    assert_eq!(out["refreshed"], "m1 · moved", "{out}");
+    let moved = &out["moved"]["fields"];
+    assert_eq!(moved["Broker"], "home", "{out}");
+    assert_eq!(moved["Outcome"], "moved: not cancelled", "{out}");
+    assert_eq!(moved["Moved"], "home → vps", "{out}");
+    let gone = &out["gone"]["fields"];
+    assert_eq!(out["gone"]["title"], "m1 · cancelled", "{out}");
+    assert_eq!(
+        gone["Outcome"],
+        "cancelled by the hub: the words of the model (sender_gone)"
+    );
+    assert_eq!(gone["Moved"], "home → office → vps", "{out}");
+    for card in [moved, gone] {
+        assert!(card["Cancelled by"].is_null(), "{out}");
+        assert!(card["Reason"].is_null(), "{out}");
+    }
+    assert_eq!(out["marks"], serde_json::json!([true, false]), "{out}");
+}
+
+#[test]
+fn a_saved_page_does_not_filter_a_moved_order_as_cancelled() {
+    let out = run_snapshot(
+        "{ live: false, logs: {} }",
+        &moved_snapshot().to_string(),
+        r##"
+  var by = function (result) { location.hash = "#tab=history&result=" + result; handlers.hashchange(); return $("history-body").children.length; };
+  out.moved = by("moved");
+  out.cancelled = by("cancelled");
+  out.failed = by("failed");
+"##,
+        "moved_filter",
+    );
+    assert_eq!(
+        out,
+        serde_json::json!({"moved": 1, "cancelled": 1, "failed": 0})
+    );
+}
+
+#[test]
+fn the_card_asks_for_the_whole_way_of_the_order() {
+    let mut first = moved_snapshot();
+    first["jobs"][1]["moved_from"] = Value::Null;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &format!(
+            r#"{NAV}{FIELDS}
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["office", "home"] }} }};
+  sources[0].onopen(); await tick();
+  toHistory();
+  $("history-body").children[0].fire("click"); await tick();
+  sources[0].onopen(); await tick();
+  out.path = fields().Moved;
+  out.asked = fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }});
+"#
+        ),
+        "moves_asked",
+    );
+    assert_eq!(out["path"], "office → home → vps", "{out}");
+    assert_eq!(
+        out["asked"],
+        serde_json::json!(["/api/moves/m1?client=alex%40laptop"]),
+        "a refresh does not ask again: {out}"
+    );
+}
+
+#[test]
+fn an_open_card_of_a_waiting_order_follows_it_to_the_broker_it_moved_to() {
+    let first: Value = serde_json::from_str(&cards_snapshot()).unwrap();
+    let mut next = first.clone();
+    let mut moved = first["jobs"].as_array().unwrap().last().unwrap().clone();
+    moved["broker"] = "home".into();
+    let s = &mut moved["detail"]["summary"];
+    s["job"] = "j-queued".into();
+    s["state"] = "cancelled".into();
+    s["reason"] = "moved".into();
+    let mut live = first["jobs"][1].clone();
+    live["broker"] = "vps".into();
+    let jobs = next["jobs"].as_array_mut().unwrap();
+    jobs.remove(1);
+    jobs.insert(0, moved);
+    jobs.push(live);
+    let out = nav(
+        &format!(
+            r#"{FIELDS}
+  var row = $("queue-body").children.filter(function (r) {{ return r.attrs["data-job"] === "j-queued"; }})[0];
+  row.fire("click"); await tick();
+  out.before = fields().Broker;
+  nextData = {next}; sources[0].onopen(); await tick();
+  out.after = fields().Broker;
+  out.title = $("card-title").textContent;
+  out.follow = !$("log-follow").disabled;
+"#
+        ),
+        "follows_the_move",
+    );
+    assert_eq!(out["before"], "home", "{out}");
+    assert_eq!(out["after"], "vps", "{out}");
+    assert_eq!(out["title"], "j-queued · queued", "{out}");
+    assert_eq!(out["follow"], true, "{out}");
+}
+
+#[test]
+fn history_names_the_brokers_that_did_not_answer() {
+    let mut with = moved_snapshot();
+    with["history_silent"] = serde_json::json!([{"broker": "office", "note": "no answer in 3 s"}]);
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &with.to_string(),
+        &format!(
+            r#"{FIELDS}
+  toHistory();
+  var note = function () {{ return {{ hidden: $("history-note").hidden, text: $("history-note").textContent }}; }};
+  out.silent = note();
+  nextData = {}; sources[0].onopen(); await tick();
+  out.all = note();
+"#,
+            moved_snapshot()
+        ),
+        "silent_brokers",
+    );
+    assert_eq!(out["silent"]["hidden"], false, "{out}");
+    let text = out["silent"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("office") && text.contains("no answer in 3 s"),
+        "{text}"
+    );
+    assert_eq!(out["all"]["hidden"], true, "{out}");
+}
+
+#[test]
+fn a_page_beyond_the_end_steps_back_to_the_last_one() {
+    let mut first = moved_snapshot();
+    first["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 41});
+    let mut beyond = first.clone();
+    beyond["jobs"] = Value::Array(Vec::new());
+    beyond["history_page"] = serde_json::json!({"offset": 40, "limit": 20, "total": 39});
+    let scenario = format!(
+        r##"
+  location.hash = "#tab=history"; handlers.hashchange();
+  sources[0].onopen(); await tick();
+  $("hp-next").fire("click"); await tick();
+  nextData = {beyond};
+  $("hp-next").fire("click"); await tick();
+  out.pages = urls.filter(function (u) {{ return u.indexOf("/api/snapshot") === 0; }}).slice(-2);
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &scenario,
+        "beyond_the_end",
+    );
+    assert_eq!(
+        out["pages"],
+        serde_json::json!([
+            "/api/snapshot?history_offset=40&history_limit=20",
+            "/api/snapshot?history_offset=20&history_limit=20"
+        ]),
+        "{out}"
+    );
+}

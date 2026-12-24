@@ -1400,3 +1400,252 @@ async fn a_waiting_slot_is_a_queued_row_that_names_what_it_waits_for() {
         "a slot has no log"
     );
 }
+
+fn ended_as(
+    job: &str,
+    finished: u64,
+    state: JobState,
+    reason: Option<ReasonCode>,
+    by: &str,
+) -> JobSummary {
+    JobSummary {
+        finished_at: Some(Timestamp(finished)),
+        reason,
+        cancelled_by: Some(by.into()),
+        ..summary(job, state)
+    }
+}
+
+fn moved_at(job: &str, finished: u64) -> JobSummary {
+    ended_as(
+        job,
+        finished,
+        JobState::Cancelled,
+        Some(ReasonCode::Moved),
+        "broker",
+    )
+}
+
+fn moved_twice(broker: &str) -> Vec<JobSummary> {
+    match broker {
+        "a" => vec![done_at("other", 90), moved_at("j1", 10)],
+        "b" => vec![moved_at("j1", 20)],
+        _ => vec![ended_as(
+            "j1",
+            30,
+            JobState::Cancelled,
+            Some(ReasonCode::SenderGone),
+            "agent",
+        )],
+    }
+}
+
+fn silent_history(inner: Answer, silent: &'static str) -> Answer {
+    Box::new(move |req| match req {
+        CliRequest::Read(r)
+            if r.broker.as_deref() == Some(silent)
+                && matches!(
+                    r.request,
+                    ReadRequest::History(_) | ReadRequest::HistoryDetails(_)
+                ) =>
+        {
+            CliReply::Error(lr_proto::ProtocolError {
+                code: lr_proto::ProtocolErrorCode::Unavailable,
+                message: "no answer in 3 s".into(),
+                supported: None,
+            })
+        }
+        other => inner(other),
+    })
+}
+
+fn by_result(result: &str) -> lr_abstractions::HistoryWindow {
+    lr_abstractions::HistoryWindow {
+        search: lr_abstractions::HistorySearch {
+            result: Some(result.into()),
+            ..Default::default()
+        },
+        ..first_page()
+    }
+}
+
+fn first_page() -> lr_abstractions::HistoryWindow {
+    lr_abstractions::HistoryWindow {
+        limit: Some(20),
+        ..Default::default()
+    }
+}
+
+fn history_rows(snap: &DashboardSnapshot) -> Vec<serde_json::Value> {
+    snap.jobs
+        .iter()
+        .filter(|j| j.list == DashboardList::History)
+        .map(|j| serde_json::to_value(j).unwrap())
+        .collect()
+}
+
+fn places(snap: &DashboardSnapshot) -> Vec<(String, String)> {
+    history_rows(snap)
+        .iter()
+        .map(|r| {
+            (
+                r["broker"].as_str().unwrap().to_string(),
+                r["detail"]["summary"]["job"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn at(broker: &str, job: &str) -> (String, String) {
+    (broker.into(), job.into())
+}
+
+#[tokio::test]
+async fn an_order_moved_twice_and_then_cancelled_is_one_row_with_its_real_outcome() {
+    let answer = histories(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice);
+    let (client, _) = fake_hub(answer).await;
+    for window in [first_page(), Default::default()] {
+        let snap = history_page_of(&client, window).await;
+        assert_eq!(places(&snap), [at("a", "other"), at("c", "j1")]);
+        assert_eq!(snap.history_page.map(|p| p.total), Some(2));
+        let row = &history_rows(&snap)[1];
+        assert_eq!(row["moved_from"], serde_json::json!(["a", "b"]), "{row}");
+        assert_eq!(
+            row["ending"],
+            "cancelled by the hub: the process that waited for the job ended (sender_gone)"
+        );
+    }
+    let snap = history_page_of(&client, by_result("cancelled")).await;
+    assert_eq!(places(&snap), [at("c", "j1")]);
+    assert_eq!(snap.history_page.map(|p| p.total), Some(1));
+    for none in ["moved", "failed"] {
+        let snap = history_page_of(&client, by_result(none)).await;
+        assert!(places(&snap).is_empty(), "{none}: {:?}", places(&snap));
+    }
+}
+
+#[tokio::test]
+async fn without_a_final_record_the_order_stays_moved_and_the_silent_broker_is_named() {
+    let inner = histories(hub(&["a", "b", "c"], &["d"], Vec::new()), moved_twice);
+    let (client, _) = fake_hub(silent_history(inner, "c")).await;
+    let snap = history_page_of(&client, first_page()).await;
+    assert_eq!(
+        places(&snap),
+        [at("a", "other"), at("b", "j1")],
+        "one row, the last broker that gave the order back"
+    );
+    let row = &history_rows(&snap)[1];
+    assert_eq!(row["moved_from"], serde_json::json!(["a"]), "{row}");
+    assert!(
+        row["ending"].as_str().unwrap().starts_with("moved: "),
+        "{row}"
+    );
+    assert_eq!(
+        snap.history_page.map(|p| p.total),
+        Some(2),
+        "the brokers that answered are paged"
+    );
+    let silent = serde_json::to_value(&snap).unwrap()["history_silent"].clone();
+    let names: Vec<&str> = silent
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["broker"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["d", "c"], "{silent}");
+    assert!(
+        silent[1]["note"].as_str().unwrap().contains("no answer"),
+        "{silent}"
+    );
+    let moved = history_page_of(&client, by_result("moved")).await;
+    assert_eq!(places(&moved), [at("b", "j1")]);
+    for other in ["cancelled", "failed"] {
+        let snap = history_page_of(&client, by_result(other)).await;
+        assert!(places(&snap).is_empty(), "{other}: {:?}", places(&snap));
+    }
+}
+
+#[tokio::test]
+async fn a_search_by_a_broker_that_gave_the_order_back_looks_for_its_end_elsewhere() {
+    let answer = histories(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice);
+    let (client, _) = fake_hub(answer).await;
+    let by = |broker: &str| lr_abstractions::HistoryWindow {
+        search: lr_abstractions::HistorySearch {
+            broker: Some(broker.into()),
+            ..Default::default()
+        },
+        ..first_page()
+    };
+    let snap = history_page_of(&client, by("a")).await;
+    assert_eq!(places(&snap), [at("a", "other")]);
+    assert_eq!(snap.history_page.map(|p| p.total), Some(1));
+    let snap = history_page_of(&client, by("c")).await;
+    assert_eq!(places(&snap), [at("c", "j1")]);
+}
+
+#[tokio::test]
+async fn moved_records_do_not_shorten_a_page_or_hide_the_end_beyond_the_first_read() {
+    let answer = histories(hub(&["a", "c"], &[], Vec::new()), |broker| match broker {
+        "a" => (0..30)
+            .map(|i| moved_at(&format!("m-{i}"), 10_000 - i))
+            .chain((0..30).map(|i| done_at(&format!("x-{i}"), 5_000 - i)))
+            .collect(),
+        _ => (0..150)
+            .map(|i| done_at(&format!("y-{i}"), 40_000 - i))
+            .chain((0..30).map(|i| done_at(&format!("m-{i}"), 20_000 - i)))
+            .collect(),
+    });
+    let (client, _) = fake_hub(answer).await;
+    let page = |offset| lr_abstractions::HistoryWindow {
+        offset,
+        ..first_page()
+    };
+    let last = history_page_of(&client, page(200)).await;
+    assert_eq!(places(&last).len(), 10);
+    assert_eq!(last.history_page.map(|p| p.total), Some(210));
+    let middle = history_page_of(&client, page(180)).await;
+    assert_eq!(places(&middle).len(), 20, "a full page of real runs");
+    assert!(places(&middle).iter().all(|(_, job)| job.starts_with("x-")));
+    let whole = history_page_of(&client, Default::default()).await;
+    assert!(
+        places(&whole)
+            .iter()
+            .filter(|(_, job)| job.starts_with("m-"))
+            .all(|(broker, _)| broker == "c"),
+        "{:?}",
+        places(&whole)
+    );
+}
+
+#[tokio::test]
+async fn the_last_known_end_of_a_moved_order_replaces_the_moved_row() {
+    let before = histories(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice);
+    let (client, _) = fake_hub(before).await;
+    let first = history_page_of(&client, first_page()).await;
+    let down = histories(hub(&["a", "b"], &["c"], Vec::new()), moved_twice);
+    let quiet = silent_history(
+        histories(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice),
+        "c",
+    );
+    for answer in [down, quiet] {
+        let (client, _) = fake_hub(answer).await;
+        let mut snap = history_page_of(&client, first_page()).await;
+        keep_last_known(&mut snap, Some(&first));
+        assert_eq!(places(&snap), [at("a", "other"), at("c", "j1")]);
+        let row = &history_rows(&snap)[1];
+        assert_eq!(row["stale"], true, "{row}");
+        assert_eq!(row["moved_from"], serde_json::json!(["a", "b"]), "{row}");
+    }
+}
+
+#[tokio::test]
+async fn an_order_moved_to_an_unreachable_broker_keeps_its_row_in_the_queue() {
+    let orders = vec![hub_order("j1", Some("c"), false, None)];
+    let (client, _) = fake_hub(histories(hub(&["a", "b"], &["c"], orders), moved_twice)).await;
+    let snap = history_page_of(&client, first_page()).await;
+    assert!(
+        rows(&snap).contains(&row("j1", Some("c"), DashboardList::Queued, true)),
+        "{:?}",
+        rows(&snap)
+    );
+}

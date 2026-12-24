@@ -25,6 +25,7 @@ const READ: &[&str] = &[
     "/api/snapshot",
     "/api/log/{job}",
     "/api/explain/{job}",
+    "/api/moves/{job}",
     "/api/load",
     "/api/events",
 ];
@@ -442,4 +443,26 @@ async fn a_source_that_cannot_serve_load_answers_503_with_its_text() {
         body.contains("statistics are not served by this source"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn the_moves_of_an_order_are_a_guarded_read() {
+    let dash = dashboard(common::source());
+    let token = dash.launch_token().to_string();
+    let router = dash.router(PORT);
+    let (cookie, _) = login(&router, &token).await;
+    let ask = Request::get("/api/moves/j-run?client=alex%40laptop")
+        .header(header::HOST, host())
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = send(&router, ask).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"moved_from": []}),
+        "a source that keeps no moves gives none"
+    );
+    let (status, _, _) = send(&router, get("/api/moves/j-run", &host())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
