@@ -42,6 +42,20 @@ fn failed(name: &str, e: &dyn std::fmt::Display) -> String {
     format!("runner {name}: its lock file in {DIR}/ cannot be used: {e}")
 }
 
+/// What a start does when the lock file cannot be opened.
+pub fn unopened(
+    _layout: &Layout,
+    name: &str,
+    error: io::Error,
+    _service_installed: bool,
+) -> Result<RunnerLock, String> {
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        eprintln!("warning: {}", failed(name, &error));
+        return Ok(RunnerLock { _file: None });
+    }
+    Err(failed(name, &error))
+}
+
 /// The lock a starting runner holds for its lifetime; refused while a delete holds it. An
 /// account that may not open the lock file starts without it, with a warning: a runner as a
 /// Windows service has no rights there, and `runner delete` refuses such a runner anyway.

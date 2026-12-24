@@ -730,3 +730,34 @@ fn a_rollback_that_fails_names_what_is_left() {
     let refused = add(&layout, "gpu", &machine).unwrap_err();
     assert!(refused.contains("left behind"), "{refused}");
 }
+
+#[test]
+fn only_a_service_runner_starts_without_its_lock() {
+    let dir = TempDir::new("unopened-lock");
+    let layout = with(&dir, &["gpu"]);
+    let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let refused = runner_lock::unopened(&layout, "gpu", denied(), false)
+        .expect_err("an ordinary runner does not start");
+    let path = layout.root.join("runner-locks").join("gpu");
+    assert!(refused.contains(&path.display().to_string()), "{refused}");
+    assert!(refused.contains("does not start"), "{refused}");
+    runner_lock::unopened(&layout, "gpu", denied(), true).expect("a service runner starts");
+    let other = std::io::Error::other("broken");
+    assert!(runner_lock::unopened(&layout, "gpu", other, true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runner_that_may_not_open_its_lock_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("denied-lock");
+    let layout = with(&dir, &["lr-no-such-service"]);
+    drop(runner_lock::for_start(&layout, "lr-no-such-service").unwrap());
+    let path = layout.root.join("runner-locks").join("lr-no-such-service");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::File::open(&path).is_ok() {
+        return;
+    }
+    let refused = runner_lock::for_start(&layout, "lr-no-such-service").expect_err("refused");
+    assert!(refused.contains("does not start"), "{refused}");
+}
