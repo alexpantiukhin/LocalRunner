@@ -131,8 +131,8 @@ pub enum PolicyAction {
     },
     /// Append a `[[brokers.rule]]` to `hub-policy.toml` and reload the hub: what the orders
     /// matching `--when` choose differently from `[brokers]`; the first matching rule wins. A
-    /// rule sets at least one of `--order`, `--zone-order` and `--strategy`. The defaults are
-    /// set with `config set hub brokers.order|brokers.broker_zone_order|brokers.strategy`.
+    /// rule sets `--order`, `--stages` or both; its stages replace the whole list of `[brokers]`.
+    /// The defaults are set with `config set hub brokers.order` and `add-broker-stage`.
     AddBrokerRule {
         /// Name of the rule.
         name: String,
@@ -143,12 +143,80 @@ pub enum PolicyAction {
         /// Broker names, the most preferred first.
         #[arg(long, value_delimiter = ',', value_name = "BROKER")]
         order: Vec<String>,
-        /// `any` (zones have no priority) or `remote,lan,local` in the order of preference.
-        #[arg(long, value_name = "ZONES")]
-        zone_order: Option<String>,
-        /// `first`, `least_loaded` or `balanced`.
-        #[arg(long)]
-        strategy: Option<String>,
+        /// The stages as a TOML list, such as `[{ by = 'load', metric = 'jobs' }]`; `[]`: only
+        /// the order.
+        #[arg(long, value_name = "TOML")]
+        stages: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Add a `[[brokers.stage]]` to `hub-policy.toml` and reload the hub. The stages compare the
+    /// brokers that can take an order one after another: brokers equal on a stage go to the next
+    /// one, after the last one `brokers.order` decides. A broker that can start the order now
+    /// always goes before one where it would wait. While the file has no stages the list starts
+    /// as the default one (zones local, lan, remote), which an added zone stage replaces.
+    AddBrokerStage {
+        #[command(flatten)]
+        fields: StageArgs,
+        /// Its place in the list, from 1; last when omitted.
+        #[arg(long, value_name = "N")]
+        at: Option<usize>,
+        /// Add to the stages of this `[[brokers.rule]]` (its name, or its number from 1 when it
+        /// has none); without stages of its own the rule starts with a copy of the list of
+        /// `[brokers]`.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Set the given keys of a stage and keep the others; with `--by` the whole stage is
+    /// replaced by the given keys.
+    ChangeBrokerStage {
+        /// The place of the stage, from 1.
+        number: usize,
+        #[command(flatten)]
+        fields: StageArgs,
+        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Move a stage to another place in the list.
+    MoveBrokerStage {
+        /// The place of the stage, from 1.
+        from: usize,
+        /// Its new place.
+        to: usize,
+        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Remove a stage. Without stages only `brokers.order` decides; `config unset hub
+    /// brokers.stage` returns to the default.
+    RemoveBrokerStage {
+        /// The place of the stage, from 1.
+        number: usize,
+        /// The stages of this `[[brokers.rule]]` instead of those of `[brokers]`.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Replace whole lists of stages in one change. It also takes away the removed keys
+    /// `strategy`, `balance_metric`, `balance_window` and `broker_zone_order` at the same places,
+    /// so it moves an old file to the stages: the error about the removed keys prints the command.
+    SetBrokerStages {
+        /// The stages of `[brokers]` as a TOML list, such as
+        /// `[{ by = 'zone', order = ['remote+lan', 'local'] }]`; `[]`: only the order.
+        #[arg(value_name = "TOML", required_unless_present = "rules")]
+        stages: Option<String>,
+        /// The stages of a `[[brokers.rule]]` (its name, or its number from 1 when it has none);
+        /// repeatable.
+        #[arg(long = "rule", num_args = 2, value_names = ["NAME", "TOML"])]
+        rules: Vec<String>,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -181,6 +249,48 @@ pub enum PolicyAction {
         #[command(flatten)]
         flags: RecordFlags,
     },
+}
+
+/// The keys of one stage. A key that does not apply to `--by` is refused.
+#[derive(Args, Debug, Clone)]
+#[group(id = "stage", required = true, multiple = true)]
+pub struct StageArgs {
+    /// What the stage compares: `zone`, `resources` or `load`.
+    #[arg(long)]
+    pub by: Option<String>,
+    /// zone: the zones, the most preferred first; `remote+lan,local` puts two on one step.
+    #[arg(long, value_delimiter = ',', value_name = "ZONE")]
+    pub order: Vec<String>,
+    /// resources: `smallest` or `largest` leftover after the order.
+    #[arg(long)]
+    pub prefer: Option<String>,
+    /// resources: `memory` (MB), `cpu` (cores), `fill` (percent) or `runners` (how many suit).
+    #[arg(long)]
+    pub measure: Option<String>,
+    /// load, the lowest first: `jobs` in work now, or `busy` time, `runs` or `fill` over the window.
+    #[arg(long)]
+    pub metric: Option<String>,
+    /// load: the period the metric covers, such as 30m, 6h or 7d (24h when omitted).
+    #[arg(long)]
+    pub window: Option<String>,
+    /// Values in one bucket of this size are equal: a number in the unit of the figure, a period
+    /// such as 10m for `busy`.
+    #[arg(long)]
+    pub step: Option<String>,
+}
+
+impl From<StageArgs> for crate::config_edit::StageFields {
+    fn from(a: StageArgs) -> Self {
+        crate::config_edit::StageFields {
+            by: a.by,
+            order: a.order,
+            prefer: a.prefer,
+            measure: a.measure,
+            metric: a.metric,
+            window: a.window,
+            step: a.step,
+        }
+    }
 }
 
 /// The flags of every `policy` command that changes a record.

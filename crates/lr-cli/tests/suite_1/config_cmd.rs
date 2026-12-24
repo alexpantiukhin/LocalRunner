@@ -255,7 +255,7 @@ async fn unset_missing_key_exit_nonzero() {
         .arg(&layout.root)
         .arg("--config-dir")
         .arg(&layout.config)
-        .args(["config", "unset", "hub", "brokers.strategy"])
+        .args(["config", "unset", "hub", "brokers.stage"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");

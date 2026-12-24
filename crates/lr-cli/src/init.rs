@@ -75,9 +75,20 @@ pub const HUB_POLICY_TEMPLATE: &str =
 \n\
 # [brokers]\n\
 # order = [\"office\"]          # names from `hub join --name`, in order of preference\n\
-# strategy = \"least_loaded\"   # first | least_loaded | balanced\n\
-# balance_metric = \"fill\"       # busy | runs | fill: what balanced compares\n\
-# balance_window = \"24h\"        # over how long: 30m, 6h, 7d\n\
+\n\
+# How the brokers that can take an order are compared, one stage after another; brokers equal\n\
+# on a stage go to the next one, then `order` decides. Without stages: the zone, nearest first.\n\
+# [[brokers.stage]]\n\
+# by = \"zone\"                 # zone | resources | load\n\
+# order = [\"remote+lan\", \"local\"]\n\
+# [[brokers.stage]]\n\
+# by = \"resources\"            # what the order leaves free\n\
+# prefer = \"smallest\"         # smallest | largest\n\
+# measure = \"memory\"          # memory | cpu | fill | runners\n\
+# [[brokers.stage]]\n\
+# by = \"load\"\n\
+# metric = \"busy\"             # jobs | busy | runs | fill\n\
+# window = \"24h\"              # over how long: 30m, 6h, 7d\n\
 \n\
 # [outbox]\n\
 # ttl_hours = 24\n";

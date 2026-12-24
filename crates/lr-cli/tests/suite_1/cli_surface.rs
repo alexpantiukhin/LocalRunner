@@ -333,16 +333,7 @@ fn a_failed_wait_outranks_a_failed_job() {
 fn cli_surface_lists_preference_rules() {
     for line in [
         &["add-broker-rule", "n", "--when", "{}", "--order", "a,b"][..],
-        &[
-            "add-broker-rule",
-            "n",
-            "--when",
-            "{}",
-            "--zone-order",
-            "any",
-            "--strategy",
-            "first",
-        ],
+        &["add-broker-rule", "n", "--when", "{}", "--stages", "[]"],
         &["remove-broker-rule", "n"],
         &["add-runner-rule", "n", "--when", "{}", "--runners", "a,b"],
         &["remove-runner-rule", "n"],
@@ -361,4 +352,86 @@ fn cli_surface_lists_preference_rules() {
         "{}"
     ])
     .is_err());
+}
+
+#[test]
+fn the_words_of_a_stage_command_are_the_command() {
+    use lr_cli::commands::policy_edit_cmd::Record;
+    use lr_cli::config_edit::{StageEdit, StageFields};
+    let fields = StageFields {
+        by: Some("load".into()),
+        order: vec!["remote+lan".into(), "local".into()],
+        prefer: Some("smallest".into()),
+        measure: Some("cpu".into()),
+        metric: Some("busy".into()),
+        window: Some("6h".into()),
+        step: Some("10m".into()),
+    };
+    let edit = |rule: Option<&str>, edit| Record::EditStage {
+        rule: rule.map(String::from),
+        edit,
+    };
+    for (record, words) in [
+        (
+            edit(
+                Some("heavy"),
+                StageEdit::Add {
+                    fields: fields.clone(),
+                    at: Some(2),
+                },
+            ),
+            "add-broker-stage --by load --order remote+lan,local --prefer smallest --measure cpu --metric busy --window 6h --step 10m --at 2 --rule heavy",
+        ),
+        (
+            edit(
+                None,
+                StageEdit::Change {
+                    number: 3,
+                    fields: StageFields {
+                        step: Some("5".into()),
+                        ..StageFields::default()
+                    },
+                },
+            ),
+            "change-broker-stage 3 --step 5",
+        ),
+        (
+            edit(Some("2"), StageEdit::Move { from: 1, to: 3 }),
+            "move-broker-stage 1 3 --rule 2",
+        ),
+        (
+            edit(None, StageEdit::Remove { number: 1 }),
+            "remove-broker-stage 1",
+        ),
+        (
+            Record::SetStages {
+                top: Some("[]".into()),
+                rules: vec![("a".into(), "[]".into()), ("2".into(), "[]".into())],
+            },
+            "set-broker-stages [] --rule a [] --rule 2 []",
+        ),
+        (
+            Record::SetStages {
+                top: None,
+                rules: vec![("a".into(), "[]".into())],
+            },
+            "set-broker-stages --rule a []",
+        ),
+    ] {
+        assert_eq!(record.words().join(" "), words);
+        let line = ["localrunner".to_string(), "policy".into()]
+            .into_iter()
+            .chain(record.words());
+        Cli::try_parse_from(line).unwrap_or_else(|e| panic!("{words}: {e}"));
+    }
+    for line in [
+        "add-broker-stage",
+        "change-broker-stage 1",
+        "set-broker-stages",
+        "set-broker-stages --rule a",
+        "add-broker-rule n --when {} --strategy first",
+    ] {
+        let words = ["localrunner", "policy"].into_iter().chain(line.split(' '));
+        assert!(Cli::try_parse_from(words).is_err(), "{line}");
+    }
 }

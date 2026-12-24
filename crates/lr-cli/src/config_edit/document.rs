@@ -1,8 +1,6 @@
 use super::value::parse_value;
 use toml_edit::{Decor, DocumentMut, Item, Key, Table, TableLike};
 
-const EITHER_TYPE: &[&str] = &["brokers.broker_zone_order"];
-
 /// A TOML document edited in place: comments, order and formatting survive a change.
 pub struct ConfigDoc {
     doc: DocumentMut,
@@ -109,10 +107,7 @@ impl ConfigDoc {
             return Err(format!("`{key}` is a table, not a value"));
         }
         let existing = table.get(last).and_then(Item::as_value).cloned();
-        let typed = existing
-            .as_ref()
-            .filter(|_| !EITHER_TYPE.contains(&path.join(".").as_str()));
-        let mut new = parse_value(value, typed, force_string)
+        let mut new = parse_value(value, existing.as_ref(), force_string)
             .map_err(|expected| format!("`{key}` expects {expected}, got `{value}`"))?;
         if let Some(old) = &existing {
             *new.decor_mut() = old.decor().clone();

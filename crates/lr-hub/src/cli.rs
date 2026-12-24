@@ -76,7 +76,7 @@ impl Engine {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
-        let (spec, mut warnings) = (built.spec, Vec::<String>::new());
+        let (mut spec, mut warnings) = (built.spec, Vec::<String>::new());
         warnings.extend(
             req.args
                 .iter()

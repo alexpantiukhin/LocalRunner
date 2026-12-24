@@ -5,6 +5,7 @@ mod change;
 mod document;
 mod elevate;
 mod records;
+mod stages;
 mod target;
 mod validate;
 mod value;
@@ -30,6 +31,7 @@ pub use records::{
     add_local_user, add_name, add_rule, add_shared, remove_local_user, remove_name, remove_rule,
     remove_shared,
 };
+pub use stages::{edit_stages, set_stages, stage_list, StageEdit, StageFields};
 pub use target::{edit_file, resolve, resolve_with, EditFile, Target};
 pub use validate::validate;
 pub use value::parse_value;

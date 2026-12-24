@@ -649,7 +649,9 @@ async fn policy(
     elevated_child: bool,
     expected_before: Option<String>,
 ) -> Result<i32, String> {
+    use crate::config_edit::StageEdit;
     use policy_edit_cmd::{Record, RecordArgs};
+    let stage = |rule, edit, flags| (Record::EditStage { rule, edit }, flags);
     let (record, flags) = match action {
         PolicyAction::Check { file } => return admin_cmd::policy_check(layout, file).await,
         PolicyAction::Reload => return admin_cmd::policy_reload(layout).await,
@@ -675,19 +677,57 @@ async fn policy(
             name,
             when,
             order,
-            zone_order,
-            strategy,
+            stages,
             flags,
         } => (
             Record::AddBrokerRule {
                 name,
                 when,
                 order,
-                zone_order,
-                strategy,
+                stages,
             },
             flags,
         ),
+        PolicyAction::AddBrokerStage {
+            fields,
+            at,
+            rule,
+            flags,
+        } => {
+            let fields = fields.into();
+            stage(rule, StageEdit::Add { fields, at }, flags)
+        }
+        PolicyAction::ChangeBrokerStage {
+            number,
+            fields,
+            rule,
+            flags,
+        } => {
+            let fields = fields.into();
+            stage(rule, StageEdit::Change { number, fields }, flags)
+        }
+        PolicyAction::MoveBrokerStage {
+            from,
+            to,
+            rule,
+            flags,
+        } => stage(rule, StageEdit::Move { from, to }, flags),
+        PolicyAction::RemoveBrokerStage {
+            number,
+            rule,
+            flags,
+        } => stage(rule, StageEdit::Remove { number }, flags),
+        PolicyAction::SetBrokerStages {
+            stages,
+            rules,
+            flags,
+        } => {
+            let rules = rules
+                .chunks_exact(2)
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect();
+            (Record::SetStages { top: stages, rules }, flags)
+        }
         PolicyAction::RemoveBrokerRule { name, flags } => {
             (Record::RemoveBrokerRule { name }, flags)
         }

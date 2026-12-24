@@ -123,12 +123,12 @@ fn widens_lists_allow_elevated() {
 fn plan_reads_a_missing_file_as_empty() {
     let (layout, dir) = scratch("missing");
     let c = plan(&layout, &Target::Hub, |d| {
-        d.set("brokers.strategy", "least_loaded", false)
+        d.set("brokers.order", "[\"office\"]", false)
     })
     .unwrap();
     assert_eq!(c.before, "");
     assert_eq!(c.path, dir.join("hub-policy.toml"));
-    assert!(c.after.contains("least_loaded"));
+    assert!(c.after.contains("office"));
 }
 
 #[test]
