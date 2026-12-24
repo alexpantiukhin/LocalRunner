@@ -9,7 +9,7 @@ use lr_proto::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -22,14 +22,34 @@ pub(crate) fn silence_limit() -> Duration {
     Duration::from_secs(HEARTBEAT_INTERVAL_S.saturating_mul(u64::from(MISSED_HEARTBEATS_OFFLINE)))
 }
 
-pub(crate) const STREAM_FRAMES: usize = 64 * 1024;
+const STREAM_BYTES: usize = 64 * 1024 * 1024;
 
 type Key = (String, u64);
+
+pub(crate) struct Held {
+    pub(crate) msg: BrokerToHub,
+    pub(crate) room: OwnedSemaphorePermit,
+}
+
+struct Stream {
+    tx: mpsc::UnboundedSender<Held>,
+    room: Arc<Semaphore>,
+}
+
+impl Stream {
+    fn hold(&self, msg: BrokerToHub, size: usize) -> bool {
+        let need = size.saturating_add(std::mem::size_of::<Held>());
+        u32::try_from(need)
+            .ok()
+            .and_then(|n| self.room.clone().try_acquire_many_owned(n).ok())
+            .is_some_and(|room| self.tx.send(Held { msg, room }).is_ok())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Pending {
     waiting: Mutex<HashMap<Key, oneshot::Sender<BrokerToHub>>>,
-    streams: Mutex<HashMap<Key, mpsc::Sender<BrokerToHub>>>,
+    streams: Mutex<HashMap<Key, Stream>>,
     silent: Mutex<HashMap<String, Timestamp>>,
 }
 
@@ -70,10 +90,11 @@ fn key(broker: &str, req: u64) -> Key {
 }
 
 impl Pending {
-    pub(crate) fn stream(&self, req: u64, broker: &str) -> mpsc::Receiver<BrokerToHub> {
-        let (tx, rx) = mpsc::channel(STREAM_FRAMES);
+    pub(crate) fn stream(&self, req: u64, broker: &str) -> mpsc::UnboundedReceiver<Held> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let room = Arc::new(Semaphore::new(STREAM_BYTES));
         if let Ok(mut s) = self.streams.lock() {
-            s.insert(key(broker, req), tx);
+            s.insert(key(broker, req), Stream { tx, room });
         }
         rx
     }
@@ -90,15 +111,15 @@ impl Pending {
         }
     }
 
-    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub, _size: usize) -> Option<BrokerToHub> {
+    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub, size: usize) -> Option<BrokerToHub> {
         let Ok(mut s) = self.streams.lock() else {
             return Some(msg);
         };
         let k = key(broker, req);
-        let Some(tx) = s.get(&k) else {
+        let Some(stream) = s.get(&k) else {
             return Some(msg);
         };
-        if tx.try_send(msg).is_err() {
+        if !stream.hold(msg, size) {
             s.remove(&k);
         }
         None
