@@ -129,9 +129,9 @@ async fn a_burst_is_spread_over_fitting_brokers() {
 #[tokio::test]
 async fn a_broker_filled_by_an_earlier_order_of_a_burst_is_not_treated_as_free() {
     let lan = Lan::fill(vec![
-        lan(Some(load(0, 1000))).capacity(1),
-        lan(Some(load(1, 2000))).capacity(1),
-        lan(Some(load(1, 3000))).capacity(1),
+        lan(Some(load(0, 3000))).capacity(1),
+        lan(Some(load(1, 1000))).start_now(false),
+        lan(Some(load(1, 2000))).start_now(false),
     ])
     .await;
     lan.burst(4).await;
