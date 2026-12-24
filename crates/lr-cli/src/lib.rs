@@ -36,6 +36,7 @@ pub mod roles;
 pub mod runner_config;
 pub mod runner_file;
 pub mod runner_keys;
+pub mod runner_lock;
 pub mod runner_reload;
 pub mod runner_rows;
 pub mod secrets;

@@ -13,7 +13,7 @@ use crate::paths::Layout;
 use crate::runner_config::check_runner_name;
 use async_trait::async_trait;
 use lr_proto::{ControlReply, DownMode, IpcChannel, RunnerControl};
-use std::collections::BTreeSet;
+use lr_store::JobRecords;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -40,8 +40,12 @@ pub trait Machine: Send + Sync {
     fn service_installed(&self, name: &str) -> bool;
     /// The login entry of `entry` of this user.
     fn login_entry(&self, layout: &Layout, entry: &Entry) -> Login;
-    /// The jobs the database of runner `name` knows.
-    fn jobs(&self, layout: &Layout, name: &str) -> Result<BTreeSet<String>, String>;
+    /// The job records of the database of runner `name`.
+    fn jobs(&self, layout: &Layout, name: &str) -> Result<JobRecords, String>;
+    /// Removes a directory of a runner with everything in it, links not followed.
+    fn remove_dir(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::remove_dir_all(dir)
+    }
     /// Removes the login entry of `entry`.
     fn autostart_off(&self, layout: &Layout, entry: &Entry) -> Result<(), String>;
     /// `None` when runner `name` does not run, otherwise the job it runs, if any.
@@ -88,7 +92,7 @@ impl Machine for ThisMachine<'_> {
         }
     }
 
-    fn jobs(&self, layout: &Layout, name: &str) -> Result<BTreeSet<String>, String> {
+    fn jobs(&self, layout: &Layout, name: &str) -> Result<JobRecords, String> {
         lr_store::runner_db_jobs(&layout.runner_dir(name).join("runner.db"))
             .map_err(|e| e.to_string())
     }
@@ -420,8 +424,9 @@ pub async fn delete_with(
         machine.stop(name).await?;
         let taken: Vec<String> = machine
             .jobs(layout, name)?
-            .difference(&before)
-            .cloned()
+            .into_iter()
+            .filter(|(job, records)| before.get(job) != Some(records))
+            .map(|(job, _)| job)
             .collect();
         if !taken.is_empty() {
             return Err(format!(

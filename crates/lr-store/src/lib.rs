@@ -30,4 +30,4 @@ mod seq;
 pub use broker::SqliteBrokerStore;
 pub use hub::SqliteHubStore;
 pub use runner::SqliteRunnerStore;
-pub use runner_probe::{runner_db_held, runner_db_jobs};
+pub use runner_probe::{runner_db_held, runner_db_jobs, JobRecords};

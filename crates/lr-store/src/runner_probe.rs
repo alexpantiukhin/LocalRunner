@@ -2,7 +2,7 @@
 
 use lr_abstractions::StoreError;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -40,28 +40,32 @@ pub fn runner_db_held(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-/// The ids of the jobs the database at `path` knows; nothing is migrated or written.
-pub fn runner_db_jobs(path: &Path) -> Result<BTreeSet<String>, StoreError> {
+/// Per job the database at `path` knows, the last sequence it queued and the last it received.
+pub type JobRecords = BTreeMap<String, (i64, i64)>;
+
+/// The job records of the database at `path`; nothing is migrated or written.
+pub fn runner_db_jobs(path: &Path) -> Result<JobRecords, StoreError> {
     let Some(conn) = open(path)? else {
-        return Ok(BTreeSet::new());
+        return Ok(JobRecords::new());
     };
-    let read = || -> rusqlite::Result<BTreeSet<String>> {
+    let read = || -> rusqlite::Result<JobRecords> {
         let tables: u32 = conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('runner_outbox', 'runner_recv')",
             [],
             |r| r.get(0),
         )?;
         if tables < 2 {
-            return Ok(BTreeSet::new());
+            return Ok(JobRecords::new());
         }
-        let mut stmt =
-            conn.prepare("SELECT job_id FROM runner_outbox UNION SELECT job_id FROM runner_recv")?;
-        let ids = stmt.query_map([], |r| r.get(0))?;
-        ids.collect()
+        let mut stmt = conn.prepare(
+            "SELECT job_id, MAX(queued), MAX(received) FROM (              SELECT job_id, seq AS queued, 0 AS received FROM runner_outbox UNION ALL              SELECT job_id, 0, recv_seq FROM runner_recv) GROUP BY job_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        rows.collect()
     };
     match read() {
-        Ok(ids) => Ok(ids),
-        Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Ok(BTreeSet::new()),
+        Ok(jobs) => Ok(jobs),
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Ok(JobRecords::new()),
         Err(e) => Err(failed(path, &e)),
     }
 }

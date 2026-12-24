@@ -9,12 +9,15 @@ use lr_cli::init::NodeRole;
 use lr_cli::os_service::autostart::{autostart_on, points_at, AutostartInputs, Entry};
 use lr_cli::os_service::{Action, Os};
 use lr_cli::paths::Layout;
+use lr_cli::runner_lock;
 use lr_core::{JobId, Timestamp};
+use lr_store::JobRecords;
 use lr_store::{runner_db_held, runner_db_jobs, SqliteRunnerStore};
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -24,6 +27,12 @@ struct Fake {
     foreign: Vec<String>,
     takes: Option<String>,
     occupies: Option<PathBuf>,
+    appears: bool,
+    stuck: bool,
+    watch: Option<(Layout, String)>,
+    asked: AtomicUsize,
+    looked: AtomicUsize,
+    locked: Mutex<Vec<bool>>,
     running: Option<Option<String>>,
     stop_fails: bool,
     done: Mutex<Vec<String>>,
@@ -52,9 +61,26 @@ impl Machine for Fake {
         }
     }
 
-    fn jobs(&self, _layout: &Layout, _name: &str) -> Result<BTreeSet<String>, String> {
-        let stopped = self.done().iter().any(|d| d.starts_with("stop "));
-        Ok(self.takes.clone().filter(|_| stopped).into_iter().collect())
+    fn jobs(&self, _layout: &Layout, _name: &str) -> Result<JobRecords, String> {
+        let later = self.looked.fetch_add(1, Ordering::SeqCst) > 0;
+        Ok(self
+            .takes
+            .clone()
+            .filter(|_| later)
+            .map(|job| (job, (0, 1)))
+            .into_iter()
+            .collect())
+    }
+
+    fn remove_dir(&self, dir: &Path) -> std::io::Result<()> {
+        if let Some((layout, name)) = &self.watch {
+            let refused = runner_lock::for_start(layout, name).is_err();
+            self.locked.lock().unwrap().push(refused);
+        }
+        match self.stuck {
+            true => Err(std::io::Error::other("held by someone")),
+            false => std::fs::remove_dir_all(dir),
+        }
     }
 
     fn autostart_off(&self, _layout: &Layout, entry: &Entry) -> Result<(), String> {
@@ -66,7 +92,11 @@ impl Machine for Fake {
     }
 
     async fn running(&self, _name: &str) -> Result<Option<Option<String>>, String> {
-        Ok(self.running.clone())
+        let call = self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(match self.appears && call >= 2 {
+            true => Some(None),
+            false => self.running.clone(),
+        })
     }
 
     async fn stop(&self, name: &str) -> Result<(), String> {
@@ -488,8 +518,21 @@ fn an_autostart_definition_points_at_one_installation() {
         assert!(!points_at("garbage", &ours), "{os:?}");
     }
     let ours = inputs(Os::Windows, "/srv/state", gpu());
-    let exported = "<Task><Actions><Exec><Command>x.exe</Command><Arguments>runner run --name gpu --background --state-dir \"/srv/state\"</Arguments></Exec></Actions></Task>";
-    assert!(points_at(exported, &ours));
+    let exported = |program: &str| {
+        format!("<Task><Actions><Exec><Command>{program}</Command><Arguments>runner run --name gpu --background --state-dir \"/srv/state\"</Arguments></Exec></Actions></Task>")
+    };
+    assert!(points_at(&exported("C:\\bin\\LocalRunnerW.exe"), &ours));
+    assert!(points_at(&exported("/opt/localrunner.exe"), &ours));
+    assert!(!points_at(&exported("C:\\bin\\other.exe"), &ours));
+    for os in [Os::Windows, Os::Linux, Os::MacOs] {
+        let ours = inputs(os, "/srv/state", gpu());
+        let other = AutostartInputs {
+            exe: PathBuf::from("/opt/bin/other"),
+            ..ours.clone()
+        };
+        let other = definition(&other).replace("localrunnerw.exe", "otherw.exe");
+        assert!(!points_at(&other, &ours), "{os:?}: {other}");
+    }
 }
 
 #[tokio::test]
@@ -591,4 +634,98 @@ fn an_add_that_fails_leaves_nothing_behind() {
         "the default one is gone too"
     );
     assert!(layout.runner_dir("gpu").is_file(), "what was there stays");
+}
+
+#[tokio::test]
+async fn a_runner_does_not_start_while_it_is_being_deleted() {
+    let dir = TempDir::new("start-locked");
+    let layout = with(&dir, &["r1"]);
+    let held = runner_lock::for_delete(&layout, "gpu").unwrap();
+    let refused = lr_cli::build::runner(&layout, "gpu", None, false)
+        .await
+        .err()
+        .expect("the start is refused");
+    assert!(refused.contains("being deleted"), "{refused}");
+    assert!(!layout.runner_dir("gpu").exists(), "nothing is recreated");
+    drop(held);
+    runner_lock::for_start(&layout, "gpu").expect("free again");
+}
+
+#[tokio::test]
+async fn delete_refuses_while_a_runner_holds_its_lock() {
+    let dir = TempDir::new("delete-locked");
+    let layout = with(&dir, &["r1", "gpu"]);
+    let running = runner_lock::for_start(&layout, "gpu").unwrap();
+    let machine = Fake::default();
+    let (refused, _) = delete(&layout, "gpu", true, None, &machine).await;
+    assert!(refused.unwrap_err().contains("nothing was deleted"));
+    assert!(layout.runner_dir("gpu").join("runner.db").is_file());
+    drop(running);
+    let (code, said) = delete(&layout, "gpu", true, None, &Fake::default()).await;
+    assert_eq!(code, Ok(0), "{said}");
+}
+
+#[tokio::test]
+async fn delete_holds_the_lock_while_it_removes_the_directory() {
+    let dir = TempDir::new("delete-holds");
+    let layout = with(&dir, &["gpu"]);
+    let machine = Fake {
+        watch: Some((layout.clone(), "gpu".into())),
+        ..Fake::default()
+    };
+    let (code, said) = delete(&layout, "gpu", true, None, &machine).await;
+    assert_eq!(code, Ok(0), "{said}");
+    assert_eq!(*machine.locked.lock().unwrap(), [true]);
+    runner_lock::for_start(&layout, "gpu").expect("released afterwards");
+}
+
+#[tokio::test]
+async fn delete_rechecks_the_runner_once_it_holds_the_lock() {
+    let dir = TempDir::new("delete-recheck");
+    let layout = with(&dir, &["gpu"]);
+    let ran = Fake {
+        takes: Some("j-9".into()),
+        ..Fake::default()
+    };
+    let (refused, _) = delete(&layout, "gpu", true, None, &ran).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("j-9"), "{refused}");
+
+    let older = Fake {
+        appears: true,
+        ..Fake::default()
+    };
+    let (refused, _) = delete(&layout, "gpu", true, None, &older).await;
+    assert!(refused.unwrap_err().contains("started again"));
+    assert_eq!(layout.runner_names(), ["gpu"]);
+}
+
+#[test]
+fn a_rollback_that_fails_names_what_is_left() {
+    let dir = TempDir::new("add-left");
+    let layout = empty(&dir);
+    std::fs::create_dir_all(layout.root.join("runner")).unwrap();
+    let machine = Fake {
+        occupies: Some(layout.runner_dir("gpu")),
+        stuck: true,
+        ..Fake::default()
+    };
+    let refused = add(&layout, "gpu", &machine).unwrap_err();
+    assert!(!refused.contains("nothing was added"), "{refused}");
+    assert!(refused.contains("left behind"), "{refused}");
+    assert!(
+        refused.contains(&layout.runner_dir("box").display().to_string()),
+        "{refused}"
+    );
+
+    let dir = TempDir::new("add-left-copy");
+    let layout = with(&dir, &["r1"]);
+    std::fs::remove_file(layout.config_file("runner.toml")).unwrap();
+    std::fs::create_dir(layout.config_file("runner.toml")).unwrap();
+    let machine = Fake {
+        stuck: true,
+        ..Fake::default()
+    };
+    let refused = add(&layout, "gpu", &machine).unwrap_err();
+    assert!(refused.contains("left behind"), "{refused}");
 }
