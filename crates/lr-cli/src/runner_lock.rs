@@ -1,6 +1,7 @@
 //! The lifecycle lock of a runner: a file outside its directory that a runner holds shared for
 //! as long as it runs and `runner delete` takes alone while it removes that directory.
 
+use crate::os_service::{runner_service, Os};
 use crate::paths::Layout;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -42,31 +43,38 @@ fn failed(name: &str, e: &dyn std::fmt::Display) -> String {
     format!("runner {name}: its lock file in {DIR}/ cannot be used: {e}")
 }
 
-/// What a start does when the lock file cannot be opened.
+/// What a start does when the lock file cannot be opened. Only a runner installed as an OS
+/// service, whose Windows account has no rights there, goes on without the lock: `runner delete`
+/// refuses such a runner, so nothing can remove its directory meanwhile. Every other start fails.
 pub fn unopened(
-    _layout: &Layout,
+    layout: &Layout,
     name: &str,
     error: io::Error,
-    _service_installed: bool,
+    service_installed: bool,
 ) -> Result<RunnerLock, String> {
-    if error.kind() == io::ErrorKind::PermissionDenied {
+    if error.kind() != io::ErrorKind::PermissionDenied {
+        return Err(failed(name, &error));
+    }
+    if service_installed {
         eprintln!("warning: {}", failed(name, &error));
         return Ok(RunnerLock { _file: None });
     }
-    Err(failed(name, &error))
+    Err(format!(
+        "{}; a runner does not start without its lock: give this account read access to {}",
+        failed(name, &error),
+        layout.root.join(DIR).join(name).display()
+    ))
 }
 
-/// The lock a starting runner holds for its lifetime; refused while a delete holds it. An
-/// account that may not open the lock file starts without it, with a warning: a runner as a
-/// Windows service has no rights there, and `runner delete` refuses such a runner anyway.
+/// The lock a starting runner holds for its lifetime; refused while a delete holds it and, but
+/// for a service runner (see [`unopened`]), when the lock file cannot be opened.
 pub fn for_start(layout: &Layout, name: &str) -> Result<RunnerLock, String> {
     let file = match open(layout, name) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            eprintln!("warning: {}", failed(name, &e));
-            return Ok(RunnerLock { _file: None });
+        Err(e) => {
+            let service = runner_service::installed(Os::current(), name);
+            return unopened(layout, name, e, service);
         }
-        Err(e) => return Err(failed(name, &e)),
     };
     match file.try_lock_shared() {
         Ok(()) => Ok(RunnerLock { _file: Some(file) }),
