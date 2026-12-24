@@ -12,6 +12,8 @@ pub struct Stall {
     pub sent: Arc<AtomicUsize>,
     pub reads: Arc<AtomicUsize>,
     permits: Arc<Semaphore>,
+    slow: Arc<AtomicBool>,
+    bytes: Arc<Semaphore>,
     changed: Arc<watch::Sender<u64>>,
 }
 
@@ -23,6 +25,8 @@ impl Default for Stall {
             sent: Arc::default(),
             reads: Arc::default(),
             permits: Arc::new(Semaphore::new(0)),
+            slow: Arc::default(),
+            bytes: Arc::new(Semaphore::new(0)),
             changed: Arc::new(watch::channel(0).0),
         }
     }
@@ -43,6 +47,14 @@ impl Stall {
 
     pub fn let_through(&self, frames: usize) {
         self.permits.add_permits(frames);
+    }
+
+    pub fn slow_down(&self) {
+        self.slow.store(true, Ordering::SeqCst);
+    }
+
+    pub fn carry(&self, bytes: usize) {
+        self.bytes.add_permits(bytes);
     }
 
     pub fn sent(&self) -> usize {
@@ -88,12 +100,19 @@ impl Transport for StallTransport {
                 Err(_) => std::future::pending::<()>().await,
             }
         }
+        if self.stall.slow.load(Ordering::SeqCst) {
+            match self.stall.bytes.acquire_many(frame.len() as u32).await {
+                Ok(p) => p.forget(),
+                Err(_) => std::future::pending::<()>().await,
+            }
+        }
         self.stall.sent.fetch_add(1, Ordering::SeqCst);
         self.inner.send(frame).await
     }
 
     async fn recv(&self) -> Result<Frame, TransportError> {
         self.stall.reads.fetch_add(1, Ordering::SeqCst);
+        self.stall.changed.send_modify(|n| *n += 1);
         self.inner.recv().await
     }
 
