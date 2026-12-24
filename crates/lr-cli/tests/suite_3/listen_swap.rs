@@ -134,6 +134,7 @@ async fn round_trip(live: &dyn Transport, req: u64) {
         req,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     });
     live.send(Frame::json(&query).unwrap()).await.unwrap();
     match next_message(live).await {

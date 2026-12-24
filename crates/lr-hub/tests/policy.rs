@@ -129,6 +129,7 @@ fn entry(mem_mb: u64) -> QueueEntry {
             declared: Declared::default(),
             wanted_priority: None,
             avoid: Default::default(),
+            runner_stages: Vec::new(),
         },
         client: ClientView {
             key: String::new(),

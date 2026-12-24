@@ -649,6 +649,7 @@ fn a_capabilities_query_and_reply_of_an_earlier_minor_version_carry_no_start_now
         req: 4,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     }))
     .unwrap();
     assert!(v.get("probe").is_none());
@@ -663,6 +664,8 @@ fn a_start_now_answer_round_trips() {
         start_now: Some(true),
         refusal: None,
         load: None,
+        more_loads: Vec::new(),
+        leftover: None,
     }))
     .unwrap();
     assert_eq!(v["start_now"], true);
@@ -688,6 +691,8 @@ fn a_refusal_in_a_capabilities_reply_round_trips_and_is_absent_from_older_broker
             detail: "secret x is not allowed".into(),
         }),
         load: None,
+        more_loads: Vec::new(),
+        leftover: None,
     }))
     .unwrap();
     assert_eq!(v["refusal"]["code"], "rejected_secret_not_allowed");
@@ -769,6 +774,7 @@ fn the_broker_load_is_optional_on_the_wire() {
     assert!(v.get("load_window_s").is_none());
     let v = serde_json::to_value(HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
         load_window_s: Some(3600),
+        more_windows_s: Vec::new(),
         ..q
     }))
     .unwrap();
@@ -794,4 +800,23 @@ fn the_broker_load_is_optional_on_the_wire() {
         panic!("a reply")
     };
     assert_eq!(back.load, r.load);
+}
+
+#[test]
+fn the_fields_of_the_balancing_stages_are_absent_from_and_ignored_by_older_peers() {
+    let q: CapabilitiesQuery = serde_json::from_value(json!({"req": 1})).unwrap();
+    assert!(q.more_windows_s.is_empty());
+    let v = serde_json::to_value(&q).unwrap();
+    assert!(v.get("more_windows_s").is_none());
+    let r: CapabilitiesReply =
+        serde_json::from_value(json!({"req": 1, "zone": "lan", "runners": []})).unwrap();
+    assert!(r.more_loads.is_empty() && r.leftover.is_none());
+    let v = serde_json::to_value(&r).unwrap();
+    assert!(v.get("more_loads").is_none() && v.get("leftover").is_none());
+    let mut v = serde_json::to_value(common::order_spec()).unwrap();
+    assert!(v.get("runner_stages").is_none());
+    v["runner_stages"] = json!([{"by": "zone", "order": ["remote", "lan", "local"]}]);
+    let spec: OrderSpec = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(spec.runner_stages.len(), 1);
+    assert_eq!(serde_json::to_value(&spec).unwrap(), v);
 }

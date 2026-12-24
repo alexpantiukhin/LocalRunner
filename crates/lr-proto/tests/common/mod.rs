@@ -121,6 +121,7 @@ pub fn order_spec() -> OrderSpec {
         labels: Vec::new(),
         zones_default: false,
         disk_retry: None,
+        runner_stages: Vec::new(),
         zone_steps: Default::default(),
         variants: Default::default(),
     }
@@ -427,6 +428,7 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
             req: 1,
             probe: None,
             load_window_s: None,
+            more_windows_s: Vec::new(),
         }),
         HubToBroker::Order(Order {
             job: job(1),
@@ -488,6 +490,8 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             start_now: None,
             refusal: None,
             load: None,
+            more_loads: Vec::new(),
+            leftover: None,
         }),
         BrokerToHub::Accepted(Accepted {
             job: job(1),

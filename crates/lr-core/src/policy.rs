@@ -3,7 +3,7 @@ use crate::condition::Condition;
 use crate::model::{Timestamp, Zone};
 use crate::queue::{ClientView, Order, QueueEntry, RunnerView, ServeLog};
 use crate::ranking::Ranked;
-use crate::routing::sort_by_preference;
+use crate::routing::{sort_by_preference, sort_by_stages};
 use crate::scheduler::{PoolLimits, Reject, Scheduler, Wait};
 use crate::strategy::dispatch_order;
 use std::str::FromStr;
@@ -423,9 +423,13 @@ impl Policy for RulePolicy {
         entry: &QueueEntry,
         mut candidates: Vec<(&'a RunnerView, Zone)>,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
-        let (order, reason) = self.chosen_runner_order(entry);
-        let reason = reason.unwrap_or_else(|| "zone, memory, cores, name".to_string());
+        let (order, _) = self.chosen_runner_order(entry);
+        let reason = self
+            .runner_order_reason(entry)
+            .unwrap_or_else(|| "zone, memory, cores, name".to_string());
         sort_by_preference(&mut candidates, &self.runner_zone_order);
+        let stages = &entry.order.runner_stages;
+        sort_by_stages(&mut candidates, stages, &entry.order.requirements);
         candidates.sort_by_key(|(runner, _)| {
             order
                 .iter()
@@ -442,7 +446,17 @@ impl Policy for RulePolicy {
     }
 
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
-        self.chosen_runner_order(entry).1
+        let own = self.chosen_runner_order(entry).1;
+        let stages = &entry.order.runner_stages;
+        if stages.is_empty() {
+            return own;
+        }
+        let stages: Vec<String> = stages.iter().map(ToString::to_string).collect();
+        let stages = format!("stages of the hub: {}", stages.join("; "));
+        Some(match own {
+            Some(own) => format!("{own}, then {stages}"),
+            None => stages,
+        })
     }
 
     fn group_of(&self, client: &ClientView) -> String {

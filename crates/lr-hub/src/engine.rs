@@ -753,6 +753,7 @@ mod tests {
             labels: Vec::new(),
             zones_default: true,
             disk_retry: None,
+            runner_stages: Vec::new(),
         }
     }
 
@@ -899,6 +900,8 @@ mod tests {
                     start_now: Some(name == broker),
                     refusal: None,
                     load: None,
+                    more_loads: Vec::new(),
+                    leftover: None,
                 };
                 let pending = &self.engine.s.pending;
                 pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));

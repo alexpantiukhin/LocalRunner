@@ -57,6 +57,7 @@ impl Engine {
                 declared: Declared::default(),
                 wanted_priority: None,
                 avoid: Default::default(),
+                runner_stages: Vec::new(),
             },
             client: client_view(client),
             accepted_at: now,

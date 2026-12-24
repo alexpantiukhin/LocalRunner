@@ -202,6 +202,7 @@ impl Engine {
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
                 avoid: avoided(&spec),
+                runner_stages: spec.runner_stages.clone(),
             },
             client: ClientView {
                 key: key.client.clone(),

@@ -152,6 +152,7 @@ pub fn order_at(job: &str, requirements: Requirements, enqueued_ms: u64) -> HubT
             labels: Vec::new(),
             zones_default: false,
             disk_retry: None,
+            runner_stages: Vec::new(),
             zone_steps: Default::default(),
             variants: Default::default(),
         }),

@@ -2,12 +2,18 @@ use super::conn::ConnId;
 use super::runners::RunnerSlot;
 use super::{Client, Engine};
 use crate::api::Viewer;
-use lr_core::{JobId, Requirements, Scheduler, Timestamp};
+use lr_core::{
+    suitable, JobId, Leftover, Plan, QueueEntry, Requirements, RunnerView, Scheduler, Timestamp,
+    Zone,
+};
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, CapabilitiesReply, HeldTag, OrderSpec, PoolInfo, RunnerCaps,
-    RunnerInfo, RunnerKind, RunnerLiveness, WireCapabilities,
+    RunnerInfo, RunnerKind, RunnerLiveness, WindowLoad, WireCapabilities,
 };
 use std::collections::BTreeSet;
+
+/// How many further load windows of one query are answered: each reads the stored runs.
+const MORE_WINDOWS_MAX: usize = 8;
 
 /// The capabilities of a runner as the hub matches them: a runner restored from the database
 /// that has not reconnected reads as one that has not reported its secrets, as the broker
@@ -206,15 +212,62 @@ impl Engine {
     }
 
     /// Whether the planning pass would assign `spec` of `client` to a runner at once, when it
-    /// joined the queue now.
-    fn would_start_now(&self, client: &Client, mut spec: OrderSpec, now: Timestamp) -> bool {
+    /// joined the queue now, and what the order would leave: on that runner, or, when it would
+    /// wait, on the runner the policy prefers for it once the pool is idle.
+    fn try_order(
+        &self,
+        client: &Client,
+        mut spec: OrderSpec,
+        now: Timestamp,
+    ) -> (bool, Option<Leftover>) {
         spec.requirements.commands = self.command_names(&client.key, &client.label, &spec);
         let id = JobId("#probe".into());
         let entry = self.queue_entry(client, &spec, id.clone());
-        self.plan_holding_with(now, self.service_mem_mb(), Some(entry))
-            .assignments
+        let plan = self.plan_holding_with(now, self.service_mem_mb(), Some(entry.clone()));
+        if let Some(a) = plan.assignments.iter().find(|a| a.job == id) {
+            return (
+                true,
+                self.leftover(&a.runner, &entry, self.free_after(&plan)),
+            );
+        }
+        let pool = self.policy.policy().pool();
+        let left = self
+            .preferred_runner(&entry)
+            .and_then(|name| self.leftover(&name, &entry, (pool.mem_mb, pool.cpu)));
+        (false, left)
+    }
+
+    fn free_after(&self, plan: &Plan) -> (u64, u32) {
+        let (mem, cpu) = self.pool_free();
+        let taken = |a: &lr_core::Assignment| self.queue.iter().find(|j| j.internal == a.job);
+        plan.assignments.iter().filter_map(taken).fold(
+            (mem.saturating_sub(self.service_mem_mb()), cpu),
+            |(mem, cpu), job| {
+                let req = &job.entry.order.requirements;
+                (mem.saturating_sub(req.mem_mb), cpu.saturating_sub(req.cpu))
+            },
+        )
+    }
+
+    fn preferred_runner(&self, entry: &QueueEntry) -> Option<String> {
+        let views = self.runner_views();
+        let fitting: Vec<(&RunnerView, Zone)> = views
             .iter()
-            .any(|a| a.job == id)
+            .filter(|view| view.online)
+            .filter_map(|view| Some((view, suitable(entry, view, &self.site).ok()?)))
+            .collect();
+        let ranked = self.policy.policy().rank_runners(entry, fitting);
+        ranked.first().map(|r| r.candidate.0.name.clone())
+    }
+
+    fn leftover(&self, runner: &str, entry: &QueueEntry, free: (u64, u32)) -> Option<Leftover> {
+        let caps = &self.runners.get(runner)?.caps;
+        let pool = self.policy.policy().pool();
+        let capacity = (caps.mem_mb.min(pool.mem_mb), caps.cpu.min(pool.cpu));
+        let services = self.pending_service_mb(runner, &entry.order.requirements);
+        let req = &entry.order.requirements;
+        let mem_mb = req.mem_mb.saturating_add(services);
+        Some(Leftover::after(capacity, free, mem_mb, req.cpu))
     }
 
     pub(crate) async fn capabilities(&self, conn: ConnId, client: &Client, q: CapabilitiesQuery) {
@@ -224,9 +277,14 @@ impl Engine {
             .probe
             .as_ref()
             .and_then(|spec| self.intake_refusal(client, spec));
-        let start_now = q
-            .probe
-            .map(|spec| refusal.is_none() && self.would_start_now(client, *spec, now));
+        let (start_now, leftover) = match q.probe {
+            None => (None, None),
+            Some(_) if refusal.is_some() => (Some(false), None),
+            Some(spec) => {
+                let (now, left) = self.try_order(client, *spec, now);
+                (Some(now), left)
+            }
+        };
         let runners = self
             .runners
             .iter()
@@ -243,6 +301,12 @@ impl Engine {
             Some(window_s) => self.broker_load(client, window_s).await,
             None => None,
         };
+        let mut more_loads = Vec::new();
+        for window_s in q.more_windows_s.into_iter().take(MORE_WINDOWS_MAX) {
+            if let Some(load) = self.broker_load(client, window_s).await {
+                more_loads.push(WindowLoad { window_s, load });
+            }
+        }
         self.send(
             conn,
             &BrokerToHub::CapabilitiesReply(CapabilitiesReply {
@@ -252,6 +316,8 @@ impl Engine {
                 start_now,
                 refusal,
                 load,
+                more_loads,
+                leftover,
             }),
         );
     }

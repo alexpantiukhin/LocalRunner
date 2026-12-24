@@ -601,6 +601,7 @@ async fn capabilities_query_reports_runner_zones_relative_to_the_hub() {
         req: 4,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     }))
     .await;
     let reply = loop {

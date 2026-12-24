@@ -3,6 +3,7 @@ use crate::model::Zone;
 use crate::queue::{ClientView, QueueEntry, RunnerView, SLOT_PREFIX};
 use crate::requirements::Requirements;
 use crate::scheduler::Reject;
+use crate::stage::{Leftover, RunnerStage};
 use crate::zone::Site;
 use std::cmp::Reverse;
 
@@ -88,6 +89,26 @@ pub fn sort_by_preference(candidates: &mut [(&RunnerView, Zone)], zone_order: &[
             .then_with(|| Reverse(a.caps.mem_mb).cmp(&Reverse(b.caps.mem_mb)))
             .then_with(|| Reverse(a.caps.cpu).cmp(&Reverse(b.caps.cpu)))
             .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+/// Sorts suitable runners by `stages`, what one finds equal by the next; runners equal on every
+/// stage keep their order. The leftover of a runner is its capacity without `req`.
+pub fn sort_by_stages(
+    candidates: &mut [(&RunnerView, Zone)],
+    stages: &[RunnerStage],
+    req: &Requirements,
+) {
+    candidates.sort_by_cached_key(|(runner, zone)| {
+        let capacity = (runner.caps.mem_mb, runner.caps.cpu);
+        let left = Leftover::after(capacity, capacity, req.mem_mb, req.cpu);
+        stages
+            .iter()
+            .map(|stage| match stage {
+                RunnerStage::Zone { order } => (false, order.rank(*zone) as u64),
+                RunnerStage::Resources(r) => r.key(r.of(&left)),
+            })
+            .collect::<Vec<_>>()
     });
 }
 

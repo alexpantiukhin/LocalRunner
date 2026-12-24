@@ -104,6 +104,7 @@ fn messages_are_tagged_by_type_in_snake_case() {
             req: 1,
             probe: None,
             load_window_s: None,
+            more_windows_s: Vec::new(),
         })),
         "capabilities_query"
     );

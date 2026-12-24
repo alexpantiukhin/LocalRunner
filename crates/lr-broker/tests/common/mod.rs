@@ -50,6 +50,7 @@ pub fn entry_with(
             declared: Declared::default(),
             wanted_priority: None,
             avoid: Default::default(),
+            runner_stages: Vec::new(),
         },
         client: ClientView {
             key: format!("key-{id}"),

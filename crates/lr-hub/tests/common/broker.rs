@@ -1,10 +1,11 @@
 use lr_abstractions::fakes::FakeNetwork;
 use lr_abstractions::{Frame, Listener, Peer, PeerAccess, Transport};
-use lr_core::{Endpoint, JobId, JobState, MachineRef, Timestamp, Zone};
+use lr_core::{Endpoint, JobId, JobState, Leftover, MachineRef, Timestamp, Zone};
 use lr_proto::{
-    decode, Accepted, BrokerLoad, BrokerToHub, CapabilitiesReply, Chunk, HubCancel, HubToBroker,
-    IntakeRefusal, JobResult, NotWaiting, Order, ProtocolError, ReasonCode, Rejected, Returned,
-    RunnerCaps, StartedNotice, Welcome, WireCapabilities, PROTOCOL_VERSION,
+    decode, Accepted, BrokerLoad, BrokerToHub, CapabilitiesQuery, CapabilitiesReply, Chunk,
+    HubCancel, HubToBroker, IntakeRefusal, JobResult, NotWaiting, Order, ProtocolError, ReasonCode,
+    Rejected, Returned, RunnerCaps, StartedNotice, Welcome, WindowLoad, WireCapabilities,
+    PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -34,7 +35,14 @@ pub struct Script {
     pub refusal: Option<IntakeRefusal>,
     pub on_withdraw: OnWithdraw,
     pub load: Option<BrokerLoad>,
+    pub more_loads: Vec<WindowLoad>,
+    pub leftover: Option<Leftover>,
     pub capacity: Option<usize>,
+}
+
+fn more_loads(q: &CapabilitiesQuery, script: &Script) -> Vec<WindowLoad> {
+    let asked = |l: &&WindowLoad| q.more_windows_s.contains(&l.window_s);
+    script.more_loads.iter().filter(asked).cloned().collect()
 }
 
 pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
@@ -82,6 +90,8 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            more_loads: Vec::new(),
+            leftover: None,
             capacity: None,
         }
     }
@@ -101,6 +111,8 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            more_loads: Vec::new(),
+            leftover: None,
             capacity: None,
         }
     }
@@ -272,6 +284,8 @@ impl FakeBroker {
                         start_now: q.probe.as_ref().and(start_now),
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
                         load: q.load_window_s.and(script.load.clone()),
+                        more_loads: more_loads(&q, &script),
+                        leftover: q.probe.as_ref().and(script.leftover),
                     });
                     Self::reply(&t, &reply).await;
                 }

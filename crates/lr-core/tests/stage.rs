@@ -88,7 +88,10 @@ fn the_leftover_is_what_the_capacity_and_the_free_part_leave() {
     assert_eq!((left.mem_mb, left.cpu), (4_096, 4));
     assert_eq!(left.share_bp, 2_500);
     let runner_is_smaller = Leftover::after((4_096, 4), (65_536, 32), 1_024, 1);
-    assert_eq!((runner_is_smaller.mem_mb, runner_is_smaller.cpu), (3_072, 3));
+    assert_eq!(
+        (runner_is_smaller.mem_mb, runner_is_smaller.cpu),
+        (3_072, 3)
+    );
     assert_eq!(Leftover::after((0, 0), (0, 0), 1, 1).share_bp, 0);
 }
 

@@ -400,6 +400,7 @@ pub(crate) async fn build(
             after_start: profile.retry_on_disk,
             ..DiskRetry::default()
         }),
+        runner_stages: Vec::new(),
     };
     lower_timeout(&mut spec, job_timeout_s, run.timeout_s)?;
     override_resources(&mut spec, run)?;

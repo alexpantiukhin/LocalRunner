@@ -80,6 +80,7 @@ pub fn entry_with(
             declared: Declared::default(),
             wanted_priority: None,
             avoid: Default::default(),
+            runner_stages: Vec::new(),
         },
         client: client(label),
         accepted_at: Timestamp(enqueued_ms),

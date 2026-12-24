@@ -75,6 +75,7 @@ impl Engine {
                         declared: Declared::default(),
                         wanted_priority: None,
                         avoid: Default::default(),
+                        runner_stages: Vec::new(),
                     },
                     client: ClientView {
                         key: "reserve".into(),
