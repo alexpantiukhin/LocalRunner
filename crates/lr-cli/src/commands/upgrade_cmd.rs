@@ -13,8 +13,8 @@ use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
 use super::upgrade_pool::{
-    asked, plan_lines, pool, reconnected, report_lines, unset_secret_lines, Kind, LinkAnswer,
-    PoolRunner, Reconnected,
+    asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
+    Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
@@ -720,7 +720,11 @@ impl Job<'_> {
         for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
-        for line in unset_secret_lines(&listed, &restarted) {
+        let secrets = match self.running.hub {
+            true => unset_secret_lines(&listed, &restarted),
+            false => told_secret_lines(&listed),
+        };
+        for line in secrets {
             summary.line(Level::Warn, line);
         }
         if let Some((level, line)) = dashboard_line {
@@ -823,8 +827,8 @@ impl Job<'_> {
     }
 
     /// [`Self::reconnects`] on a node without a hub: each runner is asked on its own control
-    /// channel, all of them at once within [`RECONNECT_WITHIN`]. The second list is what the
-    /// connected ones reported of themselves.
+    /// channel, all of them at once within [`RECONNECT_WITHIN`]. The second list holds the
+    /// secrets without a value that each one reported in any of its answers.
     async fn ask_runners(
         &self,
         roles: &dyn Roles,
@@ -837,22 +841,15 @@ impl Job<'_> {
         .await;
         let mut seen = Vec::new();
         let mut listed = Vec::new();
-        for (name, answer) in names.iter().zip(answers) {
-            if let LinkAnswer::Link {
-                connected: true,
-                version,
+        for (name, (answer, unset_secrets)) in names.iter().zip(answers) {
+            listed.push(PoolRunner {
+                name: name.clone(),
+                machine: None,
+                version: None,
+                online: true,
+                kind: Kind::Unknown,
                 unset_secrets,
-            } = &answer
-            {
-                listed.push(PoolRunner {
-                    name: name.clone(),
-                    machine: None,
-                    version: version.clone(),
-                    online: true,
-                    kind: Kind::Unknown,
-                    unset_secrets: unset_secrets.clone(),
-                });
-            }
+            });
             let (back, last) = asked(answer, &self.new.text);
             let refused = match last {
                 true => None,
@@ -863,21 +860,26 @@ impl Job<'_> {
         (seen, listed)
     }
 
-    /// Asks runner `name` until its answer is final or `until` comes; the last answer it gave.
+    /// Asks runner `name` until its answer is final or `until` comes; the last answer it gave,
+    /// and the secrets without a value of its last answer that told of them.
     async fn ask_runner(
         &self,
         roles: &dyn Roles,
         name: &str,
         until: tokio::time::Instant,
-    ) -> LinkAnswer {
+    ) -> (LinkAnswer, Vec<(String, String)>) {
         let mut given = LinkAnswer::Silent;
+        let mut secrets = Vec::new();
         loop {
             let Ok(answer) = tokio::time::timeout_at(until, roles.runner_link(name)).await else {
-                return given;
+                return (given, secrets);
             };
+            if let LinkAnswer::Link { unset_secrets, .. } = &answer {
+                secrets.clone_from(unset_secrets);
+            }
             let (_, last) = asked(answer.clone(), &self.new.text);
             if last || tokio::time::Instant::now() >= until {
-                return answer;
+                return (answer, secrets);
             }
             given = answer;
             tokio::time::sleep(RECONNECT_POLL).await;

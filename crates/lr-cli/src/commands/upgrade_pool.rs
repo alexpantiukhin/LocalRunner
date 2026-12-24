@@ -280,13 +280,30 @@ pub fn unset_secret_lines(
         let Some(row) = listed.iter().find(|r| is_own(r, name) && r.online) else {
             continue;
         };
-        for (secret, source) in &row.unset_secrets {
-            out.push(format!(
-                "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner doctor`, store a value with `localrunner secret set {name} {secret}`)"
-            ));
-        }
+        out.extend(secret_lines(name, &row.unset_secrets));
     }
     out
+}
+
+/// The secret lines of a node without a hub: every row of `listed` is what a restarted runner
+/// said on its own control channel, so it counts whatever its link to the broker and its
+/// version.
+pub fn told_secret_lines(listed: &[PoolRunner]) -> Vec<String> {
+    listed
+        .iter()
+        .flat_map(|r| secret_lines(&r.name, &r.unset_secrets))
+        .collect()
+}
+
+fn secret_lines<'a>(
+    name: &'a str,
+    unset: &'a [(String, String)],
+) -> impl Iterator<Item = String> + 'a {
+    unset.iter().map(move |(secret, source)| {
+        format!(
+            "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner doctor`, store a value with `localrunner secret set {name} {secret}`)"
+        )
+    })
 }
 
 /// The report's lines after the replacement: the runners of this installation that `upgrade`
