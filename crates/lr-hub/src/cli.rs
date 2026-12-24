@@ -334,6 +334,7 @@ impl Engine {
         let now = self.now();
         let line = crate::logs::cancel_line(c.name, now, c.force, &c.code, c.reason);
         self.log_copy(job, &line).await;
+        self.stop_asking(job);
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };

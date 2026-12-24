@@ -2,7 +2,7 @@ use crate::engine::{Due, Engine, Event, EXCLUDE_S, LOCAL_BROKER};
 use crate::limits::{Overflow, RECENT_MAX};
 use crate::orders::order_payload;
 use crate::rank::queue_entry;
-use crate::select::{allowed_zones, broker_zone, Candidate, Choice, Decision};
+use crate::select::{allowed_zones, broker_zone, Attempt, Candidate, Choice, Decision};
 use crate::track::{Finished, Stage};
 use crate::turns::Turn;
 use lr_abstractions::{Level, OutboxKind, StoreError};
@@ -12,8 +12,9 @@ use lr_proto::{
     TriedRunner,
 };
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 struct End {
     line: String,
@@ -49,6 +50,18 @@ fn result_end(
 
 pub(crate) const UP_HINT: &str = "no runner on your installation, start it: localrunner up";
 
+/// The outcome of `work`, or `None` as soon as the order it is done for needs it no longer.
+pub(crate) async fn unless_stopped<T>(
+    stopped: oneshot::Receiver<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stopped => None,
+        done = work => Some(done),
+    }
+}
+
 fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
     let retry = spec.disk_retry.as_mut()?;
     retry.avoid = retry.tried_at(broker);
@@ -65,7 +78,8 @@ impl Engine {
         warnings: Vec<String>,
         reply: mpsc::Sender<CliReply>,
     ) {
-        let choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
+        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
+        choice.patient = true;
         tokio::spawn(async move {
             let runners = choice.survey().await;
             let verdict = match choice.run().await {
@@ -110,6 +124,7 @@ impl Engine {
             probe: Some(Box::new(spec)),
             candidates,
             shared: self.s.clone(),
+            patient: false,
         }
     }
 
@@ -150,9 +165,23 @@ impl Engine {
                     turns.ticket()
                 }
             };
-            let turn = ticket.wait().await;
-            let _ = tx.send(Event::Turn { due, turn }).await;
+            if let Some(turn) = ticket.wait().await {
+                let _ = tx.send(Event::Turn { due, turn }).await;
+            }
         });
+    }
+
+    /// The order asks the brokers now, in its turn; the receiver ends when [`Engine::stop_asking`]
+    /// is called for it.
+    pub(crate) fn asks_now(&mut self, job: &JobId) -> oneshot::Receiver<()> {
+        let (stop, stopped) = oneshot::channel();
+        self.asking = Some((job.clone(), stop));
+        stopped
+    }
+
+    /// The order is cancelled or over: its questions end at once and the turn passes on.
+    pub(crate) fn stop_asking(&mut self, job: &JobId) {
+        self.asking.take_if(|(asking, _)| asking == job);
     }
 
     pub(crate) async fn on_turn(&mut self, due: Due, turn: Turn) {
@@ -194,39 +223,42 @@ impl Engine {
             return self.on_decision(&job, gen, decision).await;
         }
         let tx = self.tx.clone();
+        let stopped = self.asks_now(&job);
         tokio::spawn(async move {
-            let decision = choice.attempt(attempt).await;
+            let outcome = unless_stopped(stopped, choice.attempt(attempt)).await;
             let _ = tx
                 .send(Event::Selected {
                     job,
                     gen,
                     attempt,
-                    decision,
+                    outcome,
                     turn,
                 })
                 .await;
         });
     }
 
-    /// The outcome of one attempt; without a decision the order takes a new place in the line
-    /// after the pause.
+    /// The outcome of one attempt, `None` when it was stopped; without a decision the order takes
+    /// a new place in the line after the pause.
     pub(crate) async fn on_selected(
         &mut self,
         job: &JobId,
         gen: u64,
         attempt: u32,
-        decision: Option<Decision>,
+        outcome: Option<Attempt>,
     ) {
-        if let Some(decision) = decision {
-            return self.on_decision(job, gen, decision).await;
-        }
+        let pause_s = match outcome {
+            Some(Attempt::Decided(decision)) => return self.on_decision(job, gen, decision).await,
+            Some(Attempt::Again { pause_s }) => pause_s,
+            None => return,
+        };
         if self.selecting(job, gen) {
             let due = Due::Choice {
                 job: job.clone(),
                 gen,
                 attempt: attempt.saturating_add(1),
             };
-            self.await_turn(due, self.policy.brokers.query_retry_s);
+            self.await_turn(due, pause_s);
         }
     }
 
@@ -522,6 +554,7 @@ impl Engine {
 
     fn close_track(&mut self, job: &JobId, end: End) {
         let End { reply, state, .. } = end;
+        self.stop_asking(job);
         for l in self.links.values_mut() {
             l.forget(job);
         }

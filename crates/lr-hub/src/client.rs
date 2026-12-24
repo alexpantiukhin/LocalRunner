@@ -1,7 +1,7 @@
 use crate::engine::{BrokerEvent, Event, Shared};
 use crate::limits::OUT_FRAMES;
 use lr_abstractions::{Frame, Level, Transport};
-use lr_core::Zone;
+use lr_core::{Timestamp, Zone};
 use lr_proto::{
     receive, BrokerToHub, Hello, HubToBroker, PeerKind, Received, HEARTBEAT_INTERVAL_S,
     MISSED_HEARTBEATS_OFFLINE, PROTOCOL_VERSION,
@@ -30,6 +30,39 @@ type Key = (String, u64);
 pub(crate) struct Pending {
     waiting: Mutex<HashMap<Key, oneshot::Sender<BrokerToHub>>>,
     streams: Mutex<HashMap<Key, mpsc::Sender<BrokerToHub>>>,
+    silent: Mutex<HashMap<String, Timestamp>>,
+}
+
+/// A question to a broker that nobody waits for once this is dropped.
+pub(crate) struct Question<'a> {
+    pending: &'a Pending,
+    broker: String,
+    req: u64,
+}
+
+impl Question<'_> {
+    pub(crate) fn broker(&self) -> &str {
+        &self.broker
+    }
+
+    /// The broker did not answer in time: choices do not wait for it until it answers any
+    /// capability query, reconnects, or `until` comes.
+    pub(crate) fn unanswered(self, until: Timestamp) {
+        let pending = self.pending;
+        if let Ok(mut waiting) = pending.waiting.lock() {
+            if waiting.remove(&key(&self.broker, self.req)).is_some() {
+                if let Ok(mut silent) = pending.silent.lock() {
+                    silent.insert(self.broker.clone(), until);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.pending.forget(self.req, &self.broker);
+    }
 }
 
 fn key(broker: &str, req: u64) -> Key {
@@ -71,6 +104,32 @@ impl Pending {
         None
     }
 
+    pub(crate) fn ask(
+        &self,
+        req: u64,
+        broker: &str,
+    ) -> (Question<'_>, oneshot::Receiver<BrokerToHub>) {
+        let rx = self.register(req, broker);
+        let question = Question {
+            pending: self,
+            broker: broker.to_string(),
+            req,
+        };
+        (question, rx)
+    }
+
+    pub(crate) fn is_silent(&self, broker: &str, now: Timestamp) -> bool {
+        self.silent
+            .lock()
+            .is_ok_and(|s| s.get(broker).is_some_and(|until| *until > now))
+    }
+
+    fn heard(&self, broker: &str) {
+        if let Ok(mut s) = self.silent.lock() {
+            s.remove(broker);
+        }
+    }
+
     pub(crate) fn register(&self, req: u64, broker: &str) -> oneshot::Receiver<BrokerToHub> {
         let (tx, rx) = oneshot::channel();
         if let Ok(mut w) = self.waiting.lock() {
@@ -91,6 +150,9 @@ impl Pending {
             .lock()
             .ok()
             .and_then(|mut w| w.remove(&key(broker, req)));
+        if matches!(msg, BrokerToHub::CapabilitiesReply(_)) {
+            self.heard(broker);
+        }
         if let Some(tx) = waiter {
             let _ = tx.send(msg);
         }
@@ -198,6 +260,7 @@ async fn session(
             }
         };
     shared.diag(Level::Info, "broker connected", &[("broker", &target.name)]);
+    shared.pending.heard(&target.name);
     let (out_tx, out_rx) = mpsc::channel(OUT_FRAMES);
     if let Some(f) = crate::bus::subscription(shared) {
         let _ = out_tx.try_send(f);

@@ -1,3 +1,4 @@
+use crate::decide::unless_stopped;
 use crate::engine::{Due, Engine, Event, MAX_ASKED_BACK, MOVE_CHECK_S, MOVE_PAUSE_S};
 use crate::track::Stage;
 use crate::turns::Turn;
@@ -98,8 +99,11 @@ impl Engine {
         let excluded = track.excluded.clone();
         let choice = self.choice(job.clone(), None, spec, &excluded);
         let tx = self.tx.clone();
+        let stopped = self.asks_now(&job);
         tokio::spawn(async move {
-            let target = choice.move_target(&from).await;
+            let target = unless_stopped(stopped, choice.move_target(&from))
+                .await
+                .flatten();
             let _ = tx
                 .send(Event::MoveTarget {
                     job,

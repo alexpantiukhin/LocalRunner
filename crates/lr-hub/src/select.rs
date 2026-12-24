@@ -97,6 +97,8 @@ pub fn fits_when_back(runners: &[RunnerCaps], req: &Requirements) -> bool {
 pub enum Answer {
     /// No reply within `query_timeout_s`, or not connected.
     Unavailable,
+    /// The broker was asked but not waited for, as it left an earlier query unanswered.
+    NotAwaited,
     /// The broker's runners, whether it would start the probed order now, and its load when the
     /// query asked for it.
     Runners(Vec<RunnerCaps>, Option<bool>, Option<BrokerLoad>),
@@ -114,6 +116,19 @@ pub enum Decision {
     /// The order is refused with this code and text.
     Reject(ReasonCode, String),
 }
+
+/// Outcome of one round of questions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    Decided(Decision),
+    /// Some brokers did not answer: ask again after the pause.
+    Again {
+        pause_s: u64,
+    },
+}
+
+/// How many query timeouts long the hub does not wait for a broker that left a query unanswered.
+const SILENT_TIMEOUTS: u64 = 10;
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
@@ -137,13 +152,19 @@ pub(crate) struct Choice {
     pub(crate) probe: Option<Box<OrderSpec>>,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) shared: Arc<Shared>,
+    /// Waits for every broker, also one that left an earlier query unanswered: for a question
+    /// that holds no turn.
+    pub(crate) patient: bool,
 }
 
 enum Pass {
     Chosen(String),
     NoneSuitable(String),
     NoneAnswered,
-    SomeUnavailable(Vec<String>),
+    SomeUnavailable {
+        names: Vec<String>,
+        all_awaited: bool,
+    },
     Refused(ReasonCode, String),
 }
 
@@ -189,7 +210,9 @@ impl Choice {
         let s = &self.shared;
         let balanced = self.policy.preference(&self.entry).strategy == BrokerStrategy::Balanced;
         let load_window_s = balanced.then_some(self.policy.balance_window_s);
+        let asked_at = s.clock.now();
         let mut waits = Vec::new();
+        let mut silent = Vec::new();
         let mut out = BTreeMap::new();
         for b in brokers {
             let Some(tx) = &b.out else {
@@ -197,7 +220,7 @@ impl Choice {
                 continue;
             };
             let req = s.next_req();
-            let rx = s.pending.register(req, &b.name);
+            let (question, rx) = s.pending.ask(req, &b.name);
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
                 req,
                 probe: self.probe_for(&b.name),
@@ -205,35 +228,50 @@ impl Choice {
             }))
             .ok()
             .is_some_and(|f| tx.try_send(f).is_ok());
-            if sent {
-                waits.push((b.name.clone(), req, rx));
-            } else {
-                s.pending.forget(req, &b.name);
+            if !sent {
                 out.insert(b.name.clone(), Answer::Unavailable);
+            } else if !self.patient && s.pending.is_silent(&b.name, asked_at) {
+                silent.push((question, rx));
+            } else {
+                waits.push((question, rx));
             }
         }
-        let deadline = s.clock.now().plus_secs(self.policy.query_timeout_s);
-        for (name, req, rx) in waits {
+        let timeout_s = self.policy.query_timeout_s;
+        let deadline = asked_at.plus_secs(timeout_s);
+        for (question, rx) in waits {
+            let name = question.broker().to_string();
             let answer = tokio::select! {
                 biased;
-                r = rx => match r {
-                    Ok(BrokerToHub::CapabilitiesReply(reply)) => match reply.refusal {
-                        Some(r) => Answer::Refused(r.code, r.detail),
-                        None => {
-                            let tried = self.tried_at(&name);
-                            let mut runners = reply.runners;
-                            runners.retain(|r| !tried.contains(&r.name));
-                            Answer::Runners(runners, reply.start_now, reply.load)
-                        }
-                    },
-                    _ => Answer::Unavailable,
-                },
-                _ = s.clock.sleep_until(deadline) => Answer::Unavailable,
+                r = rx => r.map_or(Answer::Unavailable, |m| self.answer(&name, m)),
+                _ = s.clock.sleep_until(deadline) => {
+                    let cool_down_s = timeout_s.saturating_mul(SILENT_TIMEOUTS);
+                    question.unanswered(deadline.plus_secs(cool_down_s));
+                    Answer::Unavailable
+                }
             };
-            s.pending.forget(req, &name);
+            out.insert(name, answer);
+        }
+        for (question, mut rx) in silent {
+            let name = question.broker().to_string();
+            let answer = rx
+                .try_recv()
+                .map_or(Answer::NotAwaited, |m| self.answer(&name, m));
             out.insert(name, answer);
         }
         out
+    }
+
+    fn answer(&self, broker: &str, message: BrokerToHub) -> Answer {
+        let BrokerToHub::CapabilitiesReply(reply) = message else {
+            return Answer::Unavailable;
+        };
+        if let Some(r) = reply.refusal {
+            return Answer::Refused(r.code, r.detail);
+        }
+        let tried = self.tried_at(broker);
+        let mut runners = reply.runners;
+        runners.retain(|r| !tried.contains(&r.name));
+        Answer::Runners(runners, reply.start_now, reply.load)
     }
 
     fn pick(
@@ -354,14 +392,17 @@ impl Choice {
         }
         let unavailable: Vec<String> = answers
             .iter()
-            .filter(|(_, a)| **a == Answer::Unavailable)
+            .filter(|(_, a)| matches!(a, Answer::Unavailable | Answer::NotAwaited))
             .map(|(n, _)| n.clone())
             .collect();
         if unavailable.len() == answers.len() {
             return Pass::NoneAnswered;
         }
         if !unavailable.is_empty() {
-            return Pass::SomeUnavailable(unavailable);
+            return Pass::SomeUnavailable {
+                names: unavailable,
+                all_awaited: !answers.values().any(|a| *a == Answer::NotAwaited),
+            };
         }
         let refused: Vec<(&String, &ReasonCode, &String)> = answers
             .iter()
@@ -388,7 +429,7 @@ impl Choice {
                 Answer::Refused(_, detail) => {
                     Some(format!("{n}: the broker would refuse the order: {detail}"))
                 }
-                Answer::Unavailable => None,
+                Answer::Unavailable | Answer::NotAwaited => None,
             })
             .collect();
         Pass::NoneSuitable(figures.join("; "))
@@ -460,17 +501,18 @@ impl Choice {
         })
     }
 
-    /// One round of questions, the `attempt`-th of the order. `None`: some brokers did not
-    /// answer and attempts are left, so the caller asks again after `query_retry_s`.
-    pub(crate) async fn attempt(&self, attempt: u32) -> Option<Decision> {
+    /// One round of questions, the `attempt`-th of the order. A broker that was not waited for
+    /// gets the same time to answer in the pause, so the order ends no sooner for it.
+    pub(crate) async fn attempt(&self, attempt: u32) -> Attempt {
         if self.groups().is_empty() {
-            return Some(Decision::Reject(
+            return Attempt::Decided(Decision::Reject(
                 ReasonCode::Rejected(RejectReason::ZoneNotServed),
                 "no brokers in the zones the order allows".into(),
             ));
         }
         let attempts = self.policy.query_attempts.max(1);
-        Some(match self.pass().await {
+        let (timeout_s, retry_s) = (self.policy.query_timeout_s, self.policy.query_retry_s);
+        Attempt::Decided(match self.pass().await {
             Pass::Chosen(name) => Decision::Chosen(name),
             Pass::NoneSuitable(figures) => Decision::Reject(
                 ReasonCode::Rejected(RejectReason::NoMatchingRunner),
@@ -478,14 +520,21 @@ impl Choice {
             ),
             Pass::Refused(code, detail) => Decision::Reject(code, detail),
             Pass::NoneAnswered => Decision::Wait("brokers unavailable".into()),
-            Pass::SomeUnavailable(names) if attempt >= attempts => Decision::Reject(
+            Pass::SomeUnavailable { all_awaited, .. } if attempt < attempts => {
+                let answer_s = if all_awaited { 0 } else { timeout_s };
+                let pause_s = retry_s.saturating_add(answer_s);
+                return Attempt::Again { pause_s };
+            }
+            Pass::SomeUnavailable {
+                all_awaited: false, ..
+            } if attempt == attempts => return Attempt::Again { pause_s: timeout_s },
+            Pass::SomeUnavailable { names, .. } => Decision::Reject(
                 ReasonCode::Rejected(RejectReason::BrokersUnreachable),
                 format!(
                     "the brokers did not answer in {attempts} attempts: {}",
                     names.join(", ")
                 ),
             ),
-            Pass::SomeUnavailable(_) => return None,
         })
     }
 
@@ -494,12 +543,13 @@ impl Choice {
     pub(crate) async fn run(self) -> Decision {
         let mut attempt = 1;
         loop {
-            if let Some(decision) = self.attempt(attempt).await {
-                return decision;
+            match self.attempt(attempt).await {
+                Attempt::Decided(decision) => return decision,
+                Attempt::Again { pause_s } => {
+                    self.shared.clock.sleep(Duration::from_secs(pause_s)).await;
+                }
             }
             attempt += 1;
-            let pause = Duration::from_secs(self.policy.query_retry_s);
-            self.shared.clock.sleep(pause).await;
         }
     }
 }

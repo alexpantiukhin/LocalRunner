@@ -1,44 +1,74 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::oneshot;
 
 /// The line in which orders choose their brokers: one asks the brokers at a time, so each sees
 /// what the ones before it left. The place in the line is taken by [`Turns::ticket`].
 #[derive(Clone, Default)]
-pub(crate) struct Turns(Arc<Mutex<Option<oneshot::Receiver<()>>>>);
+pub(crate) struct Turns(Arc<Mutex<Line>>);
 
-/// The right to ask the brokers and to send the order chosen by their answers; it ends when dropped.
-pub(crate) struct Turn {
-    _ended: oneshot::Sender<()>,
+#[derive(Default)]
+struct Line {
+    held: bool,
+    waiting: VecDeque<oneshot::Sender<Turn>>,
 }
 
-/// A place in the line.
-pub(crate) struct Ticket {
-    before: Option<oneshot::Receiver<()>>,
-    turn: Turn,
-}
+/// The right to ask the brokers and to send the order chosen by their answers; dropping it lets
+/// the next ticket in.
+pub(crate) struct Turn(Option<Turns>);
+
+/// A place in the line. A dropped ticket leaves the line; the turn it had already got passes on.
+pub(crate) struct Ticket(oneshot::Receiver<Turn>);
 
 impl Turns {
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn ticket(&self) -> Ticket {
         let (tx, rx) = oneshot::channel();
-        let before = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(rx);
-        Ticket {
-            before,
-            turn: Turn { _ended: tx },
+        let free = {
+            let mut line = self.line();
+            line.waiting.push_back(tx);
+            !std::mem::replace(&mut line.held, true)
+        };
+        if free {
+            self.pass_on();
+        }
+        Ticket(rx)
+    }
+
+    fn pass_on(&self) {
+        loop {
+            let next = {
+                let mut line = self.line();
+                let next = line.waiting.pop_front();
+                line.held = next.is_some();
+                next
+            };
+            let Some(next) = next else {
+                return;
+            };
+            match next.send(Turn(Some(self.clone()))) {
+                Ok(()) => return,
+                Err(mut unclaimed) => unclaimed.0 = None,
+            }
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(turns) = self.0.take() {
+            turns.pass_on();
         }
     }
 }
 
 impl Ticket {
-    /// Returns when the turn before this one ended.
-    pub(crate) async fn wait(self) -> Turn {
-        if let Some(before) = self.before {
-            let _ = before.await;
-        }
-        self.turn
+    /// Returns when every turn before this one ended; `None` when the line is gone.
+    pub(crate) async fn wait(self) -> Option<Turn> {
+        self.0.await.ok()
     }
 }
 
