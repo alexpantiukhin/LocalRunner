@@ -90,7 +90,7 @@ impl Pending {
         }
     }
 
-    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub) -> Option<BrokerToHub> {
+    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub, _size: usize) -> Option<BrokerToHub> {
         let Ok(mut s) = self.streams.lock() else {
             return Some(msg);
         };
@@ -337,6 +337,7 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 return;
             }
         };
+        let size = frame.as_bytes().len();
         let msg = match receive::<BrokerToHub>(frame.as_bytes(), PeerKind::Network) {
             Ok(Received::Message(m)) => m,
             Ok(Received::Ignored(_)) => continue,
@@ -358,9 +359,10 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
             }
             BrokerToHub::ReadReply(a) => {
                 let req = a.req;
-                if let Some(msg) = shared
-                    .pending
-                    .feed(&target.name, req, BrokerToHub::ReadReply(a))
+                if let Some(msg) =
+                    shared
+                        .pending
+                        .feed(&target.name, req, BrokerToHub::ReadReply(a), size)
                 {
                     shared.pending.deliver(&target.name, req, msg);
                 }
@@ -369,7 +371,7 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 let req = l.req;
                 shared
                     .pending
-                    .feed(&target.name, req, BrokerToHub::LogChunk(l));
+                    .feed(&target.name, req, BrokerToHub::LogChunk(l), size);
             }
             BrokerToHub::Event(e) => crate::bus::publish(shared, &target.name, e.event),
             BrokerToHub::Heartbeat | BrokerToHub::Welcome(_) | BrokerToHub::Joined(_) => {}
@@ -381,5 +383,67 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lr_proto::LogChunk;
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    const MIB: usize = 1024 * 1024;
+
+    fn feed(p: &Pending, text: usize) {
+        let chunk = BrokerToHub::LogChunk(LogChunk {
+            req: 1,
+            text: "x".repeat(text),
+            end: false,
+        });
+        p.feed("b", 1, chunk, text);
+    }
+
+    #[test]
+    fn a_log_read_holds_64_mb_whatever_the_frame_size() {
+        for text in [8 * 1024, 64 * 1024, 680 * 1024] {
+            let p = Pending::default();
+            let mut rx = p.stream(1, "b");
+            for _ in 0..(128 * MIB / text) {
+                feed(&p, text);
+            }
+            let mut held = 0;
+            let end = loop {
+                match rx.try_recv() {
+                    Ok(_) => held += text,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(end, TryRecvError::Disconnected, "frames of {text} bytes");
+            assert!(
+                (60 * MIB..=64 * MIB).contains(&held),
+                "{held} bytes held in frames of {text} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_read_that_keeps_up_is_not_limited_by_its_length() {
+        let p = Pending::default();
+        let mut rx = p.stream(1, "b");
+        for _ in 0..300 {
+            feed(&p, 680 * 1024);
+            assert!(rx.try_recv().is_ok());
+        }
+    }
+
+    #[test]
+    fn frames_without_text_take_room_too() {
+        let p = Pending::default();
+        let mut rx = p.stream(1, "b");
+        for _ in 0..MIB {
+            feed(&p, 0);
+        }
+        while rx.try_recv().is_ok() {}
+        assert_eq!(rx.try_recv().err(), Some(TryRecvError::Disconnected));
     }
 }

@@ -200,14 +200,40 @@ async fn a_large_log_in_small_frames_is_relayed_whole_to_a_slow_viewer() {
 }
 
 #[tokio::test]
+async fn a_large_frame_of_an_older_broker_reaches_the_viewer_in_small_ones() {
+    let mut rig = Rig::new();
+    let local = connected(&mut rig).await;
+    let cli = rig.cli().await;
+    cli.send(log(false)).await;
+    let req = asked(&local).await;
+    let text = "0123456789abcde\n".repeat(40 * 1024);
+    local.send(chunk(req, &text, true)).await;
+    let mut got = String::new();
+    loop {
+        match cli.reply().await {
+            CliReply::LogChunk { text, end, .. } => {
+                assert!(text.len() <= 8 * 1024, "{} bytes in one reply", text.len());
+                got.push_str(&text);
+                if end {
+                    break;
+                }
+            }
+            other => panic!("expected a chunk, got {other:?}"),
+        }
+    }
+    assert!(got == text, "the log changed on its way");
+}
+
+#[tokio::test]
 async fn a_followed_log_that_falls_behind_ends_and_unfollows() {
     let mut rig = Rig::new();
     let local = connected(&mut rig).await;
     let cli = rig.cli().await;
     cli.send(log(true)).await;
     let req = asked(&local).await;
-    for i in 0..70_000 {
-        local.send(chunk(req, &format!("{i}\n"), false)).await;
+    let text = "x".repeat(64 * 1024);
+    for _ in 0..1400 {
+        local.send(chunk(req, &text, false)).await;
     }
     let error = loop {
         match cli.reply().await {
