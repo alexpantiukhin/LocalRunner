@@ -49,7 +49,7 @@ fn a_regular_expression_finds_alternatives_and_line_anchors() {
         regex_lines(log, &re("^error|^test .* FAILED$"), 0),
         "error: a\r\ntest x ... FAILED\r\n"
     );
-    assert_eq!(regex_lines(log, &re("FAILED$"), 0).lines().count(), 3);
+    assert_eq!(regex_lines(log, &re("FAILED$"), 0).lines().count(), 2);
     assert_eq!(
         regex_lines(LOG, &re("^ERROR (one|two)$"), 1),
         grep_lines(LOG, "ERROR", 1)
