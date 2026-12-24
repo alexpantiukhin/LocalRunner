@@ -2,9 +2,9 @@ mod common;
 
 use common::broker::Script;
 use common::*;
-use lr_core::Zone;
+use lr_core::{Measure, Prefer, ResourceStage, RunnerStage, Zone};
 use lr_hub::{parse_hub_policy, Hub, ReloadPolicy};
-use lr_proto::{CliReply, CliRequest, ProtocolErrorCode};
+use lr_proto::{CliReply, CliRequest, HubToBroker, ProtocolErrorCode};
 use std::sync::{Arc, Mutex};
 
 fn reloader(file: &Arc<Mutex<String>>) -> ReloadPolicy {
@@ -120,10 +120,10 @@ async fn an_order_that_waited_over_a_reload_is_sent_with_the_new_stages() {
     rig.join("lan-a").await;
     let a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
     a.set(|s| s.answer_queries = false);
-    let file = Arc::new(Mutex::new(
-        "[brokers]\nstage = [{ by = \"zone\", order = [\"remote\", \"lan\", \"local\"] }]\n"
-            .to_string(),
-    ));
+    let old = r#"[{ by = "resources", prefer = "largest", measure = "cpu" }]"#;
+    let new = r#"[{ by = "resources", prefer = "smallest", measure = "memory" }]"#;
+    rig.policy = staged(old);
+    let file = Arc::new(Mutex::new(format!("[brokers]\nstage = {old}\n")));
     let hub = Hub::new(rig.deps()).with_policy_reload(reloader(&file));
     tokio::spawn(hub.run());
     until(&a, "broker connected", || a.resumed()).await;
@@ -131,10 +131,30 @@ async fn an_order_that_waited_over_a_reload_is_sent_with_the_new_stages() {
     let cli = rig.cli().await;
     cli.submit(submit("remote", Some("linux"))).await;
     until(&a, "asked", || a.queries() == 1).await;
+    let stage = |prefer, measure| {
+        vec![RunnerStage::Resources(ResourceStage {
+            prefer,
+            measure,
+            step: None,
+        })]
+    };
+    let probed: Vec<_> = a
+        .received()
+        .into_iter()
+        .filter_map(|m| match m {
+            HubToBroker::CapabilitiesQuery(q) => Some(q.probe?.runner_stages),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(probed, [stage(Prefer::Largest, Measure::Cpu)]);
+    *file.lock().unwrap() = format!("[brokers]\nstage = {new}\n");
     cli.send(CliRequest::PolicyReload).await;
     assert_eq!(cli.reply().await, CliReply::Reloaded);
     a.set(|s| s.answer_queries = true);
     rig.leap(30).await;
     until(&a, "order placed", || a.orders().len() == 1).await;
-    assert_eq!(a.orders()[0].spec.runner_stages.len(), 1);
+    assert_eq!(
+        a.orders()[0].spec.runner_stages,
+        stage(Prefer::Smallest, Measure::Memory)
+    );
 }

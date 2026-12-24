@@ -501,3 +501,23 @@ broker_zone_order = ["remote", "lan", "local"]
         "{e}"
     );
 }
+
+#[test]
+fn a_list_compares_at_most_eight_windows() {
+    let stages = |count: u64| {
+        let of = |h: u64| format!(r#"{{ by = "load", metric = "runs", window = "{h}h" }}"#);
+        let list: Vec<String> = (1..=count).map(of).collect();
+        let jobs = r#"{ by = "load", metric = "jobs" }"#;
+        format!("[{jobs}, {}, {}]", list.join(", "), of(1))
+    };
+    let p = parse_hub_policy(&format!("[brokers]\nstage = {}", stages(8))).unwrap();
+    assert_eq!(p.brokers.stages.unwrap().len(), 10);
+    for (head, at) in [
+        ("[brokers]", "[brokers]"),
+        ("[[brokers.rule]]", "[[brokers.rule]] 1"),
+    ] {
+        let e = refused(&format!("{head}\nstage = {}", stages(9)));
+        assert!(e.contains(&format!("{at}: stage 10: window")), "{e}");
+        assert!(e.contains("at most 8 different windows"), "{e}");
+    }
+}

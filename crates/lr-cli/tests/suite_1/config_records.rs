@@ -1134,3 +1134,66 @@ order = ["b"]
 "#
     );
 }
+
+fn typed_words(line: &str) -> Vec<String> {
+    line.split('"')
+        .enumerate()
+        .flat_map(|(i, part)| match i % 2 {
+            1 => vec![part.to_string()],
+            _ => part.split_whitespace().map(String::from).collect(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_printed_command_repairs_a_file_whose_rule_is_named_like_a_number() {
+    let old = r#"[brokers]
+strategy = "least_loaded"
+
+[[brokers.rule]]
+order = ["a"]
+broker_zone_order = "any"
+
+[[brokers.rule]]
+name = "1"
+order = ["b"]
+strategy = "first"
+
+[[brokers.rule]]
+name = "it's $HOME"
+order = ["c"]
+strategy = "balanced"
+"#;
+    let dir = TempDir::new("records-numbered-rule");
+    let layout = layout_with(&dir, "");
+    std::fs::write(hub_policy(&layout), old).unwrap();
+    let refused = parse_hub_policy(old).unwrap_err().to_string();
+    let line = refused
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("localrunner "))
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(!line.contains('$'), "{line}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(&layout.root)
+        .arg("--config-dir")
+        .arg(&layout.config)
+        .args(typed_words(line))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{line}: {out:?}");
+    let text = std::fs::read_to_string(hub_policy(&layout)).unwrap();
+    let policy = parse_hub_policy(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let zone = r#"{ by = "zone", order = ["local", "lan", "remote"] }"#;
+    let runners = r#"{ by = "resources", prefer = "largest", measure = "runners" }"#;
+    assert_eq!(in_effect(&text), format!("[{zone}, {runners}]"));
+    let rules: Vec<String> = policy
+        .brokers
+        .rules
+        .iter()
+        .map(|r| stages_toml(r.stages.as_ref().unwrap()))
+        .collect();
+    assert_eq!(rules[0], format!("[{runners}]"));
+    assert_eq!(rules[1], format!("[{zone}]"));
+    assert!(rules[2].contains("jobs"), "{}", rules[2]);
+}
