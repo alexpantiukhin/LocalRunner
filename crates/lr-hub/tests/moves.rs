@@ -478,3 +478,24 @@ async fn an_order_that_is_not_given_back_does_not_stop_the_moves_of_the_others()
     q.rig.leap(45).await;
     assert_eq!(q.lan.withdrawn().len(), 3);
 }
+
+#[tokio::test]
+async fn a_cancel_while_a_move_is_looked_for_lets_the_next_order_ask_at_once() {
+    let q = three_waiting_at_lan(OnWithdraw::Return).await;
+    let first = q.lan.orders()[0].job.clone();
+    let before = q.far.queries();
+    q.far.set(|s| s.answer_queries = false);
+    q.rig.leap(5).await;
+    assert_eq!(q.far.queries(), before + 1);
+    let cli = q.rig.cli().await;
+    cli.send(CliRequest::Cancel(CancelRequest {
+        actor: identity("agent"),
+        target: CancelTarget::Job(first),
+        force: false,
+        reason: None,
+    }))
+    .await;
+    assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
+    settle().await;
+    assert_eq!(q.far.queries(), before + 2, "no time passed");
+}

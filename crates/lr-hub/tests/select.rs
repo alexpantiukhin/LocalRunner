@@ -6,8 +6,8 @@ use lr_abstractions::HubStore;
 use lr_core::{JobId, JobState, Zone};
 use lr_hub::{BrokerStrategy, ZoneOrder, ZoneQuery};
 use lr_proto::{
-    CancelRequest, CancelTarget, CliReply, CliRequest, ProtocolError, ProtocolErrorCode,
-    ReasonCode, RejectReason, RunnerCaps,
+    BrokerToHub, CancelRequest, CancelTarget, CapabilitiesReply, CliReply, CliRequest, HubToBroker,
+    ProtocolError, ProtocolErrorCode, ReasonCode, RejectReason, RunnerCaps,
 };
 
 fn no_runner() -> ReasonCode {
@@ -579,16 +579,178 @@ async fn an_order_cancelled_before_its_turn_asks_no_broker() {
     let cli = rig.cli().await;
     cli.submit(submit("remote", Some("linux"))).await;
     let second = cli.submit(submit("remote", Some("linux"))).await;
-    cli.send(CliRequest::Cancel(CancelRequest {
-        target: CancelTarget::Job(second),
-        actor: identity("agent"),
-        force: false,
-        reason: None,
-    }))
-    .await;
+    cli.send(cancel(&second)).await;
     assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
     rig.step(4).await;
     assert_eq!(a.queries(), 1);
+}
+
+fn cancel(job: &JobId) -> CliRequest {
+    CliRequest::Cancel(CancelRequest {
+        target: CancelTarget::Job(job.clone()),
+        actor: identity("agent"),
+        force: false,
+        reason: None,
+    })
+}
+
+#[tokio::test]
+async fn an_order_cancelled_in_its_turn_lets_the_next_one_ask_at_once() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    rig.start();
+    wait_connected(&[&a]).await;
+    let cli = rig.cli().await;
+    let first = cli.submit(submit("remote", Some("linux"))).await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    settle().await;
+    assert_eq!(a.queries(), 1);
+    cli.send(cancel(&first)).await;
+    assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
+    settle().await;
+    assert_eq!(a.queries(), 2, "no time passed");
+}
+
+struct Quiet {
+    rig: Rig,
+    a: common::broker::FakeBroker,
+    b: common::broker::FakeBroker,
+}
+
+/// Broker `lan-a` is connected and does not answer queries, the runner of `lan-b` has 1024 MB.
+async fn one_silent_broker() -> Quiet {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    rig.join("lan-b").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    let mut small = Script::linux(Zone::Lan);
+    small.runners[0].caps.mem_mb = 1024;
+    let b = rig.broker("lan-b", Zone::Lan, small);
+    rig.start();
+    wait_connected(&[&a, &b]).await;
+    Quiet { rig, a, b }
+}
+
+fn light() -> lr_proto::SubmitRequest {
+    let mut req = submit("remote", Some("linux"));
+    req.mem_mb = Some(512);
+    req
+}
+
+#[tokio::test]
+async fn a_silent_broker_delays_a_burst_once() {
+    let q = one_silent_broker().await;
+    let cli = q.rig.cli().await;
+    for _ in 0..20 {
+        cli.submit(light()).await;
+    }
+    settle().await;
+    assert!(q.b.orders().is_empty(), "the first order waits for lan-a");
+    q.rig.step(3).await;
+    until(&q.b, "all placed after one timeout", || {
+        q.b.orders().len() == 20
+    })
+    .await;
+    assert_eq!(q.a.queries(), 20, "it is still asked about each");
+}
+
+#[tokio::test]
+async fn a_late_answer_makes_the_hub_wait_for_the_broker_again() {
+    let q = one_silent_broker().await;
+    let cli = q.rig.cli().await;
+    cli.submit(light()).await;
+    q.rig.step(3).await;
+    cli.submit(light()).await;
+    settle().await;
+    assert_eq!(q.b.orders().len(), 2, "not waited for a second time");
+    let req =
+        q.a.received()
+            .into_iter()
+            .find_map(|m| match m {
+                HubToBroker::CapabilitiesQuery(q) => Some(q.req),
+                _ => None,
+            })
+            .unwrap();
+    q.a.send(BrokerToHub::CapabilitiesReply(CapabilitiesReply {
+        req,
+        zone: Zone::Lan,
+        runners: Vec::new(),
+        start_now: None,
+        refusal: None,
+        load: None,
+    }))
+    .await;
+    settle().await;
+    cli.submit(light()).await;
+    settle().await;
+    assert_eq!(
+        q.b.orders().len(),
+        2,
+        "lan-a answers again: it is waited for"
+    );
+    q.rig.step(3).await;
+    assert_eq!(q.b.orders().len(), 3);
+}
+
+#[tokio::test]
+async fn a_silent_broker_is_waited_for_again_after_the_cool_down() {
+    let q = one_silent_broker().await;
+    let cli = q.rig.cli().await;
+    cli.submit(light()).await;
+    q.rig.step(3).await;
+    assert_eq!(q.b.orders().len(), 1);
+    q.rig.step(29).await;
+    cli.submit(light()).await;
+    settle().await;
+    assert_eq!(q.b.orders().len(), 2, "within ten query timeouts");
+    q.rig.step(1).await;
+    cli.submit(light()).await;
+    settle().await;
+    assert_eq!(q.b.orders().len(), 2, "after them it is waited for");
+    q.rig.step(3).await;
+    assert_eq!(q.b.orders().len(), 3);
+}
+
+#[tokio::test]
+async fn an_order_that_fits_only_a_silent_broker_gets_there_when_it_answers() {
+    let q = one_silent_broker().await;
+    let cli = q.rig.cli().await;
+    cli.submit(light()).await;
+    let heavy = cli.submit(submit("remote", Some("linux"))).await;
+    q.rig.step(3).await;
+    assert_eq!((q.a.queries(), q.b.orders().len()), (2, 1));
+    q.a.set(|s| s.answer_queries = true);
+    q.rig.step(17).await;
+    let placed: Vec<JobId> = q.a.orders().into_iter().map(|o| o.job).collect();
+    assert_eq!(placed, [heavy]);
+}
+
+#[tokio::test]
+async fn an_order_that_fits_only_a_silent_broker_keeps_all_its_attempts() {
+    let q = one_silent_broker().await;
+    q.rig.cli().await.submit(light()).await;
+    let cli = q.rig.cli().await;
+    let mut heavy = submit("remote", Some("linux"));
+    heavy.wait = true;
+    let job = cli.submit(heavy).await;
+    q.rig.step(3 + 3 + 5 + 3 + 5).await;
+    assert!(
+        q.rig.active(&job).await.is_some(),
+        "as long as an awaited one"
+    );
+    q.rig.step(4).await;
+    match cli.reply().await {
+        CliReply::Rejected { code, detail } => {
+            assert_eq!(code, ReasonCode::Rejected(RejectReason::BrokersUnreachable));
+            assert!(detail.contains("lan-a"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

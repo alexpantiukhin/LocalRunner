@@ -70,4 +70,36 @@ mod tests {
         drop(turn);
         assert_eq!(came.recv().await.unwrap().0, 3);
     }
+
+    #[tokio::test]
+    async fn a_dropped_ticket_does_not_let_the_next_one_in_while_a_turn_is_held() {
+        let turns = Turns::default();
+        let held = turns.ticket().wait().await;
+        let (second, third) = (turns.ticket(), turns.ticket());
+        let (tx, mut came) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let turn = third.wait().await;
+            let _ = tx.send(turn);
+        });
+        drop(second);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(came.try_recv().is_err(), "the first turn is not over");
+        drop(held);
+        assert!(came.recv().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_ticket_dropped_after_its_turn_came_passes_the_turn_on() {
+        let turns = Turns::default();
+        let held = turns.ticket().wait().await;
+        let (second, third) = (turns.ticket(), turns.ticket());
+        drop(held);
+        drop(second);
+        let turn = third.wait().await;
+        let last = turns.ticket();
+        drop(turn);
+        last.wait().await;
+    }
 }
