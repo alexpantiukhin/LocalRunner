@@ -296,7 +296,7 @@ on_expire = "fail"                              # fail | keep
 
 Without the file the defaults apply. The zones a profile may run in are named by the profile itself (`zone` / `zones`, required, see the fields table below). An order limited to the zone `local` (`zones = ["local"]` in the profile or `--zones local`) goes only to a broker on that machine. On the broker's machine the hub does not join by code: the broker lets local users in by the `[[local_user]]` list in `policy.toml` (`install` adds you). Commands for working with jobs: see [Usage](#usage).
 
-**Which broker gets the order.** A broker that would start the order now is preferred to one where it would wait, the nearest zone first. Among equal brokers the strategy decides:
+**Which broker gets the order.** A broker that would start the order now is preferred to one where it would wait, the nearest zone first. Orders placed together choose their brokers one after another: the hub asks the brokers about the next order only after the previous one was sent, so a runner the previous one took no longer counts as free. An order that pauses between its query attempts does not hold up the others. Among equal brokers the strategy decides:
 
 - `first` (the default): the brokers in the order of `order`.
 - `least_loaded`: the broker with the most suitable runners, then `order`.

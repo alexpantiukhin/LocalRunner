@@ -19,6 +19,7 @@ mod limits;
 mod logs;
 pub use logs::not_found_hint;
 mod metrics;
+mod moves;
 mod orders;
 pub use orders::{order_needs, NotDerived, RunResources};
 mod outbox;
@@ -28,6 +29,7 @@ pub mod reaper;
 mod relay;
 pub mod select;
 mod track;
+mod turns;
 
 pub use deps::HubDeps;
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};

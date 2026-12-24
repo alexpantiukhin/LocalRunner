@@ -460,42 +460,46 @@ impl Choice {
         })
     }
 
-    pub(crate) async fn run(self) -> Decision {
+    /// One round of questions, the `attempt`-th of the order. `None`: some brokers did not
+    /// answer and attempts are left, so the caller asks again after `query_retry_s`.
+    pub(crate) async fn attempt(&self, attempt: u32) -> Option<Decision> {
         if self.groups().is_empty() {
-            return Decision::Reject(
+            return Some(Decision::Reject(
                 ReasonCode::Rejected(RejectReason::ZoneNotServed),
                 "no brokers in the zones the order allows".into(),
-            );
+            ));
         }
         let attempts = self.policy.query_attempts.max(1);
-        for attempt in 1..=attempts {
-            match self.pass().await {
-                Pass::Chosen(name) => return Decision::Chosen(name),
-                Pass::NoneSuitable(figures) => {
-                    return Decision::Reject(
-                        ReasonCode::Rejected(RejectReason::NoMatchingRunner),
-                        format!("no matching runner: {figures}"),
-                    )
-                }
-                Pass::Refused(code, detail) => return Decision::Reject(code, detail),
-                Pass::NoneAnswered => return Decision::Wait("brokers unavailable".into()),
-                Pass::SomeUnavailable(names) if attempt == attempts => {
-                    return Decision::Reject(
-                        ReasonCode::Rejected(RejectReason::BrokersUnreachable),
-                        format!(
-                            "the brokers did not answer in {attempts} attempts: {}",
-                            names.join(", ")
-                        ),
-                    )
-                }
-                Pass::SomeUnavailable(_) => {
-                    self.shared
-                        .clock
-                        .sleep(Duration::from_secs(self.policy.query_retry_s))
-                        .await;
-                }
+        Some(match self.pass().await {
+            Pass::Chosen(name) => Decision::Chosen(name),
+            Pass::NoneSuitable(figures) => Decision::Reject(
+                ReasonCode::Rejected(RejectReason::NoMatchingRunner),
+                format!("no matching runner: {figures}"),
+            ),
+            Pass::Refused(code, detail) => Decision::Reject(code, detail),
+            Pass::NoneAnswered => Decision::Wait("brokers unavailable".into()),
+            Pass::SomeUnavailable(names) if attempt >= attempts => Decision::Reject(
+                ReasonCode::Rejected(RejectReason::BrokersUnreachable),
+                format!(
+                    "the brokers did not answer in {attempts} attempts: {}",
+                    names.join(", ")
+                ),
+            ),
+            Pass::SomeUnavailable(_) => return None,
+        })
+    }
+
+    /// All attempts with the pauses between them, for a dry run, which places nothing and takes
+    /// no turn.
+    pub(crate) async fn run(self) -> Decision {
+        let mut attempt = 1;
+        loop {
+            if let Some(decision) = self.attempt(attempt).await {
+                return decision;
             }
+            attempt += 1;
+            let pause = Duration::from_secs(self.policy.query_retry_s);
+            self.shared.clock.sleep(pause).await;
         }
-        Decision::Wait("brokers unavailable".into())
     }
 }
