@@ -723,8 +723,10 @@ async fn policy(
             flags,
         } => {
             let rules = rules
-                .chunks_exact(2)
-                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[name, list]| (name.clone(), list.clone()))
                 .collect();
             (Record::SetStages { top: stages, rules }, flags)
         }
