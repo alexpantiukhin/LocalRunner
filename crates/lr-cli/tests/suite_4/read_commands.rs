@@ -1934,8 +1934,8 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
 fn explain_of_a_waiting_order_is_split_into_short_blocks() {
     use lr_cli::commands::explain_view::waiting_card;
     let (parts, detail) = waiting();
-    let lines = waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), false)
-        .lines(&Out::plain());
+    let lines =
+        waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), false).lines(&Out::plain());
     assert_eq!(
         lines,
         vec![

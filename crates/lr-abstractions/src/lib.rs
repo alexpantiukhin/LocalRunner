@@ -42,9 +42,9 @@ pub use load::{HostLoad, LoadSample};
 pub use logsink::{Level, LogSink, Record, Role};
 pub use meter::{metric, Meter};
 pub use process::{
-    mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec,
-    JobStep, LimitedResource, Liveness, ProcessError, ProcessInspector, ProcessRef, ProcessRunner,
-    ResourceLimits, SpawnSpec, StepOutcome, Stop, StopHandle, StopSignal, Usage,
+    ceiling_rule, mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput,
+    JobSpec, JobStep, LimitedResource, Liveness, ProcessError, ProcessInspector, ProcessRef,
+    ProcessRunner, ResourceLimits, SpawnSpec, StepOutcome, Stop, StopHandle, StopSignal, Usage,
     DEFAULT_CANCEL_GRACE, MASK,
 };
 pub use secrets::{SecretError, SecretSource, SecretValue};

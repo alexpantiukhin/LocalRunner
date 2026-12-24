@@ -58,6 +58,10 @@ pub struct ExplainArgs {
     /// Only this broker.
     #[arg(long)]
     pub broker: Option<String>,
+    /// Print the details of a wait: the runners that do not suit the order, each runner of the
+    /// other brokers, the priority, the choice of the broker and the meaning of the bound.
+    #[arg(long)]
+    pub verbose: bool,
     /// Print JSON.
     #[arg(long)]
     pub json: bool,

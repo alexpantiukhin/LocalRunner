@@ -420,6 +420,7 @@ impl Engine {
                 text: format!("rejected: {detail} ({})", code.as_str()),
                 detail: None,
                 fits: None,
+                wait: None,
             },
             _ => lr_proto::ReadReply::Job(Box::new(lr_proto::JobDetail {
                 runner_os: None,
@@ -601,8 +602,14 @@ impl Engine {
 }
 
 fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_proto::ReadReply {
-    if let lr_proto::ReadReply::Explain { job, text, .. } = &mut reply {
+    if let lr_proto::ReadReply::Explain {
+        job, text, wait, ..
+    } = &mut reply
+    {
         if let Some(routing) = s.ledger().routing(job, broker) {
+            if let Some(parts) = wait {
+                parts.routing = Some(routing.clone());
+            }
             text.push('\n');
             text.push_str(&routing);
         }

@@ -419,7 +419,8 @@ async fn answer_explain(lan: &Lan, broker: usize, job: &JobId, asked: Explaining
         } => {
             assert_eq!(
                 wait.and_then(|w| w.routing),
-                text.split_once('\n').map(|(_, routing)| routing.to_string())
+                text.split_once('\n')
+                    .map(|(_, routing)| routing.to_string())
             );
             text
         }

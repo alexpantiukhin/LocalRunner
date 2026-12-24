@@ -10,8 +10,8 @@ use lr_core::{JobId, JobState};
 use lr_proto::{
     split_text, BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad,
     QueueItem, ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
-    RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WireSource,
-    CHUNK_TEXT_LIMIT,
+    RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WaitParts,
+    WireSource, CHUNK_TEXT_LIMIT,
 };
 
 const CAPACITY_WAITS: [&str; 4] = ["runner_busy", "memory", "cpu", "tag"];
@@ -434,6 +434,7 @@ impl Engine {
             Err(reply) => return reply,
         };
         let key = &rec.job.key;
+        let mut parts = None;
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() => match (a.sees_fields(), self.waits.get(key)) {
                 (true, Some(w)) => {
@@ -448,7 +449,15 @@ impl Engine {
                         .as_ref()
                         .map(|d| format!("; {}", d.bound()))
                         .unwrap_or_default();
-                    match detail.as_ref().and_then(|d| d.slot_wait()) {
+                    let slot_wait = detail.as_ref().and_then(|d| d.slot_wait());
+                    parts = Some(Box::new(WaitParts {
+                        reason: match &slot_wait {
+                            Some(slot) => format!("{slot}: {w}"),
+                            None => w.to_string(),
+                        },
+                        ..WaitParts::default()
+                    }));
+                    match slot_wait {
                         Some(slot) => format!("{slot}: {w}{holders}{bound}"),
                         None => format!("waits: {w}{holders}{bound}"),
                     }
@@ -476,6 +485,9 @@ impl Engine {
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => {
                 let refused = self.refused(&j.entry);
+                if let Some(p) = parts.as_mut() {
+                    p.unsuited = refused.clone();
+                }
                 if refused.is_empty() {
                     text
                 } else {
@@ -489,14 +501,20 @@ impl Engine {
         };
         let text = match self.find(key) {
             Some(j) if a.sees_fields() && !j.spec.labels.is_empty() => {
+                if let Some(p) = parts.as_mut() {
+                    p.labels = j.spec.labels.clone();
+                }
                 format!("{text}; profile labels: {}", j.spec.labels.join(", "))
             }
             _ => text,
         };
         let text = match self.find(key) {
             Some(j) if a.sees_fields() && j.started_at.is_none() => {
-                let origin = self.policy.policy().priority_origin(&j.entry);
-                format!("{text}; priority: {}", origin.describe())
+                let origin = self.policy.policy().priority_origin(&j.entry).describe();
+                if let Some(p) = parts.as_mut() {
+                    p.priority = Some(origin.clone());
+                }
+                format!("{text}; priority: {origin}")
             }
             _ => text,
         };
@@ -504,6 +522,9 @@ impl Engine {
             .find(key)
             .filter(|_| a.sees_fields())
             .and_then(|j| self.policy.policy().runner_order_reason(&j.entry));
+        if let Some(p) = parts.as_mut() {
+            p.runner_order = preferred.as_ref().map(|r| r.to_string());
+        }
         let text = match preferred {
             Some(reason) => format!("{text}\nrunner order: {reason}"),
             None => text,
@@ -523,6 +544,7 @@ impl Engine {
             text,
             detail,
             fits,
+            wait: parts,
         }
     }
 

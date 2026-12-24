@@ -1,4 +1,4 @@
-use lr_abstractions::{Enforce, Exceeded, LimitedResource, ResourceLimits};
+use lr_abstractions::{ceiling_rule, Enforce, Exceeded, LimitedResource, ResourceLimits};
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 
@@ -250,12 +250,20 @@ pub(crate) fn warn_line(ex: &Exceeded) -> String {
     }
 }
 
+fn rule_clause(ex: &Exceeded, key: &str) -> String {
+    ex.declared_mb
+        .map(|declared| format!("; {}", ceiling_rule(key, declared, ex.limit_mb)))
+        .unwrap_or_default()
+}
+
 pub(crate) fn held_line(ex: &Exceeded) -> String {
     let (what, key) = names(ex.resource);
     let declared = ex.declared_mb.unwrap_or(ex.limit_mb);
     format!(
-        "localrunner: failed at the {what} ceiling: declared {key} {declared} MB, ceiling {} MB, peak {} MB\n",
-        ex.limit_mb, ex.peak_mb
+        "localrunner: failed at the {what} ceiling: declared {key} {declared} MB, ceiling {} MB, peak {} MB{}; the peak is a lower bound: the job was held there\n",
+        ex.limit_mb,
+        ex.peak_mb,
+        rule_clause(ex, key)
     )
 }
 
@@ -263,8 +271,10 @@ pub(crate) fn kill_line(ex: &Exceeded) -> String {
     let (what, key) = names(ex.resource);
     let declared = ex.declared_mb.unwrap_or(ex.limit_mb);
     format!(
-        "localrunner: killed: {what} ceiling {} MB exceeded (declared {key} {declared} MB, peak {} MB; raise {key} in the profile)\n",
-        ex.limit_mb, ex.peak_mb
+        "localrunner: killed: {what} ceiling {} MB exceeded (declared {key} {declared} MB, peak {} MB{}; the peak is a lower bound: the job was stopped there; raise {key} in the profile)\n",
+        ex.limit_mb,
+        ex.peak_mb,
+        rule_clause(ex, key)
     )
 }
 

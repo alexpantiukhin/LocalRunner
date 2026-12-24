@@ -1,6 +1,7 @@
 //! `explain`, `stats` and `runners` (spec 8, 9.1, 11.1): answers of the brokers through the hub,
 //! as text or `--json`.
 
+use super::explain_view::waiting_card;
 use super::jobs::hub;
 use super::timefmt::{format_ms, now};
 use super::view::{is_plain_missing, missing_job_error, print_json, problem, reachable, read};
@@ -9,11 +10,12 @@ use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
 use crate::runner_rows::{runner_jobs, runner_rows, RunnerJob};
+use lr_abstractions::ceiling_rule;
 use lr_core::JobId;
 use lr_proto::{
     CardTone, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo, RunnerKind,
     RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
-    UnmanagedState, WaitDetail,
+    UnmanagedState, WaitDetail, WaitParts,
 };
 use serde_json::json;
 
@@ -49,6 +51,23 @@ pub async fn explain_with_detail(
     broker: Option<&str>,
     run_client: Option<String>,
 ) -> Result<(String, String, Option<WaitDetail>), String> {
+    let found = explained(client, job, broker, run_client).await?;
+    Ok((found.broker, found.text, found.detail))
+}
+
+struct Explained {
+    broker: String,
+    text: String,
+    detail: Option<WaitDetail>,
+    wait: Option<Box<WaitParts>>,
+}
+
+async fn explained(
+    client: &IpcClient,
+    job: &JobId,
+    broker: Option<&str>,
+    run_client: Option<String>,
+) -> Result<Explained, String> {
     let (names, mut problems) = reachable(client, broker).await?;
     let mut ambiguous = Vec::new();
     for b in names {
@@ -57,7 +76,16 @@ pub async fn explain_with_detail(
             client: run_client.clone(),
         };
         match read(client, &b, req).await {
-            Ok(ReadReply::Explain { text, detail, .. }) => return Ok((b, text, detail)),
+            Ok(ReadReply::Explain {
+                text, detail, wait, ..
+            }) => {
+                return Ok(Explained {
+                    broker: b,
+                    text,
+                    detail,
+                    wait,
+                })
+            }
             Ok(ReadReply::NotFound { what }) if is_plain_missing(&what, job) => {}
             Ok(ReadReply::NotFound { what }) => ambiguous.push(format!("broker {b}: {what}")),
             Ok(other) => problems.push(problem(&b, &other)),
@@ -161,8 +189,9 @@ pub fn exceeded_line(explained: &str) -> Option<String> {
     let claim = rest.split_once(" MB")?.0.trim().parse::<u64>().ok()?;
     let ceiling = mb(rest, "ceiling ")?;
     let peak = mb(rest, "peak ")?;
+    let rule = ceiling_rule(key, claim, ceiling);
     Some(format!(
-        "stopped: {what} above the runner ceiling (claim {claim} MB, peak {peak} MB, ceiling {ceiling} MB); raise {key} in the profile"
+        "stopped: {what} above the runner ceiling (claim {claim} MB, peak {peak} MB, ceiling {ceiling} MB); {rule}; the peak is a lower bound: the job was stopped there; raise {key} in the profile"
     ))
 }
 
@@ -216,28 +245,32 @@ async fn ran_on(client: &IpcClient, job: &JobId) -> Option<RanOn> {
 pub async fn explain_cmd(layout: &Layout, a: ExplainArgs) -> Result<i32, String> {
     let client = hub(layout).await?;
     let job = JobId(a.job);
-    let found = explain_with_detail(&client, &job, a.broker.as_deref(), a.client).await;
+    let found = explained(&client, &job, a.broker.as_deref(), a.client).await;
     let hint = match &found {
-        Ok((broker, text, _)) if text.starts_with("finished") => {
-            log_hint(layout, &client, &job, broker).await
-        }
+        Ok(e) if e.text.starts_with("finished") => log_hint(layout, &client, &job, &e.broker).await,
         _ => None,
     };
     let ran = match &found {
-        Ok((_, text, _)) if text.starts_with("finished") => ran_on(&client, &job).await,
+        Ok(e) if e.text.starts_with("finished") => ran_on(&client, &job).await,
         _ => None,
     };
-    let others = match &found {
-        Ok((broker, text, _)) if text.starts_with("waits") => {
+    let rows = match &found {
+        Ok(e) if e.text.starts_with("waits") => {
             match crate::dashboard::fits_of(&client, &job).await {
-                Ok(Some(rows)) => other_broker_lines(broker, &rows),
+                Ok(Some(rows)) => rows,
                 _ => Vec::new(),
             }
         }
         _ => Vec::new(),
     };
     client.close().await;
-    let (broker, text, detail) = found?;
+    let Explained {
+        broker,
+        text,
+        detail,
+        wait,
+    } = found?;
+    let others = other_broker_lines(&broker, &rows);
     if a.json {
         let mut doc = json!({ "broker": broker, "job": job, "text": text });
         if !others.is_empty() {
@@ -258,6 +291,11 @@ pub async fn explain_cmd(layout: &Layout, a: ExplainArgs) -> Result<i32, String>
             doc["detail"] = json!(detail);
         }
         print_json(&doc)?;
+    } else if let Some(parts) = wait {
+        let card = waiting_card(&job.0, &broker, &parts, detail.as_ref(), &rows, a.verbose);
+        for line in card.lines(&Out::detect()) {
+            println!("{line}");
+        }
     } else {
         let mut card = Card::new();
         card.row("job", job.to_string());

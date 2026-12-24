@@ -485,6 +485,18 @@ pub struct BlockingJob {
     pub slot: Option<String>,
 }
 
+impl BlockingJob {
+    /// How far along it is: `3 min of 30 min`, `timeout 10 min` for a queued job, `held 6 min`
+    /// for a slot.
+    pub fn timing(&self) -> String {
+        match (&self.slot, self.running) {
+            (Some(_), _) => format!("held {}", span(self.elapsed_s)),
+            (None, true) => format!("{} of {}", span(self.elapsed_s), span(self.timeout_s)),
+            (None, false) => format!("timeout {}", span(self.timeout_s)),
+        }
+    }
+}
+
 /// A slot an unmanaged runner holds: the whole pool, until its hook releases it or its time to
 /// live runs out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,6 +543,30 @@ pub struct WaitingSlot {
     /// Its place in the broker's waiting list, orders and slots together, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+}
+
+/// The wait of a queued order in parts, for a reader that lays it out itself; the same facts
+/// as the text of `explain`, without who the order waits for and the bound, which are
+/// [`WaitDetail`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WaitParts {
+    /// Why it waits.
+    pub reason: String,
+    /// The runners that do not suit it, one `name: why` each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsuited: Vec<String>,
+    /// The labels of the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// Where the priority comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// The rule or list by which the broker prefers runners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_order: Option<String>,
+    /// How the hub chose the broker; filled by the hub, never by the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<String>,
 }
 
 /// Who a waiting order waits for and for how long at most.
@@ -611,6 +647,15 @@ impl WaitDetail {
             0 => None,
             1 => Some(format!("waits for the slot of {}", held[0])),
             _ => Some(format!("waits for the slots of {}", held.join(", "))),
+        }
+    }
+
+    /// The bound alone: `no later than 31 min`, or `up to 2 h 0 min by the slot TTL` when a
+    /// held slot is ahead.
+    pub fn short_bound(&self) -> String {
+        match self.blocking.iter().any(|b| b.slot.is_some()) {
+            true => format!("up to {} by the slot TTL", span(self.bound_s)),
+            false => format!("no later than {}", span(self.bound_s)),
         }
     }
 
@@ -981,6 +1026,10 @@ pub enum ReadReply {
         /// order, for a finished job whose stored order is unreadable, and from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fits: Option<Vec<RunnerFit>>,
+        /// The parts of the wait of a queued order; absent otherwise, for a reader who may not
+        /// see the fields of the order, and from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Box<WaitParts>>,
     },
     /// Answer to `stats`.
     Stats(StatsView),

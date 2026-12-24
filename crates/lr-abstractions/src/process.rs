@@ -93,6 +93,13 @@ pub struct Exceeded {
     pub peak_mb: u64,
 }
 
+/// How the ceiling follows from the declared value of `key`, as `ceiling = mem_mb × 1.25`; the
+/// factor is the ratio of the two values.
+pub fn ceiling_rule(key: &str, declared_mb: u64, ceiling_mb: u64) -> String {
+    let pct = ceiling_mb.saturating_mul(100) / declared_mb.max(1);
+    format!("ceiling = {key} × {}.{:02}", pct / 100, pct % 100)
+}
+
 /// Peaks measured over a job; `None` when nothing was measured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {

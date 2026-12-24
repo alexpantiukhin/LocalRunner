@@ -1,6 +1,6 @@
 use crate::hooks_config::DEFAULT_HEADROOM_PCT;
 use crate::settings::RunnerSettings;
-use lr_abstractions::{Enforce, Exceeded, LimitedResource, ResourceLimits};
+use lr_abstractions::{ceiling_rule, Enforce, Exceeded, LimitedResource, ResourceLimits};
 use lr_core::Requirements;
 use lr_proto::{WireEnforce, WireLimits};
 use std::path::PathBuf;
@@ -73,8 +73,12 @@ pub(crate) fn exceeded_detail(e: &Exceeded) -> String {
         LimitedResource::Memory => ("mem_mb", e.declared_mb.unwrap_or(e.limit_mb)),
         LimitedResource::Disk => ("disk_mb", e.declared_mb.unwrap_or(e.limit_mb)),
     };
+    let rule = e
+        .declared_mb
+        .map(|d| format!("; {}", ceiling_rule(key, d, e.limit_mb)))
+        .unwrap_or_default();
     format!(
-        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB; raise {key} in the profile",
+        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB{rule}; the peak is a lower bound: the job was stopped there; raise {key} in the profile",
         e.limit_mb, e.peak_mb
     )
 }
