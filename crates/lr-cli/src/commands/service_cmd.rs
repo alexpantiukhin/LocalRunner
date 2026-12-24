@@ -441,7 +441,8 @@ pub fn entries(layout: &Layout, role: NodeRole) -> Vec<Entry> {
 
 /// The autostart plan of `entry` for this user.
 pub fn autostart_plan(layout: &Layout, entry: Entry, on: bool) -> Result<Vec<Action>, String> {
-    let exe = exe()?;
+    let inputs = autostart_inputs(layout, entry)?;
+    let exe = &inputs.exe;
     let launcher = exe.with_file_name(crate::os_service::autostart::WINDOWS_LAUNCHER);
     if on && Os::current() == Os::Windows && !launcher.is_file() {
         return Err(format!(
@@ -449,9 +450,17 @@ pub fn autostart_plan(layout: &Layout, entry: Entry, on: bool) -> Result<Vec<Act
             launcher.display()
         ));
     }
-    let inputs = AutostartInputs {
+    Ok(if on {
+        plans::autostart_on(&inputs)
+    } else {
+        plans::autostart_off(&inputs)
+    })
+}
+
+pub(super) fn autostart_inputs(layout: &Layout, entry: Entry) -> Result<AutostartInputs, String> {
+    Ok(AutostartInputs {
         os: Os::current(),
-        exe,
+        exe: exe()?,
         entry,
         state_dir: layout.root.clone(),
         config_dir: (layout.config != layout.root).then(|| layout.config.clone()),
@@ -459,11 +468,6 @@ pub fn autostart_plan(layout: &Layout, entry: Entry, on: bool) -> Result<Vec<Act
         uid: current_uid(),
         user: lr_net::current_os_user().map_err(|e| e.to_string())?,
         principal: lr_net::current_os_principal().map_err(|e| e.to_string())?,
-    };
-    Ok(if on {
-        plans::autostart_on(&inputs)
-    } else {
-        plans::autostart_off(&inputs)
     })
 }
 
