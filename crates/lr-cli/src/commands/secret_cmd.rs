@@ -98,7 +98,7 @@ fn write_private(path: &Path, value: &str) -> Result<(), String> {
 /// `secret set`: checks the name and the value, writes the private file, then sets
 /// `secret.NAME.from` in the runner's file with the diff, backup and reload of `config set`. A
 /// value file that the template or another runner names is left as it is: this runner gets a
-/// file of its own.
+/// file of its own. When a config that could name it does not read, nothing is written.
 #[allow(clippy::too_many_arguments)]
 pub async fn set_with(
     layout: &Layout,
@@ -119,7 +119,7 @@ pub async fn set_with(
     let target = Target::Runner(args.runner.clone());
     let file = edit_file(layout, &target)?;
     let value = read_value(&args.source, stdin)?;
-    let path = own_value_file(layout, &args.runner, &args.name, &file);
+    let path = own_value_file(layout, &args.runner, &args.name, &file)?;
     let existed = path.exists();
     let from = format!("file:{}", path.display());
     if args.dry_run {
@@ -145,70 +145,122 @@ pub async fn set_with(
     };
     let result = edit_with(layout, edit, elevated_child, elevator, roles, out, err).await;
     let failed = !matches!(result, Ok(0)) && !args.dry_run && !existed;
-    if failed && named_by(layout, &path, None).is_none() {
+    if failed && values_named(layout, None).is_ok_and(|n| config_naming(&n, &path).is_none()) {
         let _ = std::fs::remove_file(&path);
     }
     result
 }
 
-fn named_values(file: &Path) -> Vec<(String, PathBuf)> {
-    let table = std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
-    let Some(secrets) = table.get("secret").and_then(toml::Value::as_table) else {
-        return Vec::new();
+fn named_values(file: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let fail = |e: String| {
+        format!(
+            "cannot tell which secret value files {} names, so none is touched: {e}",
+            file.display()
+        )
     };
-    secrets
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(fail(e.to_string())),
+    };
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|e| fail(e.message().to_string()))?;
+    let Some(secrets) = table.get("secret").and_then(toml::Value::as_table) else {
+        return Ok(Vec::new());
+    };
+    Ok(secrets
         .iter()
         .filter_map(|(name, entry)| {
             let value = entry.get("from")?.as_str()?.strip_prefix("file:")?;
             Some((name.clone(), PathBuf::from(value)))
         })
-        .collect()
+        .collect())
 }
 
-fn named_by(layout: &Layout, value: &Path, except: Option<&Path>) -> Option<PathBuf> {
-    layout
-        .runner_names()
+struct NamedValue {
+    config: PathBuf,
+    value: PathBuf,
+}
+
+fn values_named(layout: &Layout, except: Option<&Path>) -> Result<Vec<NamedValue>, String> {
+    let mut configs = vec![layout.config_file("runner.toml")];
+    for runner in layout.runner_names() {
+        configs.extend(crate::runner_file::in_use(layout, &runner)?);
+        configs.push(layout.runner_dir(&runner).join("runner.toml"));
+    }
+    let mut out = Vec::new();
+    for config in configs {
+        if except.is_some_and(|e| same_file(e, &config)) {
+            continue;
+        }
+        let named = named_values(&config)?;
+        out.extend(named.into_iter().map(|(_, value)| NamedValue {
+            config: config.clone(),
+            value,
+        }));
+    }
+    Ok(out)
+}
+
+fn config_naming<'a>(named: &'a [NamedValue], value: &Path) -> Option<&'a Path> {
+    named
         .iter()
-        .flat_map(|n| {
-            [
-                crate::runner_file::in_use(layout, n).ok().flatten(),
-                Some(layout.runner_dir(n).join("runner.toml")),
-            ]
-        })
-        .flatten()
-        .chain([layout.config_file("runner.toml")])
-        .filter(|file| !except.is_some_and(|e| same_file(e, file)))
-        .find(|file| {
-            named_values(file)
-                .iter()
-                .any(|(_, named)| same_file(named, value))
-        })
+        .find(|n| same_file(&n.value, value))
+        .map(|n| n.config.as_path())
 }
 
-fn made_value_file(layout: &Layout, runner: &str, name: &str, source: &Path) -> Option<PathBuf> {
+fn is_value_file_of(name: &str, file: &Path) -> bool {
+    let Some(rest) = file
+        .file_name()
+        .and_then(|f| f.to_str())
+        .and_then(|f| f.strip_prefix(name))
+    else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+fn made_value_file(
+    layout: &Layout,
+    runner: &str,
+    name: &str,
+    source: &Path,
+) -> Result<Option<PathBuf>, String> {
     let dir = layout.root.join("secrets").join(runner);
-    named_values(source)
+    Ok(named_values(source)?
         .into_iter()
-        .find(|(secret, value)| secret == name && value.parent() == Some(dir.as_path()))
+        .find(|(secret, _)| secret == name)
         .map(|(_, value)| value)
+        .filter(|value| {
+            is_value_file_of(name, value) && value.parent().is_some_and(|p| same_file(p, &dir))
+        }))
 }
 
-fn own_value_file(layout: &Layout, runner: &str, name: &str, file: &EditFile) -> PathBuf {
+fn own_value_file(
+    layout: &Layout,
+    runner: &str,
+    name: &str,
+    file: &EditFile,
+) -> Result<PathBuf, String> {
+    let others = values_named(layout, Some(&file.path))?;
     let first = secret_file(layout, runner, name);
     let numbered = (2u32..).map(|n| first.with_file_name(format!("{name}.{n}")));
-    made_value_file(layout, runner, name, file.source())
+    Ok(made_value_file(layout, runner, name, file.source())?
         .into_iter()
         .chain([first.clone()])
         .chain(numbered)
-        .find(|value| named_by(layout, value, Some(&file.path)).is_none())
-        .unwrap_or(first)
+        .find(|value| config_naming(&others, value).is_none())
+        .unwrap_or(first))
 }
 
 /// `secret remove`: takes `secret.NAME` out of the runner's file and deletes the value file
-/// `secret set` made for it, unless the template or the file of another runner still names it.
+/// `secret set` made for it, unless the template or the file of another runner still names it. A
+/// file the entry did not name is never deleted. When the entry names a value file and a config
+/// that could name it too does not read, nothing is changed.
 #[allow(clippy::too_many_arguments)]
 pub async fn remove_with(
     layout: &Layout,
@@ -224,8 +276,10 @@ pub async fn remove_with(
 ) -> Result<i32, String> {
     let target = Target::Runner(runner.to_string());
     let file = edit_file(layout, &target)?;
-    let own = made_value_file(layout, runner, name, file.source())
-        .unwrap_or_else(|| secret_file(layout, runner, name));
+    let made = made_value_file(layout, runner, name, file.source())?.filter(|v| v.is_file());
+    if made.is_some() {
+        values_named(layout, Some(&file.path))?;
+    }
     let edit = EditArgs {
         target,
         edit: Edit::Unset {
@@ -236,8 +290,10 @@ pub async fn remove_with(
         expected_before: None,
     };
     let result = edit_with(layout, edit, elevated_child, elevator, roles, out, err).await;
-    if matches!(result, Ok(0)) && !dry_run && own.is_file() {
-        if let Some(file) = named_by(layout, &own, None) {
+    let removed = matches!(result, Ok(0)) && !dry_run;
+    if let Some(own) = made.filter(|_| removed) {
+        let named = values_named(layout, None)?;
+        if let Some(file) = config_naming(&named, &own) {
             let _ = writeln!(
                 out,
                 "the value file {} is kept: {} still names it",
