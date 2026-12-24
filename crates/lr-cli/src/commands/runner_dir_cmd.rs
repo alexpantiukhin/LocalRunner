@@ -11,11 +11,12 @@ use crate::os_service::autostart::{points_at, read_definition, Entry};
 use crate::os_service::{runner_service, Os};
 use crate::paths::Layout;
 use crate::runner_config::check_runner_name;
+use crate::runner_lock;
 use async_trait::async_trait;
 use lr_proto::{ControlReply, DownMode, IpcChannel, RunnerControl};
 use lr_store::JobRecords;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ROLE_WORDS: [&str; 4] = ["hub", "broker", "runner", "all"];
@@ -139,10 +140,13 @@ impl Machine for ThisMachine<'_> {
         let since = tokio::time::Instant::now();
         let left = runners_still_answering(&roles, &[name.to_string()], within).await;
         if left.is_empty() {
-            while self.held(name)? && since.elapsed() < within {
+            let busy = || -> Result<bool, String> {
+                Ok(self.held(name)? || runner_lock::for_delete(self.layout, name).is_err())
+            };
+            while busy()? && since.elapsed() < within {
                 tokio::time::sleep(REMOVE_PAUSE).await;
             }
-            if !self.held(name)? {
+            if !busy()? {
                 return Ok(());
             }
         }
@@ -178,18 +182,41 @@ fn check_new_name(layout: &Layout, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn create(layout: &Layout, name: &str, in_container: bool) -> Result<String, String> {
+/// Removes what a failed `runner add` created and says what of it is left.
+fn discard(machine: &dyn Machine, made: &[PathBuf], error: String) -> String {
+    let left: Vec<String> = made
+        .iter()
+        .filter_map(|dir| {
+            let e = machine.remove_dir(dir).err()?;
+            Some(format!("{} ({e})", dir.display()))
+        })
+        .collect();
+    match left.is_empty() {
+        true => format!("{error}; nothing was added"),
+        false => format!(
+            "{error}; removing what was created failed, left behind: {}; delete it with `localrunner runner delete <name>` or by hand",
+            left.join(", ")
+        ),
+    }
+}
+
+fn create(
+    layout: &Layout,
+    name: &str,
+    in_container: bool,
+    made: &mut Vec<PathBuf>,
+) -> Result<String, String> {
     let dir = layout.runner_dir(name);
     let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).map_err(fail)?;
     }
     std::fs::create_dir(&dir).map_err(fail)?;
+    made.push(dir.clone());
     let own = dir.join("runner.toml");
     let settings = match runner_config_path_in(layout, name, None, in_container) {
         Some(read) if !in_container => {
             if let Err(e) = std::fs::copy(&read, &own) {
-                let _ = std::fs::remove_dir_all(&dir);
                 return Err(format!(
                     "copying {} to {}: {e}",
                     read.display(),
@@ -252,17 +279,9 @@ pub fn add_with(
     let mut lines = Vec::new();
     let mut made = Vec::new();
     for new in created.iter().map(String::as_str).chain([name]) {
-        match create(layout, new, in_container) {
-            Ok(line) => {
-                lines.push(line);
-                made.push(new.to_string());
-            }
-            Err(e) => {
-                for added in &made {
-                    let _ = std::fs::remove_dir_all(layout.runner_dir(added));
-                }
-                return Err(format!("{e}; nothing was added"));
-            }
+        match create(layout, new, in_container, &mut made) {
+            Ok(line) => lines.push(line),
+            Err(e) => return Err(discard(machine, &made, e)),
         }
         if new != name {
             lines.push(format!(
@@ -358,10 +377,10 @@ async fn idle(machine: &dyn Machine, name: &str) -> Result<bool, String> {
     }
 }
 
-async fn remove_tree(dir: &Path) -> Result<(), String> {
+async fn remove_tree(machine: &dyn Machine, dir: &Path) -> Result<(), String> {
     let mut tries = 1;
     loop {
-        match std::fs::remove_dir_all(dir) {
+        match machine.remove_dir(dir) {
             Ok(()) => return Ok(()),
             Err(e) if tries >= REMOVE_TRIES => {
                 return Err(format!(
@@ -422,18 +441,24 @@ pub async fn delete_with(
     let before = machine.jobs(layout, name)?;
     if idle(machine, name).await? {
         machine.stop(name).await?;
-        let taken: Vec<String> = machine
-            .jobs(layout, name)?
-            .into_iter()
-            .filter(|(job, records)| before.get(job) != Some(records))
-            .map(|(job, _)| job)
-            .collect();
-        if !taken.is_empty() {
-            return Err(format!(
-                "runner {name} took job {} while it was being stopped; its directory is kept. It is stopped now: `localrunner up {name}` starts it again",
-                taken.join(", ")
-            ));
-        }
+    }
+    let _lock = runner_lock::for_delete(layout, name)?;
+    if machine.running(name).await?.is_some() {
+        return Err(format!(
+            "runner {name} was started again while it was being deleted; nothing was deleted"
+        ));
+    }
+    let taken: Vec<String> = machine
+        .jobs(layout, name)?
+        .into_iter()
+        .filter(|(job, records)| before.get(job) != Some(records))
+        .map(|(job, _)| job)
+        .collect();
+    if !taken.is_empty() {
+        return Err(format!(
+            "runner {name} took job {} while it was being deleted; its directory is kept. It is stopped now: `localrunner up {name}` starts it again",
+            taken.join(", ")
+        ));
     }
     let mut entries = vec![Entry::Runner(Some(name.to_string()))];
     if crate::roles::runner_base_name(layout, None, None) == name {
@@ -458,7 +483,7 @@ pub async fn delete_with(
             ),
         }
     }
-    remove_tree(&own_directory(layout, name)?).await?;
+    remove_tree(machine, &own_directory(layout, name)?).await?;
     say(
         console.out,
         &format!("runner {name}: deleted {}", dir.display()),

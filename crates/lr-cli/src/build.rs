@@ -447,6 +447,7 @@ pub async fn runner(
     foreground: bool,
 ) -> Result<RunnerParts, String> {
     check_runner_name(name)?;
+    let lock = crate::runner_lock::for_start(layout, name)?;
     let dir = layout.runner_dir(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if let Some(root) = &layout.job_root {
@@ -481,8 +482,11 @@ pub async fn runner(
     }
     let clock = clock();
     let logger = logger(layout, &dir, Role::Runner, clock.clone(), foreground)?;
-    let store =
-        Arc::new(SqliteRunnerStore::open(&dir.join("runner.db")).map_err(|e| e.to_string())?);
+    let store = Arc::new(
+        SqliteRunnerStore::open(&dir.join("runner.db"))
+            .map_err(|e| e.to_string())?
+            .keep_alive(lock),
+    );
     let config_secrets = ConfigSecrets::new(cfg.secrets.clone());
     for (secret, why) in config_secrets.unavailable() {
         eprintln!("runner {name}: warning: secret {secret}: {why}; an order that needs it fails");

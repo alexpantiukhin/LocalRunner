@@ -226,12 +226,15 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
 }
 
 /// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts
-/// the installation of `a`: the same role and runner name, state directory and configuration
-/// directory; the program may differ. `false` when that cannot be told.
+/// the installation of `a`: a `localrunner` binary or its launcher, wherever it lies, with the
+/// same role and runner name, state directory and configuration directory. `false` when that cannot be told.
 pub fn points_at(definition: &str, a: &AutostartInputs) -> bool {
-    let Some(found) = definition_args(definition, a.os) else {
+    let Some((program, found)) = definition_command(definition, a.os) else {
         return false;
     };
+    if !is_localrunner(&program, a.os) {
+        return false;
+    }
     let ours = role_args(a);
     let is_dir = |i: usize| i > 0 && matches!(ours[i - 1].as_str(), "--state-dir" | "--config-dir");
     found.len() == ours.len()
@@ -266,20 +269,33 @@ fn between<'t>(text: &'t str, open: &str, close: &str) -> Option<&'t str> {
     Some(&rest[..rest.find(close)?])
 }
 
-fn definition_args(definition: &str, os: Os) -> Option<Vec<String>> {
+fn is_localrunner(program: &str, os: Os) -> bool {
+    let program = program.trim_matches('"');
     match os {
         Os::Windows => {
+            let file = program.rsplit(['/', '\\']).next().unwrap_or_default();
+            ["localrunner", "localrunner.exe", WINDOWS_LAUNCHER]
+                .iter()
+                .any(|name| file.eq_ignore_ascii_case(name))
+        }
+        _ => program.rsplit('/').next() == Some("localrunner"),
+    }
+}
+
+fn definition_command(definition: &str, os: Os) -> Option<(String, Vec<String>)> {
+    let mut words = match os {
+        Os::Windows => {
+            let program = unxml(between(definition, "<Command>", "</Command>")?);
             let line = unxml(between(definition, "<Arguments>", "</Arguments>")?);
-            let mut args = split_command_line(&format!("x {line}"));
-            args.remove(0);
-            Some(args)
+            let mut words = split_command_line(&format!("x {line}"));
+            words[0] = program;
+            words
         }
         Os::Linux => {
             let line = definition
                 .lines()
                 .find_map(|l| l.strip_prefix("ExecStart="))?;
-            let mut words = systemd_words(line)?;
-            (!words.is_empty()).then(|| words.split_off(1))
+            systemd_words(line)?
         }
         Os::MacOs => {
             let mut rest = between(definition, "<array>", "</array>")?;
@@ -288,9 +304,14 @@ fn definition_args(definition: &str, os: Os) -> Option<Vec<String>> {
                 words.push(unxml(word));
                 rest = &rest[rest.find("</string>")? + "</string>".len()..];
             }
-            (!words.is_empty()).then(|| words.split_off(1))
+            words
         }
+    };
+    if words.is_empty() {
+        return None;
     }
+    let args = words.split_off(1);
+    Some((words.pop()?, args))
 }
 
 fn systemd_words(line: &str) -> Option<Vec<String>> {
