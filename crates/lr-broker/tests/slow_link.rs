@@ -73,6 +73,15 @@ async fn ask(h: &Harness, stall: &Stall, hub: &Conn, messages: &[HubToBroker]) {
     h.handle.revoked("nobody-at-all").await;
 }
 
+async fn ask_and_write(h: &Harness, stall: &Stall, hub: &Conn, message: HubToBroker) {
+    let before = stall.writes_started();
+    ask(h, stall, hub, &[message]).await;
+    until_changed(stall.changes(), "the first frame is being written", || {
+        std::future::ready(stall.writes_started() > before)
+    })
+    .await;
+}
+
 async fn until_answered(hub: &mut Conn) -> Vec<BrokerToHub> {
     let mut before = Vec::new();
     let (mut state, mut caps) = (false, false);
@@ -129,7 +138,8 @@ async fn state_queries_are_answered_in_time_while_job_output_waits_for_a_slow_li
     let mut hub = h.local_hub("alex").await;
     stall.slow_down();
     let status = read(1, ReadRequest::Runners);
-    ask(&h, &stall, &hub, &[resume(), status, capabilities(2)]).await;
+    ask_and_write(&h, &stall, &hub, resume()).await;
+    ask(&h, &stall, &hub, &[status, capabilities(2)]).await;
     stall.carry(LINK_BYTES_PER_S * QUERY_TIMEOUT_S);
     let before = until_answered(&mut hub).await;
     let seqs: Vec<u64> = before
@@ -154,7 +164,8 @@ async fn state_queries_are_answered_in_time_while_a_large_log_is_read_over_a_slo
     let mut hub = h.local_hub("alex").await;
     stall.slow_down();
     let status = read(1, ReadRequest::Runners);
-    ask(&h, &stall, &hub, &[log(9, true), status, capabilities(2)]).await;
+    ask_and_write(&h, &stall, &hub, log(9, true)).await;
+    ask(&h, &stall, &hub, &[status, capabilities(2)]).await;
     stall.carry(LINK_BYTES_PER_S * QUERY_TIMEOUT_S);
     until_answered(&mut hub).await;
 }
@@ -165,7 +176,7 @@ async fn a_due_heartbeat_goes_before_the_waiting_output() {
     waiting_log(&h, 100);
     let mut hub = h.local_hub("alex").await;
     stall.slow_down();
-    ask(&h, &stall, &hub, &[resume()]).await;
+    ask_and_write(&h, &stall, &hub, resume()).await;
     h.clock.advance(Duration::from_secs(HEARTBEAT_INTERVAL_S));
     stall.carry(LINK_BYTES_PER_S * QUERY_TIMEOUT_S);
     let first = hub.raw().await.unwrap();
