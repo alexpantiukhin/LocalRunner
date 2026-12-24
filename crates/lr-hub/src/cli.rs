@@ -478,13 +478,21 @@ impl Engine {
             ));
         }
         let wait = Duration::from_secs(self.policy.brokers.query_timeout_s);
-        if let ReadRequest::Log { follow, .. } = &r.request {
+        let mut request = r.request.clone();
+        if let ReadRequest::Log {
+            follow,
+            small_frames,
+            ..
+        } = &mut request
+        {
+            *small_frames = true;
+            let follow = *follow;
             for (broker, out) in targets {
                 let read = LogRead {
                     broker,
                     out,
-                    request: r.request.clone(),
-                    follow: *follow,
+                    request: request.clone(),
+                    follow,
                     wait,
                 };
                 relay_log(self.s.clone(), read, reply.clone());

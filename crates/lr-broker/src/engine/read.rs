@@ -152,6 +152,7 @@ impl Engine {
                 tail,
                 client,
                 follow: true,
+                ..
             } => match self
                 .follow_log(conn, &viewer, call.req, &job, client.as_deref(), step, tail)
                 .await
