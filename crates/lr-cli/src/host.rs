@@ -54,6 +54,40 @@ impl lr_abstractions::DiskSpace for HostDiskSpace {
     fn free_mb(&self, path: &Path) -> Option<u64> {
         free_disk_mb(path)
     }
+
+    fn same_volume(&self, a: &Path, b: &Path) -> Option<bool> {
+        Some(volume_id(a)? == volume_id(b)?)
+    }
+}
+
+#[cfg(unix)]
+fn volume_id(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    std::fs::metadata(existing).ok().map(|m| m.dev())
+}
+
+#[cfg(windows)]
+fn volume_id(path: &Path) -> Option<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+    };
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let dir = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(existing)
+        .ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(dir.as_raw_handle() as _, &mut info) };
+    (ok != 0).then(|| u64::from(info.dwVolumeSerialNumber))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn volume_id(_path: &Path) -> Option<u64> {
+    None
 }
 
 /// Free space in MB on the volume of `path` (the nearest existing ancestor).

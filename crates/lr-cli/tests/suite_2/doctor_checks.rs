@@ -1320,3 +1320,16 @@ mod unmanaged_doctor {
         );
     }
 }
+
+#[test]
+fn the_host_tells_one_volume_from_another() {
+    use lr_abstractions::DiskSpace;
+    use lr_cli::host::HostDiskSpace;
+    let dir = std::env::temp_dir();
+    let inside = dir.join("lr-no-such-folder").join("cache");
+    assert_eq!(HostDiskSpace.same_volume(&dir, &inside), Some(true));
+    if cfg!(target_os = "linux") {
+        let proc = std::path::Path::new("/proc");
+        assert_eq!(HostDiskSpace.same_volume(&dir, proc), Some(false));
+    }
+}

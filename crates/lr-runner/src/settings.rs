@@ -399,8 +399,9 @@ impl RunnerSettings {
             .map(|gb| gb.saturating_mul(MB_PER_GB))
     }
 
-    /// The free disk below which no job starts: the larger of `[accept] min_free_disk_mb` and
-    /// `[cache] min_free_gb`.
+    /// The free disk below which no job starts when the cache folder is on the volume of the job
+    /// root: the larger of `[accept] min_free_disk_mb` and `[cache] min_free_gb`. On different
+    /// volumes each applies to its own.
     pub fn disk_floor_mb(&self) -> Option<u64> {
         self.accept_min_free_disk_mb.max(self.cache_min_free_mb())
     }

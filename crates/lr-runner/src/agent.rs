@@ -8,8 +8,9 @@ use crate::services::Services;
 use crate::settings::{RunnerSettings, MAX_LOST_KILL_S};
 use crate::source::WorkspaceLayout;
 use lr_abstractions::{
-    CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LogSink, Meter,
-    ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle, TransportError,
+    CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample, LogSink,
+    Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
+    TransportError,
 };
 use lr_core::{JobId, Timestamp};
 use lr_proto::{
@@ -224,6 +225,8 @@ pub(crate) struct State {
     pub(crate) drain_reason: Option<DrainReason>,
     pub(crate) stop_by: Option<Timestamp>,
     pub(crate) caps_dirty: bool,
+    pub(crate) advertised_floor: Option<u64>,
+    pub(crate) last_sample: Option<LoadSample>,
     pub(crate) lost_since: Option<Timestamp>,
     pub(crate) in_use: Vec<CacheKey>,
     pub(crate) next_outbox_sample: Timestamp,
@@ -335,11 +338,35 @@ impl Shared {
         }
     }
 
+    fn cache_volume_is_separate(&self) -> bool {
+        let cache = self.fixed.job_root.join("cache");
+        self.deps.disk.same_volume(&self.fixed.job_root, &cache) == Some(false)
+    }
+
+    pub(crate) fn disk_floor(&self) -> Option<u64> {
+        let live = self.deps.settings.get();
+        if !self.cache_volume_is_separate() {
+            live.disk_floor_mb()
+        } else if self.caches().short_free_mb().is_some() {
+            live.cache_min_free_mb()
+        } else {
+            live.accept_min_free_disk_mb
+        }
+    }
+
+    pub(crate) fn follow_disk_floor(&self) {
+        if self.disk_floor() != self.state().advertised_floor {
+            self.state().caps_dirty = true;
+        }
+    }
+
     pub(crate) async fn capabilities(&self) -> WireCapabilities {
         let used = self.caches().used_mb().await;
         let mut caps = self.deps.settings.get().capabilities(used);
         caps.disk_mb = self.free_disk_mb().await;
         caps.cache_free_mb = self.caches().free_mb();
+        caps.accept_min_free_disk_mb = self.disk_floor();
+        self.state().advertised_floor = caps.accept_min_free_disk_mb;
         for name in &self.state().services.unavailable {
             caps.services
                 .insert(name.clone(), WireServiceStatus::Unavailable);
@@ -371,8 +398,14 @@ impl Shared {
     pub(crate) async fn sweep_after_disk_failure(&self) {
         let _serial = self.sweep_lock.lock().await;
         self.state().in_use.clear();
+        let live = self.deps.settings.get();
+        let floor = if self.cache_volume_is_separate() {
+            live.cache_min_free_mb()
+        } else {
+            live.disk_floor_mb()
+        };
         let caches = Caches {
-            min_free_mb: self.deps.settings.get().disk_floor_mb(),
+            min_free_mb: floor,
             ..self.caches()
         };
         caches.sweep(self.now(), &[]).await;
@@ -476,6 +509,8 @@ impl RunnerAgent {
                     drain_reason: None,
                     stop_by: None,
                     caps_dirty: false,
+                    advertised_floor: None,
+                    last_sample: None,
                     lost_since,
                     in_use: Vec::new(),
                     next_outbox_sample: Timestamp(0),

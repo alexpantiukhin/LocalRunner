@@ -9,6 +9,12 @@ pub trait DiskSpace: Send + Sync {
     /// Free megabytes on the volume of `path` (its nearest existing ancestor); `None` when it
     /// cannot be measured.
     fn free_mb(&self, path: &Path) -> Option<u64>;
+
+    /// Whether `a` and `b` are on one volume (each by its nearest existing ancestor, links
+    /// followed); `None` when that cannot be told.
+    fn same_volume(&self, _a: &Path, _b: &Path) -> Option<bool> {
+        None
+    }
 }
 
 /// Keeps the machine from going to sleep while held. Holding twice is one hold; releasing
