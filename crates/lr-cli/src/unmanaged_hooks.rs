@@ -402,12 +402,6 @@ pub fn review_hooks(
         }
         settings.get_or_insert(found.flags);
     }
-    if name != "\0" {
-        return HookReview {
-            state: HookState::Current,
-            settings: HookFlags::default(),
-        };
-    }
     let state = if let Some(why) = unreadable {
         HookState::Unreadable(why)
     } else if let Some(why) = foreign {
