@@ -2337,6 +2337,18 @@ async fn the_header_without_arguments_or_record() {
 }
 
 #[tokio::test]
+async fn a_regex_filters_the_log_without_the_header() {
+    let flags = ["--regex", "^b[0-9]$"];
+    assert_eq!(printed_log(record(&[], &[]), &flags).await, "b1\n");
+    let json = printed_log(record(&[], &[]), &["--regex", "^b", "--json"]).await;
+    let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        last,
+        serde_json::json!({"job": "j1", "broker": "office", "end": true})
+    );
+}
+
+#[tokio::test]
 async fn the_header_falls_back_to_the_given_args() {
     let printed = printed_log(record(&[("ref", "x")], &[]), &[]).await;
     assert!(

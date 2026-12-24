@@ -1,5 +1,6 @@
-use lr_cli::commands::log_cmd::{grep_lines, no_log_error};
+use lr_cli::commands::log_cmd::{grep_lines, no_log_error, regex_lines};
 use lr_core::JobId;
+use regex::Regex;
 
 const LOG: &str = "a\nb\nERROR one\nc\nd\ne\nf\nERROR two\ng\n";
 
@@ -38,6 +39,39 @@ fn log_takes_full_and_grep_but_not_both_with_tail_or_follow() {
     assert!(parse(&["--full", "--tail", "5"]).is_err());
     assert!(parse(&["--grep", "x", "-f"]).is_err());
     assert!(parse(&["--around", "2"]).is_err());
+}
+
+#[test]
+fn a_regular_expression_finds_alternatives_and_line_anchors() {
+    let log = "error: a\r\ntest x ... FAILED\r\nok FAILED later\r\nlast FAILED";
+    let re = |p: &str| Regex::new(p).unwrap();
+    assert_eq!(
+        regex_lines(log, &re("^error|^test .* FAILED$"), 0),
+        "error: a\r\ntest x ... FAILED\r\n"
+    );
+    assert_eq!(regex_lines(log, &re("FAILED$"), 0).lines().count(), 3);
+    assert_eq!(
+        regex_lines(LOG, &re("^ERROR (one|two)$"), 1),
+        grep_lines(LOG, "ERROR", 1)
+    );
+    assert_eq!(regex_lines(log, &re("absent"), 2), "");
+}
+
+#[test]
+fn log_takes_regex_like_grep() {
+    use clap::Parser;
+    let parse = |args: &[&str]| {
+        let mut v = vec!["localrunner", "log", "j1"];
+        v.extend(args);
+        lr_cli::commands::Cli::try_parse_from(v)
+    };
+    assert!(parse(&["--regex", "a|b"]).is_ok());
+    assert!(parse(&["--regex", "a", "--around", "2", "--tail", "5"]).is_ok());
+    assert!(parse(&["--regex", "a", "--grep", "b"]).is_err());
+    assert!(parse(&["--regex", "a", "--full"]).is_err());
+    assert!(parse(&["--regex", "a", "-f"]).is_err());
+    let said = parse(&["--regex", "("]).unwrap_err().to_string();
+    assert!(said.contains("--regex") && said.contains("unclosed group"), "{said}");
 }
 
 #[test]

@@ -48,6 +48,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 libc.workspace = true
 
 [dev-dependencies]
+regex.workspace = true
 rusqlite.workspace = true
 lr-abstractions = { workspace = true, features = ["test-support"] }
 lr-obs = { workspace = true, features = ["test-support"] }
