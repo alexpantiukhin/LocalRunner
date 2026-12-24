@@ -102,6 +102,13 @@ impl RunnerReloader {
         }
     }
 
+    /// The state of the `[secret.*]` sources of the applied `runner.toml`, as the runner reports
+    /// it to its broker.
+    pub fn secrets(&self) -> std::collections::BTreeMap<String, lr_proto::WireSecret> {
+        let applied = self.applied.lock().unwrap_or_else(|p| p.into_inner());
+        applied.config.settings.secrets.clone()
+    }
+
     /// [`hash_text`] of the `runner.toml` text the runner applied last.
     pub fn config_hash(&self) -> String {
         let applied = self.applied.lock().unwrap_or_else(|p| p.into_inner());

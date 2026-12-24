@@ -7,6 +7,7 @@
 
 use super::confirm::{proceed, Console, Stdio, Strength};
 use super::stop_window::StopWindow;
+use super::upgrade_pool::{channel_failure, unset, LinkAnswer};
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
 use crate::os_service::{service_binary, service_installed, Os};
@@ -234,6 +235,28 @@ async fn runner(
         | ControlReply::Dropped { .. }
         | ControlReply::Cleaned { .. }
         | ControlReply::Variables { .. } => Err("unexpected answer to down".into()),
+    }
+}
+
+async fn link_at(address: &str) -> LinkAnswer {
+    let client = match IpcClient::connect(address, IpcChannel::RunnerControl).await {
+        Ok(client) => client,
+        Err(e) => return channel_failure(&e),
+    };
+    let reply = client.call::<_, ControlReply>(&RunnerControl::Status).await;
+    client.close().await;
+    match reply {
+        Ok(ControlReply::Link {
+            connected,
+            version,
+            secrets,
+            ..
+        }) => LinkAnswer::Link {
+            connected,
+            version,
+            unset_secrets: unset(&secrets),
+        },
+        _ => LinkAnswer::Silent,
     }
 }
 
@@ -482,8 +505,8 @@ pub trait Roles: Send + Sync {
         Vec::new()
     }
     /// What the control channel of runner `name` says of its link to the broker.
-    async fn runner_link(&self, _name: &str) -> super::upgrade_pool::LinkAnswer {
-        super::upgrade_pool::LinkAnswer::Silent
+    async fn runner_link(&self, _name: &str) -> LinkAnswer {
+        LinkAnswer::Silent
     }
     /// The OS service of runner `name` when one is installed: whether it runs (`None`: the
     /// service manager did not say); `None` without a service.
@@ -657,20 +680,22 @@ impl Roles for IpcRoles<'_> {
         crate::dashboard::background_link_from(self.layout, exe).await
     }
 
-    async fn runner_link(&self, name: &str) -> super::upgrade_pool::LinkAnswer {
-        let status = crate::config_drift::runner_status(self.layout, &self.principal, name).await;
-        match status {
-            Some(ControlReply::Link {
-                connected, version, ..
-            }) => super::upgrade_pool::LinkAnswer::Link {
-                connected,
-                version,
-                unset_secrets: Vec::new(),
-            },
-            _ => {
-                let service = self.runner_service(name).await.is_some();
-                super::upgrade_pool::unanswered(Os::current(), service)
+    async fn runner_link(&self, name: &str) -> LinkAnswer {
+        let answer = link_at(&self.layout.runner_ipc(&self.principal, name)).await;
+        if answer != LinkAnswer::Silent || self.runner_service(name).await.is_none() {
+            return answer;
+        }
+        let os = Os::current();
+        let runner = name.to_string();
+        let owner = ask_manager(None, move || {
+            crate::os_service::runner_service::service_principal(os, &runner)
+        })
+        .await;
+        match owner {
+            Some(owner) if owner != self.principal => {
+                link_at(&self.layout.runner_ipc(&owner, name)).await
             }
+            _ => answer,
         }
     }
 

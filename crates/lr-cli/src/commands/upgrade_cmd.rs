@@ -13,8 +13,8 @@ use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
 use super::upgrade_pool::{
-    asked, plan_lines, pool, reconnected, report_lines, unset_secret_lines, LinkAnswer, PoolRunner,
-    Reconnected,
+    asked, plan_lines, pool, reconnected, report_lines, unset_secret_lines, Kind, LinkAnswer,
+    PoolRunner, Reconnected,
 };
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
@@ -776,7 +776,7 @@ impl Job<'_> {
             return (Vec::new(), Vec::new());
         }
         if !self.running.hub {
-            return (self.ask_runners(roles, &names).await, Vec::new());
+            return self.ask_runners(roles, &names).await;
         }
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
         let mut now = Vec::new();
@@ -823,31 +823,63 @@ impl Job<'_> {
     }
 
     /// [`Self::reconnects`] on a node without a hub: each runner is asked on its own control
-    /// channel, until every answer is final or [`RECONNECT_WITHIN`] ends.
-    async fn ask_runners(&self, roles: &dyn Roles, names: &[String]) -> Vec<(String, Reconnected)> {
+    /// channel, all of them at once within [`RECONNECT_WITHIN`]. The second list is what the
+    /// connected ones reported of themselves.
+    async fn ask_runners(
+        &self,
+        roles: &dyn Roles,
+        names: &[String],
+    ) -> (Vec<(String, Reconnected)>, Vec<PoolRunner>) {
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
+        let answers = futures_util::future::join_all(
+            names.iter().map(|name| self.ask_runner(roles, name, until)),
+        )
+        .await;
+        let mut seen = Vec::new();
+        let mut listed = Vec::new();
+        for (name, answer) in names.iter().zip(answers) {
+            if let LinkAnswer::Link {
+                connected: true,
+                version,
+                unset_secrets,
+            } = &answer
+            {
+                listed.push(PoolRunner {
+                    name: name.clone(),
+                    machine: None,
+                    version: version.clone(),
+                    online: true,
+                    kind: Kind::Unknown,
+                    unset_secrets: unset_secrets.clone(),
+                });
+            }
+            let (back, last) = asked(answer, &self.new.text);
+            let refused = match last {
+                true => None,
+                false => super::upgrade_pool::runner_refusal(self.layout, name),
+            };
+            seen.push((name.clone(), refused.map_or(back, Reconnected::Refused)));
+        }
+        (seen, listed)
+    }
+
+    /// Asks runner `name` until its answer is final or `until` comes; the last answer it gave.
+    async fn ask_runner(
+        &self,
+        roles: &dyn Roles,
+        name: &str,
+        until: tokio::time::Instant,
+    ) -> LinkAnswer {
+        let mut given = LinkAnswer::Silent;
         loop {
-            let mut seen = Vec::new();
-            for name in names {
-                let answer = tokio::time::timeout_at(until, roles.runner_link(name))
-                    .await
-                    .unwrap_or(LinkAnswer::Silent);
-                let (back, last) = asked(answer, &self.new.text);
-                seen.push((name.clone(), back, last));
+            let Ok(answer) = tokio::time::timeout_at(until, roles.runner_link(name)).await else {
+                return given;
+            };
+            let (_, last) = asked(answer.clone(), &self.new.text);
+            if last || tokio::time::Instant::now() >= until {
+                return answer;
             }
-            let over = tokio::time::Instant::now() >= until;
-            if over || seen.iter().all(|(_, _, last)| *last) {
-                return seen
-                    .into_iter()
-                    .map(|(name, back, last)| {
-                        let refused = match last {
-                            true => None,
-                            false => super::upgrade_pool::runner_refusal(self.layout, &name),
-                        };
-                        (name, refused.map_or(back, Reconnected::Refused))
-                    })
-                    .collect();
-            }
+            given = answer;
             tokio::time::sleep(RECONNECT_POLL).await;
         }
     }

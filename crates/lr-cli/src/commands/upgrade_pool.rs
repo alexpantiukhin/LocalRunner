@@ -4,9 +4,9 @@
 
 use super::read_cmd::fetch_runners;
 use super::upgrade_cmd::{Version, RECONNECT_WITHIN};
-use crate::os_service::Os;
 use crate::paths::Layout;
-use lr_proto::RunnerInfo;
+use lr_proto::{RunnerInfo, WireSecret};
+use std::collections::BTreeMap;
 
 /// How a runner of the pool can be updated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,19 +53,23 @@ pub fn is_own_name(listed: &str, name: &str) -> bool {
     listed == name || listed.strip_prefix(LOCAL) == Some(name)
 }
 
+/// The secrets of `secrets` that have no value now, as (name, source); a `keychain` source is
+/// left out because this build does not read it.
+pub fn unset(secrets: &BTreeMap<String, WireSecret>) -> Vec<(String, String)> {
+    secrets
+        .iter()
+        .filter(|(_, s)| !s.set && s.source != "keychain")
+        .map(|(n, s)| (n.clone(), s.source.clone()))
+        .collect()
+}
+
 /// The runners of the brokers the hub knows, without those of this installation named in `own`
 /// (see [`is_own`]).
 pub fn rows(infos: impl IntoIterator<Item = RunnerInfo>, own: &[String]) -> Vec<PoolRunner> {
     infos
         .into_iter()
         .map(|r| PoolRunner {
-            unset_secrets: r
-                .caps
-                .secrets
-                .iter()
-                .filter(|(_, s)| !s.set && s.source != "keychain")
-                .map(|(n, s)| (n.clone(), s.source.clone()))
-                .collect(),
+            unset_secrets: unset(&r.caps.secrets),
             name: r.name,
             machine: r.caps.machine.map(|m| m.0),
             version: r.caps.version,
@@ -198,21 +202,12 @@ pub enum LinkAnswer {
     Unaskable(String),
 }
 
-/// What a control channel that did not answer says: the OS service of a Windows runner runs
-/// under its own account, so this user never reaches it; anything else may still be starting.
-pub fn unanswered(os: Os, service: bool) -> LinkAnswer {
-    match os == Os::Windows && service {
-        true => LinkAnswer::Unaskable(
-            "its OS service runs under its own account, so its control channel does not answer this user"
-                .into(),
-        ),
+/// What a failed connection to a runner's control channel says: `error` is why it failed.
+pub fn channel_failure(error: &str) -> LinkAnswer {
+    match super::admin_cmd::access_denied(error) || error.contains("untrusted_server") {
+        true => LinkAnswer::Unaskable(format!("its control channel cannot be accessed ({error})")),
         false => LinkAnswer::Silent,
     }
-}
-
-/// What a failed connection to a runner's control channel says: `error` is why it failed.
-pub fn channel_failure(_error: &str) -> LinkAnswer {
-    LinkAnswer::Silent
 }
 
 /// What `answer` tells of a restarted runner that is to be on version `new`, and whether that
@@ -287,7 +282,7 @@ pub fn unset_secret_lines(
         };
         for (secret, source) in &row.unset_secrets {
             out.push(format!(
-                "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner runners {name}`, store a value with `localrunner secret set {name} {secret}`)"
+                "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner doctor`, store a value with `localrunner secret set {name} {secret}`)"
             ));
         }
     }
