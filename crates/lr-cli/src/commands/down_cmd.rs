@@ -692,7 +692,7 @@ impl Roles for IpcRoles<'_> {
         .await
     }
 
-    async fn start_runner_services(&self, names: &[String], _exe: &Path) -> Vec<String> {
+    async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let mut args = super::rights::layout_args(self.layout);
         args.extend(["runner".into(), "restart-service".into()]);
