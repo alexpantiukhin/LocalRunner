@@ -136,9 +136,24 @@ impl HookFlags {
 }
 
 fn script(os: Os, exe: &Path, flags: &HookFlags, verb: &str, name: &str, log: &Path) -> String {
+    let flags = HookFlags {
+        max_wait: flags.max_wait.or(Some(DEFAULT_MAX_WAIT)),
+        ..flags.clone()
+    };
+    script_as_given(os, exe, &flags, verb, name, log)
+}
+
+fn script_as_given(
+    os: Os,
+    exe: &Path,
+    flags: &HookFlags,
+    verb: &str,
+    name: &str,
+    log: &Path,
+) -> String {
     let (exe, log, name) = (exe.display().to_string(), log.display().to_string(), name);
     let wait = match (verb, flags.max_wait) {
-        ("acquire", w) => format!(" --max-wait {}s", w.unwrap_or(DEFAULT_MAX_WAIT).as_secs()),
+        ("acquire", Some(w)) => format!(" --max-wait {}s", w.as_secs()),
         _ => String::new(),
     };
     if os == Os::Windows {
@@ -161,19 +176,11 @@ fn script(os: Os, exe: &Path, flags: &HookFlags, verb: &str, name: &str, log: &P
 }
 
 fn put(path: &Path, text: &str, executable: bool) -> io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".new");
-    let temp = PathBuf::from(temp);
-    let written = std::fs::write(&temp, text)
-        .and_then(|()| match executable {
-            true => make_executable(&temp),
-            false => Ok(()),
-        })
-        .and_then(|()| std::fs::rename(&temp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written
+    crate::config_edit::replace_text(path, text, |temp| match executable {
+        true => make_executable(temp),
+        false => Ok(()),
+    })
+    .map_err(io::Error::other)
 }
 
 #[cfg(unix)]
@@ -354,7 +361,8 @@ fn same_binary(os: Os, a: &Path, b: &Path) -> bool {
 }
 
 /// Compares the hook scripts of runner `name` in `dir`, read through `read`, with what this
-/// version writes for the binary `exe` and the settings each script carries. `given` are the
+/// version writes for the binary `exe` and the settings each script carries. Only a script that is
+/// byte for byte what this version or an earlier one writes counts as generated. `given` are the
 /// settings reported when the scripts tell none.
 pub fn review_hooks(
     os: Os,
@@ -368,10 +376,7 @@ pub fn review_hooks(
     let mut settings: Option<HookFlags> = None;
     let (mut unreadable, mut foreign, mut other) = (None, None, None);
     let (mut missing, mut outdated) = (Vec::new(), Vec::new());
-    for (at, (path, verb)) in [(files.started, "acquire"), (files.completed, "release")]
-        .into_iter()
-        .enumerate()
-    {
+    for (path, verb) in [(files.started, "acquire"), (files.completed, "release")] {
         let bytes = match read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -384,23 +389,27 @@ pub fn review_hooks(
             }
         };
         let text = String::from_utf8(bytes).unwrap_or_default();
-        let Some(found) = generated(os, verb, name, &text) else {
+        let found = generated(os, verb, name, &text);
+        if let Some(found) = &found {
+            settings.get_or_insert(found.flags.clone());
+        }
+        let known = found.and_then(|Generated { exe, flags }| {
+            let current = script(os, &exe, &flags, verb, name, &files.log);
+            let earlier = script_as_given(os, &exe, &flags, verb, name, &files.log);
+            (text == current || text == earlier).then_some((exe, current))
+        });
+        let Some((called, current)) = known else {
             foreign.get_or_insert(format!(
                 "{} is not a hook localrunner generated for {name}, or it was edited",
                 path.display()
             ));
             continue;
         };
-        if !same_binary(os, &found.exe, exe) {
-            other.get_or_insert(found.exe);
-        } else {
-            let [started, completed] = hook_texts(os, dir, &found.exe, name, &found.flags);
-            let wanted = if at == 0 { started } else { completed };
-            if wanted.1 != text {
-                outdated.push(wanted);
-            }
+        if !same_binary(os, &called, exe) {
+            other.get_or_insert(called);
+        } else if text != current {
+            outdated.push((path, current));
         }
-        settings.get_or_insert(found.flags);
     }
     let state = if let Some(why) = unreadable {
         HookState::Unreadable(why)

@@ -366,6 +366,27 @@ fn fill_temp(
     Ok(())
 }
 
+/// Replaces the file `path` with `text` as a whole: through a temporary file beside it that did not
+/// exist before, passed to `prepare` once it is written, and a rename. A failure leaves `path` as
+/// it was and removes that temporary file only.
+pub(crate) fn replace_text(
+    path: &Path,
+    text: &str,
+    prepare: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let first = UNIQUE.fetch_add(TEMP_ATTEMPTS, Ordering::Relaxed);
+    let (temp, file) = create_temp(path, first, None)?;
+    let replaced = fill_temp(&temp, file, text, None).and_then(|()| {
+        prepare(&temp)
+            .and_then(|()| std::fs::rename(&temp, path))
+            .map_err(|e| format!("cannot replace {}: {e}", path.display()))
+    });
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    replaced
+}
+
 /// Writes `change.after` over the file through a unique temporary file and a rename (a new own copy of a runner takes the permissions of the template); an existing file is copied to `<name>.bak-<UTC yyyymmddThhmmss>` first (a numeric suffix keeps an older backup of the same second) and keeps its permissions. A file whose state cannot be read is an error and stays untouched. Returns the backup path, or the file itself when there was nothing to back up.
 pub fn write(change: &Change, clock: &dyn Clock) -> Result<PathBuf, String> {
     write_with_counter(

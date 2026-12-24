@@ -15,6 +15,7 @@ pub use apply::{
     LiveRoles, Phase, Readers, RestartOutcome, RestartPlan, RoleControl, RoleProcesses, TargetKind,
     EXIT_FILE_CHANGED, EXIT_WRITTEN_STEP_FAILED, EXPECT_BEFORE, RESTART_ONLY,
 };
+pub(crate) use change::replace_text;
 pub use change::{backup_failure, needs_rights, plan, write, write_with_counter, Change};
 pub use document::ConfigDoc;
 #[cfg(windows)]
