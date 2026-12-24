@@ -301,6 +301,30 @@ async fn exceeded_job_fails_with_the_resource_reason() {
 }
 
 #[tokio::test]
+async fn a_job_held_at_the_ceiling_is_not_said_to_be_stopped() {
+    let mut rig = Rig::new();
+    rig.settings.enforce = Some(Enforce::Limit);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.script(
+        "job-1",
+        JobScript::new(vec![StepScript::new(Duration::ZERO, 0)]).exceeded(Exceeded {
+            resource: LimitedResource::Memory,
+            limit_mb: 5000,
+            declared_mb: Some(4000),
+            peak_mb: 5000,
+        }),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, job(4000, 0)).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(
+        r.detail.as_deref(),
+        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5000 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile")
+    );
+}
+
+#[tokio::test]
 async fn disk_admission_requires_the_headroom() {
     let rig = Rig::new();
     rig.files.mkdir(Path::new("/w/tree"));

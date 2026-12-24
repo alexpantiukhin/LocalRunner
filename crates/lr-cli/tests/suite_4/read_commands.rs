@@ -1912,6 +1912,17 @@ fn waiting() -> (lr_proto::WaitParts, lr_proto::WaitDetail) {
     (parts, detail)
 }
 
+fn asked(verbose: bool) -> lr_cli::commands::ExplainArgs {
+    let args: &[&str] = match verbose {
+        true => &["explain", "j3", "--verbose"],
+        false => &["explain", "j3"],
+    };
+    let Command::Explain(asked) = parse(args) else {
+        panic!("explain");
+    };
+    asked
+}
+
 fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
     let row = |broker: &str, runner: &str, fits: bool| lr_cli::dashboard::FitRow {
         broker: broker.into(),
@@ -1934,8 +1945,8 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
 fn explain_of_a_waiting_order_is_split_into_short_blocks() {
     use lr_cli::commands::explain_view::waiting_card;
     let (parts, detail) = waiting();
-    let lines =
-        waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), false).lines(&Out::plain());
+    let lines = waiting_card(&asked(false), "local", &parts, Some(&detail), &fit_rows())
+        .lines(&Out::plain());
     assert_eq!(
         lines,
         vec![
@@ -1957,7 +1968,7 @@ fn explain_of_a_waiting_order_is_split_into_short_blocks() {
 fn explain_verbose_adds_the_details_of_the_wait() {
     use lr_cli::commands::explain_view::waiting_card;
     let (parts, detail) = waiting();
-    let text = waiting_card("j3", "local", &parts, Some(&detail), &fit_rows(), true)
+    let text = waiting_card(&asked(true), "local", &parts, Some(&detail), &fit_rows())
         .lines(&Out::plain())
         .join("\n");
     for line in [
@@ -1984,7 +1995,7 @@ fn explain_of_a_waiting_order_without_a_queue_or_other_brokers_has_neither_block
         reason: "no suitable runner is online".into(),
         ..Default::default()
     };
-    let text = waiting_card("j3", "local", &parts, None, &[], false)
+    let text = waiting_card(&asked(false), "local", &parts, None, &[])
         .lines(&Out::plain())
         .join("\n");
     assert!(!text.contains("queue ahead"), "{text}");
@@ -2203,16 +2214,88 @@ fn explain_of_a_finished_order_names_the_runner_its_broker_and_the_system() {
 #[test]
 fn a_job_stopped_for_a_ceiling_is_named_with_the_claim_the_peak_and_the_ceiling() {
     use lr_cli::commands::read_cmd::exceeded_line;
-    let text = "finished: failed, declared resources exceeded (resource_exceeded); declared mem_mb exceeded: declared 6144 MB, ceiling 7680 MB, peak 7900 MB; raise mem_mb in the profile; memory peak 7900 MB, disk peak 40 MB";
+    let text = "finished: failed, declared resources exceeded (resource_exceeded); declared mem_mb exceeded: declared 6144 MB, ceiling 7680 MB, peak 7900 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile; memory peak 7900 MB, disk peak 40 MB";
     assert_eq!(
         exceeded_line(text).as_deref(),
         Some("stopped: memory above the runner ceiling (claim 6144 MB, peak 7900 MB, ceiling 7680 MB); ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile")
     );
-    let disk = "finished: failed; declared disk_mb exceeded: declared 100 MB, ceiling 125 MB, peak 130 MB; raise disk_mb in the profile";
+    let disk = "finished: failed; declared disk_mb exceeded: declared 100 MB, ceiling 125 MB, peak 130 MB; ceiling = disk_mb × 1.25; the peak is a lower bound: the job was stopped there; raise disk_mb in the profile";
     assert!(exceeded_line(disk)
         .unwrap()
         .starts_with("stopped: disk above"));
     assert_eq!(exceeded_line("finished: passed; memory peak 5804 MB"), None);
+}
+
+#[test]
+fn a_job_held_at_the_ceiling_is_not_said_to_be_stopped() {
+    use lr_cli::commands::read_cmd::exceeded_line;
+    let held = "finished: failed; declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5000 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile";
+    assert_eq!(
+        exceeded_line(held).as_deref(),
+        Some("failed: memory at the runner ceiling (claim 4000 MB, peak 5000 MB, ceiling 5000 MB); ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile")
+    );
+}
+
+#[test]
+fn a_ceiling_text_of_an_earlier_runner_claims_neither_a_stop_nor_a_hold() {
+    use lr_cli::commands::read_cmd::exceeded_line;
+    let earlier = "finished: failed; declared mem_mb exceeded: declared 1000 MB, ceiling 1001 MB, peak 1001 MB; raise mem_mb in the profile";
+    assert_eq!(
+        exceeded_line(earlier).as_deref(),
+        Some("failed: memory at the runner ceiling (claim 1000 MB, peak 1001 MB, ceiling 1001 MB); ceiling ≈ mem_mb × 1.00 (rounded); the peak is a lower bound; raise mem_mb in the profile")
+    );
+}
+
+#[test]
+fn history_show_labels_a_held_job_as_failed_and_not_as_stopped() {
+    let detail = JobDetail {
+        runner_os: None,
+        summary: summary("j", 0),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        needs: None,
+    };
+    let lines = |line| {
+        lr_cli::commands::history_cmd::show_lines_full(
+            "local",
+            &detail,
+            &Out::plain(),
+            None,
+            Some(line),
+        )
+        .join("\n")
+    };
+    let held = lines("failed: memory at the runner ceiling");
+    assert!(has_words(&held, &["failed", "memory", "at"]), "{held}");
+    assert!(!held.contains("stopped"), "{held}");
+    let stopped = lines("memory above the runner ceiling");
+    assert!(
+        has_words(&stopped, &["stopped", "memory", "above"]),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn the_details_hint_keeps_the_broker_and_the_client() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let Command::Explain(asked) = parse(&["explain", "j3", "--broker", "vps", "--client", "k1"])
+    else {
+        panic!("explain");
+    };
+    let parts = lr_proto::WaitParts::default();
+    let lines = waiting_card(&asked, "vps", &parts, None, &[]).lines(&Out::plain());
+    let hint = lines.last().unwrap();
+    assert!(
+        hint.ends_with("localrunner explain j3 --broker vps --client k1 --verbose"),
+        "{hint}"
+    );
 }
 
 #[test]

@@ -235,7 +235,18 @@ mod tests {
             peak_mb: 5200,
         };
         assert_eq!(
-            exceeded_detail(&e),
+            exceeded_detail(&e, Enforce::Limit),
+            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile"
+        );
+        let rounded = Exceeded {
+            limit_mb: 1001,
+            declared_mb: Some(1000),
+            ..e
+        };
+        assert!(exceeded_detail(&rounded, Enforce::Kill)
+            .contains("; ceiling ≈ mem_mb × 1.00 (rounded); "));
+        assert_eq!(
+            exceeded_detail(&e, Enforce::Kill),
             "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile"
         );
         let d = Exceeded {
@@ -243,6 +254,7 @@ mod tests {
             declared_mb: None,
             ..e
         };
-        assert!(exceeded_detail(&d).starts_with("declared disk_mb exceeded: declared 5000"));
+        assert!(exceeded_detail(&d, Enforce::Kill)
+            .starts_with("declared disk_mb exceeded: declared 5000"));
     }
 }
