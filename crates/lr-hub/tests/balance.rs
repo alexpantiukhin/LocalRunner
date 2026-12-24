@@ -837,3 +837,49 @@ async fn the_order_and_the_probe_carry_the_stages_for_the_runners() {
         assert_eq!(probes, [sent]);
     }
 }
+
+#[tokio::test]
+async fn zone_then_the_tightest_fit_then_the_least_busy() {
+    let stages = r#"[{ by = "zone", order = ["remote", "lan", "local"] }, { by = "resources", prefer = "smallest", measure = "memory" }, { by = "load", metric = "busy" }]"#;
+    let brokers = [
+        ("near", Zone::Lan, 100, 0),
+        ("roomy", Zone::Remote, 9_000, 0),
+        ("tight-busy", Zone::Remote, 2_000, 50_000),
+        ("tight-idle", Zone::Remote, 2_000, 1_000),
+    ];
+    let place = |free: [bool; 4]| async move {
+        let mut rig = Rig::new();
+        rig.policy = staged(stages);
+        for (name, ..) in brokers {
+            rig.join(name).await;
+        }
+        let mut all = Vec::new();
+        for ((name, zone, mem_mb, busy_ms), free) in brokers.into_iter().zip(free) {
+            let mut script = Script::linux(zone).start_now(free);
+            script.leftover = Some(Leftover {
+                mem_mb,
+                cpu: 1,
+                share_bp: 0,
+            });
+            script.load = Some(BrokerLoad {
+                busy_ms,
+                ..load(0, 0)
+            });
+            all.push(rig.broker(name, zone, script));
+        }
+        rig.start();
+        for b in &all {
+            until(b, "broker connected", || b.resumed()).await;
+        }
+        settle().await;
+        rig.cli().await.submit(order()).await;
+        let refs: Vec<&_> = all.iter().collect();
+        let chosen = || all.iter().position(|b| b.orders().len() == 1);
+        until_any(&refs, "order placed", || chosen().is_some()).await;
+        brokers[chosen().unwrap()].0
+    };
+    assert_eq!(place([true; 4]).await, "tight-idle");
+    assert_eq!(place([true, true, true, false]).await, "tight-busy");
+    assert_eq!(place([true, true, false, false]).await, "roomy");
+    assert_eq!(place([true, false, false, false]).await, "near");
+}
