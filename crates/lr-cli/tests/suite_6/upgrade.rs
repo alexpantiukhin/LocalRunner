@@ -149,6 +149,7 @@ struct Case {
     dashboard_fails: bool,
     link: LinkAnswer,
     link_hangs: Option<&'static str>,
+    link_once: bool,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
@@ -201,6 +202,7 @@ async fn run(case: Case) -> Outcome {
     roles.is_live = case.live;
     roles.link = case.link.clone();
     roles.link_hangs = case.link_hangs.map(str::to_string);
+    roles.link_once = case.link_once;
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
     *roles.outcomes.lock().unwrap() = case
@@ -331,6 +333,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         dashboard_fails: false,
         link: answered(true, new.split_whitespace().next()),
         link_hangs: None,
+        link_once: false,
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
         outcomes: Vec::new(),
@@ -2339,4 +2342,21 @@ async fn without_a_hub_a_missing_secret_is_named_whatever_the_link_and_the_versi
             "connected={connected} version={version:?}: {said}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_missing_secret_is_not_lost_when_the_runner_falls_silent() {
+    let mut c = hubless();
+    c.link = LinkAnswer::Link {
+        connected: false,
+        version: Some("0.1.1".into()),
+        unset_secrets: vec![("cargo_token".into(), "env".into())],
+    };
+    c.link_once = true;
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("runner r1: secret cargo_token (source env) has no value after the restart"),
+        "{said}"
+    );
 }

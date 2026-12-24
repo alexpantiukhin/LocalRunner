@@ -64,6 +64,9 @@ pub struct FakeRoles {
     /// The runner whose control channel never answers; with it set, the others answer only
     /// after a second.
     pub link_hangs: Option<String>,
+    /// Every control channel answers once and is silent from then on.
+    pub link_once: bool,
+    link_asked: AtomicUsize,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -109,6 +112,8 @@ impl FakeRoles {
             started_from: Mutex::default(),
             link: LinkAnswer::Unaskable("the test asks no channel".into()),
             link_hangs: None,
+            link_once: false,
+            link_asked: AtomicUsize::new(0),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
@@ -174,6 +179,9 @@ impl Roles for FakeRoles {
                 std::future::pending::<()>().await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        if self.link_once && self.link_asked.fetch_add(1, Ordering::SeqCst) > 0 {
+            return LinkAnswer::Silent;
         }
         self.link.clone()
     }
