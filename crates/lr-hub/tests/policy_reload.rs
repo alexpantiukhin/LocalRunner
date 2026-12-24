@@ -113,3 +113,28 @@ async fn a_broker_joined_while_the_hub_runs_is_connected_by_the_reload() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_order_that_waited_over_a_reload_is_sent_with_the_new_stages() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    let a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
+    a.set(|s| s.answer_queries = false);
+    let file = Arc::new(Mutex::new(
+        "[brokers]\nstage = [{ by = \"zone\", order = [\"remote\", \"lan\", \"local\"] }]\n"
+            .to_string(),
+    ));
+    let hub = Hub::new(rig.deps()).with_policy_reload(reloader(&file));
+    tokio::spawn(hub.run());
+    until(&a, "broker connected", || a.resumed()).await;
+    settle().await;
+    let cli = rig.cli().await;
+    cli.submit(submit("remote", Some("linux"))).await;
+    until(&a, "asked", || a.queries() == 1).await;
+    cli.send(CliRequest::PolicyReload).await;
+    assert_eq!(cli.reply().await, CliReply::Reloaded);
+    a.set(|s| s.answer_queries = true);
+    rig.leap(30).await;
+    until(&a, "order placed", || a.orders().len() == 1).await;
+    assert_eq!(a.orders()[0].spec.runner_stages.len(), 1);
+}

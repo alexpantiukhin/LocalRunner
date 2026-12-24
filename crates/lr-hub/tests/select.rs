@@ -4,7 +4,7 @@ use common::broker::{caps, OnOrder, Script};
 use common::*;
 use lr_abstractions::HubStore;
 use lr_core::{JobId, JobState, Zone};
-use lr_hub::{BrokerStrategy, ZoneOrder, ZoneQuery};
+use lr_hub::ZoneQuery;
 use lr_proto::{
     BrokerToHub, CancelRequest, CancelTarget, CapabilitiesReply, CliReply, CliRequest, HubToBroker,
     ProtocolError, ProtocolErrorCode, ReasonCode, RejectReason, RunnerCaps,
@@ -53,8 +53,7 @@ async fn broker_choice_follows_order_and_zone_preference() {
 #[tokio::test]
 async fn reversed_zone_order_prefers_remote() {
     let mut rig = Rig::new();
-    rig.policy.brokers.broker_zone_order =
-        ZoneOrder::Ranked(vec![Zone::Remote, Zone::Lan, Zone::Local]);
+    rig.policy = staged(r#"[{ by = "zone", order = ["remote", "lan", "local"] }]"#);
     rig.join("far").await;
     rig.join("lan-a").await;
     let far = rig.broker("far", Zone::Remote, Script::linux(Zone::Remote));
@@ -70,9 +69,9 @@ async fn reversed_zone_order_prefers_remote() {
 }
 
 #[tokio::test]
-async fn zone_order_any_lets_the_broker_order_decide_across_zones() {
+async fn without_a_zone_stage_the_broker_order_decides_across_zones() {
     let mut rig = Rig::new();
-    rig.policy.brokers.broker_zone_order = ZoneOrder::Any;
+    rig.policy = staged("[]");
     rig.policy.brokers.order = vec!["far".into(), "lan-a".into()];
     rig.join("far").await;
     rig.join("lan-a").await;
@@ -215,9 +214,9 @@ async fn all_zones_queried_at_once_with_zone_query_all() {
 }
 
 #[tokio::test]
-async fn least_loaded_prefers_more_suitable_runners() {
+async fn the_runners_measure_prefers_more_suitable_runners() {
     let mut rig = Rig::new();
-    rig.policy.brokers.strategy = BrokerStrategy::LeastLoaded;
+    rig.policy = staged(MOST_RUNNERS);
     rig.join("lan-a").await;
     rig.join("lan-b").await;
     let a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));

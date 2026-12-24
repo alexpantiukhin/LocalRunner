@@ -4,7 +4,7 @@ use common::broker::{caps, Script};
 use common::*;
 use lr_core::{JobId, JobState, Zone};
 use lr_hub::select::broker_zone;
-use lr_hub::{BrokerStrategy, LOCAL_BROKER};
+use lr_hub::LOCAL_BROKER;
 use lr_proto::{
     BrokerToHub, Chunk, CliReply, CliRequest, HubToBroker, ReasonCode, RejectReason, RunnerCaps,
 };
@@ -27,9 +27,9 @@ fn two_runners(zone: Zone) -> Script {
     s
 }
 
-async fn least_loaded_tie(order: &[&str]) -> (usize, usize) {
+async fn equal_stages(order: &[&str]) -> (usize, usize) {
     let mut rig = Rig::new();
-    rig.policy.brokers.strategy = BrokerStrategy::LeastLoaded;
+    rig.policy = staged(MOST_RUNNERS);
     rig.policy.brokers.order = order.iter().map(|s| s.to_string()).collect();
     rig.join("lan-a").await;
     rig.join("lan-b").await;
@@ -50,9 +50,9 @@ async fn least_loaded_tie(order: &[&str]) -> (usize, usize) {
 }
 
 #[tokio::test]
-async fn least_loaded_breaks_a_tie_by_the_brokers_order() {
-    assert_eq!(least_loaded_tie(&["lan-b", "lan-a"]).await, (0, 1));
-    assert_eq!(least_loaded_tie(&["lan-a", "lan-b"]).await, (1, 0));
+async fn brokers_equal_on_every_stage_go_by_the_brokers_order() {
+    assert_eq!(equal_stages(&["lan-b", "lan-a"]).await, (0, 1));
+    assert_eq!(equal_stages(&["lan-a", "lan-b"]).await, (1, 0));
 }
 
 #[tokio::test]
