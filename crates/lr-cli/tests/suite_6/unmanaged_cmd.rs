@@ -1199,3 +1199,32 @@ fn the_directory_flags_of_an_installation_are_those_that_differ_from_the_default
     assert_eq!(flags.state_dir, Some("/srv/state".into()));
     assert_eq!(flags.config_dir, Some("/srv/config".into()));
 }
+
+#[test]
+fn a_script_that_no_version_writes_is_edited_and_its_wait_stays_in_the_command() {
+    let changes = [
+        ("localrunner-hook.log", "my.log"),
+        (" slot ", " --state-dir '/a' --state-dir '/b' slot "),
+        (" --log ", " --log '/mine' --log "),
+    ];
+    for (os, exe) in [(Os::Linux, "/opt/lr"), (Os::Windows, "C:\\lr.exe")] {
+        for (from, to) in changes {
+            let dir = TempDir::new("hooks-edited");
+            let flags = HookFlags {
+                max_wait: Some(Duration::from_secs(900)),
+                ..HookFlags::default()
+            };
+            let files = write_hooks_with(os, dir.path(), Path::new(exe), "ci", &flags).unwrap();
+            let text = std::fs::read_to_string(&files.started).unwrap();
+            std::fs::write(&files.started, text.replace(from, to)).unwrap();
+            for binary in [exe, "/elsewhere/lr"] {
+                let found = review(os, dir.path(), Path::new(binary));
+                assert!(
+                    matches!(&found.state, HookState::NotGenerated(why) if why.contains("edited")),
+                    "{to}: {found:?}"
+                );
+                assert_eq!(found.settings.max_wait, flags.max_wait, "{to}");
+            }
+        }
+    }
+}

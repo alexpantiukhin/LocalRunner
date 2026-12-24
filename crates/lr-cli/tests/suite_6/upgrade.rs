@@ -2388,7 +2388,6 @@ fn hooks_of(dir: &Path) -> [String; 2] {
     [text(&files.started), text(&files.completed)]
 }
 
-/// Hooks of `gh` as versions before 0.33.0 wrote them: no `--max-wait` in `job-started`.
 fn old_hooks(dir: &Path, exe: &Path, flags: &HookFlags) {
     let files = write_hooks_with(Os::current(), dir, exe, "gh", flags).unwrap();
     let old = text(&files.started).replace(" --max-wait 3600s", "");
@@ -2482,20 +2481,111 @@ async fn a_hook_edited_by_hand_is_not_touched_and_the_command_is_printed() {
     );
 }
 
+#[cfg(windows)]
+struct Locked(#[allow(dead_code)] std::fs::File);
+
+#[cfg(windows)]
+impl Locked {
+    fn new(file: &Path) -> Locked {
+        use std::os::windows::fs::OpenOptionsExt;
+        let read_only = 1;
+        let mut open = std::fs::OpenOptions::new();
+        Locked(open.read(true).share_mode(read_only).open(file).unwrap())
+    }
+}
+
+#[cfg(unix)]
+struct Locked(PathBuf);
+
+#[cfg(unix)]
+impl Locked {
+    fn new(file: &Path) -> Locked {
+        let dir = file.parent().unwrap().to_path_buf();
+        Locked::mode(&dir, 0o555);
+        Locked(dir)
+    }
+
+    fn mode(dir: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        Locked::mode(&self.0, 0o755);
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_next_to_a_hook_survives_its_rewrite() {
+    let dir = TempDir::new("upgrade-hooks-neighbour");
+    old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
+    let files = HookFiles::of(Os::current(), dir.path());
+    let hooks = files.started.parent().unwrap();
+    let mut mine = files.started.as_os_str().to_owned();
+    mine.push(".new");
+    let mine = PathBuf::from(mine);
+    put(&mine, "my draft");
+    let names = names_in(hooks);
+    let mut c = hubless();
+    c.unmanaged = registered(dir.path());
+    run(c).await;
+    assert!(text(&files.started).contains("--max-wait 3600s"));
+    assert_eq!(names_in(hooks), names);
+    assert_eq!(text(&mine), "my draft");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_with_a_changed_log_or_a_repeated_flag_is_not_touched() {
+    let changes = [
+        ("localrunner-hook.log", "my.log"),
+        (" --log ", " --max-wait 60s --max-wait 90s --log "),
+        (" --log ", " --max-wait 1h --log "),
+    ];
+    for (from, to) in changes {
+        let dir = TempDir::new("upgrade-hooks-changed");
+        old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
+        let files = HookFiles::of(Os::current(), dir.path());
+        put(&files.started, &text(&files.started).replace(from, to));
+        let before = hooks_of(dir.path());
+        assert!(before[0].contains(to), "{}", before[0]);
+        let mut c = hubless();
+        c.unmanaged = registered(dir.path());
+        let o = run(c).await;
+        assert_eq!(hooks_of(dir.path()), before);
+        let said = report_of(&o);
+        assert!(
+            said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+            "{to}: {said}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_hook_that_cannot_be_written_is_named_with_the_command() {
     let dir = TempDir::new("upgrade-hooks-denied");
     old_hooks(dir.path(), &installed_binary(), &HookFlags::default());
     let files = HookFiles::of(Os::current(), dir.path());
-    let mut temp = files.started.as_os_str().to_owned();
-    temp.push(".new");
-    std::fs::create_dir(&temp).unwrap();
     let before = hooks_of(dir.path());
     let mut c = hubless();
     c.unmanaged = registered(dir.path());
+    let locked = Locked::new(&files.started);
     let o = run(c).await;
+    drop(locked);
     assert!(o.result.is_ok(), "{:?}", o.result);
     assert_eq!(hooks_of(dir.path()), before);
+    assert_eq!(names_in(files.started.parent().unwrap()).len(), 2);
     let said = report_of(&o);
     assert!(
         said.contains("job hooks not updated")
