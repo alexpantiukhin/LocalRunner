@@ -1,6 +1,6 @@
 //! Every question the CLI asks: a yes or no ([`confirm`]) or a choice ([`pick`]). A command that
-//! destroys something (`uninstall --purge`, `down --cancel`, `runner remove`, `client remove`,
-//! `cancel --mine`, `upgrade --cancel`) takes only `yes`; without a terminal only `--yes`
+//! destroys something (`uninstall --purge`, `down --cancel`, `runner remove`, `runner delete`,
+//! `client remove`, `cancel --mine`, `upgrade --cancel`) takes only `yes`; without a terminal only `--yes`
 //! confirms.
 
 use std::io::{BufRead, IsTerminal, Write};

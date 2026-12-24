@@ -17,7 +17,7 @@ use lr_abstractions::Clock;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn apply(actions: &[Action], dry_run: bool) -> Result<(), String> {
+pub(super) fn apply(actions: &[Action], dry_run: bool) -> Result<(), String> {
     let system: &dyn System = if dry_run { &DryRun } else { &OsSystem };
     apply_all(system, actions)
 }

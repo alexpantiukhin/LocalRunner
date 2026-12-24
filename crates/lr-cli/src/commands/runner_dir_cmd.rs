@@ -1,10 +1,25 @@
-//! `runner add` and `runner delete`: the local runners of this installation.
+//! `runner add` and `runner delete`: the local runners of this installation, which `up`,
+//! `down` and `autostart` know by their directories under `runner/`.
 
-use super::confirm::{proceed, Console, Strength};
+use super::confirm::{proceed, Console, Stdio, Strength};
+use super::down_cmd::{runners_still_answering, IpcRoles, Roles};
+use crate::build::{runner_config_path_in, BROKER_FILE};
+use crate::config_edit::{command_words, explicit_dirs};
+use crate::init::NodeRole;
+use crate::ipc_client::IpcClient;
 use crate::os_service::autostart::Entry;
+use crate::os_service::{runner_service, Os};
 use crate::paths::Layout;
+use crate::runner_config::check_runner_name;
 use async_trait::async_trait;
+use lr_proto::{ControlReply, DownMode, IpcChannel, RunnerControl};
 use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+
+const ROLE_WORDS: [&str; 4] = ["hub", "broker", "runner", "all"];
+const REMOVE_TRIES: u32 = 10;
+const REMOVE_PAUSE: Duration = Duration::from_millis(200);
 
 /// What `runner add` and `runner delete` learn from the machine and do to it.
 #[async_trait]
@@ -21,24 +36,352 @@ pub trait Machine: Send + Sync {
     async fn stop(&self, name: &str) -> Result<(), String>;
 }
 
-/// `runner add <name>`.
-pub fn add_with(
-    _layout: &Layout,
-    _name: &str,
-    _in_container: bool,
-    _machine: &dyn Machine,
-    _out: &mut dyn Write,
-) -> Result<i32, String> {
-    Err("not implemented".into())
+struct ThisMachine<'a> {
+    layout: &'a Layout,
+    principal: String,
 }
 
-/// `runner delete <name>`.
-pub async fn delete_with(
-    _layout: &Layout,
-    _name: &str,
-    _yes: bool,
-    _machine: &dyn Machine,
-    _console: &mut Console<'_>,
+impl<'a> ThisMachine<'a> {
+    fn new(layout: &'a Layout) -> Result<ThisMachine<'a>, String> {
+        let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
+        Ok(ThisMachine { layout, principal })
+    }
+}
+
+#[async_trait]
+impl Machine for ThisMachine<'_> {
+    fn service_installed(&self, name: &str) -> bool {
+        runner_service::installed(Os::current(), name)
+    }
+
+    fn login_entry(&self, entry: &Entry) -> bool {
+        lr_net::current_os_user()
+            .is_ok_and(|user| runner_service::login_entry_of(Os::current(), &user, entry))
+    }
+
+    fn autostart_off(&self, layout: &Layout, entry: &Entry) -> Result<(), String> {
+        let plan = super::service_cmd::autostart_plan(layout, entry.clone(), false)?;
+        super::service_cmd::apply(&plan, false)
+    }
+
+    async fn running(&self, name: &str) -> Result<Option<Option<String>>, String> {
+        let address = self.layout.runner_ipc(&self.principal, name);
+        let client = match IpcClient::connect(&address, IpcChannel::RunnerControl).await {
+            Ok(c) => c,
+            Err(e) => return super::down_cmd::not_reached(&e).map(|_| None),
+        };
+        let reply = client.call::<_, ControlReply>(&RunnerControl::Status).await;
+        client.close().await;
+        match reply? {
+            ControlReply::Link { running_job, .. } => Ok(Some(running_job)),
+            _ => Err(format!(
+                "runner {name} runs but does not say what it does; stop it with `localrunner down {name}` first"
+            )),
+        }
+    }
+
+    async fn stop(&self, name: &str) -> Result<(), String> {
+        let roles = IpcRoles {
+            layout: self.layout,
+            principal: self.principal.clone(),
+            no_elevate: false,
+            elevated_child: false,
+            yes: false,
+        };
+        roles.stop_runner(name, DownMode::Drain, None).await?;
+        let within = lr_runner::STOP_BOUND + Duration::from_secs(5);
+        let left = runners_still_answering(&roles, &[name.to_string()], within).await;
+        if left.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "runner {name} still answers after {} s: it is finishing a job or delivering its results; nothing was deleted, run `localrunner runner delete {name}` again once it has stopped",
+            within.as_secs()
+        ))
+    }
+}
+
+fn command(layout: &Layout, words: &[&str]) -> String {
+    let words: Vec<String> = std::iter::once("localrunner".to_string())
+        .chain(explicit_dirs(layout))
+        .chain(words.iter().map(|w| w.to_string()))
+        .collect();
+    command_words(Os::current(), &words)
+}
+
+fn say(out: &mut dyn Write, line: &str) {
+    let _ = writeln!(out, "{line}");
+}
+
+fn check_new_name(layout: &Layout, name: &str) -> Result<(), String> {
+    check_runner_name(name)?;
+    if ROLE_WORDS.contains(&name) {
+        return Err(format!(
+            "`{name}` names a role for `up` and `down`, it cannot name a runner"
+        ));
+    }
+    if std::fs::symlink_metadata(layout.runner_dir(name)).is_ok() {
+        return Err(format!("runner {name} exists already"));
+    }
+    Ok(())
+}
+
+fn create(
+    layout: &Layout,
+    name: &str,
+    in_container: bool,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let dir = layout.runner_dir(name);
+    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(fail)?;
+    }
+    std::fs::create_dir(&dir).map_err(fail)?;
+    let own = dir.join("runner.toml");
+    let settings = match runner_config_path_in(layout, name, None, in_container) {
+        Some(read) if !in_container => {
+            std::fs::copy(&read, &own).map_err(|e| format!("{}: {e}", own.display()))?;
+            format!(
+                "its own copy of {}: change it with `{}`",
+                read.display(),
+                command(layout, &["config", "set", &format!("runner:{name}")])
+            )
+        }
+        Some(read) => format!("the mounted {}", read.display()),
+        None => "no runner.toml, so the defaults".to_string(),
+    };
+    say(
+        out,
+        &format!("runner {name}: added; its settings are {settings}"),
+    );
+    Ok(())
+}
+
+/// `runner add <name>` as the command line runs it (see [`add_with`]).
+pub fn add(layout: &Layout, name: &str) -> Result<i32, String> {
+    let machine = ThisMachine::new(layout)?;
+    add_with(
+        layout,
+        name,
+        crate::host::in_container(),
+        &machine,
+        &mut std::io::stdout(),
+    )
+}
+
+/// Creates the directory of the local runner `name` with its own copy of the settings it would
+/// read (in a container the mounted file is read instead). On an installation without a runner
+/// the default runner is created too, since `up` starts it only while there is no other. When
+/// autostart is on here, the command that adds the new runner to it is printed; nothing is
+/// registered.
+pub fn add_with(
+    layout: &Layout,
+    name: &str,
+    in_container: bool,
+    machine: &dyn Machine,
+    out: &mut dyn Write,
 ) -> Result<i32, String> {
-    Err("not implemented".into())
+    check_new_name(layout, name)?;
+    let existing = layout.runner_names();
+    let mut created = Vec::new();
+    if existing.is_empty() {
+        let default = crate::roles::runner_base_name(layout, None, None);
+        if default != name {
+            check_new_name(layout, &default)?;
+            created.push(default);
+        }
+    }
+    let unnamed = machine.login_entry(&Entry::Runner(None));
+    let autostart = unnamed
+        || machine.login_entry(&Entry::Hub)
+        || existing.iter().any(|n| {
+            machine.login_entry(&Entry::Runner(Some(n.clone()))) || machine.service_installed(n)
+        });
+    for default in &created {
+        create(layout, default, in_container, out)?;
+        say(
+            out,
+            &format!(
+                "runner {default}: the default runner of this installation, added so that `up` keeps starting it next to {name}"
+            ),
+        );
+    }
+    create(layout, name, in_container, out)?;
+    let covered = if unnamed { created.len() } else { 0 };
+    created.push(name.to_string());
+    say(
+        out,
+        &format!("start it: {}", command(layout, &["up", name])),
+    );
+    if autostart {
+        for added in &created[covered..] {
+            say(
+                out,
+                &format!(
+                    "autostart is on here; to start {added} at login too: {}",
+                    command(layout, &["autostart", "on", "runner", added])
+                ),
+            );
+        }
+    }
+    let roles = crate::init::roles(layout);
+    let joined = existing
+        .iter()
+        .any(|n| layout.runner_dir(n).join(BROKER_FILE).is_file());
+    if joined && !roles.contains(&NodeRole::Broker) {
+        say(
+            out,
+            &format!(
+                "note: {name} connects to the broker of this machine; for a broker elsewhere join it with `localrunner runner join <address> --name {name}`"
+            ),
+        );
+    }
+    if !roles.is_empty() && !roles.contains(&NodeRole::Runner) {
+        say(
+            out,
+            "note: this installation was not initialised with the runner role: `up` without names does not start runners",
+        );
+    }
+    Ok(0)
+}
+
+/// The directory of the local runner `name`, and nothing else: the name must be a valid runner
+/// name that the installation lists, and the directory itself must not be a link.
+fn own_directory(layout: &Layout, name: &str) -> Result<std::path::PathBuf, String> {
+    check_runner_name(name)?;
+    let known = layout.runner_names();
+    if !known.iter().any(|k| k == name) {
+        let have = match known.is_empty() {
+            true => "none".to_string(),
+            false => known.join(", "),
+        };
+        return Err(format!(
+            "no runner {name} on this installation; its runners: {have}"
+        ));
+    }
+    let dir = layout.runner_dir(name);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "{} is a link, not the directory of a runner; nothing was deleted, remove it by hand",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
+async fn idle(machine: &dyn Machine, name: &str) -> Result<bool, String> {
+    match machine.running(name).await? {
+        Some(Some(job)) => Err(format!(
+            "runner {name} runs job {job}; nothing was deleted, wait for it or cancel it first (`localrunner cancel {job}`)"
+        )),
+        Some(None) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+async fn remove_tree(dir: &Path) -> Result<(), String> {
+    let mut tries = 1;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries >= REMOVE_TRIES => {
+                return Err(format!(
+                    "{}: {e}; the directory is partly there, run the command again",
+                    dir.display()
+                ))
+            }
+            Err(_) => tokio::time::sleep(REMOVE_PAUSE).await,
+        }
+        tries += 1;
+    }
+}
+
+/// `runner delete <name> [--yes]` as the command line runs it (see [`delete_with`]).
+pub async fn delete(layout: &Layout, name: &str, yes: bool) -> Result<i32, String> {
+    let machine = ThisMachine::new(layout)?;
+    let mut stdio = Stdio::new();
+    let mut console = stdio.console();
+    delete_with(layout, name, yes, &machine, &mut console).await
+}
+
+/// Deletes the local runner `name`: after the confirmation it is stopped, its login entry is
+/// removed and its directory is deleted, links in it not followed. A runner with a job, one
+/// installed as an OS service and one that does not stop are refused with nothing deleted. The
+/// unnamed login entry is removed too when it would start `name` and so create it again. The
+/// broker keeps the key until `runner remove`, which the output says.
+pub async fn delete_with(
+    layout: &Layout,
+    name: &str,
+    yes: bool,
+    machine: &dyn Machine,
+    console: &mut Console<'_>,
+) -> Result<i32, String> {
+    let dir = own_directory(layout, name)?;
+    if machine.service_installed(name) {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return Err(format!(
+            "runner {name} runs as an OS service; remove the service first: {}",
+            super::service_cmd::runner_service_command(
+                Os::current(),
+                &exe,
+                super::args::Switch::Off,
+                name,
+                layout
+            )
+        ));
+    }
+    idle(machine, name).await?;
+    let action = format!("runner delete removes runner {name} and its directory");
+    let question = format!(
+        "delete runner {name}: stop it, remove its autostart and delete {} with its broker key, logs and any results not delivered yet?",
+        dir.display()
+    );
+    if !proceed(&action, &question, Strength::Destructive, yes, console)? {
+        return Ok(1);
+    }
+    if idle(machine, name).await? {
+        machine.stop(name).await?;
+    }
+    let mut entries = vec![Entry::Runner(Some(name.to_string()))];
+    if crate::roles::runner_base_name(layout, None, None) == name {
+        entries.push(Entry::Runner(None));
+    }
+    for entry in entries.iter().filter(|e| machine.login_entry(e)) {
+        machine.autostart_off(layout, entry)?;
+        say(
+            console.out,
+            &super::service_cmd::autostart_line(false, &entry.name()),
+        );
+    }
+    let dir = own_directory(layout, name)?;
+    remove_tree(&dir).await?;
+    say(
+        console.out,
+        &format!("runner {name}: deleted {}", dir.display()),
+    );
+    let secrets = layout.config.join("secrets").join(name);
+    if secrets.is_dir() {
+        say(
+            console.out,
+            &format!("the secret values in {} are kept", secrets.display()),
+        );
+    }
+    say(
+        console.out,
+        &format!(
+            "its broker key is not revoked: on the broker run `localrunner runner remove {name}`"
+        ),
+    );
+    if layout.runner_names().is_empty() {
+        say(
+            console.out,
+            &format!(
+                "no runner is left here: `up` starts the default runner {} again",
+                crate::roles::runner_base_name(layout, None, None)
+            ),
+        );
+    }
+    Ok(0)
 }

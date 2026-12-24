@@ -490,6 +490,21 @@ pub enum RunnerAction {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Add a local runner that `up`, `down` and `autostart` know; on an installation without
+    /// a runner the default one is added too.
+    Add {
+        /// Runner name.
+        name: String,
+    },
+    /// Stop a local runner and delete it: its autostart and its directory (asks for
+    /// confirmation). `runner remove` revokes its key on the broker.
+    Delete {
+        /// Runner name.
+        name: String,
+        /// Confirm without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Runners of the pool (on the broker).
     List,
     /// Remove a runner and revoke its key (on the broker; asks for confirmation).

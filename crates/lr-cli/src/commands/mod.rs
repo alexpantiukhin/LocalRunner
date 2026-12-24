@@ -1108,6 +1108,8 @@ pub async fn run(cli: Cli) -> i32 {
             RunnerAction::RestartService { names } => {
                 service_cmd::restart_runner_services(&names, crate::host::is_elevated())
             }
+            RunnerAction::Add { name } => runner_dir_cmd::add(&layout, &name),
+            RunnerAction::Delete { name, yes } => runner_dir_cmd::delete(&layout, &name, yes).await,
             RunnerAction::List => {
                 let result = admin_cmd::simple(&layout, lr_proto::AdminRequest::RunnerList).await;
                 let tail: Vec<String> = vec!["runner".into(), "list".into()];

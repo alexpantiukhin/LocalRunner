@@ -400,7 +400,7 @@ pub fn selection(layout: &Layout, names: &[String]) -> Result<Selection, String>
         ];
         available.extend(known);
         return Err(format!(
-            "no role or runner with this name: {}; names of this installation: {}",
+            "no role or runner with this name: {} (`localrunner runner add <name>` adds a runner); names of this installation: {}",
             unknown.join(", "),
             available.join(", ")
         ));
