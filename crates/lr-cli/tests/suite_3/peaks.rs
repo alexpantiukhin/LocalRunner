@@ -183,6 +183,7 @@ fn runners_list_shows_enforcement() {
         accept_min_free_disk_mb: None,
         cache_max_mb: None,
         cache_used_mb: None,
+        cache_free_mb: None,
         service_mem_mb: Default::default(),
         commands: Default::default(),
         enforcement: enforcement.map(str::to_string),

@@ -322,7 +322,6 @@ impl Shared {
             layout: CacheLayout::new(self.fixed.job_root.clone()),
             cache: live.cache,
             disk: self.deps.disk.as_ref(),
-            job_root: &self.fixed.job_root,
             min_free_mb: live.cache_min_free_mb(),
         }
     }
@@ -340,6 +339,7 @@ impl Shared {
         let used = self.caches().used_mb().await;
         let mut caps = self.deps.settings.get().capabilities(used);
         caps.disk_mb = self.free_disk_mb().await;
+        caps.cache_free_mb = self.caches().free_mb();
         for name in &self.state().services.unavailable {
             caps.services
                 .insert(name.clone(), WireServiceStatus::Unavailable);

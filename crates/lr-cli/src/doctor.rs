@@ -811,7 +811,13 @@ pub fn runner_disk_checks(
                         .caps
                         .cache_used_mb
                         .zip(r.caps.cache_max_mb)
-                        .and_then(|(used, max)| cache_fit_note(r.caps.disk_mb, used, max))
+                        .and_then(|(used, max)| {
+                            cache_fit_note(
+                                r.caps.cache_free_mb.unwrap_or(r.caps.disk_mb),
+                                used,
+                                max,
+                            )
+                        })
                         .map(|note| ("cache", note));
                     disk.into_iter().chain(cache).map(move |(what, note)| {
                         check(

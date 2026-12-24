@@ -602,8 +602,7 @@ async fn heartbeat_free_disk(job_mb: u64, cache_mb: u64) -> Option<u64> {
         cpu_cores: 8,
     }));
     rig.disk.set(std::path::Path::new("/"), job_mb);
-    rig.disk
-        .set(&common::state_dir().join("cache"), cache_mb);
+    rig.disk.set(&common::state_dir().join("cache"), cache_mb);
     let (_c, _h) = rig.start();
     let b = Broker::accept(&rig).await;
     rig.advance(15 * SEC).await;

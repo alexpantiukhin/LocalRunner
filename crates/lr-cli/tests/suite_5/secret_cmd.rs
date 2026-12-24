@@ -156,6 +156,7 @@ fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,

@@ -374,18 +374,19 @@ pub fn broker_address(dir: &Path, layout: &Layout) -> Result<BrokerAddress, Stri
     }
 }
 
-/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the disk of
-/// `job_root` with `free_mb` free ([`crate::doctor::cache_fit_note`]), or that this was not
-/// checked because the cache folder could not be measured.
+/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the volume of
+/// the cache folder of `job_root`, links followed ([`crate::doctor::cache_fit_note`]), or that
+/// this was not checked because the cache folder could not be measured.
 pub async fn cache_fit_start_warning(
     files: &dyn Files,
+    disk: &dyn lr_abstractions::DiskSpace,
     job_root: &Path,
-    free_mb: u64,
     max_gb: u64,
 ) -> Option<String> {
-    match files.size(&job_root.join("cache")).await {
+    let cache = job_root.join("cache");
+    match files.size(&cache).await {
         Ok(used) => crate::doctor::cache_fit_note(
-            free_mb,
+            disk.free_mb(&cache).unwrap_or(0),
             used / (1024 * 1024),
             max_gb.saturating_mul(1024),
         ),
@@ -466,7 +467,7 @@ pub async fn runner(
     if let Some(max_gb) = cfg.settings.cache.max_size_gb {
         let root = &cfg.settings.job_root;
         if let Some(note) =
-            cache_fit_start_warning(&StdFiles, root, cfg.settings.disk_mb, max_gb).await
+            cache_fit_start_warning(&StdFiles, &host::HostDiskSpace, root, max_gb).await
         {
             eprintln!("runner {name}: warning: {note}");
         }

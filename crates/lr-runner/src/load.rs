@@ -18,6 +18,8 @@ impl Shared {
     pub(crate) fn machine_load(&self) -> Option<WireLoad> {
         let sample = self.deps.load.as_ref()?.sample()?;
         let root = self.deps.settings.get().job_root.clone();
-        Some(wire_load(sample, self.deps.disk.free_mb(&root)))
+        let free = self.deps.disk.free_mb(&root);
+        let free = free.into_iter().chain(self.caches().short_free_mb()).min();
+        Some(wire_load(sample, free))
     }
 }

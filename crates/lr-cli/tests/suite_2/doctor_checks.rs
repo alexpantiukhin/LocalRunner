@@ -457,6 +457,7 @@ fn runners_on_another_version_are_named_per_broker() {
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,
@@ -523,6 +524,7 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,
@@ -766,6 +768,7 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
             accept_min_free_disk_mb: None,
             cache_max_mb: Some(153_600),
             cache_used_mb: Some(50_000),
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,
@@ -790,6 +793,17 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
     let checks = runner_disk_checks(&[("b".to_string(), vec![runner(true, None)])], &[]);
     let found = find(&checks, "broker b runner r cache");
     assert_eq!(found.status, Status::Warn);
+    let on_another_volume = |job: u64, cache: u64| {
+        let mut r = runner(true, None);
+        r.caps.disk_mb = job;
+        r.caps.cache_free_mb = Some(cache);
+        runner_disk_checks(&[("b".to_string(), vec![r])], &[])
+            .into_iter()
+            .filter(|c| c.name == "broker b runner r cache")
+            .count()
+    };
+    assert_eq!(on_another_volume(26_000, 200_000), 0);
+    assert_eq!(on_another_volume(1_000_000, 50_000), 1);
     let skipped = vec![(
         "b".to_string(),
         vec![
@@ -801,22 +815,28 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
 }
 
 #[tokio::test]
-async fn the_start_warning_measures_the_cache_folder_and_names_a_failed_measurement() {
-    use lr_abstractions::fakes::MemoryFiles;
+async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurement() {
+    use lr_abstractions::fakes::{FakeDiskSpace, MemoryFiles};
     use lr_cli::build::cache_fit_start_warning;
     let root = std::path::Path::new("/jobs");
     let files = MemoryFiles::new();
     files.put(&root.join("cache/c/f"), &vec![0; 3 * 1024 * 1024]);
     files.put(&root.join("workspace/f"), &vec![0; 5 * 1024 * 1024]);
-    let note = cache_fit_start_warning(&files, root, 1_000, 1)
+    let free = |job: u64, cache: u64| {
+        let disk = FakeDiskSpace::new();
+        disk.set(root, job);
+        disk.set(&root.join("cache"), cache);
+        disk
+    };
+    let note = cache_fit_start_warning(&files, &free(100_000, 1_000), root, 1)
         .await
         .unwrap();
     assert!(note.contains("1000 MB free and 3 MB of cache"), "{note}");
-    assert!(cache_fit_start_warning(&files, root, 1_021, 1)
+    assert!(cache_fit_start_warning(&files, &free(10, 1_021), root, 1)
         .await
         .is_none());
     files.fail(Some("access denied"));
-    let failed = cache_fit_start_warning(&files, root, 1_000, 1)
+    let failed = cache_fit_start_warning(&files, &free(10, 1_000), root, 1)
         .await
         .unwrap();
     assert!(failed.contains("max_size_gb is not checked"), "{failed}");
@@ -904,6 +924,7 @@ mod unmanaged_doctor {
                 accept_min_free_disk_mb: None,
                 cache_max_mb: None,
                 cache_used_mb: None,
+                cache_free_mb: None,
                 service_mem_mb: Default::default(),
                 commands: Default::default(),
                 enforcement: None,

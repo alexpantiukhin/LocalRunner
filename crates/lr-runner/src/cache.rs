@@ -120,7 +120,6 @@ pub(crate) struct Caches<'a> {
     pub(crate) layout: CacheLayout,
     pub(crate) cache: Retention,
     pub(crate) disk: &'a dyn DiskSpace,
-    pub(crate) job_root: &'a Path,
     pub(crate) min_free_mb: Option<u64>,
 }
 
@@ -259,15 +258,19 @@ impl Caches<'_> {
         }
     }
 
-    fn short_of_space(&self) -> bool {
-        let free = self.disk.free_mb(self.job_root);
+    pub(crate) fn free_mb(&self) -> Option<u64> {
+        self.disk.free_mb(&self.layout.root)
+    }
+
+    pub(crate) fn short_free_mb(&self) -> Option<u64> {
+        let free = self.free_mb();
         self.min_free_mb
             .zip(free)
-            .is_some_and(|(floor, free)| free < floor)
+            .and_then(|(floor, free)| (free < floor).then_some(free))
     }
 
     async fn free_up(&self, in_use: &[CacheKey]) {
-        if !self.short_of_space() {
+        if self.short_free_mb().is_none() {
             return;
         }
         let mut entries = match self.store.cache_entries().await {
@@ -275,14 +278,14 @@ impl Caches<'_> {
             Err(e) => return self.store_err("cache index unreadable", &e),
         };
         for (path, _) in self.unindexed(&entries, in_use).await {
-            if !self.short_of_space() {
+            if self.short_free_mb().is_none() {
                 return;
             }
             self.evict_stray(&path).await;
         }
         entries.sort_by_key(|e| (e.last_used, e.key.clone()));
         for e in entries.iter().filter(|e| !in_use.contains(&e.key)) {
-            if !self.short_of_space() {
+            if self.short_free_mb().is_none() {
                 return;
             }
             self.evict_entry(e, Eviction::Disk).await;

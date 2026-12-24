@@ -94,6 +94,7 @@ pub fn caps() -> WireCapabilities {
         accept_min_free_disk_mb: None,
         cache_max_mb: Some(40_000),
         cache_used_mb: Some(1200),
+        cache_free_mb: None,
         service_mem_mb: Default::default(),
         commands: Default::default(),
         enforcement: None,

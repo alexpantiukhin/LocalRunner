@@ -113,6 +113,7 @@ fn virtual_caps(mem_mb: u64, cpu: u32) -> WireCapabilities {
         accept_min_free_disk_mb: None,
         cache_max_mb: None,
         cache_used_mb: None,
+        cache_free_mb: None,
         service_mem_mb: BTreeMap::new(),
         commands: BTreeSet::new(),
         enforcement: None,

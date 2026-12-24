@@ -79,6 +79,7 @@ impl Engine {
             accept_min_free_disk_mb: row.accept_min_free_disk_mb,
             cache_max_mb: Some(row.cache_max_mb),
             cache_used_mb: Some(row.cache_used_mb),
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: row.enforcement.clone(),
