@@ -189,6 +189,8 @@ pub enum LinkAnswer {
         connected: bool,
         /// Its `localrunner` version; `None` from a build that does not report it.
         version: Option<String>,
+        /// Its declared secrets that have no value now, as (name, source).
+        unset_secrets: Vec<(String, String)>,
     },
     /// Nothing answered on the channel now; a runner that is still starting looks like this.
     Silent,
@@ -208,6 +210,11 @@ pub fn unanswered(os: Os, service: bool) -> LinkAnswer {
     }
 }
 
+/// What a failed connection to a runner's control channel says: `error` is why it failed.
+pub fn channel_failure(_error: &str) -> LinkAnswer {
+    LinkAnswer::Silent
+}
+
 /// What `answer` tells of a restarted runner that is to be on version `new`, and whether that
 /// is final: an answer that is not may change while the runner starts.
 pub fn asked(answer: LinkAnswer, new: &str) -> (Reconnected, bool) {
@@ -215,14 +222,17 @@ pub fn asked(answer: LinkAnswer, new: &str) -> (Reconnected, bool) {
         LinkAnswer::Link {
             connected: true,
             version: Some(v),
+            ..
         } if v == new => (Reconnected::Yes, true),
         LinkAnswer::Link {
             connected: true,
             version: Some(v),
+            ..
         } => (Reconnected::OtherVersion(v), true),
         LinkAnswer::Link {
             connected: true,
             version: None,
+            ..
         } => (
             Reconnected::Unasked("its control channel does not report a version".into()),
             true,

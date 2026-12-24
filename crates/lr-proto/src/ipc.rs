@@ -601,6 +601,11 @@ pub enum ControlReply {
         /// hub; absent from older runners.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        /// What the runner knows of its `[secret.*]` sources (names, kinds and whether each
+        /// gives a value, never the value), read by `upgrade` on a node without a hub; absent
+        /// from older runners.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        secrets: std::collections::BTreeMap<String, crate::WireSecret>,
     },
 }
 

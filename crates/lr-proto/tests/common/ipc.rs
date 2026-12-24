@@ -231,6 +231,7 @@ pub fn control_replies() -> Vec<ControlReply> {
             config_hash: None,
             running_job: None,
             version: None,
+            secrets: Default::default(),
         },
         ControlReply::Link {
             connected: true,
@@ -238,6 +239,15 @@ pub fn control_replies() -> Vec<ControlReply> {
             config_hash: Some("ab".repeat(32)),
             running_job: Some("j1".into()),
             version: Some("0.35.0".into()),
+            secrets: [(
+                "t".to_string(),
+                lr_proto::WireSecret {
+                    source: "env".into(),
+                    set: false,
+                    checked_at: Some(1),
+                },
+            )]
+            .into(),
         },
     ]
 }

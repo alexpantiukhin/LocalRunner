@@ -662,7 +662,11 @@ impl Roles for IpcRoles<'_> {
         match status {
             Some(ControlReply::Link {
                 connected, version, ..
-            }) => super::upgrade_pool::LinkAnswer::Link { connected, version },
+            }) => super::upgrade_pool::LinkAnswer::Link {
+                connected,
+                version,
+                unset_secrets: Vec::new(),
+            },
             _ => {
                 let service = self.runner_service(name).await.is_some();
                 super::upgrade_pool::unanswered(Os::current(), service)

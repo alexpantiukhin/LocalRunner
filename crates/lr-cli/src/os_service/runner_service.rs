@@ -115,6 +115,12 @@ pub fn definition_path(os: Os, name: &str) -> Option<PathBuf> {
     }
 }
 
+/// The user a runner service runs as, read from the text of its definition (a Linux unit or a
+/// macOS property list).
+pub fn definition_user(_os: Os, _text: &str) -> Option<String> {
+    None
+}
+
 fn is_root(user: &str) -> bool {
     let bare = user.rsplit('\\').next().unwrap_or(user);
     ["root", "system", "localsystem"].contains(&bare.to_ascii_lowercase().as_str())

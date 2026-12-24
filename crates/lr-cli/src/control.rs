@@ -92,6 +92,7 @@ async fn connection(
                     config_hash: Some(settings.config_hash()),
                     running_job: control.running_job().map(|j| j.0),
                     version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    secrets: Default::default(),
                 }
             }
             Ok(Received::Ignored(kind)) => ControlReply::Failed {

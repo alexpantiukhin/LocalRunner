@@ -15,6 +15,7 @@ fn link(config_hash: Option<String>) -> ControlReply {
         config_hash,
         running_job: None,
         version: None,
+        secrets: Default::default(),
     }
 }
 
@@ -47,6 +48,10 @@ fn a_role_that_does_not_report_a_hash_is_skipped_without_a_warning() {
 async fn a_file_changed_after_load_is_reported_until_reload() {
     let dir = TempDir::new("config-drift");
     let layout = layout(&dir);
+    let toml = layout.runner_dir("r1").join("runner.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[secret.absent]\nfrom = \"env:LR_TEST_VARIABLE_NOT_SET\"\n");
+    std::fs::write(&toml, text).unwrap();
     let broker = start_broker(&layout, false).await.expect("broker starts");
     let hub = start_hub(&layout, false).await.expect("hub starts");
     let runners = start_runners(&layout, Some("r1"), 1, None, false)
@@ -66,6 +71,7 @@ async fn a_file_changed_after_load_is_reported_until_reload() {
         LinkAnswer::Link {
             connected: true,
             version: Some(env!("CARGO_PKG_VERSION").into()),
+            unset_secrets: vec![("absent".into(), "env".into())],
         },
         "what `upgrade` asks on a node without a hub"
     );

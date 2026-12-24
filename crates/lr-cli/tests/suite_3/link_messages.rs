@@ -67,6 +67,7 @@ fn a_runner_that_answers_failed_to_status_gives_no_line() {
         config_hash: None,
         running_job: None,
         version: None,
+        secrets: Default::default(),
     };
     assert_eq!(runner_link_line("r1", &connected), None);
     let lost = ControlReply::Link {
@@ -75,6 +76,7 @@ fn a_runner_that_answers_failed_to_status_gives_no_line() {
         config_hash: None,
         running_job: None,
         version: None,
+        secrets: Default::default(),
     };
     assert_eq!(
         runner_link_line("r1", &lost).as_deref(),

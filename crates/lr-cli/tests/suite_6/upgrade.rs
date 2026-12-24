@@ -1,6 +1,7 @@
 use crate::common::fake_roles::{with_runner, FakeRoles, Update, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
+use lr_cli::commands::down_cmd::{IpcRoles, Roles};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_cmd::RECONNECT_WITHIN;
 use lr_cli::commands::upgrade_cmd::{
@@ -15,6 +16,7 @@ use lr_cli::commands::upgrade_pool::{
     Reconnected,
 };
 use lr_cli::commands::RoleArg;
+use lr_cli::os_service::runner_service::definition_user;
 use lr_cli::os_service::{Action, Os, System};
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
@@ -145,6 +147,7 @@ struct Case {
     dashboard: bool,
     dashboard_fails: bool,
     link: LinkAnswer,
+    link_hangs: Option<&'static str>,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
@@ -193,6 +196,7 @@ async fn run(case: Case) -> Outcome {
     roles.dashboard_fails = case.dashboard_fails;
     roles.is_live = case.live;
     roles.link = case.link.clone();
+    roles.link_hangs = case.link_hangs.map(str::to_string);
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
     *roles.outcomes.lock().unwrap() = case
@@ -294,6 +298,7 @@ fn answered(connected: bool, version: Option<&str>) -> LinkAnswer {
     LinkAnswer::Link {
         connected,
         version: version.map(str::to_string),
+        unset_secrets: Vec::new(),
     }
 }
 
@@ -321,6 +326,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         dashboard: false,
         dashboard_fails: false,
         link: answered(true, new.split_whitespace().next()),
+        link_hangs: None,
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
         outcomes: Vec::new(),
@@ -2127,14 +2133,98 @@ async fn the_dashboard_and_the_runner_services_start_from_the_installed_binary()
 }
 
 #[test]
-fn only_a_windows_runner_service_cannot_be_asked_when_it_does_not_answer() {
-    assert!(matches!(
-        unanswered(Os::Windows, true),
-        LinkAnswer::Unaskable(why) if why.contains("its own account")
-    ));
-    assert_eq!(unanswered(Os::Windows, false), LinkAnswer::Silent);
-    assert_eq!(unanswered(Os::Linux, true), LinkAnswer::Silent);
-    assert_eq!(unanswered(Os::MacOs, true), LinkAnswer::Silent);
+fn a_channel_that_refuses_access_cannot_be_asked_and_keeps_the_reason() {
+    for error in [
+        "pipe: unreachable: pipe: Access is denied. (os error 5)",
+        "/s.sock: unreachable: /s.sock: Permission denied (os error 13)",
+        "pipe: refused: untrusted_server: the IPC endpoint belongs to S-1-5-80-1",
+    ] {
+        let LinkAnswer::Unaskable(why) = channel_failure(error) else {
+            panic!("{error}");
+        };
+        assert!(
+            why.contains("cannot be accessed") && why.contains(error),
+            "{why}"
+        );
+    }
+    for error in [
+        "pipe: unreachable: pipe: The system cannot find the file specified. (os error 2)",
+        "/s.sock: unreachable: /s.sock: Connection refused (os error 111)",
+        "the server did not open the channel in time",
+    ] {
+        assert_eq!(channel_failure(error), LinkAnswer::Silent, "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_runner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("denied-socket");
+    let layout = with_runner(&dir);
+    layout.prepare_own_ipc().unwrap();
+    let principal = lr_net::current_os_principal().unwrap();
+    let address = layout.runner_ipc(&principal, "r1");
+    let _socket = std::os::unix::net::UnixListener::bind(&address).unwrap();
+    std::fs::set_permissions(&address, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::os::unix::net::UnixStream::connect(&address).is_ok() {
+        return;
+    }
+    let roles = IpcRoles {
+        layout: &layout,
+        principal,
+        no_elevate: true,
+        elevated_child: false,
+        yes: false,
+    };
+    let answer = roles.runner_link("r1").await;
+    assert!(
+        matches!(&answer, LinkAnswer::Unaskable(why) if why.contains("cannot be accessed")),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn the_user_of_a_runner_service_is_read_from_its_definition() {
+    let unit = "[Service]\nType=simple\nUser=builder\nExecStart=/bin/x\n";
+    assert_eq!(definition_user(Os::Linux, unit).as_deref(), Some("builder"));
+    let plist = "<key>UserName</key>\n  <string>a&amp;b</string>\n";
+    assert_eq!(definition_user(Os::MacOs, plist).as_deref(), Some("a&b"));
+    assert_eq!(definition_user(Os::Linux, "[Service]\n"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_hanging_runner_does_not_hide_the_answer_of_the_next_one() {
+    let mut c = hubless();
+    c.running = running(false, false, &["r1", "r2"]);
+    c.link_hangs = Some("r1");
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains(
+            "r1: not known whether it reconnected: there is no hub, and its control channel did not answer within 60 s"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("r2:"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_secret_the_restarted_runner_has_no_value_for_is_named() {
+    let mut c = hubless();
+    c.link = LinkAnswer::Link {
+        connected: true,
+        version: Some("0.1.1".into()),
+        unset_secrets: vec![("cargo_token".into(), "env".into())],
+    };
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("runner r1: secret cargo_token (source env) has no value after the restart"),
+        "{said}"
+    );
+    assert!(said.contains("localrunner doctor"), "{said}");
+    assert!(!said.contains("localrunner runners"), "{said}");
 }
 
 #[tokio::test(start_paused = true)]
