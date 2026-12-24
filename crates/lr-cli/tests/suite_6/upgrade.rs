@@ -2315,3 +2315,28 @@ async fn without_a_hub_a_runner_on_another_version_is_named_with_it() {
         "{said}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hub_a_missing_secret_is_named_whatever_the_link_and_the_version() {
+    for (connected, version) in [
+        (false, Some("0.1.1")),
+        (false, None),
+        (true, None),
+        (true, Some("0.1.0")),
+    ] {
+        let mut c = hubless();
+        c.link = LinkAnswer::Link {
+            connected,
+            version: version.map(str::to_string),
+            unset_secrets: vec![("cargo_token".into(), "env".into())],
+        };
+        let o = run(c).await;
+        let said = report_of(&o);
+        assert!(
+            said.contains(
+                "runner r1: secret cargo_token (source env) has no value after the restart"
+            ),
+            "connected={connected} version={version:?}: {said}"
+        );
+    }
+}
