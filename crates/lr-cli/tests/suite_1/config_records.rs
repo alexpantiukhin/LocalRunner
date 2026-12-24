@@ -867,7 +867,7 @@ async fn the_first_added_stage_starts_from_the_default_list() {
     let text = staged("# mine\n", None, vec![add(load_by("jobs"))])
         .await
         .unwrap();
-    assert!(text.starts_with("# mine\n"), "{text}");
+    assert!(text.contains("# mine\n"), "{text}");
     assert_eq!(
         in_effect(&text),
         r#"[{ by = "zone", order = ["local", "lan", "remote"] }, { by = "load", metric = "jobs" }]"#

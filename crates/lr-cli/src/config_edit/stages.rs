@@ -164,12 +164,23 @@ fn read(level: &dyn TableLike) -> Result<Option<Vec<Entry>>, String> {
     }
 }
 
+fn retyped(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::from(text.value().as_str()),
+        Value::Array(items) => Value::Array(items.iter().map(retyped).collect()),
+        other => {
+            let mut other = other.clone();
+            other.decor_mut().clear();
+            other
+        }
+    }
+}
+
 fn inline(entry: &Entry) -> InlineTable {
     let mut out = InlineTable::new();
     for (key, item) in entry.fields().iter() {
-        if let Ok(mut value) = item.clone().into_value() {
-            value.decor_mut().clear();
-            out.insert(key, value);
+        if let Some(value) = item.as_value() {
+            out.insert(key, retyped(value));
         }
     }
     out.fmt();

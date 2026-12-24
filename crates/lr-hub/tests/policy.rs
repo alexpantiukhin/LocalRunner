@@ -42,7 +42,7 @@ fn empty_file_gives_the_defaults() {
     assert_eq!(p, HubPolicy::default());
     assert!(p.brokers.order.is_empty());
     assert_eq!(p.brokers.stages, None);
-    assert_eq!(p.brokers.preference(&entry(1)).stages, [nearest()]);
+    assert_eq!(p.brokers.preference(&entry(1)).stages[..], [nearest()]);
     assert_eq!(p.brokers.query_timeout_s, 3);
     assert_eq!(p.brokers.query_attempts, 3);
     assert_eq!(p.brokers.zone_query, ZoneQuery::Sequential);
@@ -210,11 +210,11 @@ order = ["c"]
     let heavy = p.brokers.preference(&entry(8192));
     assert_eq!(heavy.rule.as_deref(), Some("heavy"));
     assert_eq!(heavy.order, ["a", "b"]);
-    assert_eq!(heavy.stages, [load(LoadMetric::Runs, 86_400, None)]);
+    assert_eq!(heavy.stages[..], [load(LoadMetric::Runs, 86_400, None)]);
     let light = p.brokers.preference(&entry(1024));
     assert_eq!(light.rule.as_deref(), Some("2"));
     assert_eq!(light.order, ["c"]);
-    assert_eq!(light.stages, [zones(&["remote", "lan", "local"])]);
+    assert_eq!(light.stages[..], [zones(&["remote", "lan", "local"])]);
 }
 
 #[test]
