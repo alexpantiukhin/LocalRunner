@@ -1,8 +1,9 @@
 //! The [`DashboardSnapshot`] model of the dashboard and of `status --html` (spec 9.2), built
 //! from the answers of every reachable broker and the hub's own orders.
 
-use crate::commands::view::{known_brokers, read, read_all};
-use crate::dashboard_history::history_slice;
+use crate::commands::history_cmd::is_moved;
+use crate::commands::view::{known_brokers, problem, read, read_all};
+use crate::dashboard_history::{history_slice, HistorySlice};
 use crate::ipc_client::IpcClient;
 use crate::needs_rows::{mask_needs, needs_rows};
 use crate::runner_rows::{runner_jobs, runner_rows, FINISHED_JOBS};
@@ -10,10 +11,10 @@ use lr_abstractions::HistoryWindow;
 use lr_core::{JobId, JobState, Timestamp};
 use lr_obs::Redactor;
 use lr_proto::{
-    effective_limit, BrokerRunners, BrokerStatus, CliReply, CliRequest, DashboardJob,
+    effective_limit, ending_words, BrokerRunners, BrokerStatus, CliReply, CliRequest, DashboardJob,
     DashboardList, DashboardSnapshot, GridCount, HeldSlot, HistoryFilter, HistoryPage, HubOrder,
-    JobDetail, JobSummary, PoolLoad, ReadReply, ReadRequest, RunnerCardRows, StatusFilter,
-    StepView, WaitingSlot, HISTORY_LIMIT_MAX,
+    JobDetail, JobSummary, PoolLoad, ReadReply, ReadRequest, RunnerCardRows, SilentBroker,
+    StatusFilter, StepView, WaitingSlot, HISTORY_LIMIT_MAX,
 };
 use std::time::Duration;
 
@@ -45,6 +46,7 @@ pub fn detail_of(summary: JobSummary, steps: Vec<StepView>, wait: Option<String>
 
 fn job(broker: &str, list: DashboardList, detail: JobDetail) -> DashboardJob {
     let needs = detail.needs.as_ref().map(needs_rows).unwrap_or_default();
+    let ending = ending_words(&detail);
     DashboardJob {
         slot: None,
         waiting_slot: None,
@@ -58,6 +60,8 @@ fn job(broker: &str, list: DashboardList, detail: JobDetail) -> DashboardJob {
         priority: None,
         requested: None,
         needs,
+        ending,
+        moved_from: Vec::new(),
     }
 }
 
@@ -150,7 +154,9 @@ pub async fn finished_page(
     broker: &str,
     filter: HistoryFilter,
 ) -> (Vec<JobDetail>, Option<u64>) {
-    let (cards, total) = read_history(client, broker, filter).await;
+    let (cards, total) = try_read_history(client, broker, filter)
+        .await
+        .unwrap_or_default();
     let cards = cards
         .into_iter()
         .filter(|d| d.summary.state.is_final())
@@ -158,22 +164,22 @@ pub async fn finished_page(
     (cards, total)
 }
 
-pub(crate) async fn read_history(
+pub(crate) async fn try_read_history(
     client: &IpcClient,
     broker: &str,
     filter: HistoryFilter,
-) -> (Vec<JobDetail>, Option<u64>) {
+) -> Result<(Vec<JobDetail>, Option<u64>), String> {
     let details = read(client, broker, ReadRequest::HistoryDetails(filter.clone())).await;
     match details {
-        Ok(ReadReply::Details { jobs, total, .. }) => (jobs, total),
-        _ => match read(client, broker, ReadRequest::History(filter)).await {
-            Ok(ReadReply::History { jobs, total, .. }) => (
+        Ok(ReadReply::Details { jobs, total, .. }) => Ok((jobs, total)),
+        _ => match read(client, broker, ReadRequest::History(filter)).await? {
+            ReadReply::History { jobs, total, .. } => Ok((
                 jobs.into_iter()
                     .map(|s| detail_of(s, Vec::new(), None))
                     .collect(),
                 total,
-            ),
-            _ => (Vec::new(), None),
+            )),
+            other => Err(problem(broker, &other)),
         },
     }
 }
@@ -216,6 +222,7 @@ pub async fn build_snapshot_page(
         runner_cards: Vec::new(),
         history_page: None,
         queue_count: None,
+        history_silent: Vec::new(),
     };
     let live: Vec<&BrokerStatus> = brokers.iter().filter(|b| b.available).collect();
     let mut asked = Vec::new();
@@ -291,15 +298,25 @@ pub async fn build_snapshot_page(
         );
         answered.push((name, Ok((status.pool, runners_reply))));
     }
+    if window.is_some() {
+        snap.history_silent = unread_histories(&brokers, &answered);
+    }
     if let Some(window) = window.as_ref().filter(|_| !read_from.is_empty()) {
-        let slice = history_slice(client, &read_from, filter, window, snap.taken_at).await;
-        for (broker, mut d) in slice.runs {
-            if let Some(needs) = d.needs.as_mut() {
+        let HistorySlice {
+            runs,
+            total,
+            silent,
+        } = history_slice(client, &read_from, filter, window, snap.taken_at).await;
+        for mut run in runs {
+            if let Some(needs) = run.detail.needs.as_mut() {
                 mask_needs(needs, redactor);
             }
-            snap.jobs.push(job(&broker, DashboardList::History, d));
+            let mut row = job(&run.broker, DashboardList::History, run.detail);
+            row.moved_from = run.moved_from;
+            snap.jobs.push(row);
         }
-        snap.history_page = slice.total.map(|total| HistoryPage {
+        snap.history_silent.extend(silent);
+        snap.history_page = total.map(|total| HistoryPage {
             offset: window.offset,
             limit,
             total,
@@ -369,7 +386,6 @@ pub async fn build_snapshot_page(
         });
     }
     add_hub_orders(&mut snap, hub_orders(client).await, filter);
-    drop_moved_duplicates(&mut snap);
     let order = hub_queue_order(client, filter, &snap).await;
     number_queue(&mut snap, &order);
     Ok(snap)
@@ -416,29 +432,8 @@ type Answered<'a> = (
     Result<(PoolLoad, Option<Result<ReadReply, String>>), String>,
 );
 
-/// An order that moved between brokers has a record at each: the one the first broker closed
-/// as `moved` and the live one. A card and its `follow` take the first record of a job id, so
-/// the closed record is left out while the order has a live row elsewhere.
-pub fn drop_moved_duplicates(snap: &mut DashboardSnapshot) {
-    let live: std::collections::BTreeSet<(String, String)> = snap
-        .jobs
-        .iter()
-        .filter(|j| j.list != DashboardList::History)
-        .map(|j| {
-            (
-                j.detail.summary.job.0.clone(),
-                j.detail.summary.client_label.clone(),
-            )
-        })
-        .collect();
-    snap.jobs.retain(|j| {
-        j.list != DashboardList::History
-            || !crate::commands::history_cmd::is_moved(&j.detail.summary)
-            || !live.contains(&(
-                j.detail.summary.job.0.clone(),
-                j.detail.summary.client_label.clone(),
-            ))
-    });
+fn gave_back(j: &DashboardJob) -> bool {
+    j.list == DashboardList::History && is_moved(&j.detail.summary)
 }
 
 pub type QueueKey = (std::cmp::Reverse<i64>, Timestamp, String, String);
@@ -552,6 +547,23 @@ fn unread_runners(broker: &str, why: &str) -> BrokerRunners {
     }
 }
 
+fn unread_histories(brokers: &[BrokerStatus], answered: &[Answered<'_>]) -> Vec<SilentBroker> {
+    let down = brokers.iter().filter(|b| !b.available);
+    let mute = answered.iter().filter_map(|(name, answer)| {
+        let note = answer.as_ref().err()?.clone();
+        Some(SilentBroker {
+            broker: name.to_string(),
+            note,
+        })
+    });
+    down.map(|b| SilentBroker {
+        broker: b.name.clone(),
+        note: "no connection".to_string(),
+    })
+    .chain(mute)
+    .collect()
+}
+
 /// The hub's active orders; empty when the hub does not answer within [`ORDERS_WAIT`].
 pub async fn hub_orders(client: &IpcClient) -> Vec<HubOrder> {
     let call = client.call::<_, CliReply>(&CliRequest::Orders);
@@ -580,7 +592,7 @@ pub fn add_hub_orders(snap: &mut DashboardSnapshot, orders: Vec<HubOrder>, filte
         if snap
             .jobs
             .iter()
-            .any(|j| j.detail.summary.job == o.summary.job)
+            .any(|j| j.detail.summary.job == o.summary.job && !gave_back(j))
         {
             continue;
         }
@@ -594,24 +606,17 @@ pub fn add_hub_orders(snap: &mut DashboardSnapshot, orders: Vec<HubOrder>, filte
             _ => continue,
         };
         snap.jobs.push(DashboardJob {
-            slot: None,
-            waiting_slot: None,
             broker: o.broker,
-            list,
-            position: None,
-            detail: detail_of(o.summary, Vec::new(), None),
-            last_lines: Vec::new(),
             stale,
-            wait_code: None,
-            priority: None,
-            requested: None,
-            needs: Vec::new(),
+            ..job("", list, detail_of(o.summary, Vec::new(), None))
         });
     }
 }
 
 /// Keeps the last known rows of every broker `snap` found unreachable, marked stale: its jobs
 /// (in place of the hub's thinner rows of the same jobs), its runners and their cards (spec 9.3).
+/// The last known end of an order replaces the row that says only that the order was moved, also
+/// when its broker is reachable but did not give its history.
 pub fn keep_last_known(snap: &mut DashboardSnapshot, last: Option<&DashboardSnapshot>) {
     let Some(last) = last else {
         return;
@@ -623,20 +628,39 @@ pub fn keep_last_known(snap: &mut DashboardSnapshot, last: Option<&DashboardSnap
         .map(|b| b.name.clone())
         .collect();
     let of_down = |b: &Option<String>| b.as_ref().is_some_and(|b| down.contains(b));
+    let mute: Vec<String> = snap
+        .history_silent
+        .iter()
+        .map(|s| s.broker.clone())
+        .collect();
+    let of_mute = |b: &Option<String>| b.as_ref().is_some_and(|b| mute.contains(b));
     for old in last
         .jobs
         .iter()
-        .filter(|j| of_down(&j.broker) && j.list != DashboardList::Outbox)
+        .filter(|j| of_down(&j.broker) || of_mute(&j.broker))
+        .filter(|j| j.list != DashboardList::Outbox)
     {
-        let kept = DashboardJob {
+        let same = |j: &DashboardJob| j.detail.summary.job == old.detail.summary.job;
+        let ended = old.list == DashboardList::History && !gave_back(old);
+        let known = snap.jobs.iter().position(|j| same(j) && !gave_back(j));
+        let moved = snap.jobs.iter().position(|j| same(j) && gave_back(j));
+        let mut kept = DashboardJob {
             stale: true,
             ..old.clone()
         };
-        let id = &old.detail.summary.job;
-        match snap.jobs.iter_mut().find(|j| &j.detail.summary.job == id) {
-            Some(j) if j.stale => *j = kept,
-            Some(_) => {}
-            None => snap.jobs.push(kept),
+        match (known, moved) {
+            (Some(i), _) if snap.jobs[i].stale && of_down(&old.broker) => snap.jobs[i] = kept,
+            (Some(_), _) => {}
+            (None, Some(i)) if ended => {
+                if kept.moved_from.is_empty() {
+                    let row = &snap.jobs[i];
+                    kept.moved_from = row.moved_from.iter().chain(&row.broker).cloned().collect();
+                }
+                snap.jobs[i] = kept;
+            }
+            (None, Some(_)) if gave_back(old) => {}
+            (None, _) if of_down(&old.broker) => snap.jobs.push(kept),
+            (None, _) => {}
         }
     }
     for old in last.runners.iter().filter(|r| !r.runners.is_empty()) {

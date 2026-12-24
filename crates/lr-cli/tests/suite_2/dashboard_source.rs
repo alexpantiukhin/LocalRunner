@@ -1649,3 +1649,35 @@ async fn an_order_moved_to_an_unreachable_broker_keeps_its_row_in_the_queue() {
         rows(&snap)
     );
 }
+
+#[tokio::test]
+async fn the_moves_of_an_order_are_the_brokers_that_gave_it_back_in_order_of_time() {
+    use lr_cli::commands::history_cmd::{moves_of, show_lines_full};
+    let inner = hub(&["a", "b", "c"], &["d"], Vec::new());
+    let (client, _) = fake_hub(Box::new(move |req| match req {
+        CliRequest::Read(r) if matches!(r.request, ReadRequest::HistoryShow { .. }) => {
+            let name = r.broker.clone().unwrap();
+            let record = match name.as_str() {
+                "a" => moved_at("j1", 20),
+                "b" => moved_at("j1", 10),
+                _ => done_at("j1", 30),
+            };
+            CliReply::Read {
+                broker: name,
+                reply: ReadReply::Job(Box::new(detail_of(record, Vec::new(), None))),
+            }
+        }
+        other => inner(other),
+    }))
+    .await;
+    let job = JobId("j1".into());
+    let (from, problems) = moves_of(&client, &job, "laptop").await.unwrap();
+    assert_eq!(from, ["b", "a"]);
+    assert_eq!(problems.len(), 1, "the unreachable broker: {problems:?}");
+    let (none, _) = moves_of(&client, &job, "someone-else").await.unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    let detail = detail_of(done_at("j1", 30), Vec::new(), None);
+    let out = lr_cli::render::Out::plain();
+    let text = show_lines_full("c", &detail, &out, None, None, &from).join("\n");
+    assert!(text.contains("b -> a -> c"), "{text}");
+}

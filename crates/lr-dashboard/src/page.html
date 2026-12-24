@@ -38,7 +38,7 @@
   <select id="f-zone" aria-label="Zone"><option value="">any zone</option><option>local</option><option>shared</option><option>lan</option><option>remote</option></select>
   <select id="f-broker" aria-label="Broker"><option value="">any broker</option></select>
   <select id="f-period" aria-label="Period"><option value="">any time</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option></select>
-  <select id="f-result" aria-label="Result" hidden><option value="">any result</option><option>passed</option><option>failed</option><option>timeout</option><option>cancelled</option><option>rejected</option><option>lost</option></select>
+  <select id="f-result" aria-label="Result" hidden><option value="">any result</option><option>passed</option><option>failed</option><option>timeout</option><option>cancelled</option><option>rejected</option><option>moved</option><option>lost</option></select>
 </section>
 <div id="sort-bar" class="bar menu-item">
   <label>Sort by <select id="sort-col"></select></label>
@@ -84,6 +84,7 @@
       <label class="live-only">Runs per page <select id="hp-size"><option selected>20</option><option>50</option><option>100</option></select></label>
       <span id="hp-text" role="status"></span>
     </div>
+    <p id="history-note" class="note" role="status" hidden></p>
     <div class="scroll"><table id="history-table">
       <thead><tr><th data-sort="job">Job</th><th data-sort="state">Result</th><th data-sort="project">Project</th><th data-sort="source">Source</th><th data-sort="client_label">Client label</th><th data-sort="profile">Profile</th><th data-sort="cwd">Directory</th><th data-sort="runner">Runner</th><th data-sort="zone">Zone</th><th data-sort="priority">Priority</th><th data-sort="broker">Broker</th><th data-sort="queued">Queued</th><th data-sort="finished">Finished</th><th data-sort="duration">Duration</th></tr></thead>
       <tbody id="history-body"></tbody>

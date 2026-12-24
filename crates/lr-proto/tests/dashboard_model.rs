@@ -54,6 +54,8 @@ fn snapshot() -> DashboardSnapshot {
                 priority: None,
                 requested: None,
                 needs: Vec::new(),
+                ending: None,
+                moved_from: Vec::new(),
             })
             .collect(),
         runners: vec![BrokerRunners {
@@ -68,6 +70,7 @@ fn snapshot() -> DashboardSnapshot {
             stale: true,
             note: None,
         }],
+        history_silent: Vec::new(),
         runner_cards: vec![RunnerCardRows {
             broker: "home".into(),
             runner: "r-1".into(),

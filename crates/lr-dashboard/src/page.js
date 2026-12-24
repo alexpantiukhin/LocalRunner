@@ -13,7 +13,8 @@
   var FINAL = ["passed", "failed", "timeout", "cancelled", "lost"];
   var TABS = ["queue", "history", "stats", "nodes"];
   function isRejected(s) { return s.state === "cancelled" && typeof s.reason === "string" && s.reason.indexOf("rejected_") === 0; }
-  function shown(s) { return isRejected(s) ? "rejected" : s.state; }
+  function isMoved(s) { return (s.state === "cancelled" || s.state === "failed") && s.reason === "moved"; }
+  function shown(s) { return isRejected(s) ? "rejected" : isMoved(s) ? "moved" : s.state; }
 
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -112,7 +113,7 @@
     return sorted(rows);
   }
 
-  function rowKey(r) { return r.broker + "/" + r.job; }
+  function rowKey(r) { return r.broker + "/" + r.job + "/" + (r.j.detail.summary.client_label || ""); }
   function setSel(i) {
     S.sel = i;
     S.selKey = i >= 0 && S.rows && S.rows[i] ? rowKey(S.rows[i]) : null;
@@ -409,7 +410,26 @@
       b.textContent = prev ? "← Back to " + navLabel(prev) : "";
     });
   }
-  function jobById(id) { return S.data.jobs.filter(function (j) { return j.detail.summary.job === id; })[0] || null; }
+  function isOver(j) { return FINAL.indexOf(j.detail.summary.state) >= 0; }
+  function holderOf(broker, id) {
+    return S.data.jobs.filter(function (j) { return j.broker === broker && !isOver(j) && j.detail.summary.job === id; })[0] || null;
+  }
+  function recordsOf(j) {
+    var s = j.detail.summary, client = s.client_label;
+    return S.data.jobs.filter(function (o) {
+      var t = o.detail.summary;
+      return t.job === s.job && (t.client_label === client || !t.client_label || !client);
+    });
+  }
+  function goesOn(records) {
+    var real = records.filter(function (o) { return !isMoved(o.detail.summary); });
+    return real.filter(function (o) { return !isOver(o); })[0] || real[0] || null;
+  }
+  function recordOf(j) {
+    var all = recordsOf(j), own = all.filter(function (o) { return (o.broker || "") === (j.broker || ""); })[0];
+    if (own && (!isMoved(own.detail.summary) || isMoved(j.detail.summary))) return own;
+    return goesOn(all) || own || null;
+  }
   function machineOf(broker) {
     return buildGraph(S.data, { showAll: true, query: "" }).machines.filter(function (m) { return m.broker === broker; })[0] || null;
   }
@@ -419,7 +439,7 @@
       $("node-card").hidden = true;
       S.node = null;
       S.nodeRunner = null;
-      openCard(jobById(c.id) || c.job);
+      openCard(recordOf(c.job) || c.job);
       showTab();
     } else {
       $("card").hidden = true;
@@ -518,8 +538,8 @@
     });
     return kids.length ? el("dd", { cls: "jobs" }, kids) : null;
   }
-  function heldCell(r) {
-    var m = /^(.*) by (\S+)(.*)$/.exec(r.value), j = m && jobById(m[2]);
+  function heldCell(broker, r) {
+    var m = /^(.*) by (\S+)(.*)$/.exec(r.value), j = m && holderOf(broker, m[2]);
     if (!j) return el("dd", { text: r.value });
     return el("dd", {}, [m[1] + " by ", link(m[2], function () { openJob(j, true); }), m[3]]);
   }
@@ -561,7 +581,7 @@
       if (unmanaged) parts = { rest: parts.rest.concat(parts.caps), caps: [] };
       var put = function (r) {
         dl.appendChild(el("dt", { text: r.label }));
-        dl.appendChild(r.label === "tag held" ? heldCell(r) : el("dd", { cls: r.tone && r.tone !== "plain" ? "tone-" + r.tone : "", text: r.value }));
+        dl.appendChild(r.label === "tag held" ? heldCell(broker, r) : el("dd", { cls: r.tone && r.tone !== "plain" ? "tone-" + r.tone : "", text: r.value }));
       };
       if (!unmanaged) sectionHead(dl, "Description");
       parts.rest.forEach(put);
@@ -860,6 +880,11 @@
     var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
     text.textContent = "shown " + shown + " of " + hp.total + " runs, page " + page + " of " + pages;
   }
+  function renderHistoryNote() {
+    var silent = S.data.history_silent || [], note = $("history-note");
+    note.hidden = !silent.length;
+    note.textContent = silent.length ? "Runs may be missing or out of date, no answer from: " + silent.map(function (b) { return b.broker + " (" + b.note + ")"; }).join(", ") : "";
+  }
   function renderQueueNote() {
     var qc = S.data.queue_count, note = $("queue-note");
     var cut = !!qc && qc.total > qc.shown;
@@ -894,11 +919,11 @@
       th.classList.toggle("desc", th.dataset.sort === shownSort.col && shownSort.dir < 0);
     });
     if (S.tab === "queue") { renderTable($("queue-body"), QCOLS); renderQueueNote(); }
-    if (S.tab === "history") { renderTable($("history-body"), HCOLS); renderPager(); }
+    if (S.tab === "history") { renderTable($("history-body"), HCOLS); renderPager(); renderHistoryNote(); }
     if (S.tab === "stats" && S.load.drawn !== S.load.v) renderLoad();
     if (S.tab === "nodes") renderNodes();
     if (S.open) {
-      var fresh = S.data.jobs.filter(function (j) { return j.detail.summary.job === S.open.detail.summary.job; })[0];
+      var fresh = recordOf(S.cur && S.cur.type === "job" ? S.cur.job : S.open);
       if (fresh) fillCard(fresh);
     }
     if (S.cur && S.cur.type === "runner" && S.tab !== "nodes") fillRunner(S.cur.broker, S.cur.name);
@@ -940,6 +965,26 @@
     S.sort = { col: sort.replace(/^-/, ""), dir: sort.charAt(0) === "-" ? -1 : 1 };
   }
 
+  function movesText(j) {
+    var asked = S.cur && S.cur.moves || [], read = j.moved_from || [];
+    var from = (asked.length >= read.length ? asked : read).filter(function (b) { return b !== j.broker; }), way = from.concat(j.broker || []);
+    if (isMoved(j.detail.summary)) {
+      var next = goesOn(recordsOf(j));
+      way.push(next && next.broker || "another broker");
+    } else if (!from.length) return null;
+    return way.join(" → ");
+  }
+  function askMoves(j) {
+    var c = S.cur, s = j.detail.summary, key = (j.broker || "") + "/" + isOver(j);
+    if (!config.live || !c || c.type !== "job" || c.movesKey === key) return;
+    c.movesKey = key;
+    fetch("/api/moves/" + encodeURIComponent(s.job) + "?client=" + encodeURIComponent(s.client_label || ""), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !Array.isArray(d.moved_from) || c.movesKey !== key) return;
+        c.moves = d.moved_from;
+        if (S.cur === c && S.open) fillCard(S.open);
+      }).catch(function () { return; });
+  }
   function fillCard(j) {
     S.open = j;
     var d = j.detail, s = d.summary, t = now(), was = S.step;
@@ -952,9 +997,9 @@
       ["Directory", d.cwd], ["Profile", s.profile], ["Platform", s.platform], ["Runner", runnerOf(j.broker, s.runner)], ["Zone", s.zone], ["Rule", s.rule],
       ["Requests", j.requested && !(j.needs || []).length ? j.requested.mem_mb + " MB, " + j.requested.cpu + " CPU" + (j.requested.tags && j.requested.tags.length ? ", tags " + j.requested.tags.join(", ") : "") : null],
       ["Timeout", s.timeout_s && !(j.needs || []).length ? dur(s.timeout_s * 1000) : null],
-      ["Broker", j.broker], [isRejected(s) ? "Rejected because" : "Waiting because", d.wait_reason], ["Queued", when(s.queued_at)], ["Exit code", s.exit_code], ["Reason", s.reason],
+      ["Broker", j.broker], [isRejected(s) ? "Rejected because" : "Waiting because", d.wait_reason], ["Queued", when(s.queued_at)], ["Exit code", s.exit_code], ["Outcome", j.ending], ["Moved", movesText(j)],
       ["Peak memory", s.peak_mem_mb != null ? s.peak_mem_mb + " MB" : null], ["Peak disk", s.peak_disk_mb != null ? s.peak_disk_mb + " MB" : null],
-      ["Cancelled by", d.cancelled_by], ["Secrets", (d.secrets || []).join(", ")]];
+      ["Secrets", (d.secrets || []).join(", ")]];
     var dl = $("card-fields");
     dl.replaceChildren();
     sectionHead(dl, "Description");
@@ -990,7 +1035,9 @@
     }));
     $("card-cancel").hidden = !config.live || FINAL.indexOf(s.state) >= 0;
     $("card").hidden = false;
-    if (FINAL.indexOf(s.state) >= 0 && !$("log-follow").disabled) finishFollow();
+    if (isOver(j) && !$("log-follow").disabled) finishFollow();
+    if (!isOver(j) && $("log-follow").disabled) { $("log-follow").disabled = false; $("log-follow").checked = true; }
+    askMoves(j);
     if (S.step !== was && S.log) showLog();
   }
   function finishFollow() {
@@ -1099,8 +1146,11 @@
     if (!config.live) return;
     var n = ++S.snapN, query = snapshotQuery();
     fetch("/api/snapshot?" + query, { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && n > S.shownN && query === snapshotQuery()) { S.shownN = n; S.data = d; render(); } }).catch(function () { return; });
+      .then(function (d) { if (d && n > S.shownN && query === snapshotQuery()) { S.shownN = n; S.data = d; render(); stepBack(d.history_page); } }).catch(function () { return; });
     if (S.open && $("log-follow").checked) loadLog();
+  }
+  function stepBack(hp) {
+    if (hp && S.hp.offset > 0 && S.hp.offset >= hp.total) pageTo(Math.floor(Math.max(0, hp.total - 1) / S.hp.limit) * S.hp.limit, S.hp.limit);
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
   function connect() {

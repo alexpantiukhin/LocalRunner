@@ -58,6 +58,22 @@ pub struct DashboardJob {
     /// The waiting slot of an unmanaged runner this queued row stands for; absent for a job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_slot: Option<WaitingSlot>,
+    /// How the job ended in words, as [`crate::ending_words`]; absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+    /// The brokers that gave the order back before this record, the earliest first, as far as
+    /// the history that was read shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_from: Vec<String>,
+}
+
+/// A broker whose finished runs could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilentBroker {
+    /// Broker name.
+    pub broker: String,
+    /// Why it was not read.
+    pub note: String,
 }
 
 /// The runners of one broker with its pool load.
@@ -102,6 +118,9 @@ pub struct DashboardSnapshot {
     /// the brokers do not report the total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_count: Option<GridCount>,
+    /// The brokers whose finished runs are missing here or are the last known ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_silent: Vec<SilentBroker>,
 }
 
 /// The card of one runner as rows, built once for the CLI and the dashboard.

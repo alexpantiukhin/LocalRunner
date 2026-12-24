@@ -211,6 +211,7 @@ where
             .route("/api/snapshot", get(snapshot_json::<D>))
             .route("/api/log/{job}", get(log::<D>))
             .route("/api/explain/{job}", get(explain::<D>))
+            .route("/api/moves/{job}", get(moves::<D>))
             .route("/api/load", get(load::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
@@ -439,6 +440,31 @@ where
     };
     match state.source.load(query).await {
         Ok(report) => Json(report).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct MovesQuery {
+    #[serde(default)]
+    client: String,
+}
+
+#[derive(Serialize)]
+struct Moves {
+    moved_from: Vec<String>,
+}
+
+async fn moves<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Path(job): Path<String>,
+    Query(query): Query<MovesQuery>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    match state.source.moves(&JobId(job), &query.client).await {
+        Ok(moved_from) => Json(Moves { moved_from }).into_response(),
         Err(e) => data_error(&e),
     }
 }

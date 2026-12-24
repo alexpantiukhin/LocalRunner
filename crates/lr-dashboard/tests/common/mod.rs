@@ -86,6 +86,8 @@ fn job(
         priority: None,
         requested: None,
         needs: Vec::new(),
+        ending: None,
+        moved_from: Vec::new(),
     }
 }
 
@@ -129,6 +131,7 @@ pub fn snapshot() -> DashboardSnapshot {
             ),
         ],
         runners: vec![],
+        history_silent: Vec::new(),
         runner_cards: vec![],
         history_page: None,
         queue_count: None,

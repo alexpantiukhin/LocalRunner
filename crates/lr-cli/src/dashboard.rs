@@ -289,6 +289,13 @@ impl DataSource for HubSource {
         fits
     }
 
+    async fn moves(&self, job: &JobId, client_label: &str) -> Result<Vec<String>, DataError> {
+        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let moves = crate::commands::history_cmd::moves_of(&client, job, client_label).await;
+        client.close().await;
+        moves.map(|(from, _)| from).map_err(unavailable)
+    }
+
     async fn load(&self, query: LoadQuery) -> Result<serde_json::Value, DataError> {
         let client = hub(&self.layout).await.map_err(unavailable)?;
         let report = crate::load_model::build_load(&client, &query).await;

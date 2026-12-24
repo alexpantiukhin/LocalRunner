@@ -37,7 +37,8 @@ pub struct HistorySearch {
     pub zone: Option<String>,
     /// Exactly this broker.
     pub broker: Option<String>,
-    /// Exactly this result: `passed`, `failed`, `timeout`, `cancelled`, `rejected` or `lost`.
+    /// Exactly this result: `passed`, `failed`, `timeout`, `cancelled`, `rejected`,
+    /// `moved` or `lost`.
     pub result: Option<String>,
     /// Only runs queued within this many seconds before now.
     pub period_s: Option<u64>,
@@ -129,6 +130,13 @@ pub trait DataSource: Send + Sync {
     /// now; `None` when that broker gives none (an older broker, or a reader who may not see
     /// the fields of the order), [`DataError::NotFound`] when no reachable broker has the job.
     async fn explain(&self, job: &JobId) -> Result<Option<Vec<Self::Verdict>>, DataError>;
+
+    /// The brokers that gave `job` of the client `client_label` back to be placed at another one,
+    /// the earliest first. A source that keeps no moves gives none, which this default does.
+    async fn moves(&self, job: &JobId, client_label: &str) -> Result<Vec<String>, DataError> {
+        let _ = (job, client_label);
+        Ok(Vec::new())
+    }
 
     /// The load of the last `query.period_s` seconds as the JSON the load tab shows. A source
     /// that does not serve statistics answers [`DataError::Unavailable`], which this default does.

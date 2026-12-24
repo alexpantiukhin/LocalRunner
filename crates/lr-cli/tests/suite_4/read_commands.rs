@@ -866,6 +866,8 @@ fn a_snapshot_asks_logs_of_running_and_finished_jobs_on_their_broker() {
         priority: None,
         requested: None,
         needs: Vec::new(),
+        ending: None,
+        moved_from: Vec::new(),
     };
     let snap = DashboardSnapshot {
         taken_at: Timestamp(0),
@@ -877,6 +879,7 @@ fn a_snapshot_asks_logs_of_running_and_finished_jobs_on_their_broker() {
             row("done", Some("b2"), DashboardList::History),
         ],
         runners: Vec::new(),
+        history_silent: Vec::new(),
         runner_cards: Vec::new(),
         history_page: None,
         queue_count: None,
@@ -2271,6 +2274,7 @@ fn history_show_labels_a_held_job_as_failed_and_not_as_stopped() {
             &Out::plain(),
             None,
             Some(line),
+            &[],
         )
         .join("\n")
     };

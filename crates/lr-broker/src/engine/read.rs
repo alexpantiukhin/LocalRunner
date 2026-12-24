@@ -734,56 +734,21 @@ fn state_name(s: JobState) -> String {
         .unwrap_or_default()
 }
 
-fn reason_words(code: &ReasonCode) -> &'static str {
-    match code {
-        ReasonCode::RunnerStopped => "runner stopped",
-        ReasonCode::RunnerRemoved => "runner removed",
-        ReasonCode::BrokerUnavailable => "the broker was unavailable, the job was aborted",
-        ReasonCode::RunnerLost => "runner lost",
-        ReasonCode::ClientRemoved => "client key revoked",
-        ReasonCode::SenderGone => "the sender is gone, the order was withdrawn",
-        ReasonCode::HubAbsent => "the hub was absent too long",
-        ReasonCode::ServiceFailed => "the runner service did not start",
-        ReasonCode::SecretMissing => "secret unavailable",
-        ReasonCode::RunnerRestarted => "runner restarted while the job was alive",
-        ReasonCode::CancelledByUser => "cancelled by the user",
-        ReasonCode::DiskInsufficient => "the runner ran out of disk",
-        ReasonCode::ResourceExceeded => "declared resources exceeded",
-        ReasonCode::RunnerDraining => "the runner was draining",
-        ReasonCode::Moved => "returned to the hub to run at another broker",
-        ReasonCode::Rejected(RejectReason::NoMatchingRunner) => "no runner matches",
-        ReasonCode::Rejected(RejectReason::NoRunnerOnMachine) => "no runner on the client machine",
-        ReasonCode::Rejected(RejectReason::PoolMemory) => "asks for more memory than the pool has",
-        ReasonCode::Rejected(RejectReason::PoolCpu) => "asks for more CPU than the pool has",
-        ReasonCode::Rejected(RejectReason::Timeout) => "timeout above the broker ceiling",
-        ReasonCode::Rejected(RejectReason::RunnerOffline) => {
-            "the runners that suit it stayed offline or had not reported their secrets for an hour"
-        }
-        ReasonCode::Rejected(_) => "refused by the broker policy",
-        ReasonCode::Other(_) => "code of a newer version",
-    }
-}
-
 fn finished_text(row: &JobRow, full: bool) -> String {
     let reason = crate::api::reason_of(row.cancel_reason.as_deref());
     let mut text = match (&reason, row.state) {
         (Some(code @ ReasonCode::Rejected(RejectReason::RunnerOffline)), JobState::Cancelled) => {
-            format!(
-                "rejected after waiting an hour: {} ({code})",
-                reason_words(code)
-            )
+            format!("rejected after waiting an hour: {} ({code})", code.words())
         }
         (Some(code), JobState::Cancelled) if code.is_rejection() => {
-            format!("rejected at intake: {} ({code})", reason_words(code))
+            format!("rejected at intake: {} ({code})", code.words())
         }
         (Some(code), JobState::Cancelled) => {
-            format!("cancelled: {} ({code})", reason_words(code))
+            format!("cancelled: {} ({code})", code.words())
         }
-        (Some(code), state) => format!(
-            "finished: {}, {} ({code})",
-            state_name(state),
-            reason_words(code)
-        ),
+        (Some(code), state) => {
+            format!("finished: {}, {} ({code})", state_name(state), code.words())
+        }
         (None, state) => format!("finished: {}", state_name(state)),
     };
     if !full {
