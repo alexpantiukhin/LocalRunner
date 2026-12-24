@@ -13,6 +13,14 @@ pub struct RunnerLock {
     _file: Option<File>,
 }
 
+impl Drop for RunnerLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self._file {
+            let _ = file.unlock();
+        }
+    }
+}
+
 fn open(layout: &Layout, name: &str) -> io::Result<File> {
     let dir = layout.root.join(DIR);
     let path = dir.join(name);
