@@ -64,6 +64,11 @@ pub fn idle(policy: &RulePolicy) -> Free {
     }
 }
 
+pub fn declared_mem(entry: &QueueEntry) -> impl Fn(&RunnerView) -> u64 {
+    let mem_mb = entry.order.requirements.mem_mb;
+    move |_| mem_mb
+}
+
 pub fn client(label: &str) -> ClientView {
     ClientView {
         key: format!("key-{label}"),

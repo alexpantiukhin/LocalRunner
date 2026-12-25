@@ -143,13 +143,19 @@ pub trait Policy {
     /// `[pool]` budget.
     fn pool(&self) -> &PoolLimits;
     /// The suitable runners of `entry`, the most preferred first, while `free` of the pool is
-    /// free.
+    /// free and the order takes `mem_on` MB on a runner.
     fn rank_runners<'a>(
         &self,
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
         free: Free,
+        mem_on: &dyn Fn(&RunnerView) -> u64,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>>;
+    /// Memory `entry` takes on `runner`, in MB, with the services it would start there.
+    fn order_mem_mb(&self, entry: &QueueEntry, runner: &RunnerView) -> u64 {
+        let _ = runner;
+        entry.order.requirements.mem_mb
+    }
     /// What set the runner order of `entry`: a rule or the default list; `None` when neither
     /// applies.
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
@@ -425,6 +431,7 @@ impl Policy for RulePolicy {
         entry: &QueueEntry,
         mut candidates: Vec<(&'a RunnerView, Zone)>,
         free: Free,
+        mem_on: &dyn Fn(&RunnerView) -> u64,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
         let (order, _) = self.chosen_runner_order(entry);
         let reason = self
@@ -432,8 +439,8 @@ impl Policy for RulePolicy {
             .unwrap_or_else(|| "zone, memory, cores, name".to_string());
         sort_by_preference(&mut candidates, &self.runner_zone_order);
         let stages = &entry.order.runner_stages;
-        let req = &entry.order.requirements;
-        sort_by_stages(&mut candidates, stages, req, &self.pool, free);
+        let cpu = entry.order.requirements.cpu;
+        sort_by_stages(&mut candidates, stages, &self.pool, free, mem_on, cpu);
         candidates.sort_by_key(|(runner, _)| {
             order
                 .iter()

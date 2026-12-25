@@ -1,7 +1,8 @@
 mod common;
 
 use common::{
-    caps, entry, entry_with, idle, pair, plan, policy, req, runner, runner_at, running, started,
+    caps, declared_mem, entry, entry_with, idle, pair, plan, policy, req, runner, runner_at,
+    running, started,
 };
 use lr_core::{
     Capabilities, Leftover, Measure, Policy, Prefer, QueueEntry, ResourceStage, RunnerStage,
@@ -42,7 +43,7 @@ fn asking(mem_mb: u64, cpu: u32, stages: Vec<RunnerStage>) -> QueueEntry {
 
 fn names(entry: &QueueEntry, candidates: Vec<(&RunnerView, Zone)>) -> Vec<String> {
     let p = policy(65_536, 32);
-    p.rank_runners(entry, candidates, idle(&p))
+    p.rank_runners(entry, candidates, idle(&p), &declared_mem(entry))
         .iter()
         .map(|r| r.candidate.0.name.clone())
         .collect()
@@ -174,7 +175,7 @@ fn the_runner_order_of_the_broker_goes_before_the_stages() {
         Some("stages of the hub: resources smallest memory")
     );
     p.runner_order = vec!["big".into()];
-    let ranked = p.rank_runners(&e, candidates(), idle(&p));
+    let ranked = p.rank_runners(&e, candidates(), idle(&p), &declared_mem(&e));
     assert_eq!(ranked[0].candidate.0.name, "big");
     assert_eq!(
         p.runner_order_reason(&e).as_deref(),

@@ -224,26 +224,38 @@ impl Engine {
         if let Some(a) = plan.assignments.iter().find(|a| a.job == id) {
             return (
                 true,
-                self.leftover(&a.runner, &entry, self.free_after(&plan)),
+                self.leftover(&a.runner, &entry, self.free_after(&plan, now)),
             );
         }
-        let pool = self.policy.policy().pool();
         let left = self
             .preferred_runner(&entry)
-            .and_then(|name| self.leftover(&name, &entry, (pool.mem_mb, pool.cpu)));
+            .and_then(|name| self.leftover(&name, &entry, self.idle_pool()));
         (false, left)
     }
 
-    fn free_after(&self, plan: &Plan) -> (u64, u32) {
-        let (mem, cpu) = self.pool_free();
-        let taken = |a: &lr_core::Assignment| self.queue.iter().find(|j| j.internal == a.job);
-        plan.assignments.iter().filter_map(taken).fold(
-            (mem.saturating_sub(self.service_mem_mb()), cpu),
-            |(mem, cpu), job| {
-                let req = &job.entry.order.requirements;
-                (mem.saturating_sub(req.mem_mb), cpu.saturating_sub(req.cpu))
-            },
-        )
+    fn free_after(&self, plan: &Plan, now: Timestamp) -> Free {
+        let mut pool = self.policy.policy().pool().clone();
+        pool.mem_mb = pool.mem_mb.saturating_sub(self.service_mem_mb());
+        let mut sched = Scheduler::new(pool);
+        let queue = self.planned_queue(now);
+        let assigned = queue
+            .iter()
+            .filter(|e| plan.assignments.iter().any(|a| a.job == e.order.job));
+        for order in assigned.map(|e| &e.order) {
+            sched.insert_running(&order.job, &order.requirements);
+        }
+        for job in self.planned_running() {
+            sched.insert_running(&job.entry.order.job, &job.entry.order.requirements);
+        }
+        sched.free()
+    }
+
+    fn idle_pool(&self) -> Free {
+        let pool = self.policy.policy().pool();
+        Free {
+            mem_mb: pool.mem_mb,
+            cpu: pool.cpu,
+        }
     }
 
     fn preferred_runner(&self, entry: &QueueEntry) -> Option<String> {
@@ -253,23 +265,19 @@ impl Engine {
             .filter(|view| view.online)
             .filter_map(|view| Some((view, suitable(entry, view, &self.site).ok()?)))
             .collect();
+        let req = &entry.order.requirements;
+        let mem_on = |view: &RunnerView| self.mem_with_services_mb(&view.name, req);
         let policy = self.policy.policy();
-        let idle = Free {
-            mem_mb: policy.pool().mem_mb,
-            cpu: policy.pool().cpu,
-        };
-        let ranked = policy.rank_runners(entry, fitting, idle);
+        let ranked = policy.rank_runners(entry, fitting, self.idle_pool(), &mem_on);
         ranked.first().map(|r| r.candidate.0.name.clone())
     }
 
-    fn leftover(&self, runner: &str, entry: &QueueEntry, free: (u64, u32)) -> Option<Leftover> {
+    fn leftover(&self, runner: &str, entry: &QueueEntry, free: Free) -> Option<Leftover> {
         let caps = &self.runners.get(runner)?.caps;
         let pool = self.policy.policy().pool();
-        let capacity = (caps.mem_mb.min(pool.mem_mb), caps.cpu.min(pool.cpu));
-        let services = self.pending_service_mb(runner, &entry.order.requirements);
         let req = &entry.order.requirements;
-        let mem_mb = req.mem_mb.saturating_add(services);
-        Some(Leftover::after(capacity, free, mem_mb, req.cpu))
+        let mem_mb = self.mem_with_services_mb(runner, req);
+        Some(Leftover::on(caps, pool, free, mem_mb, req.cpu))
     }
 
     pub(crate) async fn capabilities(&self, conn: ConnId, client: &Client, q: CapabilitiesQuery) {

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{caps, entry, idle, policy, runner};
+use common::{caps, declared_mem, entry, idle, policy, runner};
 use lr_core::{
     Capabilities, Condition, Policy, QueueEntry, RulePolicy, RunnerRule, RunnerView, Zone,
 };
@@ -27,7 +27,8 @@ fn default_runner_ranking_is_zone_then_memory_cores_name() {
     let zones = [Zone::Lan, Zone::Local, Zone::Local, Zone::Local];
     let candidates: Vec<(&RunnerView, Zone)> = runners.iter().zip(zones).collect();
     let p = policy(8192, 8);
-    let ranked = p.rank_runners(&entry("j", "agent", 0), candidates, idle(&p));
+    let e = entry("j", "agent", 0);
+    let ranked = p.rank_runners(&e, candidates, idle(&p), &declared_mem(&e));
     let names: Vec<&str> = ranked.iter().map(|r| r.candidate.0.name.as_str()).collect();
     assert_eq!(names, ["d", "a", "b", "c"]);
     assert!(ranked
@@ -46,7 +47,7 @@ fn runner_order_is_the_first_key_and_a_rule_replaces_it() {
     let zones = [Zone::Lan, Zone::Local, Zone::Local, Zone::Local];
     let candidates = || -> Vec<(&RunnerView, Zone)> { runners.iter().zip(zones).collect() };
     let names = |p: &RulePolicy, e: &QueueEntry| -> Vec<String> {
-        p.rank_runners(e, candidates(), idle(p))
+        p.rank_runners(e, candidates(), idle(p), &declared_mem(e))
             .iter()
             .map(|r| r.candidate.0.name.clone())
             .collect()
@@ -58,7 +59,7 @@ fn runner_order_is_the_first_key_and_a_rule_replaces_it() {
     let other = entry("k", "agent", 0);
     assert_eq!(names(&p, &of_x), ["c", "d", "a", "b"]);
     assert_eq!(
-        p.rank_runners(&of_x, candidates(), idle(&p))[0].reason,
+        p.rank_runners(&of_x, candidates(), idle(&p), &declared_mem(&of_x))[0].reason,
         "runner order"
     );
     p.runner_rules.push(RunnerRule {
@@ -71,7 +72,7 @@ fn runner_order_is_the_first_key_and_a_rule_replaces_it() {
     });
     assert_eq!(names(&p, &of_x), ["b", "d", "a", "c"]);
     assert_eq!(
-        p.rank_runners(&of_x, candidates(), idle(&p))[0].reason,
+        p.rank_runners(&of_x, candidates(), idle(&p), &declared_mem(&of_x))[0].reason,
         "runner rule `x-first`"
     );
     assert_eq!(names(&p, &other), ["c", "d", "a", "b"]);

@@ -94,20 +94,21 @@ pub fn sort_by_preference(candidates: &mut [(&RunnerView, Zone)], zone_order: &[
 
 /// Sorts suitable runners by `stages`, what one finds equal by the next; runners equal on every
 /// stage are compared by the same stages over their whole capacity, and then keep their order.
-/// The leftover of a runner is what `req` leaves of its capacity within `pool`, of which at
-/// most `free` is free.
+/// The leftover of a runner is [`Leftover::on`] of `pool` and `free` after an order of `cpu`
+/// cores and the memory `mem_on` gives for that runner.
 pub fn sort_by_stages(
     candidates: &mut [(&RunnerView, Zone)],
     stages: &[RunnerStage],
-    req: &Requirements,
     pool: &PoolLimits,
     free: Free,
+    mem_on: &dyn Fn(&RunnerView) -> u64,
+    cpu: u32,
 ) {
     candidates.sort_by_cached_key(|(runner, zone)| {
         let whole = (runner.caps.mem_mb, runner.caps.cpu);
-        let usable = (whole.0.min(pool.mem_mb), whole.1.min(pool.cpu));
-        let now = Leftover::after(usable, (free.mem_mb, free.cpu), req.mem_mb, req.cpu);
-        let idle = Leftover::after(whole, whole, req.mem_mb, req.cpu);
+        let mem_mb = mem_on(runner);
+        let now = Leftover::on(&runner.caps, pool, free, mem_mb, cpu);
+        let idle = Leftover::after(whole, whole, mem_mb, cpu);
         [now, idle].map(|left| {
             stages
                 .iter()

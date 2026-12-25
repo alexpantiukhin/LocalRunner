@@ -17,6 +17,8 @@ pub(crate) struct HeldPool<'a> {
     pub(crate) inner: &'a dyn Policy,
     pub(crate) pool: PoolLimits,
     pub(crate) held_mb: u64,
+    pub(crate) engine: &'a Engine,
+    pub(crate) now: Timestamp,
 }
 
 impl Policy for HeldPool<'_> {
@@ -51,8 +53,16 @@ impl Policy for HeldPool<'_> {
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
         free: Free,
+        mem_on: &dyn Fn(&RunnerView) -> u64,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
-        self.inner.rank_runners(entry, candidates, free)
+        self.inner.rank_runners(entry, candidates, free, mem_on)
+    }
+
+    fn order_mem_mb(&self, entry: &QueueEntry, runner: &RunnerView) -> u64 {
+        let req = &entry.order.requirements;
+        self.engine
+            .mem_with_services_mb(&runner.name, req)
+            .saturating_sub(self.engine.planned_service_mb(self.now, req))
     }
 
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
@@ -162,16 +172,28 @@ impl Engine {
             .map_or(0, |slot| service_cost_mb(slot, req, true))
     }
 
+    /// Memory an order of `req` takes on `runner` with the services it would start there.
+    pub(crate) fn mem_with_services_mb(&self, runner: &str, req: &Requirements) -> u64 {
+        req.mem_mb
+            .saturating_add(self.pending_service_mb(runner, req))
+    }
+
+    /// The service memory the planner adds to an order of `req` before it has a runner: the
+    /// cheapest over the runners that serve at `now` (see [`cheapest_service_mb`]).
+    pub(crate) fn planned_service_mb(&self, now: Timestamp, req: &Requirements) -> u64 {
+        let taking = self.runners.values().filter(|s| s.serves(now));
+        cheapest_service_mb(taking, req, true)
+    }
+
     /// The queue as the planner sees it: an order that needs services asks for their memory
     /// as well, on the cheapest runner that serves at `now` (see [`cheapest_service_mb`]);
     /// the waiting slots of unmanaged runners follow.
     pub(crate) fn planned_queue(&self, now: Timestamp) -> Vec<QueueEntry> {
-        let taking: Vec<&RunnerSlot> = self.runners.values().filter(|s| s.serves(now)).collect();
         self.queue
             .iter()
             .map(|j| {
                 let req = &j.entry.order.requirements;
-                let extra = cheapest_service_mb(taking.iter().copied(), req, true);
+                let extra = self.planned_service_mb(now, req);
                 with_extra(j.entry.clone(), extra)
             })
             .chain(self.slot_entries())
@@ -218,9 +240,7 @@ impl Engine {
     ) -> Plan {
         let mut entries = self.planned_queue(now);
         if let Some(entry) = extra {
-            let taking: Vec<&RunnerSlot> =
-                self.runners.values().filter(|s| s.serves(now)).collect();
-            let mb = cheapest_service_mb(taking, &entry.order.requirements, true);
+            let mb = self.planned_service_mb(now, &entry.order.requirements);
             entries.push(with_extra(entry, mb));
         }
         let running = self.planned_running();
@@ -235,6 +255,8 @@ impl Engine {
             inner,
             pool,
             held_mb,
+            engine: self,
+            now,
         };
         let mut excluded: BTreeSet<String> = BTreeSet::new();
         loop {

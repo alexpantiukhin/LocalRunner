@@ -1,7 +1,9 @@
 //! The stages that compare brokers and the runners inside a broker: what the first stage finds
 //! equal, the next one decides.
 
+use crate::matching::Capabilities;
 use crate::model::Zone;
+use crate::scheduler::{Free, PoolLimits};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -178,6 +180,20 @@ pub struct Leftover {
 }
 
 impl Leftover {
+    /// What an order of `mem_mb` and `cpu` leaves on a runner with `caps`, of whose capacity
+    /// within `pool` at most `free` is free. `mem_mb` includes the services the order would
+    /// start on that runner.
+    pub fn on(
+        caps: &Capabilities,
+        pool: &PoolLimits,
+        free: Free,
+        mem_mb: u64,
+        cpu: u32,
+    ) -> Leftover {
+        let usable = (caps.mem_mb.min(pool.mem_mb), caps.cpu.min(pool.cpu));
+        Leftover::after(usable, (free.mem_mb, free.cpu), mem_mb, cpu)
+    }
+
     /// What is left of `capacity` (memory in MB, cores), of which at most `free` is free now,
     /// after an order of `mem_mb` and `cpu`.
     pub fn after(capacity: (u64, u32), free: (u64, u32), mem_mb: u64, cpu: u32) -> Leftover {

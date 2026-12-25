@@ -101,9 +101,10 @@ impl<'a> Planner<'a> {
         sched.can_grant(&entry.order.job, &entry.order.requirements)?;
         let running: Vec<&QueueEntry> = slots.iter().map(|s| s.entry).collect();
         self.policy.gate(entry, &running)?;
+        let mem_on = |runner: &RunnerView| self.policy.order_mem_mb(entry, runner);
         Ok(self
             .policy
-            .rank_runners(entry, free, sched.free())
+            .rank_runners(entry, free, sched.free(), &mem_on)
             .into_iter()
             .map(|r| r.candidate)
             .collect())
