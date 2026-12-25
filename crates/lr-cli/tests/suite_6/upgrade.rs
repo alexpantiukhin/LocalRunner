@@ -3430,3 +3430,26 @@ async fn an_update_of_the_broker_service_alone_checks_its_files_first() {
     assert_eq!(not_checked(&o).len(), 1, "{:?}", o.said);
     assert!(o.events.contains(&"update service".to_string()));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_moved_to_stages_by_hand_while_the_upgrade_waited_is_kept_and_the_upgrade_goes_on()
+{
+    let mine = "[brokers]\nstage = [{ by = \"load\", metric = \"jobs\" }] # mine\n";
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(("hub-policy.toml".into(), mine.into()));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert!(!o.copies.is_empty());
+    assert_eq!(seen_at(&o, "start hub"), [mine.to_string()]);
+    assert_eq!(o.left, [("hub-policy.toml".to_string(), mine.to_string())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_keys_that_appear_while_the_upgrade_waited_replace_nothing() {
+    let mut c = policy_case("[brokers]\n");
+    c.changed_at_stop = Some(("hub-policy.toml".into(), OLD_POLICY.into()));
+    let o = run(c).await;
+    assert!(o.result.clone().unwrap_err().contains("nothing replaced"));
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert_eq!(policy_left(&o), OLD_POLICY);
+}
