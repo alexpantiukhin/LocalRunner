@@ -118,7 +118,7 @@ pub fn plan_edit(layout: &Layout, args: &EditArgs) -> Result<Change, String> {
 
 /// `config set` or `config unset` on this machine, with the elevation of this OS.
 pub async fn edit(layout: &Layout, args: EditArgs, elevated_child: bool) -> Result<i32, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let (mut out, mut err) = (super::slow::stdout(), super::slow::stderr());
     edit_with(
         layout,
         args,

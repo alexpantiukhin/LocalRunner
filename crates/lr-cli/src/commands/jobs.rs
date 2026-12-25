@@ -552,7 +552,7 @@ pub async fn submit(
         intake_wait_s: intake_wait(wait, args.no_intake_check),
         dry_run: args.dry_run,
     };
-    let mut stdout = std::io::stdout();
+    let mut stdout = super::slow::stdout();
     let mut placed: Option<String> = None;
     let code = submit_on(client, req, json, &cli_redactor(layout), &mut |text| {
         let _ = stdout.write_all(text.as_bytes());
@@ -565,7 +565,7 @@ pub async fn submit(
     if code == 0 && detach && !wait && !json && !quiet {
         if let Some(job) = placed {
             let _ = write!(
-                std::io::stderr(),
+                super::slow::stderr(),
                 "{}",
                 detach_hint(&JobId(job), profile.as_deref(), &label)
             );
@@ -603,7 +603,7 @@ pub async fn submit_on(
             ));
         }
         CliReply::Submitted { job, warnings } => {
-            print_warnings(&warnings, &mut std::io::stderr());
+            print_warnings(&warnings, &mut super::slow::stderr());
             job
         }
         CliReply::DryRun {
@@ -717,7 +717,7 @@ pub async fn wait(
     client.send(&CliRequest::Wait { job: job.clone() }).await?;
     let redactor = cli_redactor(layout);
     let place = Arc::new(std::sync::Mutex::new(Place::default()));
-    let mut stderr = std::io::stderr();
+    let mut stderr = super::slow::stderr();
     let mut tail = Tail::new(WAIT_TAIL_LINES);
     let pulse = Arc::new(super::wait_events::Pulse::default());
     let watch = {
@@ -735,7 +735,7 @@ pub async fn wait(
     };
     let got = std::cell::Cell::new(false);
     let ended = if full && !json {
-        let mut stdout = std::io::stdout();
+        let mut stdout = super::slow::stdout();
         let mut sink = super::wait_events::voiced(&pulse, |text: &str| {
             got.set(true);
             let _ = stdout.write_all(text.as_bytes());
@@ -774,7 +774,7 @@ pub async fn wait(
                 let _ = stderr.write_all(body.as_bytes());
             }
             false => {
-                let mut stdout = std::io::stdout();
+                let mut stdout = super::slow::stdout();
                 let _ = stdout.write_all(body.as_bytes());
                 let _ = stdout.flush();
             }
@@ -840,9 +840,9 @@ async fn replay_stored_log(
         if !full {
             tail.push(text);
         } else if json {
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = super::slow::stderr().write_all(text.as_bytes());
         } else {
-            let mut stdout = std::io::stdout();
+            let mut stdout = super::slow::stdout();
             let _ = stdout.write_all(text.as_bytes());
             let _ = stdout.flush();
         }

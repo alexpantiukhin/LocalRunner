@@ -329,6 +329,7 @@ pub use windows::OutputChannel;
 #[cfg(windows)]
 mod windows {
     use super::{channel_pipes, child_args, elevated_command_line, new_channel, printable};
+    use crate::commands::slow;
     use crate::os_service::quote::windows_command_line;
     use crate::os_service::Os;
     use std::fs::File;
@@ -897,8 +898,8 @@ mod windows {
         let channel = new_channel()?;
         let output = OutputChannel::open(
             &channel,
-            Box::new(std::io::stdout()),
-            Box::new(std::io::stderr()),
+            Box::new(slow::stdout()),
+            Box::new(slow::stderr()),
         )?;
         let parameters = windows_command_line(&child_args(args, Some(&channel)));
         match run_as_admin(exe, &parameters) {

@@ -243,7 +243,7 @@ pub fn add(layout: &Layout, name: &str) -> Result<i32, String> {
         name,
         crate::host::in_container(),
         &machine,
-        &mut std::io::stdout(),
+        &mut super::slow::stdout(),
     )
 }
 

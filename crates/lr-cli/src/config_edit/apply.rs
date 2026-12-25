@@ -529,7 +529,10 @@ pub async fn run_change(
     opts: ApplyOpts,
     elevator: &dyn Elevator,
 ) -> Result<i32, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let (mut out, mut err) = (
+        crate::commands::slow::stdout(),
+        crate::commands::slow::stderr(),
+    );
     run_change_with(
         layout, target, change, opts, elevator, &LiveRoles, &mut out, &mut err,
     )

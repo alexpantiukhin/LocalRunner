@@ -6,6 +6,7 @@
 //! most 30 s, also before a broker run by the OS service manager, which answers that it stays.
 
 use super::confirm::{proceed, Console, Stdio, Strength};
+use super::slow::{Step, Ticker};
 use super::stop_window::StopWindow;
 use super::upgrade_pool::{channel_failure, unset, LinkAnswer};
 use crate::ipc_client::IpcClient;
@@ -461,6 +462,10 @@ pub trait Roles: Send + Sync {
     /// Prints a line of the report of `down`.
     fn say(&self, line: &str) {
         println!("{line}");
+    }
+    /// Names what is done now until the result is dropped, with the lines of `ticker`.
+    fn step(&self, ticker: Ticker) -> Step {
+        super::slow::open(ticker)
     }
     /// Whether a line can be rewritten in place, so a wait is shown live.
     fn is_live(&self) -> bool {

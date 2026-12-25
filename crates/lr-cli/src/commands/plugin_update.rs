@@ -304,25 +304,25 @@ pub fn describe(plugin: &Installed, new: &str) -> String {
     )
 }
 
-/// Updates every copy of `plugins`; one line per copy, `ok ...` or `warn ...` with the command
-/// to repeat when a step failed.
-pub fn run_updates(agents: &dyn Agents, plugins: &[Installed]) -> Vec<String> {
-    plugins
-        .iter()
-        .map(|p| {
-            for step in update_steps(p) {
-                if let Err(e) = agents.run(&step) {
-                    return format!(
-                        "warn  plugin {} in {} was not updated: {e}; run: {}",
-                        p.id,
-                        p.agent.program(),
-                        step.line()
-                    );
-                }
-            }
-            format!("ok    plugin {} in {} updated", p.id, p.agent.program())
-        })
-        .collect()
+fn update(agents: &dyn Agents, p: &Installed) -> String {
+    for step in update_steps(p) {
+        if let Err(e) = agents.run(&step) {
+            return format!(
+                "warn  plugin {} in {} was not updated: {e}; run: {}",
+                p.id,
+                p.agent.program(),
+                step.line()
+            );
+        }
+    }
+    format!("ok    plugin {} in {} updated", p.id, p.agent.program())
+}
+
+/// Updates every copy of `plugins` and hands `emit` one line per copy as soon as it is done:
+/// `ok ...`, or `warn ...` with the command to repeat when a step failed.
+pub fn run_updates(agents: &dyn Agents, plugins: &[Installed], emit: &mut dyn FnMut(&str)) {
+    let lines: Vec<String> = plugins.iter().map(|p| update(agents, p)).collect();
+    lines.iter().for_each(|l| emit(l));
 }
 
 /// Which copies `--plugins` names: `all`, `none`, or a list of `user`, `project` (every
@@ -394,17 +394,6 @@ pub fn is_other_project(p: &Installed, here: Option<&std::path::Path>) -> bool {
     }
 }
 
-/// [`offer_updates_for`] with no choice of copies and no current project.
-pub fn offer_updates(
-    agents: &dyn Agents,
-    new: &str,
-    yes: bool,
-    dry_run: bool,
-    console: &mut super::confirm::Console<'_>,
-) -> Vec<String> {
-    offer_updates_for(agents, new, yes, dry_run, None, None, console)
-}
-
 /// The plugin step of `upgrade`: the copies older than `new` are listed; with `dry_run` that is
 /// all. `selection` (`--plugins`) is the answer: only the copies it names are updated, without a
 /// question. Without it the copies of other repositories (project scope, a project other than
@@ -412,7 +401,9 @@ pub fn offer_updates(
 /// rest. Without a terminal and without `--yes`, or after a no, the lines say what is left and
 /// the commands to run. An agent with no older copy has one line that says why: it is not in
 /// `PATH`, its list command failed, it has no copy, or its copies are current. With
-/// `--plugins none` no agent is asked and one line says that the step is skipped.
+/// `--plugins none` no agent is asked and one line says that the step is skipped. `emit` gets each
+/// line as soon as it is known.
+#[allow(clippy::too_many_arguments)]
 pub fn offer_updates_for(
     agents: &dyn Agents,
     new: &str,
@@ -421,22 +412,23 @@ pub fn offer_updates_for(
     selection: Option<&Selection>,
     here: Option<&std::path::Path>,
     console: &mut super::confirm::Console<'_>,
-) -> Vec<String> {
+    emit: &mut dyn FnMut(&str),
+) {
     if let Some(Selection::None) = selection {
-        return vec!["note  plugins: skipped (--plugins none)".to_string()];
+        emit("note  plugins: skipped (--plugins none)");
+        return;
     }
     let listings = survey(agents);
     let all_old = outdated(&copies(&listings), new);
-    let status = listings
+    if !all_old.is_empty() {
+        offer_copies(
+            agents, all_old, new, yes, dry_run, selection, here, console, emit,
+        );
+    }
+    listings
         .iter()
-        .filter_map(|(agent, listing)| agent_line(*agent, listing, new));
-    let mut lines = if all_old.is_empty() {
-        Vec::new()
-    } else {
-        offer_copies(agents, all_old, new, yes, dry_run, selection, here, console)
-    };
-    lines.extend(status);
-    lines
+        .filter_map(|(agent, listing)| agent_line(*agent, listing, new))
+        .for_each(|line| emit(&line));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +441,8 @@ fn offer_copies(
     selection: Option<&Selection>,
     here: Option<&std::path::Path>,
     console: &mut super::confirm::Console<'_>,
-) -> Vec<String> {
+    emit: &mut dyn FnMut(&str),
+) {
     let (old, left): (Vec<Installed>, Vec<Installed>) = match selection {
         Some(s) => all_old.into_iter().partition(|p| s.takes(p)),
         None => all_old
@@ -464,7 +457,7 @@ fn offer_copies(
             })
             .collect()
     };
-    let mut lines = describe_all(&old);
+    let lines = describe_all(&old);
     let mut apart: Vec<String> = Vec::new();
     for p in &left {
         let commands: Vec<String> = update_steps(p).iter().map(Step::line).collect();
@@ -481,16 +474,13 @@ fn offer_copies(
         ));
     }
     if dry_run {
-        lines.extend(apart);
-        return lines;
+        lines.iter().chain(&apart).for_each(|l| emit(l));
+        return;
     }
-    if old.is_empty() {
-        return apart;
-    }
-    if selection.is_some() {
-        let mut report = run_updates(agents, &old);
-        report.extend(apart);
-        return report;
+    if old.is_empty() || selection.is_some() {
+        run_updates(agents, &old, emit);
+        apart.iter().for_each(|l| emit(l));
+        return;
     }
     for l in &lines {
         let _ = writeln!(console.out, "{l}");
@@ -503,14 +493,13 @@ fn offer_copies(
         console,
     );
     if matches!(go, Ok(true)) {
-        let mut report = run_updates(agents, &old);
-        report.extend(apart);
-        return report;
+        run_updates(agents, &old, emit);
+        apart.iter().for_each(|l| emit(l));
+        return;
     }
-    lines.clear();
     for p in &old {
         let commands: Vec<String> = update_steps(p).iter().map(Step::line).collect();
-        lines.push(format!(
+        emit(&format!(
             "warn  plugin {} in {} is {}, the binary is {new}; update it: {}",
             p.id,
             p.agent.program(),
@@ -518,6 +507,5 @@ fn offer_copies(
             commands.join(" && ")
         ));
     }
-    lines.extend(apart);
-    lines
+    apart.iter().for_each(|l| emit(l));
 }

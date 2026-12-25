@@ -240,6 +240,7 @@ struct Outcome {
     dashboard_starts: usize,
     started_from: Vec<std::path::PathBuf>,
     lived: Vec<String>,
+    steps: Vec<String>,
     events: Vec<String>,
     unmanaged_asked: Vec<bool>,
     policy_at: Vec<(String, String)>,
@@ -393,6 +394,7 @@ async fn run(case: Case) -> Outcome {
         out,
         said: roles.said(),
         lived,
+        steps: roles.steps.lock().unwrap().clone(),
         events,
         said_err: roles.said_err(),
         service_starts,
@@ -559,6 +561,51 @@ async fn upgrade_drains_the_runner_replaces_the_binary_and_starts_it_from_the_in
     assert!(o.copies[0].contains("new") && o.copies[0].contains("bin"));
     assert_eq!(o.started.len(), 1, "{:?}", o.started);
     assert_eq!(&o.started[0][..3], ["runner", "run", "--name"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_long_step_of_the_upgrade_names_itself() {
+    let mut c = hub_case();
+    c.running = running(true, true, &["r1"]);
+    c.dashboard = true;
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(
+        o.steps,
+        [
+            "reading the services of this machine",
+            "checking the settings",
+            "stopping r1",
+            "waiting for r1 to exit",
+            "waiting for the runners to stop",
+            "stopping the hub",
+            "stopping the broker",
+            "checking the settings",
+            "replacing the binary",
+            "starting the broker",
+            "starting the hub",
+            "starting the runners",
+            "starting the dashboard",
+            "waiting for the runners to reconnect",
+            "checking the job hooks",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_steps_on_services_and_on_the_jobs_name_themselves() {
+    let mut c = busy_case();
+    c.broker_service = true;
+    c.service_runner = Some(Some(true));
+    c.answers = 3;
+    let o = run(c).await;
+    for name in [
+        "updating the broker service",
+        "starting the runner services",
+        "reading how the jobs ended",
+    ] {
+        assert!(o.steps.iter().any(|s| s == name), "{name}: {:?}", o.steps);
+    }
 }
 
 #[tokio::test(start_paused = true)]

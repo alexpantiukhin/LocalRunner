@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
@@ -106,6 +107,8 @@ pub struct FakeRoles {
     pub update: Mutex<Option<Update>>,
     /// The roles that answer after they were started.
     pub answering: Mutex<RunningRoles>,
+    /// The names of the steps, in order.
+    pub steps: Mutex<Vec<String>>,
 }
 
 impl FakeRoles {
@@ -156,6 +159,7 @@ impl FakeRoles {
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
+            steps: Mutex::default(),
         }
     }
 
@@ -292,6 +296,11 @@ impl Roles for FakeRoles {
 
     fn say(&self, line: &str) {
         self.said.lock().unwrap().push(line.to_string());
+    }
+
+    fn step(&self, ticker: Ticker) -> Step {
+        self.steps.lock().unwrap().push(ticker.name().to_string());
+        Step::default()
     }
 
     fn is_live(&self) -> bool {

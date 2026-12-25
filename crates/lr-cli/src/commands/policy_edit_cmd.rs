@@ -402,7 +402,7 @@ pub fn plan_record(layout: &Layout, args: &RecordArgs) -> Result<(Change, usize)
 
 /// A record command on this machine, with the elevation of this OS.
 pub async fn edit(layout: &Layout, args: RecordArgs, elevated_child: bool) -> Result<i32, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let (mut out, mut err) = (super::slow::stdout(), super::slow::stderr());
     edit_with(
         layout,
         args,

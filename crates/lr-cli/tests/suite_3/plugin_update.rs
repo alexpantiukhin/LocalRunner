@@ -1,6 +1,6 @@
 use lr_cli::commands::plugin_update::{
-    detect, offer_updates, offer_updates_for, outdated, parse_claude_list, parse_codex_list,
-    run_updates, update_steps, Agent, Agents, Selection, Step,
+    detect, offer_updates_for, outdated, parse_claude_list, parse_codex_list, run_updates,
+    update_steps, Agent, Agents, Installed, Selection, Step,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -146,7 +146,7 @@ fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_comm
         missing: None,
         empty: None,
     };
-    let report = run_updates(&fake, &found[1..]);
+    let report = updated(&fake, &found[1..]);
     assert!(report[0].starts_with("ok"), "{report:?}");
     assert_eq!(fake.calls.borrow().len(), 2);
     let failing = Fake {
@@ -155,12 +155,50 @@ fn an_update_runs_its_steps_in_order_and_a_failed_step_is_reported_with_the_comm
         missing: None,
         empty: None,
     };
-    let report = run_updates(&failing, &found[1..]);
+    let report = updated(&failing, &found[1..]);
     assert!(report[0].starts_with("warn"), "{report:?}");
     assert!(
         report[0].contains("claude plugin update localrunner@al-localrunner"),
         "{report:?}"
     );
+}
+
+fn updated(agents: &dyn Agents, copies: &[Installed]) -> Vec<String> {
+    let mut lines = Vec::new();
+    run_updates(agents, copies, &mut |l| lines.push(l.to_string()));
+    lines
+}
+
+fn offer_updates(
+    agents: &dyn Agents,
+    new: &str,
+    yes: bool,
+    dry_run: bool,
+    console: &mut lr_cli::commands::confirm::Console<'_>,
+) -> Vec<String> {
+    offered(agents, new, (yes, dry_run), None, None, console)
+}
+
+fn offered(
+    agents: &dyn Agents,
+    new: &str,
+    (yes, dry_run): (bool, bool),
+    selection: Option<&Selection>,
+    here: Option<&std::path::Path>,
+    console: &mut lr_cli::commands::confirm::Console<'_>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    offer_updates_for(
+        agents,
+        new,
+        yes,
+        dry_run,
+        selection,
+        here,
+        console,
+        &mut |l| lines.push(l.to_string()),
+    );
+    lines
 }
 
 fn console<'a>(
@@ -344,11 +382,10 @@ fn quiet_at(
 ) -> Vec<String> {
     let (mut input, mut out) = (std::io::Cursor::new(b"yes\n".to_vec()), Vec::new());
     let here = here.map(PathBuf::from);
-    offer_updates_for(
+    offered(
         fake,
         new,
-        false,
-        false,
+        (false, false),
         selection,
         here.as_deref(),
         &mut console(true, &mut input, &mut out),
@@ -459,11 +496,10 @@ fn plugins_none_runs_no_plugin_command_and_says_so() {
     for dry_run in [false, true] {
         let fake = fresh();
         let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
-        let lines = offer_updates_for(
+        let lines = offered(
             &fake,
             "0.13.0",
-            true,
-            dry_run,
+            (true, dry_run),
             Some(&Selection::None),
             None,
             &mut console(true, &mut input, &mut out),
