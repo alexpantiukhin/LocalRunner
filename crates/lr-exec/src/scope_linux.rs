@@ -1160,7 +1160,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_step_that_wants_more_than_its_quota_is_held_back() {
-        use lr_abstractions::{stop_signal, JobEvent, JobOutput, JobSpec, JobStep, ProcessRunner};
+        use lr_abstractions::{stop_signal, JobEvent, JobOutput, JobSpec, ProcessRunner};
         struct Quiet;
         #[async_trait::async_trait]
         impl JobOutput for Quiet {
@@ -1188,7 +1188,7 @@ mod tests {
             continue_on_failure: false,
             requires_env: Vec::new(),
         };
-        let mut spec = JobSpec::new(lr_core::JobId("burn".into()), 60, vec![JobStep::from(step)]);
+        let mut spec = JobSpec::new(lr_core::JobId("burn".into()), 60, vec![step]);
         spec.cwd = std::env::temp_dir();
         spec.limits = ResourceLimits {
             cpu_millis: Some(1000),
