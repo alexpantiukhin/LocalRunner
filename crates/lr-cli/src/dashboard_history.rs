@@ -4,7 +4,9 @@
 
 use crate::commands::history_cmd::{is_moved, is_rejected};
 use crate::dashboard_model::{try_read_history, HISTORY_LIMIT};
+use crate::dashboard_reads::Got;
 use crate::ipc_client::IpcClient;
+use async_trait::async_trait;
 use lr_abstractions::{HistorySearch, HistoryWindow};
 use lr_core::{JobState, Timestamp};
 use lr_proto::{
@@ -107,17 +109,19 @@ pub struct HistoryRun {
 }
 
 /// One page of the merged history.
-pub struct HistorySlice {
+pub(crate) struct HistorySlice {
     /// The orders of the page, newest first.
-    pub runs: Vec<HistoryRun>,
+    pub(crate) runs: Vec<HistoryRun>,
     /// How many orders the search matches in all. `None` when a broker does not report its
     /// total, which leaves the history without paging.
-    pub total: Option<u64>,
+    pub(crate) total: Option<u64>,
     /// Whether `total` is an upper bound: it counts moved records whose final record may lie in
     /// the part of the history that was not read.
-    pub approximate: bool,
+    pub(crate) approximate: bool,
     /// The brokers whose history could not be read.
-    pub silent: Vec<SilentBroker>,
+    pub(crate) silent: Vec<SilentBroker>,
+    /// The brokers of `silent` whose runs here are from an older answer.
+    pub(crate) old: BTreeSet<String>,
 }
 
 type OrderKey<'a> = (&'a str, &'a str);
@@ -126,11 +130,57 @@ fn order_of(d: &JobDetail) -> OrderKey<'_> {
     (&d.summary.job.0, &d.summary.client_label)
 }
 
-struct BrokerHistory {
+/// How far the history of a broker is read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Until {
+    /// One page.
+    Page,
+    /// This many finished orders.
+    Ended(u64),
+    /// All the broker serves.
+    All,
+    /// The runs that finished at this time.
+    Back(Timestamp),
+}
+
+/// How the history of a broker is read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Depth {
+    size: u64,
+    from_start: bool,
+    until: Until,
+}
+
+/// Reads the histories of brokers for one view.
+#[async_trait]
+pub(crate) trait HistoryReads: Sync {
+    /// Continues each of `held` to `depth`.
+    async fn read(&self, held: Vec<BrokerHistory>, depth: Depth) -> Vec<Got<BrokerHistory>>;
+}
+
+/// The reads of a command over its one connection, a broker at a time.
+pub(crate) struct OneClient<'a> {
+    pub(crate) client: &'a IpcClient,
+    pub(crate) filter: &'a StatusFilter,
+}
+
+#[async_trait]
+impl HistoryReads for OneClient<'_> {
+    async fn read(&self, held: Vec<BrokerHistory>, depth: Depth) -> Vec<Got<BrokerHistory>> {
+        let mut read = Vec::new();
+        for mut history in held {
+            let result = history.read_to(self.client, self.filter, depth).await;
+            read.push(result.map(|()| history).into());
+        }
+        read
+    }
+}
+
+/// The newest runs of one broker as far as they were read.
+#[derive(Clone)]
+pub(crate) struct BrokerHistory {
     name: String,
-    asked: bool,
     cards: Vec<JobDetail>,
-    first: usize,
     pos: u64,
     total: Option<u64>,
     moved: Option<u64>,
@@ -140,18 +190,53 @@ struct BrokerHistory {
 }
 
 impl BrokerHistory {
-    fn new(name: &str, asked: bool) -> BrokerHistory {
+    fn new(name: &str) -> BrokerHistory {
         BrokerHistory {
             name: name.to_string(),
-            asked,
             cards: Vec::new(),
-            first: 0,
             pos: 0,
             total: None,
             moved: None,
             unpaged: false,
             more: true,
             failed: None,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn read_so_far(&self) -> u64 {
+        self.pos
+    }
+
+    /// Reads on to `depth`. A failure after some runs were read keeps them and is told with
+    /// them; one before any is the error.
+    pub(crate) async fn read_to(
+        &mut self,
+        client: &IpcClient,
+        filter: &StatusFilter,
+        depth: Depth,
+    ) -> Result<(), String> {
+        while self.more {
+            if matches!(depth.until, Until::Back(at) if self.reaches(at)) {
+                break;
+            }
+            self.read_next(client, filter, depth.size, depth.from_start)
+                .await;
+            let enough = match depth.until {
+                Until::Page => true,
+                Until::Ended(want) => self.ended() >= want,
+                Until::All | Until::Back(_) => false,
+            };
+            if enough {
+                break;
+            }
+        }
+        match &self.failed {
+            Some(why) if self.pos == 0 => Err(why.clone()),
+            _ => Ok(()),
         }
     }
 
@@ -217,16 +302,75 @@ impl BrokerHistory {
     }
 }
 
+struct Held {
+    asked: bool,
+    first: usize,
+    history: BrokerHistory,
+    silent: Option<SilentBroker>,
+    old: bool,
+}
+
+impl Held {
+    fn new(name: &str, asked: bool) -> Held {
+        Held {
+            asked,
+            first: 0,
+            history: BrokerHistory::new(name),
+            silent: None,
+            old: false,
+        }
+    }
+
+    fn take(&mut self, got: Got<BrokerHistory>, first: bool) {
+        if let Some(missing) = got.missing {
+            self.silent = Some(missing.of(&self.history.name));
+            if let Some(value) = got.value.filter(|_| first) {
+                self.history = BrokerHistory::clone(&value);
+                self.old = true;
+            }
+            self.history.more = false;
+        } else if let Some(value) = got.value {
+            self.history = BrokerHistory::clone(&value);
+            self.silent = self.history.failed.clone().map(|note| SilentBroker {
+                broker: self.history.name.clone(),
+                note,
+                pending: false,
+            });
+        }
+        if first {
+            self.first = self.history.cards.len();
+        }
+    }
+}
+
+async fn read_held(
+    reads: &dyn HistoryReads,
+    held: &mut [Held],
+    depth: Depth,
+    first: bool,
+    wanted: impl Fn(&Held) -> bool,
+) -> bool {
+    let mut held: Vec<&mut Held> = held.iter_mut().filter(|h| wanted(h)).collect();
+    if held.is_empty() {
+        return false;
+    }
+    let asked = held.iter().map(|h| h.history.clone()).collect();
+    for (held, got) in held.iter_mut().zip(reads.read(asked, depth).await) {
+        held.take(got, first);
+    }
+    true
+}
+
 struct Folded {
     runs: Vec<HistoryRun>,
     folded: u64,
 }
 
-fn fold(brokers: &[BrokerHistory], whole: bool, search: &HistorySearch, now: Timestamp) -> Folded {
+fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -> Folded {
     let mut ends: BTreeMap<OrderKey<'_>, (Option<Timestamp>, usize, usize)> = BTreeMap::new();
     let mut moves: BTreeMap<OrderKey<'_>, Vec<(Option<Timestamp>, usize, usize)>> = BTreeMap::new();
     for (b, history) in brokers.iter().enumerate() {
-        for (i, d) in history.cards.iter().enumerate() {
+        for (i, d) in history.history.cards.iter().enumerate() {
             let at = (d.summary.finished_at, b, i);
             if is_moved(&d.summary) {
                 moves.entry(order_of(d)).or_default().push(at);
@@ -238,7 +382,7 @@ fn fold(brokers: &[BrokerHistory], whole: bool, search: &HistorySearch, now: Tim
     }
     moves.values_mut().for_each(|way| way.sort());
     let row_of = |b: usize, i: usize| {
-        let d = &brokers[b].cards[i];
+        let d = &brokers[b].history.cards[i];
         if !is_moved(&d.summary) {
             return (b, i);
         }
@@ -250,13 +394,14 @@ fn fold(brokers: &[BrokerHistory], whole: bool, search: &HistorySearch, now: Tim
     let mut folded = 0;
     let mut runs = Vec::new();
     for (b, history) in brokers.iter().enumerate().filter(|(_, h)| h.asked) {
-        for i in 0..history.cards.len() {
+        for i in 0..history.history.cards.len() {
             let row = row_of(b, i);
             folded += u64::from(row != (b, i));
             if (whole && i >= history.first) || !taken.insert(row) {
                 continue;
             }
-            let (broker, detail) = (&brokers[row.0].name, &brokers[row.0].cards[row.1]);
+            let held = &brokers[row.0].history;
+            let (broker, detail) = (&held.name, &held.cards[row.1]);
             if !history_matches(search, broker, detail, now) {
                 continue;
             }
@@ -265,7 +410,7 @@ fn fold(brokers: &[BrokerHistory], whole: bool, search: &HistorySearch, now: Tim
                 broker: broker.clone(),
                 detail: detail.clone(),
                 moved_from: way
-                    .map(|&(_, b, _)| brokers[b].name.clone())
+                    .map(|&(_, b, _)| brokers[b].history.name.clone())
                     .filter(|b| b != broker)
                     .collect(),
             });
@@ -284,10 +429,9 @@ fn fold(brokers: &[BrokerHistory], whole: bool, search: &HistorySearch, now: Tim
 /// search each broker is read up to the end of the page; with one, all it serves is read. A
 /// window with no size and no offset keeps the first page of each broker whole. For an order of
 /// the page that only says `moved` every broker is read down to the time it was given back.
-pub async fn history_slice(
-    client: &IpcClient,
+pub(crate) async fn history_slice(
+    reads: &dyn HistoryReads,
     brokers: &[String],
-    filter: &StatusFilter,
     window: &HistoryWindow,
     now: Timestamp,
 ) -> HistorySlice {
@@ -296,25 +440,24 @@ pub async fn history_slice(
     let whole = plain && window.limit.is_none() && window.offset == 0;
     let limit = effective_limit(window.limit, HISTORY_LIMIT, HISTORY_LIMIT_MAX);
     let want = window.offset.saturating_add(limit);
-    let size = if plain {
-        want.min(HISTORY_LIMIT_MAX)
-    } else {
-        HISTORY_LIMIT_MAX
+    let depth = Depth {
+        size: if plain {
+            want.min(HISTORY_LIMIT_MAX)
+        } else {
+            HISTORY_LIMIT_MAX
+        },
+        from_start: window.offset == 0,
+        until: match (whole, plain) {
+            (true, _) => Until::Page,
+            (false, true) => Until::Ended(want),
+            (false, false) => Until::All,
+        },
     };
-    let from_start = window.offset == 0;
-    let mut read: Vec<BrokerHistory> = brokers
+    let mut read: Vec<Held> = brokers
         .iter()
-        .map(|b| BrokerHistory::new(b, search.broker.as_ref().is_none_or(|w| w == b)))
+        .map(|b| Held::new(b, search.broker.as_ref().is_none_or(|w| w == b)))
         .collect();
-    for broker in read.iter_mut().filter(|b| b.asked) {
-        loop {
-            broker.read_next(client, filter, size, from_start).await;
-            if !broker.more || whole || (plain && broker.ended() >= want) {
-                break;
-            }
-        }
-        broker.first = broker.cards.len();
-    }
+    read_held(reads, &mut read, depth, true, |h| h.asked).await;
     let page = |runs: Vec<HistoryRun>| -> Vec<HistoryRun> {
         if whole {
             return runs;
@@ -333,19 +476,17 @@ pub async fn history_slice(
             .filter(|r| is_moved(&r.detail.summary))
             .filter_map(|r| r.detail.summary.finished_at)
             .min();
-        let mut deeper = false;
         if let Some(at) = given_back {
-            for broker in read.iter_mut().filter(|b| b.more && !b.reaches(at)) {
-                deeper = true;
-                while broker.more && !broker.reaches(at) {
-                    broker.read_next(client, filter, size, from_start).await;
-                }
+            let deeper = Depth {
+                until: Until::Back(at),
+                ..depth
+            };
+            let short = |h: &Held| h.history.more && !h.history.reaches(at);
+            if read_held(reads, &mut read, deeper, false, short).await {
+                continue;
             }
         }
-        if deeper {
-            continue;
-        }
-        let asked = || read.iter().filter(|b| b.asked);
+        let asked = || read.iter().filter(|h| h.asked).map(|h| &h.history);
         let held: u64 = asked().filter_map(|b| b.total).sum();
         let total = match (asked().any(|b| b.unpaged), plain) {
             (true, _) => None,
@@ -359,21 +500,13 @@ pub async fn history_slice(
         let approximate = plain
             && unread().next().is_some()
             && (moved > merged.folded || unread().any(|b| b.moved.is_none()));
-        let silent = read
-            .iter()
-            .filter_map(|b| {
-                Some(SilentBroker {
-                    broker: b.name.clone(),
-                    note: b.failed.clone()?,
-                    pending: false,
-                })
-            })
-            .collect();
+        let old = read.iter().filter(|h| h.old);
         return HistorySlice {
             runs,
             total,
             approximate,
-            silent,
+            old: old.map(|h| h.history.name.clone()).collect(),
+            silent: read.into_iter().filter_map(|h| h.silent).collect(),
         };
     }
 }

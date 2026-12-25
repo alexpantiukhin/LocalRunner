@@ -7,13 +7,16 @@
 use crate::commands::history_cmd::moves_of;
 use crate::commands::jobs::hub;
 use crate::commands::log_cmd::cli_redactor;
-use crate::commands::view::{known_brokers, read};
-use crate::dashboard_history::retain_history;
+use crate::commands::view::{known_brokers, read, read_all};
+use crate::dashboard_history::{history_slice, retain_history};
 pub use crate::dashboard_model::{
     add_hub_orders, build_snapshot, build_snapshot_page, detail_of, finished_page, finished_runs,
     hub_orders, keep_last_known, HISTORY_LIMIT, ORDERS_WAIT,
 };
+use crate::dashboard_model::{assemble, available, now, number_queue, shown_queue_order};
+use crate::dashboard_reads::{with_late_answers, Desk};
 use crate::ipc_client::IpcClient;
+use crate::load_model::build_load;
 use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::{
@@ -23,12 +26,13 @@ use lr_core::JobId;
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
 use lr_obs::Redactor;
 use lr_proto::{
-    CancelTarget, CliReply, CliRequest, DashboardEvent, DashboardSnapshot, QueueEvent, ReadReply,
-    ReadRequest, RunnerFit, StatusFilter,
+    BrokerStatus, CancelTarget, CliReply, CliRequest, DashboardEvent, DashboardSnapshot,
+    QueueEvent, ReadReply, ReadRequest, RunnerFit, StatusFilter,
 };
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// How often the page is told to refresh when the hub does not relay its brokers' events (a
 /// hub older than [`CliRequest::Events`]).
@@ -61,6 +65,7 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 pub struct HubSource {
     layout: Layout,
     hub: Arc<dyn HubDial>,
+    desk: Arc<Desk>,
     last: std::sync::Mutex<Option<DashboardSnapshot>>,
 }
 
@@ -75,9 +80,17 @@ impl HubSource {
     pub fn with_dial(layout: Layout, hub: Arc<dyn HubDial>) -> HubSource {
         HubSource {
             layout,
+            desk: Arc::new(Desk::new(hub.clone())),
             hub,
             last: std::sync::Mutex::new(None),
         }
+    }
+
+    /// The brokers of the hub, those that were slow to answer last.
+    async fn brokers_by_speed(&self, client: &IpcClient) -> Result<Vec<BrokerStatus>, DataError> {
+        let mut brokers = known_brokers(client).await.map_err(unavailable)?;
+        brokers.sort_by_key(|b| self.desk.is_slow(&b.name));
+        Ok(brokers)
     }
 }
 
@@ -159,13 +172,22 @@ pub async fn log_copy(
     job: &JobId,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, DataError> {
+    let brokers = known_brokers(client).await.map_err(unavailable)?;
+    log_copy_from(client, &brokers, job, redactor).await
+}
+
+async fn log_copy_from(
+    client: &IpcClient,
+    brokers: &[BrokerStatus],
+    job: &JobId,
+    redactor: &Redactor,
+) -> Result<Vec<u8>, DataError> {
     let safe = !job.0.is_empty()
         && job.0.len() <= 64
         && job.0.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !safe {
         return Err(DataError::NotFound);
     }
-    let brokers = known_brokers(client).await.map_err(unavailable)?;
     for b in brokers.iter().filter(|b| b.available) {
         let req = ReadRequest::HistoryShow {
             job: job.clone(),
@@ -226,15 +248,22 @@ fn rows_of(broker: &str, fits: Vec<RunnerFit>) -> Vec<FitRow> {
 /// one the broker that has the job gives, `None` when it gives none.
 pub async fn fits_of(client: &IpcClient, job: &JobId) -> Result<Option<Vec<FitRow>>, DataError> {
     let brokers = known_brokers(client).await.map_err(unavailable)?;
-    let reachable: Vec<&lr_proto::BrokerStatus> = brokers.iter().filter(|b| b.available).collect();
+    fits_from(client, &available(&brokers), job).await
+}
+
+async fn fits_from(
+    client: &IpcClient,
+    reachable: &[String],
+    job: &JobId,
+) -> Result<Option<Vec<FitRow>>, DataError> {
     let mut holder = None;
-    for b in &reachable {
+    for name in reachable {
         let req = ReadRequest::Explain {
             job: job.clone(),
             client: None,
         };
-        if let Ok(ReadReply::Explain { fits, .. }) = read(client, &b.name, req).await {
-            holder = Some((b.name.clone(), fits));
+        if let Ok(ReadReply::Explain { fits, .. }) = read(client, name, req).await {
+            holder = Some((name.clone(), fits));
             break;
         }
     }
@@ -247,13 +276,15 @@ pub async fn fits_of(client: &IpcClient, job: &JobId) -> Result<Option<Vec<FitRo
     };
     if let Ok(ReadReply::Job(detail)) = read(client, &holder, shown).await {
         if let Some(needs) = detail.needs {
+            let asked = reachable.iter().map(|name| {
+                let needs = needs.clone();
+                (name.clone(), ReadRequest::Fits { needs })
+            });
+            let answers = read_all(client, asked.collect()).await;
             let mut rows = Vec::new();
-            for b in &reachable {
-                let req = ReadRequest::Fits {
-                    needs: needs.clone(),
-                };
-                if let Ok(ReadReply::Fits { fits }) = read(client, &b.name, req).await {
-                    rows.extend(rows_of(&b.name, fits));
+            for (name, answer) in reachable.iter().zip(answers) {
+                if let Ok(ReadReply::Fits { fits }) = answer {
+                    rows.extend(rows_of(name, fits));
                 }
             }
             if !rows.is_empty() {
@@ -301,16 +332,23 @@ impl DataSource for HubSource {
 
     async fn snapshot_page(&self, history: HistoryWindow) -> Result<DashboardSnapshot, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
-        let redactor = cli_redactor(&self.layout);
-        let snap = build_snapshot_page(
-            &client,
-            &StatusFilter::default(),
-            Some(history.clone()),
-            &redactor,
-        )
-        .await;
+        let brokers = known_brokers(&client).await;
+        let orders = hub_orders(&client).await;
         client.close().await;
-        let mut snap = snap.map_err(unavailable)?;
+        let brokers = brokers.map_err(unavailable)?;
+        let (taken_at, by) = (now(), Instant::now() + ANSWER_WITHIN);
+        let names = available(&brokers);
+        let reads = self.desk.history(by);
+        let (lives, slice) = tokio::join!(
+            self.desk.lives(&names, by),
+            history_slice(&reads, &names, &history, taken_at)
+        );
+        let runs = Some((history.clone(), slice));
+        let redactor = cli_redactor(&self.layout);
+        let mut snap = assemble(taken_at, brokers, lives, runs, &redactor);
+        add_hub_orders(&mut snap, orders, &StatusFilter::default());
+        let order = shown_queue_order(&snap);
+        number_queue(&mut snap, &order);
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         keep_last_known(&mut snap, last.as_ref());
         *last = Some(snap.clone());
@@ -319,19 +357,27 @@ impl DataSource for HubSource {
     }
 
     async fn subscribe(&self) -> Result<Box<dyn EventStream<DashboardEvent>>, DataError> {
-        events_of(self.hub.open().await.map_err(unavailable)?).await
+        let events = events_of(self.hub.open().await.map_err(unavailable)?).await?;
+        Ok(with_late_answers(self.desk.clone(), events))
     }
 
     async fn log(&self, job: &JobId) -> Result<Vec<u8>, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
-        let copy = log_copy(&client, job, &cli_redactor(&self.layout)).await;
+        let redactor = cli_redactor(&self.layout);
+        let copy = match self.brokers_by_speed(&client).await {
+            Ok(brokers) => log_copy_from(&client, &brokers, job, &redactor).await,
+            Err(e) => Err(e),
+        };
         client.close().await;
         copy
     }
 
     async fn explain(&self, job: &JobId) -> Result<Option<Vec<FitRow>>, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
-        let fits = fits_of(&client, job).await;
+        let fits = match self.brokers_by_speed(&client).await {
+            Ok(brokers) => fits_from(&client, &available(&brokers), job).await,
+            Err(e) => Err(e),
+        };
         client.close().await;
         fits
     }
@@ -345,9 +391,12 @@ impl DataSource for HubSource {
 
     async fn load(&self, query: LoadQuery) -> Result<serde_json::Value, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
-        let report = crate::load_model::build_load(&client, &query).await;
+        let brokers = known_brokers(&client).await;
         client.close().await;
-        serde_json::to_value(report.map_err(unavailable)?).map_err(unavailable)
+        let brokers = brokers.map_err(unavailable)?;
+        let by = Instant::now() + ANSWER_WITHIN;
+        let report = build_load(&self.desk, brokers, &query, by).await;
+        serde_json::to_value(report).map_err(unavailable)
     }
 
     async fn cancel(&self, job: &JobId, request: CancelRequest) -> Result<(), DataError> {

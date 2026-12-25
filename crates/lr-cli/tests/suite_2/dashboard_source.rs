@@ -9,8 +9,8 @@ use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
 use lr_obs::Redactor;
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, DashboardList, DashboardSnapshot, HubOrder, IpcChannel,
-    IpcOpenReply, JobSummary, LoadView, PoolLoad, QueueItem, ReadReply, ReadRequest, ReasonCode,
-    RejectReason, RunLoad, RunnerLoad, RunningView, StatusFilter, StatusView, PROTOCOL_VERSION,
+    IpcOpenReply, JobSummary, PoolLoad, QueueItem, ReadReply, ReadRequest, ReasonCode,
+    RejectReason, RunningView, StatusFilter, StatusView, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 
@@ -196,22 +196,6 @@ fn hub(
                     pools: vec![],
                 },
                 ReadRequest::Stats(_) => panic!("the dashboard asks no statistics"),
-                ReadRequest::Load(_) => ReadReply::Load(Box::new(LoadView {
-                    now: Timestamp(11_000),
-                    since: Timestamp(1_000),
-                    truncated: false,
-                    all: RunLoad::default(),
-                    runners: vec![RunnerLoad {
-                        runner: format!("r-{name}"),
-                        mem_mb: 2048,
-                        cpu: 2,
-                        load: RunLoad::default(),
-                        fits: None,
-                    }],
-                    clients: Vec::new(),
-                    rejected: None,
-                    pool: None,
-                })),
                 _ => ReadReply::NotFound { what: name.clone() },
             };
             CliReply::Read {
@@ -1239,33 +1223,6 @@ async fn the_snapshot_asks_no_stats_of_any_broker() {
         .filter(|r| matches!(r, CliRequest::Read(r) if matches!(r.request, ReadRequest::Stats(_))))
         .count();
     assert_eq!(stats, 0);
-}
-
-#[tokio::test]
-async fn hub_source_load_returns_a_report_with_each_broker_in_a_group() {
-    let (client, _) = fake_hub(hub(&["home", "office"], &[], Vec::new())).await;
-    let query = lr_abstractions::LoadQuery {
-        period_s: 3600,
-        ..lr_abstractions::LoadQuery::default()
-    };
-    let report = lr_cli::load_model::build_load(&client, &query)
-        .await
-        .unwrap();
-    let json = serde_json::to_value(&report).unwrap();
-    let names: Vec<&str> = json["brokers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| g["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["home", "office"]);
-    let runners: Vec<&str> = json["runners"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| g["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(runners, ["r-home", "r-office"]);
 }
 
 fn with_slot(inner: Answer) -> Answer {

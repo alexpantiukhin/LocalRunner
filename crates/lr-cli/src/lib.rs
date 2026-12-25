@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod dashboard_channel;
 pub mod dashboard_history;
 pub mod dashboard_model;
+mod dashboard_reads;
 pub mod doctor;
 pub mod facts;
 pub mod fs_files;

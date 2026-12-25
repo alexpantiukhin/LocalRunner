@@ -487,6 +487,8 @@ async fn the_statistics_leave_out_and_name_a_broker_that_has_not_answered() {
     assert_eq!(late(&mut events).await, "office");
     let (last, _) = report(&source).await;
     assert_eq!(names(&last), ["office", "home"]);
+    let runners: Vec<&str> = last.runners.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(runners, ["r-office", "r-home"]);
     assert!(last.pending.is_empty());
 }
 
