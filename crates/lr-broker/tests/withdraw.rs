@@ -135,13 +135,12 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         moved,
         ..HistoryFilter::default()
     };
-    hub.send(&cancel("j1", 2)).await;
     r.send(&started("j1", 1)).await;
+    hub.send(&cancel("j1", 2)).await;
     r.send(&result("j1", 2, lr_core::JobState::Cancelled, 1))
         .await;
-    h.until_state(ALEX, "j1", lr_core::JobState::Cancelled)
-        .await;
-    for (only, left) in [(None, 1), (Some(true), 1), (Some(false), 0)] {
+    while !matches!(hub.hub().await, BrokerToHub::JobResult(_)) {}
+    for (only, left) in [(None, 2), (Some(true), 1), (Some(false), 1)] {
         let summaries = hub.read(ReadRequest::History(filter(only))).await;
         let ReadReply::History {
             jobs, total, moved, ..
@@ -151,7 +150,7 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         };
         assert_eq!(
             (jobs.len() as u64, total, moved),
-            (left, Some(left), Some(left))
+            (left, Some(left), Some(u64::from(only != Some(false))))
         );
         let details = hub.read(ReadRequest::HistoryDetails(filter(only))).await;
         let ReadReply::Details {
@@ -162,7 +161,7 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         };
         assert_eq!(
             (jobs.len() as u64, total, moved),
-            (left, Some(left), Some(left))
+            (left, Some(left), Some(u64::from(only != Some(false))))
         );
     }
 }
