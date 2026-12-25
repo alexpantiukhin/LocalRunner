@@ -208,7 +208,7 @@ pub(crate) async fn supervise<'a>(
                 if first && got == Stop::Cancel {
                     run.grace = Some(limits.clock.sleep(limits.grace));
                     run.soft_failed = !tree.soft_stop();
-                    if cfg!(windows) && !run.soft_failed {
+                    if cfg!(windows) {
                         run.resend = Some(limits.clock.sleep(RESEND_AFTER));
                     }
                 } else if !run.killed {
