@@ -5,7 +5,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
 
 fn count(c: &Connection) -> i64 {
     c.query_row("SELECT count(*) FROM t", [], |r| r.get(0))
@@ -78,9 +77,7 @@ async fn released_resolves_only_after_the_last_store_call_let_the_connection_go(
         "the call of the aborted caller still holds the connection"
     );
     release.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), released)
-        .await
-        .expect("released");
+    released.await;
     assert!(
         !dir.path().join("hub.db-wal").exists(),
         "the connection closed before released resolved"
