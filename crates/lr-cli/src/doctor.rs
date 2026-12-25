@@ -491,6 +491,15 @@ fn unit_autostart(
                 )
             ),
         )
+    } else if unit.runtime {
+        (
+            Status::Warn,
+            format!(
+                "{who} is enabled until the next reboot only (enabled-runtime) and does not start \
+                 after one; to keep it: sudo systemctl enable {}",
+                unit.name
+            ),
+        )
     } else {
         (Status::Ok, format!("{who}: starts after a reboot"))
     }

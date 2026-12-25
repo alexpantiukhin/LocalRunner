@@ -43,7 +43,7 @@ pub fn unmanaged_unit(
     let state = probe.system_unit_state(&name)?;
     matches!(state.as_str(), "enabled" | "enabled-runtime").then(|| SystemUnit {
         running: probe.system_unit_running(&name),
-        runtime: false,
+        runtime: state == "enabled-runtime",
         name,
     })
 }
@@ -182,6 +182,9 @@ impl ServiceProbe for SystemProbe {
     }
 
     fn system_unit_state(&self, unit: &str) -> Option<String> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
         let out = std::process::Command::new("systemctl")
             .args(["is-enabled", unit])
             .output()
