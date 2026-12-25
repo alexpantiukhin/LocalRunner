@@ -472,36 +472,33 @@ fn unit_autostart(
     login: bool,
 ) -> (Status, String) {
     let who = format!("system unit {} (not installed by localrunner)", unit.name);
+    let mut warnings = Vec::new();
     if login {
-        (
-            Status::Warn,
-            format!(
-                "the {who} and a login autostart both start it: remove the login one with \
-                 `localrunner autostart off runner {name}`"
-            ),
-        )
-    } else if unit.running == Some(false) {
-        (
-            Status::Warn,
-            format!(
-                "the {who} is enabled but not running; its state: {}",
-                crate::os_service::state::named_status_command(
-                    crate::os_service::Os::Linux,
-                    &unit.name
-                )
-            ),
-        )
-    } else if unit.runtime {
-        (
-            Status::Warn,
-            format!(
-                "{who} is enabled until the next reboot only (enabled-runtime) and does not start \
-                 after one; to keep it: sudo systemctl enable {}",
-                unit.name
-            ),
-        )
-    } else {
+        warnings.push(format!(
+            "the {who} and a login autostart both start it: remove the login one with \
+             `localrunner autostart off runner {name}`"
+        ));
+    }
+    if unit.running == Some(false) {
+        warnings.push(format!(
+            "the {who} is enabled but not running; its state: {}",
+            crate::os_service::state::named_status_command(
+                crate::os_service::Os::Linux,
+                &unit.name
+            )
+        ));
+    }
+    if unit.runtime {
+        warnings.push(format!(
+            "{who} is enabled until the next reboot only (enabled-runtime) and does not start \
+             after one; to keep it: sudo systemctl enable {}",
+            unit.name
+        ));
+    }
+    if warnings.is_empty() {
         (Status::Ok, format!("{who}: starts after a reboot"))
+    } else {
+        (Status::Warn, warnings.join("; "))
     }
 }
 
