@@ -107,8 +107,8 @@ pub struct FakeRoles {
     pub update: Mutex<Option<Update>>,
     /// The roles that answer after they were started.
     pub answering: Mutex<RunningRoles>,
-    /// The names of the steps, in order.
-    pub steps: Mutex<Vec<String>>,
+    /// The steps, in order.
+    pub steps: Mutex<Vec<Ticker>>,
 }
 
 impl FakeRoles {
@@ -299,7 +299,7 @@ impl Roles for FakeRoles {
     }
 
     fn step(&self, ticker: Ticker) -> Step {
-        self.steps.lock().unwrap().push(ticker.name().to_string());
+        self.steps.lock().unwrap().push(ticker);
         Step::default()
     }
 

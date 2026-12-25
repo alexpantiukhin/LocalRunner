@@ -6,12 +6,15 @@ use lr_cli::commands::progress::{erase, rewrite};
 use lr_cli::commands::slow::{still_working, Steps, Ticker, Ticks};
 use lr_cli::commands::{step_name, Cli};
 use std::cell::{Cell, RefCell};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HANGING_CHILD: &str = "LR_TEST_HANGING_CHILD";
+const DESCENDANT_OF: &str = "LR_TEST_DESCENDANT_OF";
+const DESCENDANT: &str = "LR_TEST_DESCENDANT";
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -26,13 +29,12 @@ fn lines_of(mut ticker: Ticker, terminal: bool, until: u64) -> Vec<String> {
 #[test]
 fn nothing_is_due_in_the_first_second() {
     for terminal in [true, false] {
-        for mut ticker in [Ticker::new("a"), Ticker::of_jobs("a")] {
-            assert_eq!(ticker.at(Duration::from_millis(999), terminal), None);
-            assert_eq!(
-                ticker.at(secs(1), terminal).as_deref(),
-                Some("a: still working (1 s)")
-            );
-        }
+        let mut ticker = Ticker::new("a");
+        assert_eq!(ticker.at(Duration::from_millis(999), terminal), None);
+        assert_eq!(
+            ticker.at(secs(1), terminal).as_deref(),
+            Some("a: still working (1 s)")
+        );
     }
 }
 
@@ -43,10 +45,6 @@ fn a_terminal_gets_a_line_every_second_and_a_pipe_after_one_second_and_then_ever
     };
     assert_eq!(lines_of(Ticker::new("a"), true, 4), seconds(&[1, 2, 3, 4]));
     assert_eq!(lines_of(Ticker::new("a"), false, 12), seconds(&[1, 6, 11]));
-    assert_eq!(
-        lines_of(Ticker::of_jobs("a"), false, 125),
-        seconds(&[1, 61, 121])
-    );
     assert_eq!(
         lines_of(Ticker::on_terminal("a"), true, 2),
         seconds(&[1, 2])
@@ -207,16 +205,9 @@ fn an_inner_step_takes_the_line_and_short_inner_steps_do_not_silence_the_outer_o
 fn a_quiet_inner_wait_keeps_the_outer_step_quiet() {
     let hand = Hand::new(false);
     let _outer = hand.steps.step(Ticker::new("down"));
-    let _inner = hand.steps.step(Ticker::of_jobs("waiting for r1"));
-    assert_eq!(
-        hand.shown_at(secs(1)),
-        ["waiting for r1: still working (1 s)\n"]
-    );
+    let _inner = hand.steps.step(Ticker::on_terminal("waiting for r1"));
+    assert!(hand.shown_at(secs(1)).is_empty());
     assert!(hand.shown_at(secs(20)).is_empty());
-    assert_eq!(
-        hand.shown_at(secs(61)),
-        ["waiting for r1: still working (61 s)\n"]
-    );
 }
 
 #[test]
@@ -342,6 +333,68 @@ fn a_program_that_gives_no_answer_is_killed_and_reported() {
         output_within(&mut command, LIST_WITHIN, &pace).unwrap_err(),
         "no answer within 60 s"
     );
+}
+
+#[test]
+fn a_child_that_starts_another() {
+    if let Some(port) = std::env::var_os(DESCENDANT) {
+        let port = port.to_str().unwrap().parse().unwrap();
+        let mut to = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        to.write_all(b"!").unwrap();
+        let _ = to.read(&mut [0]);
+        return;
+    }
+    if let Some(port) = std::env::var_os(DESCENDANT_OF) {
+        let mut command = this_test_as_a_child("slow_command::a_child_that_starts_another");
+        let _ = command.env(DESCENDANT, port).status();
+    }
+}
+
+struct AfterTheDescendant {
+    now: Cell<Duration>,
+    connected: Receiver<TcpStream>,
+    link: RefCell<Option<TcpStream>>,
+}
+
+impl Pace for AfterTheDescendant {
+    fn now(&self) -> Duration {
+        self.now.get()
+    }
+
+    fn rest(&self, _: Duration) {
+        if self.link.borrow().is_none() {
+            let link = self.connected.recv_timeout(HANG);
+            *self.link.borrow_mut() = Some(link.expect("the descendant runs"));
+        }
+        self.now.set(LIST_WITHIN);
+    }
+}
+
+#[test]
+fn a_program_that_gives_no_answer_is_killed_with_the_programs_it_started() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, connected) = channel();
+    std::thread::spawn(move || {
+        let (mut link, _) = listener.accept().unwrap();
+        link.read_exact(&mut [0]).unwrap();
+        let _ = send.send(link);
+    });
+    let pace = AfterTheDescendant {
+        now: Cell::new(Duration::ZERO),
+        connected,
+        link: RefCell::new(None),
+    };
+    let mut command = this_test_as_a_child("slow_command::a_child_that_starts_another");
+    command.env(DESCENDANT_OF, port.to_string());
+    output_within(&mut command, LIST_WITHIN, &pace).unwrap_err();
+    let mut link = pace.link.take().unwrap();
+    link.set_read_timeout(Some(HANG)).unwrap();
+    let ended = match link.read(&mut [0]) {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+    };
+    assert!(ended, "the descendant still runs");
 }
 
 #[test]

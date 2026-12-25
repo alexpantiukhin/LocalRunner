@@ -365,7 +365,13 @@ async fn run(case: Case) -> Outcome {
     let out = String::from_utf8_lossy(&out).into_owned();
     let service_starts = roles.service_starts.lock().unwrap().clone();
     let lived = roles.lived.lock().unwrap().clone();
-    let steps = roles.steps.lock().unwrap().clone();
+    let steps = roles
+        .steps
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.name().to_string())
+        .collect();
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
