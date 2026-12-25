@@ -1522,3 +1522,35 @@ fn doctor_warns_that_a_runtime_enabled_system_unit_does_not_survive_a_reboot() {
          sudo systemctl enable al-localrunner-runner-box.service"
     );
 }
+
+#[test]
+fn doctor_keeps_the_runtime_warning_beside_the_other_warnings_of_a_system_unit() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let cases: [(bool, bool, &[&str]); 3] = [
+        (true, true, &["autostart off runner box"]),
+        (false, false, &["not running"]),
+        (false, true, &["autostart off runner box", "not running"]),
+    ];
+    for (running, login, others) in cases {
+        let found = AutostartFound {
+            service: None,
+            login,
+            unit: Some(SystemUnit {
+                name: "al-localrunner-runner-box.service".into(),
+                running: Some(running),
+                runtime: true,
+            }),
+            linger: None,
+            local_channel: false,
+        };
+        let c = autostart_check("box", &found).unwrap();
+        assert_eq!(c.status, Status::Warn, "{c:?}");
+        for part in others
+            .iter()
+            .chain(&["enabled-runtime", "sudo systemctl enable al-localrunner"])
+        {
+            assert!(c.detail.contains(part), "{part}: {c:?}");
+        }
+    }
+}
