@@ -108,40 +108,25 @@ fn kill(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        unsafe {
-            libc::killpg(group, libc::SIGKILL);
-        }
-    }
     let _ = child.kill();
     let _ = child.wait();
 }
 
 /// Runs `command` without standard input and collects its output. A program that has not ended
 /// after `limit` is killed with the processes it started and the error says that it gave no answer.
-/// For that it runs in a process group of its own on Unix, and the signals of the terminal (Ctrl+C)
-/// are passed on to that group. A process it leaves behind that keeps its output open is not waited
-/// for.
+/// It shares the process group of this command, so the signals of the terminal (Ctrl+C) reach it. A
+/// process it leaves behind that keeps its output open is not waited for.
 pub fn output_within(
     command: &mut Command,
     limit: Duration,
     pace: &dyn Pace,
 ) -> Result<Output, String> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    #[cfg(unix)]
-    let signals = super::group_signals::Forwarding::new();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        signals.to(group);
-    }
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         kill(&mut child);
         return Err("its output cannot be read".into());
@@ -152,8 +137,6 @@ pub fn output_within(
         kill(&mut child);
         return Err(format!("no answer within {} s", limit.as_secs()));
     };
-    #[cfg(unix)]
-    drop(signals);
     let status = status.map_err(|e| e.to_string())?;
     within(REST_WITHIN, pace, || {
         (out.ended() && err.ended()).then_some(())
