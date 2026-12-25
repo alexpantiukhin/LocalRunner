@@ -137,7 +137,8 @@ impl Hand {
     }
 
     fn looked(&self) {
-        self.at(*self.now.lock().unwrap());
+        let now = *self.now.lock().unwrap();
+        self.at(now);
     }
 
     fn shown(&self) -> Vec<String> {
