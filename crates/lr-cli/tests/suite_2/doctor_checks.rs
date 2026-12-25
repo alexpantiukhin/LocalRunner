@@ -1489,7 +1489,10 @@ fn doctor_knows_a_system_unit_localrunner_did_not_install() {
     assert!(c.detail.contains("not running"), "{c:?}");
     let c = autostart_check("box", &found(Some(true), true)).unwrap();
     assert_eq!(c.status, Status::Warn, "{c:?}");
-    assert!(c.detail.contains("al-localrunner-runner-box.service"), "{c:?}");
+    assert!(
+        c.detail.contains("al-localrunner-runner-box.service"),
+        "{c:?}"
+    );
     assert!(c.detail.contains("autostart off runner box"), "{c:?}");
     assert!(!c.detail.contains("--service"), "{c:?}");
 }

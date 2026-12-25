@@ -4,15 +4,16 @@ use common::TempDir;
 use lr_abstractions::fakes::ManualClock;
 use lr_cli::commands::service_cmd::{
     admin_left, autostart, autostart_row, autostart_status_json, autostart_status_lines,
-    autostart_units, autostart_with, broker_left_for_admin, elevated_command, install_service, install_service_with, report_lines, runner_service_command,
-    runner_service_for, runner_service_with, update_service_before, update_service_on,
-    update_service_with, version_line, AutostartRow, Deadline, ServiceContext, Units, UpdateReport,
+    autostart_units, autostart_with, broker_left_for_admin, elevated_command, install_service,
+    install_service_with, report_lines, runner_service_command, runner_service_for,
+    runner_service_with, update_service_before, update_service_on, update_service_with,
+    version_line, AutostartRow, Deadline, ServiceContext, Units, UpdateReport,
 };
-use lr_cli::os_service::autostart::Entry;
-use lr_cli::os_service::launch::{LaunchMode, ServiceProbe};
 use lr_cli::commands::stop_window::StopWindow;
 use lr_cli::commands::{RoleArg, Switch};
 use lr_cli::doctor::same_user_risk_for;
+use lr_cli::os_service::autostart::Entry;
+use lr_cli::os_service::launch::{LaunchMode, ServiceProbe};
 use lr_cli::os_service::runner_service::{
     service_config_for, KeyAccess, KeyState, RunnerServiceInputs, ServiceConfig,
 };
@@ -921,8 +922,20 @@ fn autostart_status_row_counts_a_system_unit_unless_localrunner_installed_the_se
         (&Entry::Hub, None, true, "unit", Some(HUB_UNIT)),
         (&boxed, None, false, "unit", Some(BOX_UNIT)),
         (&boxed, Some(Some(true)), false, "service", None),
-        (&Entry::Runner(Some("other".into())), None, true, "login", None),
-        (&Entry::Runner(Some("other".into())), None, false, "none", None),
+        (
+            &Entry::Runner(Some("other".into())),
+            None,
+            true,
+            "login",
+            None,
+        ),
+        (
+            &Entry::Runner(Some("other".into())),
+            None,
+            false,
+            "none",
+            None,
+        ),
         (&Entry::Runner(None), None, false, "none", None),
     ];
     for (entry, service, login, kind, unit) in cases {
