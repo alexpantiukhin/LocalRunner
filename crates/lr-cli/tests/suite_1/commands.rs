@@ -885,6 +885,7 @@ fn detail_with_label(label: Option<&str>) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     }
 }
@@ -1130,6 +1131,7 @@ impl WaitHub {
             secrets: Vec::new(),
             cancelled_by: None,
             wait_reason: None,
+            cancel_text: None,
             needs: None,
         }))
     }

@@ -3411,3 +3411,100 @@ fn a_page_beyond_the_end_steps_back_to_the_last_one() {
         "{out}"
     );
 }
+
+#[test]
+fn a_failed_request_for_the_way_of_an_order_is_made_again() {
+    let mut first = moved_snapshot();
+    first["jobs"][1]["moved_from"] = Value::Null;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &format!(
+            r#"{NAV}{FIELDS}
+  var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
+  routes["/api/moves/"] = {{ ok: false, body: null }};
+  sources[0].onopen(); await tick();
+  toHistory();
+  $("history-body").children[0].fire("click"); await tick();
+  out.failed = {{ asked: asked(), path: fields().Moved || null }};
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["office", "home"] }} }};
+  sources[0].onopen(); await tick();
+  out.again = {{ asked: asked(), path: fields().Moved }};
+  sources[0].onopen(); await tick();
+  out.settled = asked();
+"#
+        ),
+        "moves_retried",
+    );
+    assert_eq!(
+        out["failed"],
+        serde_json::json!({"asked": 1, "path": null}),
+        "{out}"
+    );
+    assert_eq!(
+        out["again"],
+        serde_json::json!({"asked": 2, "path": "office → home → vps"}),
+        "{out}"
+    );
+    assert_eq!(out["settled"], 2, "{out}");
+}
+
+#[test]
+fn the_way_of_an_order_is_asked_again_when_its_moves_change() {
+    let mut first = moved_snapshot();
+    first["jobs"][1]["moved_from"] = serde_json::json!(["home"]);
+    let mut next = first.clone();
+    next["jobs"][1]["moved_from"] = serde_json::json!(["home", "office"]);
+    let mut silent = next.clone();
+    silent["history_silent"] = serde_json::json!([{"broker": "lab", "note": "no connection"}]);
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &format!(
+            r#"{NAV}{FIELDS}
+  var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["home"] }} }};
+  sources[0].onopen(); await tick();
+  toHistory();
+  $("history-body").children[0].fire("click"); await tick();
+  out.first = [asked(), fields().Moved];
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["lab", "home", "office"] }} }};
+  nextData = {next}; sources[0].onopen(); await tick();
+  out.moved = [asked(), fields().Moved];
+  nextData = {silent}; sources[0].onopen(); await tick();
+  out.silent = asked();
+"#
+        ),
+        "moves_refreshed",
+    );
+    assert_eq!(out["first"], serde_json::json!([1, "home → vps"]), "{out}");
+    assert_eq!(
+        out["moved"],
+        serde_json::json!([2, "lab → home → office → vps"]),
+        "{out}"
+    );
+    assert_eq!(
+        out["silent"], 3,
+        "a broker that stops or starts answering: {out}"
+    );
+}
+
+#[test]
+fn an_approximate_total_is_shown_as_an_upper_bound() {
+    let mut v = moved_snapshot();
+    v["history_page"] =
+        serde_json::json!({"offset": 0, "limit": 20, "total": 41, "approximate": true});
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        r##"
+  location.hash = "#tab=history"; handlers.hashchange();
+  out.text = $("hp-text").textContent;
+"##,
+        "approximate_total",
+    );
+    assert_eq!(
+        out["text"], "shown 2 of at most 41 runs, page 1 of at most 3",
+        "{out}"
+    );
+}

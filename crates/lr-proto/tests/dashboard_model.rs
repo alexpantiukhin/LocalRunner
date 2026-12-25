@@ -17,6 +17,7 @@ fn detail() -> JobDetail {
         secrets: vec!["registry_auth".into()],
         cancelled_by: None,
         wait_reason: Some("runner busy".into()),
+        cancel_text: None,
         needs: None,
     }
 }
@@ -83,6 +84,7 @@ fn snapshot() -> DashboardSnapshot {
             offset: 100,
             limit: 100,
             total: 250,
+            approximate: false,
         }),
         queue_count: Some(GridCount {
             shown: 50,

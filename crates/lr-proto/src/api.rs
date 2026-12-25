@@ -131,6 +131,10 @@ pub struct HistoryFilter {
     /// Absent from older senders, and an older broker ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<RunKind>,
+    /// Leaves out the records of orders the broker gave back (`moved`): they did not end here.
+    /// Absent from older senders, and an older broker ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_moved: bool,
 }
 
 /// What a history record is: an order that ran, or the hold of a slot of an unmanaged runner.
@@ -388,6 +392,10 @@ pub struct JobDetail {
     pub secrets: Vec<String>,
     /// Who cancelled it, as in [`JobSummary::cancelled_by`]; absent when not known.
     pub cancelled_by: Option<String>,
+    /// The free text the user gave with the cancel; absent without one, for a reader who does
+    /// not see the order fields, and from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_text: Option<String>,
     /// Why it waits, for a queued job.
     pub wait_reason: Option<String>,
     /// What the order needs from a runner, read from the stored order; absent for a reader who
@@ -1003,6 +1011,10 @@ pub enum ReadReply {
         /// reader who pages; absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
+        /// How many of the `total` runs are records of orders the broker gave back (`moved`);
+        /// absent from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved: Option<u64>,
     },
     /// Answer to `history_show`.
     Job(Box<JobDetail>),
@@ -1015,6 +1027,9 @@ pub enum ReadReply {
         /// As in [`ReadReply::History`]; absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
+        /// As in [`ReadReply::History`]; absent from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved: Option<u64>,
     },
     /// Answer to `explain`.
     Explain {

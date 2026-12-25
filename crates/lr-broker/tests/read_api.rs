@@ -1084,13 +1084,19 @@ async fn history_offset_skips_runs_and_the_answer_counts_them_all() {
             ..HistoryFilter::default()
         })
     };
-    let ReadReply::History { jobs, next, total } = alex.read(page(1, Some(1))).await else {
+    let ReadReply::History {
+        jobs, next, total, ..
+    } = alex.read(page(1, Some(1))).await
+    else {
         panic!("history")
     };
     let ids: Vec<&str> = jobs.iter().map(|j| j.job.0.as_str()).collect();
     assert_eq!(ids, ["j2"], "the second most recently finished");
     assert_eq!((next.as_deref(), total), (Some("2"), Some(3)));
-    let ReadReply::History { jobs, next, total } = alex.read(page(2, Some(2))).await else {
+    let ReadReply::History {
+        jobs, next, total, ..
+    } = alex.read(page(2, Some(2))).await
+    else {
         panic!("history")
     };
     let ids: Vec<&str> = jobs.iter().map(|j| j.job.0.as_str()).collect();
@@ -1815,5 +1821,29 @@ async fn fits_of_an_order_no_runner_suits_give_each_runner_its_own_reason_only()
             "{f:?}"
         );
         assert!(f.reasons.iter().any(|r| r.contains("gpu")), "{f:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_record_of_a_cancelled_order_carries_the_text_of_the_user() {
+    let h = Harness::start("");
+    let (_r, mut alex) = pool_with_jobs(&h).await;
+    alex.send(&cancel("j2", 2)).await;
+    cancel_acked(&mut alex).await;
+    let ReadReply::Job(shown) = alex.read(show("j2")).await else {
+        panic!("the record")
+    };
+    assert_eq!(shown.cancel_text.as_deref(), Some("stop"));
+    let ReadReply::Details { jobs, .. } = alex
+        .read(ReadRequest::HistoryDetails(HistoryFilter::default()))
+        .await
+    else {
+        panic!("details")
+    };
+    let j2 = jobs.iter().find(|d| d.summary.job.0 == "j2").unwrap();
+    assert_eq!(j2.cancel_text.as_deref(), Some("stop"));
+    let mut bob = h.local_hub("bob").await;
+    if let ReadReply::Job(theirs) = bob.read(show("j2")).await {
+        assert_eq!(theirs.cancel_text, None, "hidden with the canceller");
     }
 }

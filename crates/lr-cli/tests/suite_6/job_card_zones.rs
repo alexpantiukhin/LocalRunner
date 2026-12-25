@@ -22,6 +22,7 @@ fn card(zones_default: bool, zones: &[Zone]) -> String {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: Some(JobNeeds {
             requirements: Requirements {
                 platform: None,

@@ -294,6 +294,7 @@ pub fn detail_of(rec: &JobRecord, wait_reason: Option<String>) -> JobDetail {
         secrets: row.secrets.clone(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         wait_reason,
+        cancel_text: None,
         needs: stored_needs(rec),
     }
 }

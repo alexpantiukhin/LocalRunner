@@ -40,6 +40,7 @@ pub fn detail_of(summary: JobSummary, steps: Vec<StepView>, wait: Option<String>
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: wait,
+        cancel_text: None,
         needs: None,
     }
 }
@@ -320,6 +321,7 @@ pub async fn build_snapshot_page(
             offset: window.offset,
             limit,
             total,
+            approximate: false,
         });
     }
     let mut recent = match window {

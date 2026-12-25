@@ -5,6 +5,15 @@ use lr_core::JobState;
 use lr_proto::*;
 
 fn ended(state: JobState, reason: Option<ReasonCode>, by: Option<&str>) -> Option<String> {
+    ended_with(state, reason, by, None)
+}
+
+fn ended_with(
+    state: JobState,
+    reason: Option<ReasonCode>,
+    by: Option<&str>,
+    text: Option<&str>,
+) -> Option<String> {
     let detail = JobDetail {
         runner_os: None,
         summary: JobSummary {
@@ -21,6 +30,7 @@ fn ended(state: JobState, reason: Option<ReasonCode>, by: Option<&str>) -> Optio
         secrets: Vec::new(),
         cancelled_by: by.map(String::from),
         wait_reason: None,
+        cancel_text: text.map(String::from),
         needs: None,
     };
     ending_words(&detail)
@@ -125,4 +135,34 @@ fn a_moved_or_refused_order_is_not_called_cancelled() {
         "rejected at intake: no runner matches (rejected_no_matching_runner)"
     );
     assert!(refused(RejectReason::RunnerOffline).starts_with("rejected after waiting an hour: "));
+}
+
+#[test]
+fn the_reason_the_user_typed_is_in_the_words() {
+    let by_user = |by, text| {
+        ended_with(
+            JobState::Cancelled,
+            Some(ReasonCode::CancelledByUser),
+            by,
+            Some(text),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        by_user(Some("agent-1"), "wrong branch"),
+        "cancelled by agent-1: wrong branch (cancelled_by_user)"
+    );
+    assert_eq!(
+        by_user(Some("dashboard:alex"), "wrong\n branch"),
+        "cancelled by alex from the dashboard: wrong branch (cancelled_by_user)",
+        "one line"
+    );
+    assert_eq!(
+        by_user(None, "stuck"),
+        "cancelled by the user: stuck (cancelled_by_user)"
+    );
+    assert_eq!(
+        by_user(Some("agent-1"), "  "),
+        "cancelled by agent-1 (cancelled_by_user)"
+    );
 }

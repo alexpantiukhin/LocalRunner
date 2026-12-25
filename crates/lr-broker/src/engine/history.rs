@@ -71,6 +71,7 @@ impl Engine {
                     jobs,
                     next,
                     total: Some(total),
+                    moved: None,
                 }
             }
             Err(reply) => reply,
@@ -93,6 +94,7 @@ impl Engine {
                     jobs,
                     next,
                     total: Some(total),
+                    moved: None,
                 }
             }
             Err(reply) => reply,

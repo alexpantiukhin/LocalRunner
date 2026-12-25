@@ -43,6 +43,7 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Order => lr_proto::RunKind::Order,
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
+        skip_moved: false,
     }
 }
 

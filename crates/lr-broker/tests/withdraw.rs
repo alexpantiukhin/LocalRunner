@@ -130,6 +130,35 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         .expect("j2 in history");
     assert_eq!(j2.state, lr_core::JobState::Cancelled);
     assert_eq!(j2.cancelled_by.as_deref(), Some("broker"));
+    let filter = |skip_moved| HistoryFilter {
+        state: Some(lr_core::JobState::Cancelled),
+        skip_moved,
+        ..HistoryFilter::default()
+    };
+    for (skip, left) in [(false, 1), (true, 0)] {
+        let summaries = hub.read(ReadRequest::History(filter(skip))).await;
+        let ReadReply::History {
+            jobs, total, moved, ..
+        } = summaries
+        else {
+            panic!("history")
+        };
+        assert_eq!(
+            (jobs.len() as u64, total, moved),
+            (left, Some(left), Some(left))
+        );
+        let details = hub.read(ReadRequest::HistoryDetails(filter(skip))).await;
+        let ReadReply::Details {
+            jobs, total, moved, ..
+        } = details
+        else {
+            panic!("details")
+        };
+        assert_eq!(
+            (jobs.len() as u64, total, moved),
+            (left, Some(left), Some(left))
+        );
+    }
 }
 
 #[tokio::test]

@@ -74,6 +74,7 @@ fn job(
             secrets: vec![],
             cancelled_by: None,
             wait_reason: (state == JobState::Queued).then(|| "runner busy".into()),
+            cancel_text: None,
             needs: None,
         },
         last_lines: if state == JobState::Running {

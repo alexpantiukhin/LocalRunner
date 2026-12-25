@@ -122,6 +122,7 @@ pub fn read_replies() -> Vec<ReadReply> {
             jobs: vec![summary()],
             next: None,
             total: None,
+            moved: None,
         },
         ReadReply::Job(Box::new(JobDetail {
             runner_os: None,
@@ -135,6 +136,7 @@ pub fn read_replies() -> Vec<ReadReply> {
             secrets: vec!["registry_auth".into()],
             cancelled_by: Some("dashboard:alex".into()),
             wait_reason: None,
+            cancel_text: None,
             needs: None,
         })),
         ReadReply::Explain {

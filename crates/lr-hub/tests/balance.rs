@@ -643,6 +643,7 @@ fn elsewhere(job: &JobId, state: JobState) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
         runner_os: None,
     }

@@ -223,6 +223,7 @@ fn history_flags_become_the_brokers_filter() {
             offset: None,
             mine: false,
             kind: None,
+            skip_moved: true,
         }
     );
     let Command::History(own) = parse(&["history"]) else {
@@ -352,6 +353,7 @@ fn the_card_names_the_client_label_and_lists_the_profile_labels() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let text = show_lines("local", &detail).join("\n");
@@ -533,6 +535,7 @@ fn history_show_prints_the_card_with_steps_and_no_secret_values() {
         secrets: vec!["registry_auth".into()],
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let text = show_lines("local", &detail).join("\n");
@@ -1028,6 +1031,7 @@ fn status_with_a_job_id_parses_and_prints_its_state_and_reason() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: Some("the runner is busy with order j1 (3 min)".into()),
+        cancel_text: None,
         needs: None,
     };
     detail.summary.state = JobState::Queued;
@@ -1064,6 +1068,7 @@ fn status_of_a_job_has_a_top_level_state_and_finished() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     for (state, name, finished) in [
@@ -1106,6 +1111,7 @@ fn a_record_moved_for_a_disk_retry_is_not_finished() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let one = job_status_document("office", "j2", "any text", Some(&detail));
@@ -2265,6 +2271,7 @@ fn history_show_labels_a_held_job_as_failed_and_not_as_stopped() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let lines = |line| {
@@ -2383,6 +2390,7 @@ fn record(given: &[(&str, &str)], bound: &[(&str, &str)]) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: Some(JobNeeds {
             requirements: requirements(),
             args: pairs(given).into_iter().collect(),

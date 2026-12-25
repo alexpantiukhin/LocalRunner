@@ -60,6 +60,7 @@ fn history_paging_fields_are_optional_on_the_wire() {
         jobs: Vec::new(),
         next: None,
         total: None,
+        moved: None,
     })
     .unwrap();
     assert!(v.get("total").is_none(), "{v}");
@@ -67,6 +68,7 @@ fn history_paging_fields_are_optional_on_the_wire() {
         jobs: Vec::new(),
         next: None,
         total: Some(7),
+        moved: None,
     })
     .unwrap();
     assert_eq!(v["total"], 7);
@@ -182,4 +184,29 @@ fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
     assert_eq!(serde_json::from_value::<LoadView>(v.clone()).unwrap(), view);
     v.as_object_mut().unwrap().remove("truncated");
     assert!(!serde_json::from_value::<LoadView>(v).unwrap().truncated);
+}
+
+#[test]
+fn the_fields_about_moves_and_the_cancel_text_are_optional_on_the_wire() {
+    let older: HistoryFilter = serde_json::from_value(json!({"active_only": false})).unwrap();
+    assert!(!older.skip_moved);
+    let v = serde_json::to_value(HistoryFilter::default()).unwrap();
+    assert!(v.get("skip_moved").is_none(), "{v}");
+    let old_reply = json!({"type": "history_page", "offset": 0, "limit": 20, "total": 7});
+    let page: HistoryPage = serde_json::from_value(old_reply).unwrap();
+    assert!(!page.approximate);
+    assert!(serde_json::to_value(page)
+        .unwrap()
+        .get("approximate")
+        .is_none());
+    for kind in ["history", "details"] {
+        let old = json!({"type": kind, "jobs": [], "next": null, "total": 7});
+        let reply: ReadReply = serde_json::from_value(old).unwrap();
+        let (ReadReply::History { moved, .. } | ReadReply::Details { moved, .. }) = &reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(*moved, None, "an older broker does not count them");
+        let v = serde_json::to_value(&reply).unwrap();
+        assert!(v.get("moved").is_none(), "{v}");
+    }
 }

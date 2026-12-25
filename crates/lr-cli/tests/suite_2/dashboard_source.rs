@@ -1,6 +1,7 @@
 use crate::common::TempDir;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{DataError, Frame, Peer, PeerAccess, Transport};
+use lr_cli::commands::history_cmd::is_moved;
 use lr_cli::commands::snapshot_cmd::{log_targets, readable_logs, SNAPSHOT_LOG_LINES};
 use lr_cli::dashboard::{build_snapshot, detail_of, fits_of, keep_last_known, log_copy};
 use lr_cli::ipc_client::IpcClient;
@@ -181,6 +182,7 @@ fn hub(
                     ],
                     next: None,
                     total: None,
+                    moved: None,
                 },
                 ReadRequest::Runners => ReadReply::Runners {
                     runners: vec![serde_json::from_value(serde_json::json!({
@@ -356,6 +358,7 @@ fn pages(inner: Answer, total: Option<u64>, queue_total: Option<u32>) -> Answer 
                         .collect(),
                     next: None,
                     total,
+                    moved: total.map(|_| 0),
                 }
             }
             ReadRequest::Status(_) => ReadReply::Status(Box::new(StatusView {
@@ -424,7 +427,8 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
         Some(HistoryPage {
             offset: 100,
             limit: 50,
-            total: 500
+            total: 500,
+            approximate: false
         })
     );
     assert_eq!(
@@ -488,6 +492,7 @@ fn capped_histories(inner: Answer, runs: Runs, cap: u64) -> Answer {
                     .filter(|s| f.runner.is_none() || s.runner == f.runner)
                     .collect();
                 let total = all.len() as u64;
+                let moved = all.iter().filter(|s| is_moved(s)).count() as u64;
                 let jobs = all
                     .into_iter()
                     .skip(f.offset.unwrap_or(0) as usize)
@@ -499,6 +504,7 @@ fn capped_histories(inner: Answer, runs: Runs, cap: u64) -> Answer {
                         jobs,
                         next: None,
                         total: Some(total),
+                        moved: Some(moved),
                     },
                 };
             }
@@ -580,7 +586,8 @@ async fn a_history_page_is_merged_across_brokers() {
         Some(HistoryPage {
             offset: 2,
             limit: 2,
-            total: 6
+            total: 6,
+            approximate: false
         })
     );
     assert_eq!(history_requests(&seen), [(None, Some(4)), (None, Some(4))]);
@@ -743,7 +750,8 @@ async fn a_short_page_is_followed_while_the_broker_reports_more() {
         Some(HistoryPage {
             offset: 0,
             limit: 3,
-            total: 3
+            total: 3,
+            approximate: false
         })
     );
     assert_eq!(
@@ -1209,6 +1217,7 @@ fn detail_of_job(job: &str) -> lr_proto::JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     }
 }
@@ -1680,4 +1689,135 @@ async fn the_moves_of_an_order_are_the_brokers_that_gave_it_back_in_order_of_tim
     let out = lr_cli::render::Out::plain();
     let text = show_lines_full("c", &detail, &out, None, None, &from).join("\n");
     assert!(text.contains("b -> a -> c"), "{text}");
+}
+
+fn asked_history(args: &[&str]) -> lr_proto::HistoryFilter {
+    use clap::Parser;
+    use lr_cli::commands::{history_cmd::history_filter, Cli, Command};
+    let args = ["localrunner", "history"].iter().chain(args);
+    match Cli::try_parse_from(args).expect("history").command {
+        Command::History(h) => history_filter(&h.filters, Timestamp(0)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_history_command_never_lists_a_moved_order_as_cancelled_or_failed() {
+    use lr_cli::commands::history_cmd::fetch_history_counted;
+    let answer = histories(hub(&["a", "b"], &[], Vec::new()), |broker| match broker {
+        "a" => vec![
+            moved_at("j1", 10),
+            ended_as("j3", 5, JobState::Cancelled, None, "agent"),
+        ],
+        "b" => vec![moved_at("j1", 20)],
+        _ => Vec::new(),
+    });
+    let (client, seen) = fake_hub(answer).await;
+    for result in ["cancelled", "failed"] {
+        let filter = asked_history(&["--result", result]);
+        let (per, problems, total) = fetch_history_counted(&client, None, &filter).await.unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let ids: Vec<&str> = per
+            .iter()
+            .flat_map(|(_, jobs)| jobs.iter().map(|s| s.job.0.as_str()))
+            .collect();
+        assert_eq!(ids, ["j3"], "{result}: only the order that ended");
+        assert_eq!(total, Some(1), "{result}");
+    }
+    assert!(
+        seen.lock().unwrap().iter().all(|r| match r {
+            CliRequest::Read(r) => match &r.request {
+                ReadRequest::History(f) => f.skip_moved,
+                _ => true,
+            },
+            _ => true,
+        }),
+        "the broker is asked to leave them out"
+    );
+    let all = asked_history(&[]);
+    assert!(!all.skip_moved);
+    let (per, _, total) = fetch_history_counted(&client, None, &all).await.unwrap();
+    assert_eq!(per.iter().map(|(_, jobs)| jobs.len()).sum::<usize>(), 3);
+    assert_eq!(total, Some(3));
+}
+
+#[tokio::test]
+async fn a_run_of_another_client_with_the_same_id_does_not_replace_a_moved_order() {
+    let mut first = {
+        let answer = histories(hub(&["a", "c"], &[], Vec::new()), |broker| match broker {
+            "c" => vec![done_at("j1", 30)],
+            _ => Vec::new(),
+        });
+        let (client, _) = fake_hub(answer).await;
+        history_page_of(&client, first_page()).await
+    };
+    let theirs = first
+        .jobs
+        .iter_mut()
+        .find(|j| j.list == DashboardList::History)
+        .unwrap();
+    theirs.detail.summary.client_label = "desktop".into();
+    let mine = |broker: &str| match broker {
+        "a" => vec![moved_at("j1", 10)],
+        _ => Vec::new(),
+    };
+    let quiet = silent_history(histories(hub(&["a", "c"], &[], Vec::new()), mine), "c");
+    let (client, _) = fake_hub(quiet).await;
+    let mut snap = history_page_of(&client, first_page()).await;
+    keep_last_known(&mut snap, Some(&first));
+    assert_eq!(places(&snap), [at("a", "j1")], "a silent broker");
+    let down = histories(hub(&["a"], &["c"], Vec::new()), mine);
+    let (client, _) = fake_hub(down).await;
+    let mut snap = history_page_of(&client, first_page()).await;
+    keep_last_known(&mut snap, Some(&first));
+    assert_eq!(
+        places(&snap),
+        [at("a", "j1"), at("c", "j1")],
+        "a broker that is down: both orders are shown"
+    );
+}
+
+#[tokio::test]
+async fn a_total_that_may_count_moves_twice_is_marked_approximate() {
+    fn runs(broker: &str) -> Vec<JobSummary> {
+        match broker {
+            "a" => (0..60)
+                .map(|i| done_at(&format!("x-{i}"), 9_000 - i))
+                .chain((0..5).map(|i| moved_at(&format!("m-{i}"), 100 - i)))
+                .collect(),
+            _ => (0..5)
+                .map(|i| done_at(&format!("m-{i}"), 200 - i))
+                .collect(),
+        }
+    }
+    let (client, _) = fake_hub(histories(hub(&["a", "c"], &[], Vec::new()), runs)).await;
+    let page = |offset| lr_abstractions::HistoryWindow {
+        offset,
+        ..first_page()
+    };
+    let first = history_page_of(&client, page(0))
+        .await
+        .history_page
+        .unwrap();
+    assert_eq!((first.total, first.approximate), (70, true));
+    let last = history_page_of(&client, page(60))
+        .await
+        .history_page
+        .unwrap();
+    assert_eq!((last.total, last.approximate), (65, false), "all is read");
+    let plain = histories(hub(&["a", "c"], &[], Vec::new()), |broker| {
+        let mut all = runs(broker);
+        all.retain(|s| !is_moved(s));
+        all
+    });
+    let (client, _) = fake_hub(plain).await;
+    let first = history_page_of(&client, page(0))
+        .await
+        .history_page
+        .unwrap();
+    assert_eq!(
+        (first.total, first.approximate),
+        (65, false),
+        "the broker says that nothing was moved"
+    );
 }

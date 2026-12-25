@@ -396,6 +396,7 @@ impl Engine {
                 jobs,
                 next: None,
                 total: None,
+                moved: None,
             },
         }
     }
@@ -436,6 +437,7 @@ impl Engine {
                 secrets: Vec::new(),
                 cancelled_by: None,
                 wait_reason: Some(format!("rejected: {detail} ({})", code.as_str())),
+                cancel_text: None,
                 needs: None,
             })),
         };

@@ -144,6 +144,10 @@ pub struct HistoryPage {
     pub limit: u64,
     /// Runs of all brokers that the search matches.
     pub total: u64,
+    /// Whether `total` is only an upper bound: records of moved orders that were not matched
+    /// with their final record are counted in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
 }
 
 /// A grid that a hard limit may have cut: the rows it shows and the rows there are.
