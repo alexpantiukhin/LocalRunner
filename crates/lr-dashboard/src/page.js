@@ -410,7 +410,7 @@
       el("div", { cls: "node-line", text: down ? (m.note ? m.note + " · " + ((m.host.length || m.container.length) ? "last known values" : "nothing known yet") : "no connection · last known values") : (m.note ? m.note + " · " : "") + (m.os || "OS unknown") + (m.version ? " · localrunner " + m.version : "") }),
       el("div", { cls: "node-line", text: "disk free " + gb(m.diskFreeMb) }),
       el("div", { cls: "node-line", text: poolText(m.pool) }),
-      el("div", { cls: "node-line", text: "queue " + m.queue + (m.queue === 1 ? " order" : " orders") })
+      el("div", { cls: "node-line", text: "queue " + queueText(m) })
     ].concat(cols.length ? [el("div", { cls: "cols" }, cols)] : [], nodeOthers(m)));
     card.style.left = box.x + "px"; card.style.top = box.y + "px"; card.style.width = box.w + "px";
     card.addEventListener("click", function () { openMachine(m, false); });
@@ -630,7 +630,7 @@
       S.nodeRunner = null;
     }
     $("node-card-title").textContent = m.broker;
-    var f = [["Zone", m.zone], ["State", m.state === "online" ? "online" : "no connection"], ["Roles", m.roles.join(", ")], ["OS", m.os], ["Version", m.version], ["Disk free", m.diskFreeMb == null ? null : gb(m.diskFreeMb)], ["Pool", m.pool ? poolText(m.pool) : null], ["Queue", m.queue + (m.queue === 1 ? " order" : " orders")],
+    var f = [["Zone", m.zone], ["State", m.state === "online" ? "online" : "no connection"], ["Roles", m.roles.join(", ")], ["OS", m.os], ["Version", m.version], ["Disk free", m.diskFreeMb == null ? null : gb(m.diskFreeMb)], ["Pool", m.pool ? poolText(m.pool) : null], ["Queue", queueText(m)],
       ["Orders in outbox", m.outbox == null ? null : String(m.outbox)]];
     var dl = $("node-card-fields");
     dl.replaceChildren();
@@ -920,6 +920,10 @@
     var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
     var most = hp.approximate ? "at most " : "";
     text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (hp.partial ? " (incomplete: not every broker answered)" : "");
+  }
+  function queueText(m) {
+    if (!m.queue && m.note && m.state === "online") return "unknown";
+    return m.queue + (m.queue === 1 ? " order" : " orders");
   }
   function silentText(silent, what) {
     var waited = (silent || []).filter(function (b) { return b.pending; }), lost = (silent || []).filter(function (b) { return !b.pending; });

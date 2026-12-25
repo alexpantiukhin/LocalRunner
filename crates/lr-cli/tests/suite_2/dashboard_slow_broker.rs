@@ -267,7 +267,7 @@ fn source(hub: &Arc<FakeHub>, dir: &TempDir) -> HubSource {
 }
 
 async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), wait)
+    tokio::time::timeout(Duration::from_secs(20), wait)
         .await
         .unwrap_or_else(|_| panic!("{what} waited for the broker that does not answer"))
 }

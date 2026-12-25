@@ -3725,6 +3725,7 @@ fn a_machine_whose_answer_is_awaited_is_not_drawn_as_unreachable() {
     }
     let vps = out["vps"]["text"].as_str().unwrap();
     assert!(vps.contains("pool unknown"), "{vps}");
+    assert!(vps.contains("queue unknown"), "{vps}");
 }
 
 #[test]
