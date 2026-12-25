@@ -318,6 +318,7 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
         meter: logger.metrics(),
         policy,
         name: crate::facts::host_name(),
+        log_read_bytes: lr_hub::LOG_READ_BYTES,
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));

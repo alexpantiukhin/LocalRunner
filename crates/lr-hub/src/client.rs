@@ -22,7 +22,8 @@ pub(crate) fn silence_limit() -> Duration {
     Duration::from_secs(HEARTBEAT_INTERVAL_S.saturating_mul(u64::from(MISSED_HEARTBEATS_OFFLINE)))
 }
 
-const STREAM_BYTES: usize = 64 * 1024 * 1024;
+/// Bytes of one log read the hub holds for a reader slower than the broker.
+pub const LOG_READ_BYTES: usize = 64 * 1024 * 1024;
 
 type Key = (String, u64);
 
@@ -46,8 +47,8 @@ impl Stream {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Pending {
+    log_read_bytes: usize,
     waiting: Mutex<HashMap<Key, oneshot::Sender<BrokerToHub>>>,
     streams: Mutex<HashMap<Key, Stream>>,
     silent: Mutex<HashMap<String, Timestamp>>,
@@ -90,9 +91,18 @@ fn key(broker: &str, req: u64) -> Key {
 }
 
 impl Pending {
+    pub(crate) fn new(log_read_bytes: usize) -> Pending {
+        Pending {
+            log_read_bytes,
+            waiting: Mutex::default(),
+            streams: Mutex::default(),
+            silent: Mutex::default(),
+        }
+    }
+
     pub(crate) fn stream(&self, req: u64, broker: &str) -> mpsc::UnboundedReceiver<Held> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let room = Arc::new(Semaphore::new(STREAM_BYTES));
+        let room = Arc::new(Semaphore::new(self.log_read_bytes));
         if let Ok(mut s) = self.streams.lock() {
             s.insert(key(broker, req), Stream { tx, room });
         }
@@ -427,7 +437,7 @@ mod tests {
     #[test]
     fn a_log_read_holds_64_mb_whatever_the_frame_size() {
         for text in [8 * 1024, 64 * 1024, 680 * 1024] {
-            let p = Pending::default();
+            let p = Pending::new(LOG_READ_BYTES);
             let mut rx = p.stream(1, "b");
             for _ in 0..(128 * MIB / text) {
                 feed(&p, text);
@@ -449,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_log_read_that_keeps_up_is_not_limited_by_its_length() {
-        let p = Pending::default();
+        let p = Pending::new(LOG_READ_BYTES);
         let mut rx = p.stream(1, "b");
         for _ in 0..300 {
             feed(&p, 680 * 1024);
@@ -459,7 +469,7 @@ mod tests {
 
     #[test]
     fn frames_without_text_take_room_too() {
-        let p = Pending::default();
+        let p = Pending::new(LOG_READ_BYTES);
         let mut rx = p.stream(1, "b");
         for _ in 0..MIB {
             feed(&p, 0);

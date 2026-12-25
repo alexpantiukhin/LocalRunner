@@ -227,12 +227,13 @@ async fn a_large_frame_of_an_older_broker_reaches_the_viewer_in_small_ones() {
 #[tokio::test]
 async fn a_followed_log_that_falls_behind_ends_and_unfollows() {
     let mut rig = Rig::new();
+    rig.log_read_bytes = 1024 * 1024;
     let local = connected(&mut rig).await;
     let cli = rig.cli().await;
     cli.send(log(true)).await;
     let req = asked(&local).await;
     let text = "x".repeat(64 * 1024);
-    for _ in 0..1400 {
+    for _ in 0..64 {
         local.send(chunk(req, &text, false)).await;
     }
     let error = loop {

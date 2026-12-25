@@ -30,18 +30,35 @@ pub fn layout(dir: &TempDir) -> Layout {
     Layout::new(root, config)
 }
 
+/// A command that runs for two minutes and ends at once on a soft stop: `ping` and `waitfor`
+/// may take Ctrl+Break and go on, and the cancel then lasts the whole grace.
+pub fn two_minute_command() -> String {
+    if !cfg!(windows) {
+        return "sleep 120".into();
+    }
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    format!(
+        "\"{}\" --exact {module}::runs_for_two_minutes --ignored",
+        exe.display()
+    )
+}
+
+#[test]
+#[ignore = "the step of two_minute_command, not a test"]
+fn runs_for_two_minutes() {
+    let (_open, end) = std::sync::mpsc::channel::<()>();
+    let _ = end.recv_timeout(std::time::Duration::from_secs(2 * 60));
+}
+
 /// A git work tree in `dir` whose profile `slow` runs for two minutes.
 pub fn repo(dir: &TempDir) -> PathBuf {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".localrunner")).unwrap();
-    let slow = if cfg!(windows) {
-        "waitfor /t 120 lrslow"
-    } else {
-        "sleep 120"
-    };
+    let slow = toml::Value::String(two_minute_command());
     std::fs::write(
         repo.join(".localrunner").join("profiles.toml"),
-        format!("[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"{slow}\"\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\n"),
+        format!("[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = {slow}\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\n"),
     )
     .unwrap();
     super::init_repo(&repo);

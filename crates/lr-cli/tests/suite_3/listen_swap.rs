@@ -273,18 +273,12 @@ fn runner_toml() -> String {
 fn repo(dir: &TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".localrunner")).unwrap();
-    let slow = if cfg!(windows) {
-        "waitfor /t 120 lrswap"
-    } else {
-        "sleep 120"
-    };
+    let slow = toml::Value::String(crate::common::loopback::two_minute_command());
     let mut profiles = format!(
-        "[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"{slow}\"\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\nplatforms = [\"{PLATFORM}\"]\n"
+        "[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = {slow}\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\nplatforms = [\"{PLATFORM}\"]\n"
     );
     for zone in ["lan", "remote"] {
-        profiles.push_str(&format!(
-            "\n[profile.slow.zone.{zone}]\ncommand = \"{slow}\"\n"
-        ));
+        profiles.push_str(&format!("\n[profile.slow.zone.{zone}]\ncommand = {slow}\n"));
     }
     std::fs::write(repo.join(".localrunner").join("profiles.toml"), profiles).unwrap();
     crate::common::init_repo(&repo);
