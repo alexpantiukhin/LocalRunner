@@ -33,8 +33,11 @@ fn reads_local_broker(layout: &Layout, broker: Option<&str>) -> bool {
     let asked = match broker {
         Some(name) => name == "local",
         None => {
-            !crate::init::roles(layout).contains(&crate::init::NodeRole::Hub)
-                && !layout.root.join("hub.db").exists()
+            let roles = crate::init::roles(layout);
+            match roles.is_empty() {
+                true => !layout.root.join("hub.db").exists(),
+                false => !roles.contains(&crate::init::NodeRole::Hub),
+            }
         }
     };
     asked && crate::build::local_broker_configured(layout)

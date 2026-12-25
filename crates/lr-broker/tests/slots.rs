@@ -236,7 +236,7 @@ const OF_ALEX: [&str; 9] = [
 ];
 
 async fn others_hidden() -> (Harness, Conn, Conn) {
-    let h = Harness::start("[visibility]\nothers_orders = \"hidden\"\n");
+    let h = Harness::start("[visibility]\nothers_orders = \"none\"\n");
     let mut caps = linux();
     caps.tags.insert("gpu".into());
     let mut r = h.member_runner("r1", "10.0.0.7", caps).await;
