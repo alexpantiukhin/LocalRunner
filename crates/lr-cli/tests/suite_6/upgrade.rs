@@ -3088,7 +3088,7 @@ async fn a_settings_file_the_new_version_refuses_is_named_before_anything_stops(
         ("hub-policy.toml", "[brokers]\nordr = []\n", "ordr"),
         ("policy.toml", "nonsense = 1\n", "nonsense"),
         ("logging.toml", "nonsense = 1\n", "nonsense"),
-        ("runner.toml", "[limits]\n", "max_job_timeout_s"),
+        ("runner.toml", "[limits]\n", "[env] path"),
         (
             "hub-policy.toml",
             "[brokers]\nstrategy = \"balanced\"\n[outbox]\nttl_hours = 0\n",

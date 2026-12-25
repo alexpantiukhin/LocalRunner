@@ -21,7 +21,7 @@ use super::upgrade_pool::{
 use super::upgrade_settings::{
     config_refusals, restore, rewrite, BrokerSettings, CheckedRoles, Settings,
 };
-use crate::config_edit::Change;
+use crate::config_edit::{needs_rights, Change};
 use crate::init::NodeRole;
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
@@ -821,6 +821,12 @@ impl Job<'_> {
     }
 
     fn rewrite_agreed(&self, change: &Change, console: &mut Console<'_>) -> Result<bool, String> {
+        if needs_rights(&change.path) {
+            return Err(format!(
+                "this user cannot write beside {}, so the new hub would refuse it; change the file as shown first: nothing replaced",
+                change.path.display()
+            ));
+        }
         let question = format!(
             "rewrite {} as shown? The new hub does not start without it",
             change.path.display()
