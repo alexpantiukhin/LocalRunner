@@ -74,7 +74,7 @@ impl Progress {
         self.last = elapsed;
         let mb = |n: u64| n.div_ceil(1024 * 1024);
         let secs = elapsed.saturating_sub(self.began).as_secs_f64();
-        let rate = (secs > 0.0).then(|| done as f64 / secs);
+        let rate = (secs > 0.0).then_some(done as f64 / secs);
         let name = if self.in_place { "downloading" } else { name };
         let speed = rate.map_or(String::new(), |r| format!(", {:.1} MB/s", r / 1048576.0));
         Some(match total {
