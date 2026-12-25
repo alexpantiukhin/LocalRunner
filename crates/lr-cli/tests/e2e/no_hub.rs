@@ -140,6 +140,22 @@ async fn a_broker_machine_without_a_hub_lists_its_runners_and_status() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_database_left_over_does_not_make_a_node_without_the_hub_role_a_hub_node() {
+    let dir = TempDir::new("e2e-hub-left-over");
+    let layout = layout(&dir, "machine", "");
+    std::fs::create_dir_all(&layout.root).unwrap();
+    std::fs::write(layout.root.join("roles"), "broker\nrunner\n").unwrap();
+    std::fs::write(layout.root.join("hub.db"), "").unwrap();
+    let broker = start_broker(&layout, false).await.expect("broker starts");
+
+    for command in ["runners", "status"] {
+        ok(&layout, &[command]).await;
+    }
+
+    broker.stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_the_hub_stopped_the_local_broker_is_read_only_when_asked_for() {
     let dir = TempDir::new("e2e-hub-stopped");
     let gate = Gate::new().await;
