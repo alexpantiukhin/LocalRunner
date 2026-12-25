@@ -214,6 +214,30 @@ fn the_fields_about_moves_and_the_cancel_text_are_optional_on_the_wire() {
 }
 
 #[test]
+fn the_text_search_of_the_history_leaves_the_profile_labels_out() {
+    let run: JobSummary = serde_json::from_value(json!({
+        "job": "j1", "client_label": "laptop", "state": "passed", "queued_at": 1,
+        "project": "acme/app", "labels": ["release"]
+    }))
+    .unwrap();
+    assert_eq!(run.labels, ["release"]);
+    let found = |text: &str| {
+        let search = HistorySelect {
+            text: Some(text.into()),
+            ..HistorySelect::default()
+        };
+        search.matches(&SearchedRun {
+            summary: &run,
+            source: None,
+            cwd: None,
+            note: None,
+            wait_reason: None,
+        })
+    };
+    assert_eq!((found("acme"), found("release")), (true, false));
+}
+
+#[test]
 fn the_search_of_the_history_and_its_echo_are_optional_on_the_wire() {
     let older: HistoryFilter = serde_json::from_value(json!({"active_only": false})).unwrap();
     assert_eq!((older.search, older.jobs), (None, None));

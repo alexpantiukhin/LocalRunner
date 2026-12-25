@@ -740,6 +740,133 @@ async fn a_search_over_new_and_old_brokers_counts_the_matches_of_both() {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FilterOf0350 {
+    client: Option<String>,
+    project: Option<String>,
+    source: Option<lr_proto::WireSource>,
+    label: Option<String>,
+    profile: Option<String>,
+    state: Option<JobState>,
+    platform: Option<String>,
+    runner: Option<String>,
+    since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran_since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran_until: Option<Timestamp>,
+    active_only: bool,
+    limit: Option<u64>,
+    cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<lr_proto::RunKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<bool>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HistoryOf0350 {
+    jobs: Vec<JobSummary>,
+    next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<u64>,
+}
+
+fn retyped<Old, T>(message: &T) -> T
+where
+    Old: serde::Serialize + serde::de::DeserializeOwned,
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let old: Old = serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
+    serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap()
+}
+
+fn relayed_by_0350(brokers: Answer) -> (Answer, Arc<Mutex<Vec<CliRequest>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let hub = move |req: &CliRequest| {
+        let CliRequest::Read(r) = req else {
+            return brokers(req);
+        };
+        let ReadRequest::History(f) = &r.request else {
+            return brokers(req);
+        };
+        let relayed = CliRequest::Read(lr_proto::CliRead {
+            broker: r.broker.clone(),
+            request: ReadRequest::History(retyped::<FilterOf0350, _>(f)),
+        });
+        let answer = brokers(&relayed);
+        log.lock().unwrap().push(relayed);
+        let CliReply::Read { broker, reply } = answer else {
+            return answer;
+        };
+        let mut told = serde_json::to_value(&reply).unwrap();
+        let kind = told["type"].clone();
+        let old: HistoryOf0350 = serde_json::from_value(told).unwrap();
+        told = serde_json::to_value(old).unwrap();
+        told["type"] = kind;
+        CliReply::Read {
+            broker,
+            reply: serde_json::from_value(told).unwrap(),
+        }
+    };
+    (Box::new(hub), seen)
+}
+
+fn searches(seen: &Arc<Mutex<Vec<CliRequest>>>) -> usize {
+    let seen = seen.lock().unwrap();
+    let selecting = |r: &&CliRequest| {
+        matches!(r, CliRequest::Read(r) if matches!(&r.request,
+            ReadRequest::History(f) if f.search.is_some() || f.jobs.is_some()))
+    };
+    seen.iter().filter(selecting).count()
+}
+
+#[tokio::test]
+async fn a_hub_of_0350_strips_the_search_so_no_record_of_a_broker_that_searches_is_skipped() {
+    let brokers = searching(hub(&["home"], &[], Vec::new()), every_other_local, &[]);
+    let (answer, relayed) = relayed_by_0350(brokers);
+    let (client, asked) = fake_hub(answer).await;
+    let mut listed = Vec::new();
+    for offset in (0..300).step_by(20) {
+        let snap = history_page_of(&client, search_page(offset, by_zone("local"))).await;
+        assert_eq!(counted(&snap), (300, false), "at {offset}");
+        listed.extend(history_ids(&snap));
+    }
+    let want: Vec<String> = (0..600)
+        .step_by(2)
+        .map(|i| format!("home-{i:03}"))
+        .collect();
+    assert_eq!(listed, want);
+    assert_eq!(
+        history_requests(&relayed)[..3],
+        [
+            (None, Some(20)),
+            (Some(20), Some(500)),
+            (Some(520), Some(500))
+        ]
+    );
+    assert!(searches(&asked) > 0, "the dashboard asks for a search");
+    assert_eq!(searches(&relayed), 0, "no broker is told of it");
+
+    let brokers = searching(hub(&["a", "c"], &[], Vec::new()), split_order, &[]);
+    let (answer, relayed) = relayed_by_0350(brokers);
+    let (client, _) = fake_hub(answer).await;
+    let snap = history_page_of(&client, search_page(0, by_zone("lan"))).await;
+    assert_eq!(places(&snap), [at("c", "j1")]);
+    assert_eq!(counted(&snap), (1, false));
+    let gone = history_page_of(&client, search_page(0, by_project("acme"))).await;
+    assert!(places(&gone).is_empty(), "its final record does not match");
+    assert_eq!(counted(&gone), (0, false));
+    assert_eq!(searches(&relayed), 0);
+}
+
 fn split_order(broker: &str) -> Vec<JobSummary> {
     match broker {
         "a" => vec![moved_at("j1", 10)],
