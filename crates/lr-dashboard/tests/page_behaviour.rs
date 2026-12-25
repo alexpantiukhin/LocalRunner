@@ -3558,3 +3558,263 @@ fn a_partial_way_of_an_order_is_shown_and_asked_again() {
     );
     assert_eq!(out["settled"], 3, "{out}");
 }
+
+fn searched_history(ids: &[(&str, &str)], total: u64) -> Value {
+    let mut v = moved_snapshot();
+    let base = v["jobs"][1].clone();
+    let rows = ids.iter().map(|(id, project)| {
+        let mut j = base.clone();
+        j["detail"]["summary"]["job"] = (*id).into();
+        j["detail"]["summary"]["project"] = (*project).into();
+        j
+    });
+    v["jobs"] = rows.collect::<Vec<Value>>().into();
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": total});
+    v
+}
+
+const ASKED: &str = r##"
+  var asked = [];
+  globalThis.fetch = function (u) {
+    return new Promise(function (done, fail) {
+      if (String(u).indexOf("/api/snapshot") === 0) asked.push({ url: String(u), fail: fail, answer: function (d) { done({ ok: true, json: function () { return Promise.resolve(d); } }); } });
+    });
+  };
+  var pager = function () { return { text: $("hp-text").textContent, prev: $("hp-prev").disabled, next: $("hp-next").disabled, rows: jobs("history-body") }; };
+"##;
+
+#[test]
+fn a_history_search_hides_other_rows_at_once_and_shows_that_it_runs() {
+    let first = searched_history(&[("a1", "alpha"), ("b1", "beta")], 250);
+    let found = searched_history(&[("a1", "alpha"), ("a9", "alpha")], 2);
+    let scenario = format!(
+        r##"{LATER}{ASKED}{FIELDS}
+  toHistory(); later = [];
+  sources[0].onopen(); asked[0].answer({first}); await tick();
+  out.all = pager();
+  set("f-project", "alpha");
+  out.typed = pager();
+  await run_later();
+  out.sent = pager();
+  asked[1].answer({found}); await tick();
+  out.found = pager();
+  set("f-project", "beta"); await run_later();
+  asked[2].fail(new Error("gone")); await tick();
+  out.failed = pager();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &scenario,
+        "a_history_search_shows_that_it_runs",
+    );
+    assert_eq!(out["all"]["text"], "shown 2 of 250 runs, page 1 of 13");
+    assert_eq!(out["all"]["next"], false, "{out}");
+    for step in ["typed", "sent"] {
+        assert_eq!(out[step]["rows"], serde_json::json!(["a1"]), "{out}");
+        let text = out[step]["text"].as_str().unwrap();
+        assert!(text.starts_with("searching…"), "{text}");
+        assert_eq!(out[step]["next"], true, "no paging of the old list: {out}");
+    }
+    assert_eq!(out["found"]["rows"], serde_json::json!(["a9", "a1"]));
+    assert_eq!(out["found"]["text"], "shown 2 of 2 runs, page 1 of 1");
+    let failed = out["failed"]["text"].as_str().unwrap();
+    assert!(
+        failed.contains("failed") && !failed.contains("searching"),
+        "{failed}"
+    );
+    assert_eq!(out["failed"]["rows"], serde_json::json!([]), "{out}");
+}
+
+#[test]
+fn the_page_tells_a_broker_it_waits_for_from_one_that_gave_no_answer() {
+    let mut v = moved_snapshot();
+    v["history_page"] = serde_json::json!({"offset": 0, "limit": 20, "total": 1, "partial": true});
+    v["queue_count"] = serde_json::json!({"shown": 3, "total": 9});
+    let silent = serde_json::json!([
+        {"broker": "office", "note": "still waiting for its answer", "pending": true},
+        {"broker": "vps", "note": "broker vps did not answer"}
+    ]);
+    v["history_silent"] = silent.clone();
+    v["queue_silent"] = silent;
+    let mut beyond = v.clone();
+    beyond["history_page"] =
+        serde_json::json!({"offset": 40, "limit": 20, "total": 1, "partial": true});
+    let scenario = format!(
+        r##"{NAV}{FIELDS}{ONLY_ASKED_REFRESHES}
+  out.queue = {{ hidden: $("queue-note").hidden, text: $("queue-note").textContent }};
+  toHistory();
+  out.history = $("history-note").textContent;
+  out.pager = $("hp-text").textContent;
+  nextData = {beyond};
+  sources[0].onopen(); await tick();
+  out.asked = urls.filter(function (u) {{ return u.indexOf("/api/snapshot") === 0; }}).length;
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "a_broker_waited_for_and_one_without_an_answer",
+    );
+    assert_eq!(out["queue"]["hidden"], false, "{out}");
+    for note in [&out["queue"]["text"], &out["history"]] {
+        let note = note.as_str().unwrap();
+        assert!(
+            note.contains("still waiting for the answer of office"),
+            "{note}"
+        );
+        assert!(
+            note.contains("no answer from: vps (broker vps did not answer)"),
+            "{note}"
+        );
+    }
+    let queue = out["queue"]["text"].as_str().unwrap();
+    assert!(queue.contains("shown 3 of 9 queued orders"), "{queue}");
+    assert_eq!(
+        out["pager"], "shown 2 of 1 runs, page 1 of 1 (incomplete: not every broker answered)",
+        "{out}"
+    );
+    assert_eq!(
+        out["asked"], 1,
+        "a list that is not complete yet does not step back: {out}"
+    );
+}
+
+#[test]
+fn a_machine_whose_answer_is_awaited_is_not_drawn_as_unreachable() {
+    let mut v: Value = serde_json::from_str(&nodes_snapshot()).unwrap();
+    v["brokers"] = serde_json::json!([
+        {"name": "home", "zone": "local", "available": true, "outbox": 0},
+        {"name": "vps", "zone": "remote", "available": true, "outbox": 0}
+    ]);
+    v["runners"][0]["stale"] = true.into();
+    v["runners"][0]["pending"] = true.into();
+    v["runners"][0]["note"] = "still waiting for its answer".into();
+    v["runners"].as_array_mut().unwrap().push(serde_json::json!({
+        "broker": "vps", "stale": true, "pending": true, "note": "still waiting for its answer",
+        "pool": {"used_mem_mb": 0, "total_mem_mb": 0, "used_cpu": 0, "total_cpu": 0}, "runners": []
+    }));
+    v["jobs"][0]["stale"] = true.into();
+    let scenario = format!(
+        r##"{NAV}
+  out.row = $("queue-body").children[0].title;
+  toNodes();
+  var machine = function (name) {{
+    var n = find($("tab-nodes"), function (n) {{ return n.attrs && n.attrs["data-node"] === name; }})[0];
+    return {{ cls: n.className, text: n.text() }};
+  }};
+  out.home = machine("home");
+  out.vps = machine("vps");
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "a_machine_whose_answer_is_awaited",
+    );
+    let row = out["row"].as_str().unwrap();
+    assert!(row.contains("has not answered yet"), "{row}");
+    assert!(!row.contains("unreachable"), "{row}");
+    for name in ["home", "vps"] {
+        assert_eq!(out[name]["cls"], "node", "{out}");
+        let text = out[name]["text"].as_str().unwrap();
+        assert!(text.contains("still waiting for its answer"), "{text}");
+    }
+    let vps = out["vps"]["text"].as_str().unwrap();
+    assert!(vps.contains("pool unknown"), "{vps}");
+}
+
+#[test]
+fn reset_clears_the_filters_of_queue_and_history_together_and_keeps_the_sorting() {
+    let first = searched_history(&[("a1", "alpha"), ("b1", "beta")], 2);
+    let scenario = format!(
+        r##"{LATER}{FIELDS}
+  var kept = {{}};
+  globalThis.localStorage.setItem = function (k, v) {{ kept[k] = v; }};
+  var state = function () {{ return {{ off: $("f-reset").disabled, menu: $("menu-toggle").textContent, hash: location.hash }}; }};
+  toHistory(); later = [];
+  out.start = state();
+  document.querySelectorAll("th[data-sort]")[0].fire("click");
+  set("f-text", "a"); set("f-period", "3600"); set("f-result", "failed"); set("f-broker", "home");
+  await run_later();
+  $("hp-next").fire("click"); await tick();
+  out.filtered = state();
+  $("f-reset").fire("click"); await tick();
+  out.reset = state();
+  out.fields = ["text", "period", "result", "broker"].map(function (k) {{ return $("f-" + k).value; }}).join("");
+  out.asked = urls[urls.length - 1];
+  out.kept = JSON.parse(kept["lr.filters"]);
+  location.hash = "#tab=queue"; handlers.hashchange();
+  set("f-label", "x");
+  out.queue = $("f-reset").disabled;
+  $("f-reset").fire("click");
+  out.queueReset = state();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &scenario,
+        "reset_of_queue_and_history",
+    );
+    assert_eq!(out["start"]["off"], true, "nothing is filtered: {out}");
+    assert_eq!(out["filtered"]["off"], false, "{out}");
+    assert_eq!(out["filtered"]["menu"], "Filters (4)", "{out}");
+    assert_eq!(out["reset"]["off"], true, "{out}");
+    assert_eq!(out["reset"]["menu"], "Filters", "{out}");
+    assert_eq!(out["reset"]["hash"], "#tab=history&sort=project", "{out}");
+    assert_eq!(out["fields"], "", "{out}");
+    assert_eq!(
+        out["asked"], "/api/snapshot?history_offset=0&history_limit=20",
+        "{out}"
+    );
+    assert!(
+        out["kept"].as_object().unwrap().values().all(|v| v == ""),
+        "{out}"
+    );
+    assert_eq!(out["queue"], false, "{out}");
+    assert_eq!(out["queueReset"]["off"], true, "{out}");
+}
+
+#[test]
+fn reset_clears_the_filters_and_the_search_of_the_nodes_tab_also_in_the_menu() {
+    let scenario = r##"
+  var reset = function () { return find(document.body.className.indexOf("menu-open") >= 0 ? $("menu-nodes") : $("tab-nodes"), function (n) { return n.id === "node-reset" || n.attrs && n.attrs.id === "node-reset"; })[0]; };
+  var search = function () { return find($("tab-nodes"), function (n) { return n.attrs && n.attrs.id === "node-search"; })[0]; };
+  var off = function () { return !!reset().disabled; };
+  location.hash = "#tab=nodes&n_zone=lan&n_state=online&n_broker=home";
+  handlers.hashchange();
+  out.filtered = [off(), $("menu-toggle").textContent];
+  reset().fire("click");
+  out.reset = [off(), $("menu-toggle").textContent, location.hash];
+  search().value = "box"; search().fire("input");
+  out.searched = off();
+  $("menu-toggle").fire("click");
+  out.menu = off();
+  reset().fire("click");
+  out.cleared = [off(), search().value];
+"##;
+    let out = nav(scenario, "reset_of_the_nodes_tab");
+    let shown = |key: &str| out[key].clone();
+    assert_eq!(shown("filtered"), serde_json::json!([false, "Filters (3)"]));
+    assert_eq!(
+        shown("reset"),
+        serde_json::json!([true, "Filters", "#tab=nodes"])
+    );
+    assert_eq!(shown("searched"), false, "{out}");
+    assert_eq!(shown("menu"), false, "the button is in the menu: {out}");
+    assert_eq!(shown("cleared"), serde_json::json!([true, ""]));
+}
+
+#[test]
+fn the_reset_buttons_are_inside_the_filter_menu_of_a_phone() {
+    let page = include_str!("../src/page.html");
+    let menu = page.find("id=\"menu\"").unwrap()..page.find("<main>").unwrap();
+    for id in ["f-reset", "ld-reset"] {
+        let at = page.find(&format!("id=\"{id}\"")).unwrap();
+        assert!(menu.contains(&at), "{id}");
+    }
+}

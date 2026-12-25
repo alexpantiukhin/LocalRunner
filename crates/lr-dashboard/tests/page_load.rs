@@ -811,3 +811,67 @@ fn a_phone_chart_stacks_label_bar_and_value_and_a_wider_window_redraws_it_in_a_r
     assert_eq!(out["wide"], 640, "{out}");
     assert_eq!(out["asks"], 1, "a redraw does not ask again: {out}");
 }
+
+#[test]
+fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers() {
+    let mut waiting = report();
+    waiting["pending"] = json!(["office"]);
+    let full = report();
+    let out = run_with(
+        LIVE,
+        &waiting,
+        &format!(
+            r##"
+  var update = function (broker) {{ sources[0].listeners.update({{ data: JSON.stringify({{ broker: broker, event: {{ type: "unknown" }} }}) }}); }};
+  press("g"); press("s"); await tick();
+  out.waiting = shown();
+  update("home"); await tick();
+  out.other = asks().length;
+  loadData = {full};
+  update("office"); update("office"); await tick(); await tick();
+  out.asked = asks().length;
+  out.full = shown();
+  update("office"); sources[0].onopen(); await tick();
+  out.settled = asks().length;
+"##
+        ),
+        "statistics_of_a_slow_broker",
+    );
+    let waiting = text(&out, "waiting");
+    assert!(
+        waiting.contains("still waiting for the answer of office"),
+        "{waiting}"
+    );
+    assert!(waiting.contains("home"), "the rest is shown: {waiting}");
+    assert_eq!(out["other"], 1, "another broker does not ask again: {out}");
+    assert_eq!(out["asked"], 3, "one ask at a time, then once more: {out}");
+    assert!(!text(&out, "full").contains("still waiting"), "{out}");
+    assert_eq!(out["settled"], 3, "nothing is awaited any more: {out}");
+}
+
+#[test]
+fn reset_clears_the_filters_and_the_period_of_the_stats_tab_only() {
+    let out = run(
+        r##"
+  press("g"); press("s"); await tick();
+  out.start = $("ld-reset").disabled;
+  set("ld-group", "runner"); await tick();
+  out.grouped = $("ld-reset").disabled;
+  set("ld-broker", "vps"); set("ld-period", "custom"); set("ld-hours", "2"); await tick();
+  out.filtered = [$("ld-reset").disabled, $("menu-toggle").textContent];
+  $("ld-reset").fire("click"); await tick();
+  out.reset = [$("ld-reset").disabled, $("ld-broker").value, $("ld-period").value, $("ld-group").value, location.hash];
+  out.asked = asks().pop();
+"##,
+        "reset_of_the_stats_tab",
+    );
+    assert_eq!(out["start"], true, "{out}");
+    assert_eq!(out["grouped"], true, "a grouping is not a filter: {out}");
+    assert_eq!(out["filtered"], json!([false, "Filters (2)"]), "{out}");
+    assert_eq!(
+        out["reset"],
+        json!([true, "", "86400", "runner", "#tab=stats&ld_group=runner"]),
+        "{out}"
+    );
+    assert_eq!(out["asked"], "/api/load?period=86400", "{out}");
+}

@@ -121,10 +121,10 @@ impl HubDial for Dial {
                 tokio::spawn(async move {
                     let reply = hub.reply(req).await;
                     let _ = server.send(Frame::json(&reply).unwrap()).await;
-                    while watching {
-                        let Ok(event) = events.recv().await else {
-                            return;
-                        };
+                    if !watching {
+                        return;
+                    }
+                    while let Ok(event) = events.recv().await {
                         let _ = server
                             .send(Frame::json(&CliReply::Event(event)).unwrap())
                             .await;
