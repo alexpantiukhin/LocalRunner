@@ -108,6 +108,7 @@ struct Hand {
     go: Sender<()>,
     waits: Receiver<()>,
     shown: Receiver<String>,
+    looking: Cell<bool>,
 }
 
 impl Hand {
@@ -125,20 +126,22 @@ impl Hand {
             go,
             waits: waiting,
             shown,
+            looking: Cell::new(false),
         }
     }
 
     fn at(&self, elapsed: Duration) {
-        self.waits
-            .recv_timeout(HANG)
-            .expect("the thread of the steps looks");
+        let looks = || {
+            self.waits
+                .recv_timeout(HANG)
+                .expect("the thread of the steps looks")
+        };
+        if !self.looking.replace(true) {
+            looks();
+        }
         *self.now.lock().unwrap() = elapsed;
         self.go.send(()).unwrap();
-    }
-
-    fn looked(&self) {
-        let now = *self.now.lock().unwrap();
-        self.at(now);
+        looks();
     }
 
     fn shown(&self) -> Vec<String> {
@@ -147,7 +150,6 @@ impl Hand {
 
     fn shown_at(&self, elapsed: Duration) -> Vec<String> {
         self.at(elapsed);
-        self.looked();
         self.shown()
     }
 }
@@ -410,7 +412,7 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
         "broker run",
         "runner run",
         "dashboard --foreground",
-        "slot release r1",
+        "slot release r1 --log l",
     ] {
         assert_eq!(named(line), None, "{line}");
     }
