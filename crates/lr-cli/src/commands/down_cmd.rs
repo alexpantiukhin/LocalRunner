@@ -972,7 +972,7 @@ fn limited(within: Duration) -> bool {
 /// `down hub --drain --wait`: polls until the hub holds no order, at most `within`; the number
 /// of orders left (0 when none, or when they are not known).
 pub async fn wait_for_hub_orders(roles: &dyn Roles, within: Duration) -> usize {
-    let _step = roles.step(Ticker::of_jobs("waiting for the hub to finish its orders"));
+    let _step = roles.step(Ticker::new("waiting for the hub to finish its orders"));
     let start = tokio::time::Instant::now();
     loop {
         let left = roles.hub_orders().await.unwrap_or(0);
@@ -993,7 +993,7 @@ pub async fn runners_still_answering(
     if names.is_empty() {
         return Vec::new();
     }
-    let _step = roles.step(Ticker::of_jobs(format!(
+    let _step = roles.step(Ticker::new(format!(
         "waiting for {} to exit",
         names.join(", ")
     )));
@@ -1211,10 +1211,9 @@ pub async fn stop_targets(
                     waited_for_runners = true;
                     let _step = roles.step(match cancel {
                         true => Ticker::new(format!("waiting for {} to exit", stopping.join(", "))),
-                        false => Ticker::of_jobs(format!(
-                            "waiting for {} to finish",
-                            stopping.join(", ")
-                        )),
+                        false => {
+                            Ticker::new(format!("waiting for {} to finish", stopping.join(", ")))
+                        }
                     });
                     let names = &stopping;
                     let any_answers = move || async move {

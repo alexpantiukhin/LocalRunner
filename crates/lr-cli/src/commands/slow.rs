@@ -19,9 +19,6 @@ pub const REWRITE_EVERY: Duration = Duration::from_secs(1);
 /// The pause between the lines that follow the first without a terminal.
 pub const EVERY: Duration = Duration::from_secs(5);
 
-/// [`EVERY`] for a wait for jobs, which may take hours.
-pub const JOBS_EVERY: Duration = Duration::from_secs(60);
-
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// The line for `name` that has worked for `elapsed`.
@@ -44,14 +41,6 @@ impl Ticker {
             name: name.into(),
             every: Some(EVERY),
             next: FIRST_AFTER,
-        }
-    }
-
-    /// The lines of a wait for jobs: without a terminal every [`JOBS_EVERY`].
-    pub fn of_jobs(name: impl Into<String>) -> Ticker {
-        Ticker {
-            every: Some(JOBS_EVERY),
-            ..Ticker::new(name)
         }
     }
 

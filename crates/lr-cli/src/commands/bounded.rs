@@ -108,18 +108,26 @@ fn kill(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
 
 /// Runs `command` without standard input and collects its output. A program that has not ended
-/// after `limit` is killed (on Windows with the processes it started) and the error says that it
-/// gave no answer. A process it leaves behind that keeps its output open is not waited for.
+/// after `limit` is killed with the processes it started and the error says that it gave no answer.
+/// For that it runs in a process group of its own on Unix, so Ctrl+C does not reach it there. A process it leaves behind that keeps its output open is not waited for.
 pub fn output_within(
     command: &mut Command,
     limit: Duration,
     pace: &dyn Pace,
 ) -> Result<Output, String> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
