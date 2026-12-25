@@ -87,7 +87,6 @@ impl HubSource {
         }
     }
 
-    /// The brokers of the hub, those that were slow to answer last.
     async fn brokers_by_speed(&self, client: &IpcClient) -> Result<Vec<BrokerStatus>, DataError> {
         let mut brokers = known_brokers(client).await.map_err(unavailable)?;
         brokers.sort_by_key(|b| self.desk.is_slow(&b.name));

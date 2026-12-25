@@ -84,6 +84,7 @@ type Question = (String, String);
 struct Entry<T> {
     running: Option<watch::Receiver<bool>>,
     missed: bool,
+    stopped_other: bool,
     late: bool,
     outdated: bool,
     slow: bool,
@@ -99,6 +100,7 @@ impl<T> Entry<T> {
         Entry {
             running: None,
             missed: false,
+            stopped_other: false,
             late: false,
             outdated: false,
             slow: false,
@@ -130,7 +132,7 @@ impl<T> Entry<T> {
             }
             Err(note) => self.error = Some(note),
         }
-        self.late
+        std::mem::take(&mut self.stopped_other) || self.late
     }
 
     fn still_fits(&self) -> bool {
@@ -150,20 +152,17 @@ fn locked<T>(entries: &Mutex<Entries<T>>) -> MutexGuard<'_, Entries<T>> {
     entries.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Leaves a place for `asked` among the questions of its broker: the finished question used the
-/// longest ago goes first, else the running one that later questions superseded is stopped.
-fn make_room<T>(entries: &mut Entries<T>, asked: &Question) {
+fn make_room<T>(entries: &mut Entries<T>, asked: &Question) -> bool {
     let of_broker = || entries.iter().filter(|((b, _), _)| *b == asked.0);
     if entries.contains_key(asked) || of_broker().count() < QUESTIONS_PER_BROKER {
-        return;
+        return false;
     }
     let oldest = of_broker()
         .min_by_key(|(_, e)| (e.running.is_some(), e.used))
         .map(|(q, _)| q.clone());
     let dropped = oldest.and_then(|question| entries.remove(&question));
-    if let Some(work) = dropped.and_then(|entry| entry.work) {
-        work.abort();
-    }
+    let running = dropped.and_then(|entry| entry.work);
+    running.inspect(AbortHandle::abort).is_some()
 }
 
 impl<T: Send + Sync + 'static> Reads<T> {
@@ -186,8 +185,9 @@ impl<T: Send + Sync + 'static> Reads<T> {
         let question = (broker.to_string(), question);
         let (mut done, wait) = {
             let mut entries = locked(&self.entries);
-            make_room(&mut entries, &question);
+            let stopped_other = make_room(&mut entries, &question);
             let entry = entries.entry(question.clone()).or_insert_with(Entry::new);
+            entry.stopped_other |= stopped_other;
             entry.used = self.turn.fetch_add(1, Ordering::Relaxed);
             let running = entry.running.clone().filter(|r| r.has_changed().is_ok());
             let wait = !(known_slow || entry.slow);
@@ -203,11 +203,12 @@ impl<T: Send + Sync + 'static> Reads<T> {
         }
         let mut entries = locked(&self.entries);
         let Some(entry) = entries.get_mut(&question) else {
+            let finished = *done.borrow();
             return Got {
                 value: None,
                 missing: Some(Missing {
-                    note: None,
-                    running: true,
+                    note: finished.then(|| "newer questions replaced this one".to_string()),
+                    running: !finished,
                 }),
             };
         };
@@ -288,8 +289,9 @@ async fn read_holding(
         return Ok(None);
     };
     let show = ReadRequest::HistoryShow { job, client: None };
-    let needs = match read(client, broker, show).await? {
-        ReadReply::Job(detail) => detail.needs,
+    let needs = match read(client, broker, show).await {
+        Ok(ReadReply::Job(detail)) => detail.needs,
+        Err(why) if fits.is_none() => return Err(why),
         _ => None,
     };
     Ok(Some(Holding { fits, needs }))

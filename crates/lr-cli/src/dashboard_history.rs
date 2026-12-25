@@ -366,8 +366,6 @@ struct Folded {
     folded: u64,
 }
 
-/// Folds the runs of the brokers whose answer is `old` or not into one row per order; the way of
-/// an order is told by the records of all.
 fn fold(
     brokers: &[Held],
     old: bool,
@@ -435,9 +433,6 @@ fn place_of(run: &HistoryRun) -> (Option<Timestamp>, String) {
     (s.finished_at, s.job.0.clone())
 }
 
-/// The runs of the older answers that lie between the runs of a page: `after` is the last run of
-/// the page before it, `until` its own last run when more pages follow. An order that a broker
-/// with a current answer tells of is left out.
 fn older_between(
     brokers: &[Held],
     older: Vec<HistoryRun>,
