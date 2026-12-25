@@ -366,7 +366,15 @@ struct Folded {
     folded: u64,
 }
 
-fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -> Folded {
+/// Folds the runs of the brokers whose answer is `old` or not into one row per order; the way of
+/// an order is told by the records of all.
+fn fold(
+    brokers: &[Held],
+    old: bool,
+    whole: bool,
+    search: &HistorySearch,
+    now: Timestamp,
+) -> Folded {
     let mut ends: BTreeMap<OrderKey<'_>, (Option<Timestamp>, usize, usize)> = BTreeMap::new();
     let mut moves: BTreeMap<OrderKey<'_>, Vec<(Option<Timestamp>, usize, usize)>> = BTreeMap::new();
     for (b, history) in brokers.iter().enumerate() {
@@ -374,7 +382,7 @@ fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -
             let at = (d.summary.finished_at, b, i);
             if is_moved(&d.summary) {
                 moves.entry(order_of(d)).or_default().push(at);
-            } else {
+            } else if history.old == old {
                 let end = ends.entry(order_of(d)).or_insert(at);
                 *end = at.max(*end);
             }
@@ -387,13 +395,15 @@ fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -
             return (b, i);
         }
         let key = order_of(d);
-        let last = moves.get(&key).and_then(|way| way.last());
+        let mut way = moves.get(&key).into_iter().flatten().rev();
+        let last = way.find(|&&(_, b, _)| brokers[b].old == old);
         ends.get(&key).or(last).map_or((b, i), |&(_, b, i)| (b, i))
     };
     let mut taken = BTreeSet::new();
     let mut folded = 0;
     let mut runs = Vec::new();
-    for (b, history) in brokers.iter().enumerate().filter(|(_, h)| h.asked) {
+    let shown = brokers.iter().enumerate();
+    for (b, history) in shown.filter(|(_, h)| h.asked && h.old == old) {
         for i in 0..history.history.cards.len() {
             let row = row_of(b, i);
             folded += u64::from(row != (b, i));
@@ -416,11 +426,36 @@ fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -
             });
         }
     }
-    runs.sort_by_key(|r| {
-        let s = &r.detail.summary;
-        Reverse((s.finished_at, s.job.0.clone()))
-    });
+    runs.sort_by_key(|r| Reverse(place_of(r)));
     Folded { runs, folded }
+}
+
+fn place_of(run: &HistoryRun) -> (Option<Timestamp>, String) {
+    let s = &run.detail.summary;
+    (s.finished_at, s.job.0.clone())
+}
+
+/// The runs of the older answers that lie between the runs of a page: `after` is the last run of
+/// the page before it, `until` its own last run when more pages follow. An order that a broker
+/// with a current answer tells of is left out.
+fn older_between(
+    brokers: &[Held],
+    older: Vec<HistoryRun>,
+    after: Option<&HistoryRun>,
+    until: Option<&HistoryRun>,
+) -> Vec<HistoryRun> {
+    let current = brokers.iter().filter(|h| !h.old);
+    let told: BTreeSet<OrderKey<'_>> = current
+        .flat_map(|h| h.history.cards.iter().map(order_of))
+        .collect();
+    let mut older = older;
+    older.retain(|run| {
+        let place = place_of(run);
+        after.is_none_or(|a| place < place_of(a))
+            && until.is_none_or(|u| place > place_of(u))
+            && !told.contains(&order_of(&run.detail))
+    });
+    older
 }
 
 /// The part of the history of `brokers` that `window` names, merged newest first, one row per
@@ -429,6 +464,8 @@ fn fold(brokers: &[Held], whole: bool, search: &HistorySearch, now: Timestamp) -
 /// search each broker is read up to the end of the page; with one, all it serves is read. A
 /// window with no size and no offset keeps the first page of each broker whole. For an order of
 /// the page that only says `moved` every broker is read down to the time it was given back.
+/// Only the brokers with a current answer are counted and paged; the runs of an older answer are
+/// added to the page they fall on, at most a page of them.
 pub(crate) async fn history_slice(
     reads: &dyn HistoryReads,
     brokers: &[String],
@@ -468,9 +505,12 @@ pub(crate) async fn history_slice(
             .collect()
     };
     loop {
-        let merged = fold(&read, whole, search, now);
+        let merged = fold(&read, false, whole, search, now);
         let matched = merged.runs.len() as u64;
-        let runs = page(merged.runs);
+        let before = window.offset.checked_sub(1);
+        let before = before.map(|i| usize::try_from(i).unwrap_or(usize::MAX));
+        let after = before.and_then(|i| merged.runs.get(i)).cloned();
+        let mut runs = page(merged.runs);
         let given_back = runs
             .iter()
             .filter(|r| is_moved(&r.detail.summary))
@@ -486,7 +526,8 @@ pub(crate) async fn history_slice(
                 continue;
             }
         }
-        let asked = || read.iter().filter(|h| h.asked).map(|h| &h.history);
+        let counted = || read.iter().filter(|h| h.asked && !h.old);
+        let asked = || counted().map(|h| &h.history);
         let held: u64 = asked().filter_map(|b| b.total).sum();
         let total = match (asked().any(|b| b.unpaged), plain) {
             (true, _) => None,
@@ -500,6 +541,19 @@ pub(crate) async fn history_slice(
         let approximate = plain
             && unread().next().is_some()
             && (moved > merged.folded || unread().any(|b| b.moved.is_none()));
+        if window.offset == 0 || after.is_some() {
+            let more = !whole && total.is_none_or(|t| want < t) && runs.len() as u64 >= limit;
+            let until = runs.last().filter(|_| more);
+            let older = fold(&read, true, whole, search, now).runs;
+            let older = older_between(&read, older, after.as_ref(), until);
+            let most = if whole {
+                older.len()
+            } else {
+                usize::try_from(limit).unwrap_or(usize::MAX)
+            };
+            runs.extend(older.into_iter().take(most));
+            runs.sort_by_key(|r| Reverse(place_of(r)));
+        }
         let old = read.iter().filter(|h| h.old);
         return HistorySlice {
             runs,
@@ -512,17 +566,25 @@ pub(crate) async fn history_slice(
 }
 
 /// Drops the history rows of `snap` that the search of `window` does not match and keeps at most
-/// `window.limit` of the others, so that the rows kept from an unreachable broker obey both.
+/// `window.limit` of the others, so that the rows kept from an unreachable broker obey both. The
+/// stale rows of a reachable broker take no place on the page.
 pub fn retain_history(snap: &mut DashboardSnapshot, window: &HistoryWindow) {
     let now = snap.taken_at;
     let mut left = window.limit.unwrap_or(u64::MAX);
+    let up: BTreeSet<String> = snap
+        .brokers
+        .iter()
+        .filter(|b| b.available)
+        .map(|b| b.name.clone())
+        .collect();
     snap.jobs.retain(|j| {
         if j.list != DashboardList::History {
             return true;
         }
         let broker = j.broker.as_deref().unwrap_or_default();
-        let keep = left > 0 && history_matches(&window.search, broker, &j.detail, now);
-        left -= u64::from(keep);
+        let extra = j.stale && up.contains(broker);
+        let keep = (extra || left > 0) && history_matches(&window.search, broker, &j.detail, now);
+        left -= u64::from(keep && !extra);
         keep
     });
 }

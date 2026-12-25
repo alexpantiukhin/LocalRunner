@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -161,7 +161,7 @@
   function filtersOn() {
     var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState, S.nodeQuery]
       : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; }).concat(S.load.period !== LD_DEFAULT.period)
-      : FILTERS.filter(function (k) { return k !== "result" || S.tab === "history"; }).map(function (k) { return S.filters[k]; });
+      : FILTERS.map(function (k) { return S.filters[k]; });
     return chosen.filter(Boolean).length;
   }
   function resetFilters() {
@@ -516,9 +516,32 @@
   }
   function askFits(c) {
     c.asked = true;
+    c.asking = true;
+    c.late = [];
+    if (S.awaiting.indexOf(c) < 0) S.awaiting.push(c);
     fetch("/api/explain/" + encodeURIComponent(c.id), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { c.fits = d && Array.isArray(d.fits) ? d.fits : null; }, function () { c.fits = null; })
-      .then(function () { if (S.cur === c) showTab(); });
+      .catch(function () { return null; })
+      .then(function (d) {
+        c.asking = false;
+        if (d || !c.fits) {
+          c.fits = d && Array.isArray(d.fits) ? d.fits : null;
+          c.pending = d && d.pending || [];
+          c.unanswered = d && d.unanswered || [];
+        }
+        if (S.cur === c) showTab();
+        askLateFits(c, c.late.splice(0));
+        if (!c.asking && !c.pending.length) S.awaiting = S.awaiting.filter(function (x) { return x !== c; });
+      });
+  }
+  function askLateFits(c, brokers) {
+    if (c.asking) { c.late = c.late.concat(brokers); return; }
+    if (!brokers.some(function (b) { return c.pending.length && (b === "hub" || c.pending.indexOf(b) >= 0); })) return;
+    if (S.cur === c && c.tab === "runners") askFits(c);
+    else { c.asked = false; S.awaiting = S.awaiting.filter(function (x) { return x !== c; }); }
+  }
+  function askLate(broker) {
+    askAwaited([broker]);
+    S.awaiting.slice().forEach(function (c) { askLateFits(c, [broker]); });
   }
   function staleNote(broker) {
     var b = ((S.data && S.data.brokers) || []).filter(function (x) { return x.name === broker; })[0];
@@ -539,7 +562,9 @@
   function renderFits(c) {
     var pane = $("card-runners"), note = el("p", { cls: "note", text: "The runners of every broker, as they are now." });
     if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
-    if (c.fits === null) { pane.replaceChildren(el("p", { cls: "note", text: noVerdicts(c.broker) })); return; }
+    var silent = c.pending.map(function (b) { return { broker: b, pending: true }; }).concat(c.unanswered.map(function (b) { return { broker: b, note: "it did not answer" }; }));
+    var missing = silentText(silent, "runners").map(function (t) { return el("p", { cls: "note", text: t }); });
+    if (c.fits === null) { pane.replaceChildren.apply(pane, missing.length ? missing : [el("p", { cls: "note", text: noVerdicts(c.broker) })]); return; }
     var rows = c.fits.filter(function (f) { return !isUnmanaged(f.broker || c.broker, f.runner); }).map(function (f) {
       var broker = f.broker || c.broker;
       return el("tr", { "data-runner": f.runner }, [
@@ -553,7 +578,8 @@
       el("thead", {}, [el("tr", {}, FIT_COLS.map(function (h) { return el("th", { text: h }); }))]),
       el("tbody", { id: "card-fits" }, rows)
     ]);
-    pane.replaceChildren(note, rows.length ? el("div", { cls: "scroll" }, [table]) : el("p", { cls: "note", text: "The broker knows no runner." }));
+    var list = rows.length ? [el("div", { cls: "scroll" }, [table])] : missing.length ? [] : [el("p", { cls: "note", text: "The broker knows no runner." })];
+    pane.replaceChildren.apply(pane, [note].concat(missing, list));
   }
   function zoneOf(broker, name) {
     var card = cardOf(broker, name), row = card && card.rows.filter(function (r) { return r.label === "zone"; })[0];
@@ -909,17 +935,18 @@
   }
   function renderPager() {
     var hp = S.data.history_page, text = $("hp-text");
-    var shown = S.data.jobs.filter(function (j) { return j.list === "history"; }).length;
+    var loaded = S.data.jobs.filter(function (j) { return j.list === "history"; });
+    var older = loaded.filter(function (j) { return j.stale; }).length, shown = loaded.length - older;
     var query = snapshotQuery(), asking = config.live && S.shownQuery !== query, searching = asking && S.shownFilters !== historyQuery();
     $("hp-prev").disabled = searching || !hp || hp.offset <= 0;
     $("hp-next").disabled = searching || !hp || hp.offset + hp.limit >= hp.total;
     if (asking && S.failedQuery === query) { text.textContent = "The search failed: the hub gave no answer; it is made again with the next update."; return; }
-    if (searching) { text.textContent = "searching… " + S.rows.length + " of the " + shown + " runs loaded before match"; return; }
+    if (searching) { text.textContent = "searching… " + S.rows.length + " of the " + loaded.length + " runs loaded before match"; return; }
     if (asking) { text.textContent = "loading the page…"; return; }
     if (!hp) { text.textContent = shown + " runs"; return; }
     var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
     var most = hp.approximate ? "at most " : "";
-    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (hp.partial ? " (incomplete: not every broker answered)" : "");
+    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (older ? ", and " + older + " from an older answer" : "") + (hp.partial ? " (incomplete: not every broker answered)" : "");
   }
   function queueText(m) {
     if (!m.queue && m.note && m.state === "online") return "unknown";
@@ -1226,7 +1253,7 @@
   function connect() {
     var conn = $("conn"), hint = $("conn-hint"), downSince = null;
     var es = new EventSource("/api/events");
-    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); askAwaited(["hub"]); };
+    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); askLate("hub"); };
     es.onerror = function () {
       conn.textContent = "reconnecting…"; conn.className = "conn down";
       if (downSince === null) downSince = Date.now();
@@ -1239,7 +1266,7 @@
       schedule();
       var broker = null;
       try { broker = JSON.parse(e.data).broker; } catch (x) { return; }
-      askAwaited([broker || "hub"]);
+      askLate(broker || "hub");
     });
   }
 

@@ -28,7 +28,7 @@ use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
 use lr_obs::Redactor;
 use lr_proto::{
     BrokerStatus, CancelTarget, CliReply, CliRequest, DashboardEvent, DashboardSnapshot,
-    QueueEvent, ReadReply, ReadRequest, RunnerFit, StatusFilter,
+    QueueEvent, ReadReply, ReadRequest, RunnerFit, SilentBroker, StatusFilter,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -249,16 +249,9 @@ fn rows_of(broker: &str, fits: Vec<RunnerFit>) -> Vec<FitRow> {
 /// one the broker that has the job gives, `None` when it gives none.
 pub async fn fits_of(client: &IpcClient, job: &JobId) -> Result<Option<Vec<FitRow>>, DataError> {
     let brokers = known_brokers(client).await.map_err(unavailable)?;
-    fits_from(client, &available(&brokers), job).await
-}
-
-async fn fits_from(
-    client: &IpcClient,
-    reachable: &[String],
-    job: &JobId,
-) -> Result<Option<Vec<FitRow>>, DataError> {
+    let reachable = available(&brokers);
     let mut holder = None;
-    for name in reachable {
+    for name in &reachable {
         let req = ReadRequest::Explain {
             job: job.clone(),
             client: None,
@@ -294,6 +287,16 @@ async fn fits_from(
         }
     }
     Ok(own.map(|fits| rows_of(&holder, fits)))
+}
+
+fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<FitRow> {
+    let (pending, unanswered) = silent.into_iter().partition(|s: &SilentBroker| s.pending);
+    let names = |list: Vec<SilentBroker>| list.into_iter().map(|s| s.broker).collect();
+    Verdicts {
+        fits,
+        pending: names(pending),
+        unanswered: names(unanswered),
+    }
 }
 
 fn clean_absolute(path: &std::path::Path) -> bool {
@@ -375,12 +378,33 @@ impl DataSource for HubSource {
 
     async fn explain(&self, job: &JobId) -> Result<Verdicts<FitRow>, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
-        let fits = match self.brokers_by_speed(&client).await {
-            Ok(brokers) => fits_from(&client, &available(&brokers), job).await,
-            Err(e) => Err(e),
-        };
+        let brokers = known_brokers(&client).await;
         client.close().await;
-        fits.map(Verdicts::from)
+        let names = available(&brokers.map_err(unavailable)?);
+        let by = Instant::now() + ANSWER_WITHIN;
+        let (holder, holding) = match self.desk.holding(&names, job, by).await {
+            Ok(found) => found,
+            Err(silent) if silent.iter().any(|s| s.pending) => return Ok(verdicts(None, silent)),
+            Err(_) => return Err(DataError::NotFound),
+        };
+        let Some(holding) = holding.as_ref() else {
+            return Err(DataError::NotFound);
+        };
+        let judged = match &holding.needs {
+            Some(needs) => self.desk.fits(&names, needs, by).await,
+            None => Vec::new(),
+        };
+        let mut rows = Vec::new();
+        let mut silent = Vec::new();
+        for (name, got) in judged {
+            silent.extend(got.missing.map(|m| m.of(&name)));
+            if let Some(fits) = got.value {
+                rows.extend(rows_of(&name, fits.to_vec()));
+            }
+        }
+        let own = || holding.fits.clone().map(|fits| rows_of(&holder, fits));
+        let fits = if rows.is_empty() { own() } else { Some(rows) };
+        Ok(verdicts(fits, silent))
     }
 
     async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {
