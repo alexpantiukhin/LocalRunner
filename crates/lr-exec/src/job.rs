@@ -1,4 +1,5 @@
-use crate::limits::{held_line, kill_line, timeout_line};
+use crate::cpu;
+use crate::limits::{cpu_line, held_line, kill_line, timeout_line};
 use crate::log::{cancel_line, header_line, SOFT_STOP_NOT_DELIVERED};
 use crate::spawn::{spawn_step, Launch};
 use crate::step::{supervise, Emitter, Ended, Limits};
@@ -6,7 +7,7 @@ use lr_abstractions::{
     mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, JobStep, ProcessRef,
     SecretValue, StepOutcome, StopSignal, Usage,
 };
-use lr_core::{JobState, StepState};
+use lr_core::{CpuHeld, JobState, StepState};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -32,7 +33,11 @@ fn not_run(step: &JobStep, state: StepState) -> StepOutcome {
 
 impl<'a> Job<'a> {
     async fn report_cpu(&mut self, index: usize, stop: &mut StopSignal) {
-        let _ = (index, stop);
+        self.usage.cpu_held = self.usage.cpu_held.filter(CpuHeld::noticeable);
+        if let Some(held) = self.usage.cpu_held {
+            self.line(index, &cpu_line(&held, cfg!(windows)), stop)
+                .await;
+        }
     }
 
     async fn output(&mut self, index: usize, data: Vec<u8>, stop: &mut StopSignal) {
@@ -107,6 +112,7 @@ impl<'a> Job<'a> {
         }
         self.usage.peak_mem_mb = self.usage.peak_mem_mb.max(finished.usage.peak_mem_mb);
         self.usage.peak_disk_mb = self.usage.peak_disk_mb.max(finished.usage.peak_disk_mb);
+        self.usage.cpu_held = cpu::add(self.usage.cpu_held, finished.usage.cpu_held);
         if let Some(ex) = finished.exceeded {
             let line = match finished.ended {
                 Ended::Exceeded => kill_line(&ex),
@@ -148,6 +154,7 @@ pub(crate) async fn run_job(
     let mut state = JobState::Passed;
     let mut exit_code = None;
     let mut halted = false;
+    let mut last = 0;
     let mut steps = Vec::with_capacity(spec.steps.len());
     for (index, step) in spec.steps.iter().enumerate() {
         if halted {
@@ -169,6 +176,7 @@ pub(crate) async fn run_job(
             steps.push(not_run(step, StepState::Timeout));
             continue;
         }
+        last = index;
         let limit = Duration::from_millis(budget_end.millis_since(now))
             .min(Duration::from_secs(step.spec.timeout_s));
         let started = JobEvent::StepStarted {
@@ -219,6 +227,7 @@ pub(crate) async fn run_job(
         job.emitter.send(finished, &mut stop).await;
         steps.push(outcome);
     }
+    job.report_cpu(last, &mut stop).await;
     JobOutcome {
         state,
         exit_code,
@@ -233,7 +242,7 @@ mod tests {
     use super::*;
     use crate::SystemClock;
     use lr_abstractions::stop_signal;
-    use lr_core::{CpuHeld, JobId};
+    use lr_core::JobId;
     use std::sync::Mutex;
 
     #[derive(Default)]

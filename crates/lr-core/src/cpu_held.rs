@@ -19,18 +19,31 @@ impl Eq for CpuHeld {}
 impl CpuHeld {
     /// Whether the time is worth reporting: at least one second and 5% of the run.
     pub fn noticeable(&self) -> bool {
-        false
+        self.held_ms >= 1_000 && self.held_ms.saturating_mul(20) >= self.run_ms
     }
 
     /// The quota and the times, as `(6 cores) for 4.6 s of 12 s`.
     pub fn span(&self) -> String {
-        String::new()
+        let unit = if self.cores == 1.0 { "core" } else { "cores" };
+        format!(
+            "({} {unit}) for {} of {}",
+            self.cores,
+            seconds(self.held_ms),
+            seconds(self.run_ms)
+        )
     }
 
     /// The words for a finished job, true of a count and of an estimate:
     /// `at the CPU quota (6 cores) for 4.6 s of 12 s`.
     pub fn note(&self) -> String {
         format!("at the CPU quota {}", self.span())
+    }
+}
+
+fn seconds(ms: u64) -> String {
+    match (ms / 1_000, ms % 1_000 / 100) {
+        (whole @ 0..=9, tenths @ 1..) => format!("{whole}.{tenths} s"),
+        (whole, _) => format!("{whole} s"),
     }
 }
 

@@ -6,7 +6,7 @@ use crate::select::{allowed_zones, broker_zone, Attempt, Candidate, Choice, Deci
 use crate::track::{Finished, Stage};
 use crate::turns::Turn;
 use lr_abstractions::{Level, OutboxKind, StoreError};
-use lr_core::{JobId, JobState, RunnerStage, Timestamp};
+use lr_core::{CpuHeld, JobId, JobState, RunnerStage, Timestamp};
 use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
     TriedRunner,
@@ -35,6 +35,7 @@ fn result_end(
     state: JobState,
     exit_code: Option<i32>,
     reason: Option<ReasonCode>,
+    cpu_held: Option<CpuHeld>,
 ) -> End {
     End {
         line: crate::logs::result_line(state, exit_code, reason.as_ref()),
@@ -43,7 +44,7 @@ fn result_end(
             state,
             exit_code,
             reason,
-            cpu_held: None,
+            cpu_held,
         },
         state,
     }
@@ -391,7 +392,7 @@ impl Engine {
         };
         if track.cancelled {
             let reason = Some(ReasonCode::CancelledByUser);
-            let end = result_end(job, JobState::Cancelled, None, reason);
+            let end = result_end(job, JobState::Cancelled, None, reason, None);
             return self.finish_stored(job, end).await;
         }
         let Some(mut spec) = track.spec.clone() else {
@@ -413,7 +414,7 @@ impl Engine {
                 &[("job", &job.0), ("error", &e)],
             );
             let reason = Some(ReasonCode::DiskInsufficient);
-            let end = result_end(job, JobState::Failed, None, reason);
+            let end = result_end(job, JobState::Failed, None, reason, None);
             return self.finish_stored(job, end).await;
         }
         if let Some(l) = self.links.get_mut(from) {
@@ -470,7 +471,7 @@ impl Engine {
         };
         if track.cancelled {
             let reason = Some(ReasonCode::CancelledByUser);
-            let end = result_end(job, JobState::Cancelled, None, reason);
+            let end = result_end(job, JobState::Cancelled, None, reason, None);
             return self.finish_stored(job, end).await;
         }
         let Some(spec) = track.spec.clone().filter(|_| !track.local_only()) else {
@@ -582,8 +583,12 @@ impl Engine {
         let mut summary = track.summary(state);
         match &reply {
             CliReply::Exit {
-                exit_code, reason, ..
+                exit_code,
+                reason,
+                cpu_held,
+                ..
             } => {
+                summary.cpu_held = *cpu_held;
                 summary.exit_code = *exit_code;
                 summary.reason = reason.clone();
             }
@@ -622,7 +627,19 @@ impl Engine {
         exit_code: Option<i32>,
         reason: Option<ReasonCode>,
     ) {
-        self.finish(job, result_end(job, state, exit_code, reason))
+        self.reported_result(job, state, exit_code, reason, None)
+            .await;
+    }
+
+    pub(crate) async fn reported_result(
+        &mut self,
+        job: &JobId,
+        state: JobState,
+        exit_code: Option<i32>,
+        reason: Option<ReasonCode>,
+        cpu_held: Option<CpuHeld>,
+    ) {
+        self.finish(job, result_end(job, state, exit_code, reason, cpu_held))
             .await;
     }
 }

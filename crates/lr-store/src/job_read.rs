@@ -9,14 +9,28 @@ use lr_abstractions::{
     GithubRunRow, JobFilter, JobKey, JobLogRow, JobRecord, JobRow, JobSpecRow, OrderRow, Stats,
     StatsQuery, StepRow,
 };
-use lr_core::{JobId, Timestamp};
+use lr_core::{CpuHeld, JobId, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 
 const JOB_COLUMNS: &str = "client_key, id, project, source, label, note, cwd, profile, \
     platform, runner_name, client_machine, client_label, os_user, secrets, \
     queued_at, started_at, finished_at, state, exit_code, cancelled_by, \
-    cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os";
+    cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, \
+    cpu_held_ms, cpu_run_ms, cpu_quota";
+
+fn cpu_held(r: &Row<'_>) -> rusqlite::Result<Option<CpuHeld>> {
+    let (held, run) = (col_opt_u64(r, 27)?, col_opt_u64(r, 28)?);
+    let cores: Option<f64> = r.get(29)?;
+    Ok(match (held, run, cores) {
+        (Some(held_ms), Some(run_ms), Some(cores)) => Some(CpuHeld {
+            held_ms,
+            run_ms,
+            cores: cores as f32,
+        }),
+        _ => None,
+    })
+}
 
 fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
     Ok(JobRow {
@@ -45,7 +59,7 @@ fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
         cancel_reason: r.get(20)?,
         peak_mem_mb: col_opt_u64(r, 21)?,
         peak_disk_mb: col_opt_u64(r, 22)?,
-        cpu_held: None,
+        cpu_held: cpu_held(r)?,
         zone: r.get(23)?,
         priority: r.get(24)?,
         rule: r.get(25)?,

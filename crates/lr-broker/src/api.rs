@@ -72,6 +72,7 @@ pub fn mask_summary(mut s: JobSummary, access: Access) -> Option<JobSummary> {
             s.github_run_url = None;
             s.peak_mem_mb = None;
             s.peak_disk_mb = None;
+            s.cpu_held = None;
             s.labels = Vec::new();
             s.cancelled_by = None;
             s.priority = None;
@@ -196,7 +197,7 @@ pub fn summary_of(row: &JobRow) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: row.peak_mem_mb,
         peak_disk_mb: row.peak_disk_mb,
-        cpu_held: None,
+        cpu_held: row.cpu_held,
         labels: Vec::new(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         zone: row.zone.as_deref().and_then(|z| z.parse().ok()),

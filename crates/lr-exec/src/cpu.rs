@@ -23,40 +23,87 @@ pub(crate) enum CpuCount {
 /// of what the quota allows.
 pub(crate) struct CpuMeter {
     cores: Option<f64>,
-    total: Option<(Duration, Duration)>,
+    seen: bool,
+    run: Duration,
+    held: Duration,
+    window_start: Duration,
+    used: Duration,
+    throttled: u64,
 }
 
 impl CpuMeter {
     /// A meter for the quota of `limits` on a machine of `logical` cores; it stays silent when
     /// there is no quota or the quota is not below the machine.
     pub(crate) fn new(limits: &ResourceLimits, logical: usize) -> CpuMeter {
-        let _ = (limits, logical, Enforce::Off, PERIOD, MIN_WINDOW, AT_QUOTA);
+        let cores = limits
+            .cpu_millis
+            .filter(|_| limits.mode != Enforce::Off)
+            .map(|millis| f64::from(millis) / 1000.0)
+            .filter(|cores| *cores < logical as f64);
         CpuMeter {
-            cores: None,
-            total: None,
+            cores,
+            seen: false,
+            run: Duration::ZERO,
+            held: Duration::ZERO,
+            window_start: Duration::ZERO,
+            used: Duration::ZERO,
+            throttled: 0,
         }
     }
 
     /// Takes the counter read `elapsed` after the start of the step; `None` when it could not
     /// be read.
     pub(crate) fn observe(&mut self, elapsed: Duration, count: Option<CpuCount>) {
-        let _ = (elapsed, count);
+        let Some(cores) = self.cores else {
+            return;
+        };
+        self.run = elapsed;
+        let Some(count) = count else {
+            return;
+        };
+        self.seen = true;
+        match count {
+            CpuCount::Throttled(periods) => {
+                let new = periods.saturating_sub(self.throttled);
+                self.held += PERIOD.saturating_mul(u32::try_from(new).unwrap_or(u32::MAX));
+                self.throttled = periods;
+            }
+            CpuCount::Used(used) => {
+                let window = elapsed.saturating_sub(self.window_start);
+                let grown = used.checked_sub(self.used);
+                if grown.is_some() && window < MIN_WINDOW {
+                    return;
+                }
+                if grown.is_some_and(|g| g >= window.mul_f64(cores * AT_QUOTA)) {
+                    self.held += window;
+                }
+                self.window_start = elapsed;
+                self.used = used;
+            }
+        }
     }
 
     /// The time at the quota so far, `None` without a quota or a readable counter.
     pub(crate) fn total(&self) -> Option<CpuHeld> {
-        let (held, run) = self.total?;
+        let cores = self.cores.filter(|_| self.seen)?;
         Some(CpuHeld {
-            held_ms: held.as_millis() as u64,
-            run_ms: run.as_millis() as u64,
-            cores: self.cores? as f32,
+            held_ms: self.held.min(self.run).as_millis() as u64,
+            run_ms: self.run.as_millis() as u64,
+            cores: cores as f32,
         })
     }
 }
 
 /// The times of two steps together.
 pub(crate) fn add(a: Option<CpuHeld>, b: Option<CpuHeld>) -> Option<CpuHeld> {
-    a.or(b)
+    match (a, b) {
+        (Some(a), Some(b)) => Some(CpuHeld {
+            held_ms: a.held_ms + b.held_ms,
+            run_ms: a.run_ms + b.run_ms,
+            cores: b.cores,
+        }),
+        (a, b) => a.or(b),
+    }
 }
 
 #[cfg(test)]

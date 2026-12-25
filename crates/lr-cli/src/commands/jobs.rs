@@ -271,7 +271,7 @@ async fn follow_to_end_with(
                 state,
                 exit_code,
                 reason,
-                ..
+                cpu_held,
             } if &j == job => {
                 if let Some(line) = exit_notice(job, state, reason.as_ref(), announce) {
                     eprintln!("{line}");
@@ -280,7 +280,7 @@ async fn follow_to_end_with(
                     state,
                     exit_code,
                     reason,
-                    cpu_held: None,
+                    cpu_held,
                 });
             }
             CliReply::Rejected { code, detail } => {
@@ -322,7 +322,7 @@ pub fn ended_of(s: &lr_proto::JobSummary) -> Option<Ended> {
         state: s.state,
         exit_code: s.exit_code,
         reason: s.reason.clone(),
-        cpu_held: None,
+        cpu_held: s.cpu_held,
     })
 }
 
@@ -399,7 +399,7 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
             serde_json::Value::Null,
         ),
     };
-    serde_json::json!({
+    let mut line = serde_json::json!({
         "job": job,
         "state": state,
         "exit_code": exit_code,
@@ -411,7 +411,15 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
         "platform": place.platform,
         "runner_os": place.runner_os,
         "moved": place.moved,
-    })
+    });
+    if let Ended::Exit {
+        cpu_held: Some(held),
+        ..
+    } = ended
+    {
+        line["cpu_held"] = serde_json::json!(held);
+    }
+    line
 }
 
 /// How many last lines of the log `wait` prints without `--full`.
@@ -792,6 +800,9 @@ pub async fn wait(
     } else if let Some(line) = place.line(&job) {
         eprintln!("{line}");
     }
+    if let Some(line) = cpu_note(&job, &ended) {
+        eprintln!("{line}");
+    }
     if matches!(
         &ended,
         Ended::Exit {
@@ -910,8 +921,17 @@ pub fn wait_targets(
 /// The line `wait` prints on stderr after the result of a job that was at its CPU quota for a
 /// noticeable time.
 pub fn cpu_note(job: &JobId, ended: &Ended) -> Option<String> {
-    let _ = (job, ended);
-    None
+    let Ended::Exit {
+        cpu_held: Some(held),
+        ..
+    } = ended
+    else {
+        return None;
+    };
+    Some(format!(
+        "job {job}: {}; raise cpu in the profile or lower the parallelism",
+        held.note()
+    ))
 }
 
 /// One result line of `wait` over several jobs: job, profile (`-` when unknown), state.
@@ -1055,9 +1075,13 @@ pub async fn wait_jobs(
                             Err(why) => (Err(why), Place::default()),
                         },
                     };
+                    let note = ended.as_ref().ok().and_then(|e| cpu_note(&job, e));
                     let (line, job_code) =
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
+                    if let Some(note) = note {
+                        eprintln!("{note}");
+                    }
                     pulse.spoke();
                     code = combined_code(code, job_code, json);
                 }

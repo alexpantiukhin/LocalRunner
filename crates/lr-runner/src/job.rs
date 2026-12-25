@@ -90,7 +90,7 @@ fn result_msg(job: &JobId, f: Final) -> RunnerToBroker {
         reason: f.reason,
         detail: f.detail,
         peak_disk_mb: f.peak_disk_mb,
-        cpu_held: None,
+        cpu_held: f.cpu_held,
         peak_mem_mb: f.peak_mem_mb,
         finished_at: None,
     })

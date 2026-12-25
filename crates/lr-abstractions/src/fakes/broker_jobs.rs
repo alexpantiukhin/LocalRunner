@@ -189,6 +189,7 @@ impl BrokerState {
             job.exit_code = change.exit_code;
             job.peak_mem_mb = change.peak_mem_mb.or(job.peak_mem_mb);
             job.peak_disk_mb = change.peak_disk_mb.or(job.peak_disk_mb);
+            job.cpu_held = change.cpu_held.or(job.cpu_held);
         }
         if outlives_cancel(job.state, change.state) {
             job.cancelled_by = change.cancelled_by;

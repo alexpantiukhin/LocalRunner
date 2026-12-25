@@ -381,6 +381,7 @@ pub fn show_lines_full(
     if let Some(m) = s.peak_disk_mb {
         card.row("peak disk", format!("{m} MB"));
     }
+    card.row_opt("cpu", s.cpu_held.map(|h| h.note()));
     card.row_opt("github", d.github_run_url.clone());
     card.row_opt("outcome", ending_words(d));
     card.row_opt("moved", way_text(moved_from, broker));

@@ -32,11 +32,11 @@ pub struct Schema {
 pub static BROKER: Schema = Schema {
     name: "broker.db",
     application_id: 0x4c52_4231,
-    version: 12,
+    version: 13,
     create: include_str!("sql/broker.sql"),
     migrations: &[
         broker_v2, broker_v3, broker_v4, broker_v5, broker_v6, broker_v7, broker_v8, broker_v9,
-        broker_v10, broker_v11, broker_v12,
+        broker_v10, broker_v11, broker_v12, broker_v13,
     ],
 };
 
@@ -160,6 +160,19 @@ fn broker_v11(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 fn broker_v12(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !has_column(tx, "unmanaged", "label")? {
         tx.execute_batch("ALTER TABLE unmanaged ADD COLUMN label TEXT;")?;
+    }
+    Ok(())
+}
+
+fn broker_v13(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    for (column, kind) in [
+        ("cpu_held_ms", "INTEGER"),
+        ("cpu_run_ms", "INTEGER"),
+        ("cpu_quota", "REAL"),
+    ] {
+        if !has_column(tx, "job", column)? {
+            tx.execute_batch(&format!("ALTER TABLE job ADD COLUMN {column} {kind};"))?;
+        }
     }
     Ok(())
 }

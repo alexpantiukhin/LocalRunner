@@ -411,7 +411,8 @@ impl Engine {
                 if let Some(t) = self.tracks.get_mut(job) {
                     t.finished_at = r.finished_at;
                 }
-                self.final_result(job, r.state, r.exit_code, r.reason).await;
+                self.reported_result(job, r.state, r.exit_code, r.reason, r.cpu_held)
+                    .await;
             }
             BrokerToHub::CancelAck(c) => {
                 self.cancel_answered(name, job, c.cancel_seq, c.outcome, c.denial.as_deref())

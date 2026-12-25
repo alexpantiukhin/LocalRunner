@@ -767,6 +767,9 @@ fn finished_text(row: &JobRow, full: bool) -> String {
     if let Some(peaks) = peaks_text(row) {
         text.push_str(&format!("; {peaks}"));
     }
+    if let Some(held) = &row.cpu_held {
+        text.push_str(&format!("; {}", held.note()));
+    }
     text
 }
 

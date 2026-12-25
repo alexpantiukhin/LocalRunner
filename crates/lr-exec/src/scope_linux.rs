@@ -693,7 +693,15 @@ impl Scope {
     /// The quota periods in which the kernel held the scope back, when it has a quota and they
     /// can be read.
     pub(crate) fn throttled_periods(&self) -> Option<u64> {
-        None
+        if !self.cpu_capped {
+            return None;
+        }
+        let text = std::fs::read_to_string(self.dir.join("cpu.stat")).ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("nr_throttled "))?
+            .trim()
+            .parse()
+            .ok()
     }
 
     pub(crate) fn memory_hold(&self) -> MemoryHold {

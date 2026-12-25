@@ -282,8 +282,13 @@ pub(crate) fn kill_line(ex: &Exceeded) -> String {
 /// The line at the end of the log of a job that was at its CPU quota for a noticeable time;
 /// `estimate` when the time comes from the CPU time used, not from the kernel's count.
 pub(crate) fn cpu_line(held: &CpuHeld, estimate: bool) -> String {
-    let _ = (held, estimate);
-    String::new()
+    let span = held.span();
+    let what = if estimate {
+        format!("ran at its CPU quota {span} (an estimate)")
+    } else {
+        format!("held back by the CPU quota {span}")
+    };
+    format!("localrunner: {what}; raise cpu in the profile or lower the parallelism\n")
 }
 
 pub(crate) fn timeout_line(limit: std::time::Duration) -> String {

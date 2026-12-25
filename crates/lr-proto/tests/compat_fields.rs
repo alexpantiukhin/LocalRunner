@@ -62,7 +62,7 @@ fn the_time_at_the_cpu_quota_is_optional_on_the_wire() {
 
     let exit = |cpu_held| CliReply::Exit {
         job: job(1),
-        state: JobState::Passed,
+        state: lr_core::JobState::Passed,
         exit_code: Some(0),
         reason: None,
         cpu_held,
