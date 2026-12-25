@@ -986,8 +986,9 @@
       .then(function (d) {
         if (c.movesKey !== key) return;
         if (!d || !Array.isArray(d.moved_from)) { c.movesKey = null; return; }
-        c.moves = d.moved_from;
+        if (!d.partial || d.moved_from.length >= (c.moves || []).length) c.moves = d.moved_from;
         if (S.cur === c && S.open) fillCard(S.open);
+        if (d.partial && c.movesKey === key) c.movesKey = null;
       }).catch(function () { if (c.movesKey === key) c.movesKey = null; });
   }
   function fillCard(j) {

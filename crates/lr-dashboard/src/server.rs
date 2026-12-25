@@ -468,7 +468,7 @@ where
     match state.source.moves(&JobId(job), &query.client).await {
         Ok(moves) => Json(Moves {
             moved_from: moves.from,
-            partial: false,
+            partial: moves.partial,
         })
         .into_response(),
         Err(e) => data_error(&e),

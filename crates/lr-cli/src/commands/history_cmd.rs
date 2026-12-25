@@ -13,9 +13,10 @@ use crate::render::{Card, Cell, Out, Table, Tone};
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{
     ending_words, HistoryFilter, JobDetail, JobSummary, ReadReply, ReadRequest, ReasonCode,
-    WireSource,
+    WireSource, HISTORY_LIMIT_MAX,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 /// The broker's filter from the flags: without `--client` and `--all` only this client's runs;
 /// an order that was given back is neither `cancelled` nor `failed`.
@@ -556,19 +557,85 @@ async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result
     })
 }
 
-/// The answer of `history --json`.
+/// The records of the orders of `rows` at the brokers that gave them back, the latest first, and
+/// a line per broker that could not be asked. A read by a result leaves these records out.
+async fn moves_behind(
+    client: &IpcClient,
+    rows: &[(String, JobSummary)],
+    asked: &HistoryFilter,
+) -> Result<(Vec<(String, JobSummary)>, Vec<String>), String> {
+    let orders: BTreeSet<(&JobId, &str)> = rows
+        .iter()
+        .map(|(_, s)| (&s.job, s.client_label.as_str()))
+        .collect();
+    if orders.is_empty() {
+        return Ok(Default::default());
+    }
+    let (names, mut problems) = reachable(client, None).await?;
+    let mut per = Vec::new();
+    for b in names {
+        let mut kept = Vec::new();
+        let mut pos = 0;
+        loop {
+            let filter = HistoryFilter {
+                client: asked.client.clone(),
+                mine: asked.mine,
+                moved: Some(true),
+                limit: Some(HISTORY_LIMIT_MAX),
+                offset: (pos > 0).then_some(pos),
+                ..HistoryFilter::default()
+            };
+            let (jobs, total) = match read(client, &b, ReadRequest::History(filter)).await {
+                Ok(ReadReply::History {
+                    jobs, total, moved, ..
+                }) => (jobs, total.filter(|_| moved.is_some())),
+                Ok(other) => {
+                    problems.push(problem(&b, &other));
+                    break;
+                }
+                Err(e) => {
+                    problems.push(e);
+                    break;
+                }
+            };
+            let got = jobs.len() as u64;
+            pos += got;
+            kept.extend(
+                jobs.into_iter()
+                    .filter(|s| is_moved(s) && orders.contains(&(&s.job, s.client_label.as_str()))),
+            );
+            if got == 0 || total.is_none_or(|t| pos >= t) {
+                break;
+            }
+        }
+        per.push((b, kept));
+    }
+    Ok((newest_first(per, usize::MAX), problems))
+}
+
+/// The answer of `history --json`. With a result the moves are read apart, so that the entry of
+/// an order still says where it came from.
 pub async fn history_json(
     client: &IpcClient,
     f: &HistoryFilters,
     now: Timestamp,
 ) -> Result<Value, String> {
     let Found {
-        rows,
-        problems,
+        mut rows,
+        mut problems,
         limit,
         total,
     } = found(client, f, now).await?;
     let shown = rows.len() as u64;
+    if f.result.is_some() {
+        let (moves, unread) = moves_behind(client, &rows, &history_filter(f, now)).await?;
+        rows.extend(moves);
+        for p in unread {
+            if !problems.contains(&p) {
+                problems.push(p);
+            }
+        }
+    }
     Ok(json!({
         "jobs": json_entries(&rows),
         "problems": problems,

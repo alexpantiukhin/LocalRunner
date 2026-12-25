@@ -249,12 +249,12 @@ pub async fn order_moves(
     job: &JobId,
     client_label: &str,
 ) -> Result<OrderMoves, DataError> {
-    let (from, _) = moves_of(client, job, client_label)
+    let (from, problems) = moves_of(client, job, client_label)
         .await
         .map_err(unavailable)?;
     Ok(OrderMoves {
         from,
-        partial: false,
+        partial: !problems.is_empty(),
     })
 }
 
