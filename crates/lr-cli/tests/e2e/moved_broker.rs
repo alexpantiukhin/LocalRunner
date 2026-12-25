@@ -71,6 +71,12 @@ async fn a_broker_moved_with_its_state_keeps_its_joined_runner_without_a_new_joi
 
     hub_role.stopped().await;
     broker.stopped().await;
+    for db in ["broker.db", "hub.db"] {
+        assert!(
+            !first.root.join(format!("{db}-wal")).exists(),
+            "the stopped role let {db} go"
+        );
+    }
     assert!(
         std::net::TcpListener::bind(&address).is_ok(),
         "the stopped broker let its port go"

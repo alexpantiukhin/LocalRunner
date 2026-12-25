@@ -10,6 +10,7 @@ use crate::schema::{self, Schema};
 use lr_abstractions::StoreError;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::any::Any;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -97,6 +98,10 @@ impl Db {
     pub(crate) fn keep_alive(mut self, guard: impl Any + Send + Sync) -> Db {
         self.keep = Some(Arc::new(guard));
         self
+    }
+
+    pub(crate) fn released(&self) -> impl Future<Output = ()> + Send + 'static {
+        std::future::ready(())
     }
 
     pub(crate) fn path(&self) -> &Path {
