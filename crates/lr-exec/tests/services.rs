@@ -274,6 +274,23 @@ fn soft_stop_that_cannot_be_delivered_is_reported_in_the_job_output() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("outcome=Cancelled"), "{text}");
     assert!(text.contains("soft-not-delivered=true"), "{text}");
+    assert!(text.contains("killed-note=true"), "{text}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_step_that_ends_by_itself_after_an_undelivered_soft_stop_is_not_reported_as_killed() {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+    let out = common::helper::helper_process(&Helper::new("no-console-own-exit"))
+        .creation_flags(DETACHED_PROCESS)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("outcome=Cancelled"), "{text}{errors}");
+    assert!(text.contains("soft-not-delivered=true"), "{text}{errors}");
+    assert!(text.contains("killed-note=false"), "{text}{errors}");
 }
 
 #[cfg(windows)]
@@ -288,7 +305,8 @@ fn ctrl_break_is_resent_after_a_first_send_that_failed() {
     let text = String::from_utf8_lossy(&out.stdout);
     let errors = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("outcome=Cancelled"), "{text}{errors}");
-    assert!(text.contains("soft-not-delivered=true"), "{text}{errors}");
+    assert!(text.contains("soft-not-delivered=false"), "{text}{errors}");
+    assert!(text.contains("killed-note=false"), "{text}{errors}");
     assert!(text.contains("got-soft=true"), "{text}{errors}");
 }
 

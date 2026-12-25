@@ -1,7 +1,7 @@
 use super::helper::{helper_command, say, Helper};
 use super::{base_env, step, workdir, Recorder};
 use lr_abstractions::{stop_signal, JobSpec, ProcessRunner, Stop};
-use lr_core::JobId;
+use lr_core::{JobId, JobState};
 use lr_exec::{ExecRunner, SystemClock, SOFT_STOP_NOT_DELIVERED};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,14 +36,50 @@ pub fn run_resend() -> ! {
             .await
             .unwrap()
             .unwrap();
-        let reported = out.text().contains(SOFT_STOP_NOT_DELIVERED);
         let got = out.text().contains("child-bye");
-        say(&format!(
-            "outcome={:?} soft-not-delivered={reported} got-soft={got} report-end\n",
-            outcome.state
-        ));
+        report(&out, outcome.state, got);
     });
     std::process::exit(0);
+}
+
+#[cfg(windows)]
+pub fn run_own_exit() -> ! {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let links = super::Links::new().await;
+        let cmd = helper_command(&Helper::new("wait-gate").link(&links));
+        let mut spec = JobSpec::new(JobId("nco".to_string()), 600, vec![step("s", &cmd, 300)]);
+        spec.cwd = workdir("job");
+        spec.env = base_env();
+        let (clock, shared) = super::clock();
+        let runner = ExecRunner::new(shared);
+        let out = Recorder::new();
+        let (handle, stop) = stop_signal();
+        let o = out.clone();
+        let task = tokio::spawn(async move { runner.run_job(spec, o.as_ref(), stop).await });
+        let mut gate = links.next().await;
+        handle.stop(Stop::Cancel);
+        clock.wait_for_sleepers(3).await;
+        gate.open().await;
+        let outcome = tokio::time::timeout(super::HANG, task)
+            .await
+            .unwrap()
+            .unwrap();
+        report(&out, outcome.state, false);
+    });
+    std::process::exit(0);
+}
+
+fn report(out: &Recorder, state: JobState, got: bool) {
+    let text = out.text();
+    let reported = text.contains(SOFT_STOP_NOT_DELIVERED);
+    let killed = text.contains("killed after the grace");
+    say(&format!(
+        "outcome={state:?} soft-not-delivered={reported} killed-note={killed} got-soft={got} report-end\n"
+    ));
 }
 
 #[cfg(windows)]
@@ -89,12 +125,8 @@ pub fn run(hosted: bool) -> ! {
             .await
             .unwrap()
             .unwrap();
-        let reported = out.text().contains(SOFT_STOP_NOT_DELIVERED);
         let got = out.text().contains("got-soft-child");
-        say(&format!(
-            "outcome={:?} soft-not-delivered={reported} got-soft={got} report-end\n",
-            outcome.state
-        ));
+        report(&out, outcome.state, got);
     });
     std::process::exit(0);
 }
