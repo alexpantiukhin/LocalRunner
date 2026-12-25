@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use lr_abstractions::fakes::MemoryBrokerStore;
 use lr_abstractions::{
-    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobSpecRow,
+    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobRow, JobSpecRow,
     Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind,
     PruneLimits, PruneReport, Revoked, RunnerRow, RunnerState, Stats, StatsQuery, StepUpdate,
     StoreError, Transition,
@@ -31,6 +31,7 @@ pub struct FaultyStore {
     pub pending: Mutex<Vec<OutboxEntry>>,
     pub whole_log_reads: AtomicUsize,
     pub filters: Mutex<Vec<JobFilter>>,
+    pub loaded: Mutex<Vec<String>>,
     pub runner_states: AtomicUsize,
     pub fail_reserve: AtomicBool,
     pub fail_unmanaged: AtomicBool,
@@ -62,6 +63,7 @@ impl FaultyStore {
             pending: Mutex::new(Vec::new()),
             whole_log_reads: AtomicUsize::new(0),
             filters: Mutex::new(Vec::new()),
+            loaded: Mutex::new(Vec::new()),
             runner_states: AtomicUsize::new(0),
             fail_reserve: AtomicBool::new(false),
             fail_unmanaged: AtomicBool::new(false),
@@ -188,7 +190,11 @@ impl BrokerStore for FaultyStore {
         self.inner.read_log_tail(key, max_bytes).await
     }
     async fn job(&self, key: &JobKey) -> Result<Option<JobRecord>, StoreError> {
+        self.loaded.lock().unwrap().push(key.job.0.clone());
         self.inner.job(key).await
+    }
+    async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
+        self.inner.job_rows(filter).await
     }
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
         self.inner.oldest_run_start().await

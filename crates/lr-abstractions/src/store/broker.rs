@@ -1,5 +1,5 @@
 use super::broker_rows::{
-    Admission, Applied, Inbound, Intake, JobKey, JobRecord, JobSpecRow, Join, JoinCodeRow,
+    Admission, Applied, Inbound, Intake, JobKey, JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow,
     LogAppend, MachineRow, OrderRow, Placement, PruneLimits, PruneReport, ReserveRow, Revoked,
     RunnerRow, RunnerState, StepUpdate, Transition, UnmanagedRow,
 };
@@ -129,6 +129,11 @@ pub trait BrokerStore: Send + Sync {
     /// Runs matching `filter`, newest `queued_at` first (newest finished first with
     /// [`JobFilter::by_finish`]); `limit` keeps the first runs of that order.
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError>;
+
+    /// The rows of the runs [`BrokerStore::jobs`] gives for `filter`, in the same order, without
+    /// their steps, spec, GitHub run and log: for a read that looks through the whole history and
+    /// loads only what it shows.
+    async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError>;
 
     /// The smallest start time of the stored runs; `None` when no stored run has started.
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError>;

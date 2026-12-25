@@ -34,6 +34,18 @@ pub fn read_requests() -> Vec<ReadRequest> {
             mine: true,
             kind: Some(RunKind::Slot),
             moved: Some(false),
+            search: Some(Box::new(HistorySelect {
+                broker: "office".into(),
+                text: Some("nightly".into()),
+                project: Some("app".into()),
+                source: Some("session".into()),
+                label: Some("agent".into()),
+                runner: Some("office:".into()),
+                zone: Some("lan".into()),
+                result: Some("passed".into()),
+                since: Some(Timestamp(8)),
+            })),
+            jobs: Some(vec![job(1)]),
         }),
         ReadRequest::HistoryShow {
             job: job(1),
@@ -124,6 +136,7 @@ pub fn read_replies() -> Vec<ReadReply> {
             next: None,
             total: None,
             moved: None,
+            selected: false,
         },
         ReadReply::Job(Box::new(JobDetail {
             runner_os: None,

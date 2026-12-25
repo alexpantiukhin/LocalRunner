@@ -225,6 +225,8 @@ fn history_flags_become_the_brokers_filter() {
             mine: false,
             kind: None,
             moved: Some(false),
+            search: None,
+            jobs: None,
         }
     );
     let Command::History(own) = parse(&["history"]) else {

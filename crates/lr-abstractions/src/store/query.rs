@@ -1,5 +1,5 @@
 use super::broker_rows::{JobRecord, JobRow, SourceKind};
-use lr_core::{JobState, StepState, Timestamp};
+use lr_core::{JobId, JobState, StepState, Timestamp};
 use std::collections::BTreeMap;
 
 /// Filter of `history` (spec 8); every set field must match, `limit` caps the result.
@@ -21,6 +21,8 @@ pub struct JobFilter {
     pub platform: Option<String>,
     /// Runner.
     pub runner: Option<String>,
+    /// Only runs with one of these job ids.
+    pub jobs: Option<Vec<JobId>>,
     /// Only runs queued at or after this time.
     pub since: Option<Timestamp>,
     /// Only runs that started and did not finish before this time (a run still going counts).
@@ -57,6 +59,10 @@ impl JobFilter {
                 .runner
                 .as_ref()
                 .is_none_or(|r| job.runner.as_ref() == Some(r))
+            && self
+                .jobs
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&job.key.job))
             && self.since.is_none_or(|s| job.queued_at >= s)
             && self
                 .ran_since

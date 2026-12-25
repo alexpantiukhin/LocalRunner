@@ -184,6 +184,7 @@ fn hub(
                     next: None,
                     total: None,
                     moved: None,
+                    selected: false,
                 },
                 ReadRequest::Runners => ReadReply::Runners {
                     runners: vec![serde_json::from_value(serde_json::json!({
@@ -344,6 +345,7 @@ fn pages(inner: Answer, total: Option<u64>, queue_total: Option<u32>) -> Answer 
                     next: None,
                     total,
                     moved: total.map(|_| 0),
+                    selected: false,
                 }
             }
             ReadRequest::Status(_) => ReadReply::Status(Box::new(StatusView {
@@ -491,6 +493,7 @@ fn capped_histories(inner: Answer, runs: Runs, cap: u64) -> Answer {
                         next: None,
                         total: Some(total),
                         moved: Some(moved),
+                        selected: false,
                     },
                 };
             }
@@ -613,8 +616,231 @@ async fn a_history_search_looks_through_every_page() {
     assert_eq!(snap.history_page.map(|p| p.total), Some(1));
     assert_eq!(
         history_requests(&seen),
-        [(None, Some(500)), (Some(500), Some(500))]
+        [
+            (None, Some(20)),
+            (Some(20), Some(500)),
+            (Some(520), Some(500))
+        ],
+        "a broker that cannot search is read to its end"
     );
+}
+
+fn searching(inner: Answer, runs: Runs, old: &'static [&'static str]) -> Answer {
+    Box::new(move |req| {
+        let CliRequest::Read(r) = req else {
+            return inner(req);
+        };
+        let ReadRequest::History(f) = &r.request else {
+            return inner(req);
+        };
+        let name = r.broker.clone().unwrap();
+        let selected = (f.search.is_some() || f.jobs.is_some()) && !old.contains(&name.as_str());
+        let mut all: Vec<_> = runs(&name)
+            .into_iter()
+            .filter(|s| f.runner.is_none() || s.runner == f.runner)
+            .map(|s| detail_of(s, Vec::new(), None))
+            .collect();
+        if selected {
+            all.retain(|d| {
+                let search = f.search.as_ref();
+                search.is_none_or(|s| s.broker == name && s.matches(&d.into()))
+                    && f.jobs.as_ref().is_none_or(|ids| ids.contains(&d.summary.job))
+            });
+        }
+        all.sort_by_key(|d| std::cmp::Reverse(d.summary.finished_at));
+        CliReply::Read {
+            broker: name,
+            reply: ReadReply::History {
+                total: Some(all.len() as u64),
+                moved: Some(all.iter().filter(|d| is_moved(&d.summary)).count() as u64),
+                jobs: all
+                    .into_iter()
+                    .skip(f.offset.unwrap_or(0) as usize)
+                    .take(f.effective_limit() as usize)
+                    .map(|d| d.summary)
+                    .collect(),
+                next: None,
+                selected,
+            },
+        }
+    })
+}
+
+fn search_page(
+    offset: u64,
+    search: lr_abstractions::HistorySearch,
+) -> lr_abstractions::HistoryWindow {
+    lr_abstractions::HistoryWindow {
+        offset,
+        limit: Some(20),
+        search,
+    }
+}
+
+fn by_zone(zone: &str) -> lr_abstractions::HistorySearch {
+    lr_abstractions::HistorySearch {
+        zone: Some(zone.into()),
+        ..Default::default()
+    }
+}
+
+fn by_project(project: &str) -> lr_abstractions::HistorySearch {
+    lr_abstractions::HistorySearch {
+        project: Some(project.into()),
+        ..Default::default()
+    }
+}
+
+fn counted(snap: &DashboardSnapshot) -> (u64, bool) {
+    let page = snap.history_page.as_ref().expect("paging");
+    assert!(!page.partial, "{page:?}");
+    (page.total, page.approximate)
+}
+
+fn every_other_local(broker: &str) -> Vec<JobSummary> {
+    let of_home = u64::from(broker == "home");
+    (0..600)
+        .map(|i| JobSummary {
+            zone: Some(if i % 2 == 0 { Zone::Local } else { Zone::Lan }),
+            ..done_at(&format!("{broker}-{i:03}"), 100_000 - i * 2 + of_home)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_broker_that_searches_gives_a_page_and_the_whole_total_in_one_request() {
+    let answer = searching(hub(&["home"], &[], Vec::new()), every_other_local, &[]);
+    let (client, seen) = fake_hub(answer).await;
+    let first = history_page_of(&client, search_page(0, by_zone("local"))).await;
+    assert_eq!(history_ids(&first).len(), 20);
+    assert_eq!(history_ids(&first)[19], "home-038");
+    assert_eq!(counted(&first), (300, false));
+    assert_eq!(history_requests(&seen), [(None, Some(20))]);
+    let last = history_page_of(&client, search_page(280, by_zone("local"))).await;
+    assert_eq!(history_ids(&last).len(), 20);
+    assert_eq!(history_ids(&last)[19], "home-598");
+    assert_eq!(counted(&last), (300, false));
+}
+
+#[tokio::test]
+async fn a_search_over_new_and_old_brokers_counts_the_matches_of_both() {
+    for old in [&[][..], &["office"], &["home", "office"]] {
+        let brokers = hub(&["home", "office"], &[], Vec::new());
+        let (client, _) = fake_hub(searching(brokers, every_other_local, old)).await;
+        let snap = history_page_of(&client, search_page(20, by_zone("local"))).await;
+        let ids = history_ids(&snap);
+        assert_eq!(ids.len(), 20, "{old:?}");
+        assert_eq!(ids[..2], ["home-020", "office-020"], "{old:?}");
+        assert_eq!(counted(&snap), (600, false), "{old:?}");
+        let none = history_page_of(&client, search_page(0, by_zone("remote"))).await;
+        assert!(history_ids(&none).is_empty(), "{old:?}");
+        assert_eq!(counted(&none), (0, false), "{old:?}");
+    }
+}
+
+fn split_order(broker: &str) -> Vec<JobSummary> {
+    match broker {
+        "a" => vec![moved_at("j1", 10)],
+        _ => vec![JobSummary {
+            zone: Some(Zone::Lan),
+            runner: Some("r-c".into()),
+            project: None,
+            finished_at: Some(Timestamp(30)),
+            ..summary("j1", JobState::Failed)
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_search_shows_an_order_split_over_brokers_by_its_final_record() {
+    use lr_abstractions::HistorySearch;
+    let final_row = vec![at("c", "j1")];
+    let by = |set: fn(&mut HistorySearch)| {
+        let mut search = HistorySearch::default();
+        set(&mut search);
+        search
+    };
+    for old in [&[][..], &["a"], &["c"], &["a", "c"]] {
+        for (search, want) in [
+            (by_zone("lan"), final_row.clone()),
+            (by(|s| s.runner = Some("r-c".into())), final_row.clone()),
+            (by(|s| s.result = Some("failed".into())), final_row.clone()),
+            (by(|s| s.label = Some("agent".into())), final_row.clone()),
+            (by(|s| s.result = Some("moved".into())), vec![]),
+            (by_project("acme"), vec![]),
+            (by(|s| s.broker = Some("a".into())), vec![]),
+        ] {
+            let brokers = hub(&["a", "c"], &[], Vec::new());
+            let (client, _) = fake_hub(searching(brokers, split_order, old)).await;
+            let snap = history_page_of(&client, search_page(0, search.clone())).await;
+            assert_eq!(places(&snap), want, "{old:?} {search:?}");
+            assert_eq!(
+                counted(&snap),
+                (want.len() as u64, false),
+                "{old:?} {search:?}"
+            );
+            for row in history_rows(&snap) {
+                let from = &row["moved_from"];
+                assert_eq!(*from, serde_json::json!(["a"]), "{old:?} {search:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn moved_records_of_a_search_neither_shift_a_page_nor_hide_that_the_total_may_fall() {
+    fn runs(broker: &str) -> Vec<JobSummary> {
+        match broker {
+            "a" => (0..60)
+                .map(|i| done_at(&format!("x-{i:02}"), 9_000 - i))
+                .chain((0..5).map(|i| moved_at(&format!("m-{i}"), 8_995 - i)))
+                .chain((0..5).map(|i| moved_at(&format!("n-{i}"), 100 - i)))
+                .collect(),
+            _ => (0..5)
+                .flat_map(|i| {
+                    let hidden = |job: String, at: u64| JobSummary {
+                        project: None,
+                        ..done_at(&job, at)
+                    };
+                    [
+                        hidden(format!("m-{i}"), 20_000 - i),
+                        hidden(format!("n-{i}"), 200 - i),
+                    ]
+                })
+                .collect(),
+        }
+    }
+    let brokers = hub(&["a", "c"], &[], Vec::new());
+    let (client, _) = fake_hub(searching(brokers, runs, &[])).await;
+    let mut listed = Vec::new();
+    let mut totals = Vec::new();
+    for offset in [0, 20, 40, 60] {
+        let snap = history_page_of(&client, search_page(offset, by_project("acme"))).await;
+        totals.push(counted(&snap));
+        listed.extend(history_ids(&snap));
+    }
+    let want: Vec<String> = (0..60).map(|i| format!("x-{i:02}")).collect();
+    assert_eq!(listed, want);
+    assert_eq!(totals, [(65, true), (65, true), (65, true), (60, false)]);
+}
+
+#[tokio::test]
+async fn a_search_that_finds_only_moved_records_looks_past_those_that_ended_elsewhere() {
+    fn runs(broker: &str) -> Vec<JobSummary> {
+        match broker {
+            "a" => (0..700)
+                .map(|i| moved_at(&format!("m-{i:03}"), 9_000 - i))
+                .collect(),
+            _ => (0..699)
+                .map(|i| done_at(&format!("m-{i:03}"), 10_000 - i))
+                .collect(),
+        }
+    }
+    let brokers = hub(&["a", "c"], &[], Vec::new());
+    let (client, _) = fake_hub(searching(brokers, runs, &[])).await;
+    let snap = history_page_of(&client, by_result("moved")).await;
+    assert_eq!(places(&snap), [at("a", "m-699")]);
+    assert_eq!(counted(&snap), (1, false));
 }
 
 #[tokio::test]
@@ -1472,7 +1698,13 @@ fn at(broker: &str, job: &str) -> (String, String) {
 
 #[tokio::test]
 async fn an_order_moved_twice_and_then_cancelled_is_one_row_with_its_real_outcome() {
-    let answer = histories(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice);
+    for old in [&["a", "b", "c"][..], &["b"], &[]] {
+        an_order_moved_twice_is_one_row(old).await;
+    }
+}
+
+async fn an_order_moved_twice_is_one_row(old: &'static [&'static str]) {
+    let answer = searching(hub(&["a", "b", "c"], &[], Vec::new()), moved_twice, old);
     let (client, _) = fake_hub(answer).await;
     for window in [first_page(), Default::default()] {
         let snap = history_page_of(&client, window).await;
@@ -1496,7 +1728,13 @@ async fn an_order_moved_twice_and_then_cancelled_is_one_row_with_its_real_outcom
 
 #[tokio::test]
 async fn without_a_final_record_the_order_stays_moved_and_the_silent_broker_is_named() {
-    let inner = histories(hub(&["a", "b", "c"], &["d"], Vec::new()), moved_twice);
+    for old in [&["a", "b", "c"][..], &["b"], &[]] {
+        the_order_stays_moved_without_its_final_record(old).await;
+    }
+}
+
+async fn the_order_stays_moved_without_its_final_record(old: &'static [&'static str]) {
+    let inner = searching(hub(&["a", "b", "c"], &["d"], Vec::new()), moved_twice, old);
     let (client, _) = fake_hub(silent_history(inner, "c")).await;
     let snap = history_page_of(&client, first_page()).await;
     assert_eq!(
@@ -1829,6 +2067,7 @@ fn narrowed(inner: Answer, runs: Runs) -> Answer {
                 next: None,
                 total: Some(total as u64),
                 moved: Some(moved as u64),
+                selected: false,
             },
         }
     })

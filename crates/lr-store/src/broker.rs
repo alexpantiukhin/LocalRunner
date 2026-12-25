@@ -3,7 +3,7 @@ use crate::outbox::{self, RESULTS};
 use crate::{job_read, job_write, logs, prune, registry, schema};
 use async_trait::async_trait;
 use lr_abstractions::{
-    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobSpecRow,
+    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobRow, JobSpecRow,
     Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind,
     Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState, Stats,
     StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
@@ -207,6 +207,13 @@ impl BrokerStore for SqliteBrokerStore {
         let filter = filter.clone();
         self.db
             .run(move |c| read(c, |c| job_read::jobs(c, &filter)))
+            .await
+    }
+
+    async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
+        let filter = filter.clone();
+        self.db
+            .run(move |c| read(c, |c| job_read::job_rows(c, &filter)))
             .await
     }
 

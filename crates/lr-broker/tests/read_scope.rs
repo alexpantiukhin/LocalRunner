@@ -1,7 +1,9 @@
 mod common;
 
 use common::harness::*;
-use lr_core::{JobId, JobState, MachineRef};
+use lr_abstractions::store_contract::fixtures::intake;
+use lr_abstractions::{BrokerStore, JobRecord, JobRow, SourceKind};
+use lr_core::{JobId, JobState, MachineRef, Timestamp};
 use lr_proto::*;
 
 async fn running(h: &Harness) -> (Conn, Conn) {
@@ -79,11 +81,13 @@ async fn status_reads_only_the_tail_of_a_running_log() {
 }
 
 #[tokio::test]
-async fn history_and_lookups_scan_a_bounded_number_of_rows() {
+async fn lookups_scan_a_bounded_number_of_records_and_the_history_none() {
     let h = Harness::start("");
     let (_r, mut hub) = running(&h).await;
+    let before = h.faults.seen_filters().len();
     hub.read(ReadRequest::History(HistoryFilter::default()))
         .await;
+    assert_eq!(h.faults.seen_filters().len(), before);
     let mut bob = h.local_hub("bob").await;
     bob.read(ReadRequest::HistoryShow {
         job: JobId("j1".into()),
@@ -218,5 +222,203 @@ async fn a_cursor_at_the_top_of_the_range_ends_the_listing() {
     assert!(
         matches!(after, ReadReply::Status(_)),
         "the engine keeps running"
+    );
+}
+
+async fn ended(h: &Harness, job: &str, finished: u64, change: impl FnOnce(&mut JobRow)) {
+    let i = intake("local:alex", job, "unit", Timestamp(START));
+    let mut row = i.job;
+    row.state = JobState::Passed;
+    row.finished_at = Some(Timestamp(START + finished));
+    change(&mut row);
+    let run = JobRecord {
+        job: row,
+        steps: i.steps,
+        spec: i.spec,
+        github: i.github,
+        log: None,
+    };
+    h.store.record_slot_run(run).await.unwrap();
+}
+
+fn searched(search: HistorySelect) -> HistoryFilter {
+    HistoryFilter {
+        search: Some(Box::new(HistorySelect {
+            broker: "office".into(),
+            ..search
+        })),
+        ..HistoryFilter::default()
+    }
+}
+
+async fn found(c: &mut Conn, filter: HistoryFilter) -> (Vec<String>, Option<u64>) {
+    match c.read(ReadRequest::History(filter)).await {
+        ReadReply::History {
+            jobs,
+            total,
+            selected,
+            ..
+        } => {
+            assert!(selected, "the broker says that it searched");
+            (jobs.into_iter().map(|j| j.job.0).collect(), total)
+        }
+        other => panic!("expected history, got {other:?}"),
+    }
+}
+
+fn wanted(set: impl FnOnce(&mut HistorySelect)) -> HistoryFilter {
+    let mut search = HistorySelect::default();
+    set(&mut search);
+    searched(search)
+}
+
+#[tokio::test]
+async fn the_history_search_selects_by_every_filter_of_the_page() {
+    let h = Harness::start("");
+    let (_r, mut alex) = running(&h).await;
+    ended(&h, "z1", 9, |r| r.zone = Some("local".into())).await;
+    ended(&h, "r1", 8, |r| r.runner = Some("local:Box".into())).await;
+    ended(&h, "p1", 7, |r| r.project = "acme/App".into()).await;
+    ended(&h, "l1", 6, |r| r.label = "Nightly-7".into()).await;
+    ended(&h, "g1", 5, |r| r.source = SourceKind::Github).await;
+    ended(&h, "n1", 4, |r| r.note = Some("Проверка Сборки".into())).await;
+    ended(&h, "x1", 3, |r| {
+        r.state = JobState::Cancelled;
+        r.cancel_reason = Some("rejected_pool_memory: needs 9 GB".into());
+    })
+    .await;
+    ended(&h, "m1", 2, |r| {
+        r.state = JobState::Cancelled;
+        r.cancel_reason = Some("moved".into());
+    })
+    .await;
+    ended(&h, "old", 1, |r| r.queued_at = Timestamp(START - 5_000)).await;
+    let text = |t: &str| {
+        let t = t.to_string();
+        wanted(|s| s.text = Some(t))
+    };
+    for (filter, want) in [
+        (wanted(|s| s.zone = Some("local".into())), vec!["z1"]),
+        (wanted(|s| s.runner = Some("office:b".into())), vec!["r1"]),
+        (wanted(|s| s.runner = Some("local:b".into())), vec![]),
+        (wanted(|s| s.project = Some("ACME".into())), vec!["p1"]),
+        (wanted(|s| s.label = Some("nightly".into())), vec!["l1"]),
+        (wanted(|s| s.source = Some("github".into())), vec!["g1"]),
+        (wanted(|s| s.result = Some("rejected".into())), vec!["x1"]),
+        (wanted(|s| s.result = Some("moved".into())), vec!["m1"]),
+        (wanted(|s| s.result = Some("cancelled".into())), vec![]),
+        (wanted(|s| s.result = Some("of a newer hub".into())), vec![]),
+        (text("проверка сборки"), vec!["n1"]),
+        (text("NEEDS 9 gb"), vec!["x1"]),
+        (text("office:box"), vec!["r1"]),
+        (
+            wanted(|s| s.since = Some(Timestamp(START))),
+            vec!["z1", "r1", "p1", "l1", "g1", "n1", "x1", "m1"],
+        ),
+        (
+            wanted(|_| {}),
+            vec!["z1", "r1", "p1", "l1", "g1", "n1", "x1", "m1", "old"],
+        ),
+    ] {
+        let asked = format!("{:?}", filter.search);
+        let total = want.len() as u64;
+        let (ids, counted) = found(&mut alex, filter).await;
+        assert_eq!(ids, want, "{asked}");
+        assert_eq!(counted, Some(total), "{asked}");
+    }
+}
+
+#[tokio::test]
+async fn a_history_page_counts_every_match_and_loads_only_its_own_runs() {
+    let h = Harness::start("");
+    let mut alex = h.local_hub("alex").await;
+    for i in 0..10_050u64 {
+        ended(&h, &format!("j{i:05}"), i, |r| {
+            r.zone = Some(if i % 2 == 0 { "local" } else { "lan" }.into());
+        })
+        .await;
+    }
+    let page = HistoryFilter {
+        limit: Some(3),
+        offset: Some(5_000),
+        ..wanted(|s| s.zone = Some("local".into()))
+    };
+    h.faults.loaded.lock().unwrap().clear();
+    let shown = ["j00048", "j00046", "j00044"];
+    let (ids, total) = found(&mut alex, page.clone()).await;
+    assert_eq!(ids, shown);
+    assert_eq!(total, Some(5_025), "matches past the page are counted");
+    assert_eq!(*h.faults.loaded.lock().unwrap(), shown);
+    let ReadReply::Details {
+        jobs,
+        total,
+        selected,
+        ..
+    } = alex.read(ReadRequest::HistoryDetails(page)).await
+    else {
+        panic!("details")
+    };
+    let ids: Vec<&str> = jobs.iter().map(|d| d.summary.job.0.as_str()).collect();
+    assert_eq!((ids, total, selected), (shown.to_vec(), Some(5_025), true));
+    assert_eq!(jobs[0].steps.len(), 2, "the rows of the page are whole");
+    let ReadReply::History {
+        total, selected, ..
+    } = alex
+        .read(ReadRequest::History(HistoryFilter::default()))
+        .await
+    else {
+        panic!("history")
+    };
+    assert_eq!((total, selected), (Some(10_050), false));
+}
+
+#[tokio::test]
+async fn the_history_search_does_not_find_what_the_reader_may_not_see() {
+    let h = Harness::start("");
+    let mut bob = h.local_hub("bob").await;
+    ended(&h, "j1", 1, |r| {
+        r.project = "secret/app".into();
+        r.label = "hidden".into();
+        r.note = Some("private".into());
+        r.zone = Some("lan".into());
+        r.state = JobState::Cancelled;
+        r.cancel_reason = Some("rejected_pool_memory: too big".into());
+    })
+    .await;
+    for hidden in [
+        wanted(|s| s.project = Some("secret".into())),
+        wanted(|s| s.label = Some("hidden".into())),
+        wanted(|s| s.source = Some("session".into())),
+        wanted(|s| s.text = Some("private".into())),
+        wanted(|s| s.text = Some("/work".into())),
+        wanted(|s| s.text = Some("unit".into())),
+        wanted(|s| s.text = Some("too big".into())),
+    ] {
+        let asked = format!("{:?}", hidden.search);
+        assert_eq!(found(&mut bob, hidden).await, (vec![], Some(0)), "{asked}");
+    }
+    for seen in [
+        wanted(|s| s.zone = Some("lan".into())),
+        wanted(|s| s.result = Some("rejected".into())),
+        wanted(|s| s.text = Some("j1".into())),
+    ] {
+        assert_eq!(found(&mut bob, seen).await, (vec!["j1".into()], Some(1)));
+    }
+}
+
+#[tokio::test]
+async fn the_history_gives_the_runs_of_a_list_of_jobs() {
+    let h = Harness::start("");
+    let mut alex = h.local_hub("alex").await;
+    for (i, job) in ["a", "b", "c"].iter().enumerate() {
+        ended(&h, job, i as u64, |_| {}).await;
+    }
+    let listed = HistoryFilter {
+        jobs: Some(vec![JobId("c".into()), JobId("a".into()), JobId("q".into())]),
+        ..HistoryFilter::default()
+    };
+    assert_eq!(
+        found(&mut alex, listed).await,
+        (vec!["c".to_string(), "a".to_string()], Some(2))
     );
 }

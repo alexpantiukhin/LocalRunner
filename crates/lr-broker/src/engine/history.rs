@@ -36,6 +36,7 @@ impl Engine {
             state: f.state,
             platform: f.platform.clone(),
             runner: f.runner.clone(),
+            jobs: f.jobs.clone(),
             since: f.since,
             ran_since: f.ran_since,
             ran_until: f.ran_until,
@@ -78,6 +79,7 @@ impl Engine {
                     next,
                     total: Some(total),
                     moved: Some(moved),
+                    selected: false,
                 }
             }
             Err(reply) => reply,
@@ -102,6 +104,7 @@ impl Engine {
                     next,
                     total: Some(total),
                     moved: Some(moved),
+                    selected: false,
                 }
             }
             Err(reply) => reply,

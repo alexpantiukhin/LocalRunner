@@ -163,12 +163,14 @@ async fn snapshot(details: bool) -> DashboardSnapshot {
             next: None,
             total: None,
             moved: None,
+            selected: false,
         }),
         ReadRequest::History(_) => Some(ReadReply::History {
             jobs: vec![finished_detail().summary],
             next: None,
             total: None,
             moved: None,
+            selected: false,
         }),
         ReadRequest::Runners => Some(ReadReply::Runners {
             runners: vec![],

@@ -155,6 +155,11 @@ pub(crate) fn oldest_run_start(conn: &Connection) -> R<Option<Timestamp>> {
 }
 
 pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
+    let rows = job_rows(conn, filter)?;
+    rows.into_iter().map(|j| record(conn, j)).collect()
+}
+
+pub(crate) fn job_rows(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRow>> {
     let mut sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE 1 = 1");
     let mut args: Vec<Value> = Vec::new();
     let mut eq = |sql: &mut String, column: &str, value: Option<String>| {
@@ -179,6 +184,14 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
     );
     eq(&mut sql, "platform", filter.platform.clone());
     eq(&mut sql, "runner_name", filter.runner.clone());
+    if let Some(jobs) = &filter.jobs {
+        let ids: Vec<&str> = jobs.iter().map(|j| j.0.as_str()).collect();
+        args.push(Value::Text(serde_json::json!(ids).to_string()));
+        sql.push_str(&format!(
+            " AND id IN (SELECT value FROM json_each(?{}))",
+            args.len()
+        ));
+    }
     if let Some(since) = filter.since {
         args.push(Value::Integer(time(since)));
         sql.push_str(&format!(" AND queued_at >= ?{}", args.len()));
@@ -211,7 +224,7 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     };
-    let rows = if filter.by_finish {
+    if filter.by_finish {
         let mut rows = select(
             " AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC, client_key DESC",
             filter.limit,
@@ -223,14 +236,13 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
                 left,
             )?);
         }
-        rows
+        Ok(rows)
     } else {
         select(
             " ORDER BY queued_at DESC, client_key DESC, id DESC",
             filter.limit,
-        )?
-    };
-    rows.into_iter().map(|j| record(conn, j)).collect()
+        )
+    }
 }
 
 pub(crate) fn orders(conn: &Connection) -> R<Vec<OrderRow>> {

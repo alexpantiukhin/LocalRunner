@@ -116,6 +116,7 @@ fn the_history_details_request_and_reply_round_trip() {
         next: Some("c1".into()),
         total: None,
         moved: None,
+        selected: false,
     };
     let text = serde_json::to_string(&reply).unwrap();
     assert_eq!(serde_json::from_str::<ReadReply>(&text).unwrap(), reply);

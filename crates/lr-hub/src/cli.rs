@@ -397,6 +397,7 @@ impl Engine {
                 next: None,
                 total: None,
                 moved: None,
+                selected: false,
             },
         }
     }

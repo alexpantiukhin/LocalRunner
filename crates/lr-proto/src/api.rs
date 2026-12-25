@@ -1,5 +1,6 @@
 use crate::caps::WireCapabilities;
 use crate::common::ServiceReport;
+use crate::history_select::HistorySelect;
 use crate::load_view::{LoadFilter, LoadView};
 use crate::reason::ReasonCode;
 use crate::stats_view::StatsView;
@@ -136,6 +137,15 @@ pub struct HistoryFilter {
     /// ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<bool>,
+    /// Only the finished runs this search selects, judged by what the asker may see of them.
+    /// Absent from older senders; an older broker ignores it, which the missing `selected` of its
+    /// answer tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Box<HistorySelect>>,
+    /// Only the runs with these job ids. Absent from older senders; an older broker ignores it,
+    /// which the missing `selected` of its answer tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<JobId>>,
 }
 
 /// What a history record is: an order that ran, or the hold of a slot of an unmanaged runner.
@@ -1012,14 +1022,18 @@ pub enum ReadReply {
         jobs: Vec<JobSummary>,
         /// Token for the next page, `None` at the end.
         next: Option<String>,
-        /// How many runs the filter matches in all (at most what the broker scans), for the
-        /// reader who pages; absent from an older broker.
+        /// How many runs the filter matches in all, for the reader who pages (an older broker
+        /// counts the newest 10 000 at most); absent from a still older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
         /// How many of the `total` runs are records of orders the broker gave back (`moved`);
         /// absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         moved: Option<u64>,
+        /// Whether `search` and `jobs` of the filter were applied; absent (`false`) without them
+        /// and from an older broker, whose answer is not narrowed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        selected: bool,
     },
     /// Answer to `history_show`.
     Job(Box<JobDetail>),
@@ -1035,6 +1049,9 @@ pub enum ReadReply {
         /// As in [`ReadReply::History`]; absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         moved: Option<u64>,
+        /// As in [`ReadReply::History`]; absent (`false`) from an older broker.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        selected: bool,
     },
     /// Answer to `explain`.
     Explain {

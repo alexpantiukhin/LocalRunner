@@ -9,6 +9,7 @@ mod common;
 mod dashboard;
 mod ending;
 mod frame;
+mod history_select;
 mod hub;
 mod ipc;
 mod job;
@@ -33,6 +34,7 @@ pub use frame::{
     decode, decode_for_peer, encode, encode_frame, parse_prefix, read_frame, receive, write_frame,
     DecodeError, FrameError, Message, PeerKind, Received, ADMIN_TYPES, FRAME_LIMIT, PREFIX_LEN,
 };
+pub use history_select::{is_moved, is_rejected, shown_runner, HistorySelect, SearchedRun};
 pub use hub::*;
 pub use ipc::*;
 pub use job::*;
