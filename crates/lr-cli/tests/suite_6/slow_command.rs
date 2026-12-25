@@ -462,7 +462,7 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
     };
     for (line, name) in [
         ("submit p --as me", "submit: sending the order to the hub"),
-        ("jobs --as me", "jobs: asking the brokers"),
+        ("jobs --as me", "jobs: asking the hub about the orders"),
         ("cancel j1 --as me", "cancel: cancelling the order"),
         ("status", "status: asking the brokers"),
         ("status j1", "status: asking the brokers"),

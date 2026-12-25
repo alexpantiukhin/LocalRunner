@@ -840,7 +840,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         } => return None,
         Command::Log(a) if a.follow => return None,
         Command::Submit { .. } => "submit: sending the order to the hub",
-        Command::Jobs { .. } => "jobs: asking the brokers",
+        Command::Jobs { .. } => "jobs: asking the hub about the orders",
         Command::Cancel { .. } => "cancel: cancelling the order",
         Command::Status { .. } => "status: asking the brokers",
         Command::Explain(_) => "explain: asking the brokers",
