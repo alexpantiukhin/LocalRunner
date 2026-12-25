@@ -3387,7 +3387,7 @@ fn a_page_beyond_the_end_steps_back_to_the_last_one() {
     beyond["jobs"] = Value::Array(Vec::new());
     beyond["history_page"] = serde_json::json!({"offset": 40, "limit": 20, "total": 39});
     let scenario = format!(
-        r##"
+        r##"{ONLY_ASKED_REFRESHES}
   location.hash = "#tab=history"; handlers.hashchange();
   sources[0].onopen(); await tick();
   $("hp-next").fire("click"); await tick();
