@@ -260,44 +260,67 @@ async fn an_upgrade_restart_detaches_the_orders_of_a_living_sender_too() {
     );
 }
 
+async fn answers(rig: &Rig) -> bool {
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Jobs {
+        label: "agent".into(),
+        active: true,
+    })
+    .await;
+    matches!(cli.reply().await, CliReply::Jobs { jobs } if jobs.len() == 2)
+}
+
 #[tokio::test]
-async fn an_order_detached_after_a_write_error_survives_a_second_restart() {
+async fn the_hub_works_while_detached_orders_cannot_be_stored_and_stores_them_later() {
     let mut rig = Rig::new();
     let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
     rig.inspector.remove(SENDER_PID);
     rig.upgrade.store(true, Ordering::SeqCst);
-    rig.store.fail("detach", 2);
+    rig.store.fail("detach", usize::MAX);
     let hub = rig.restart(hub).await;
     rig.upgrade.store(false, Ordering::SeqCst);
-    rig.step(20).await;
     until(&local, "reconnected", || local.hellos() == 2).await;
+    assert!(answers(&rig).await);
+    rig.step(20).await;
+    assert!(answers(&rig).await);
+    assert!(local.cancels().is_empty(), "detached in memory");
+    for job in [&queued, &running] {
+        assert!(!rig.active(job).await.unwrap().detached, "{job}");
+    }
+    let log = rig.log_text();
+    let told = log.matches("detached order not stored").count();
+    assert_eq!(told, 2, "one line per order, not one per retry: {log}");
 
+    rig.store.fail("detach", 0);
+    rig.step(1).await;
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
     let _hub = rig.restart(hub).await;
     until(&local, "reconnected again", || local.hellos() == 3).await;
     rig.step(20).await;
     assert!(local.cancels().is_empty());
-    for job in [&queued, &running] {
-        assert!(rig.active(job).await.unwrap().detached, "{job}");
-    }
 }
 
 #[tokio::test]
-async fn the_hub_does_not_go_on_starting_until_the_detached_orders_are_stored() {
+async fn an_order_that_ends_before_its_detaching_is_stored_is_forgotten() {
     let mut rig = Rig::new();
     let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
     rig.upgrade.store(true, Ordering::SeqCst);
-    rig.store.fail("detach", 3);
+    rig.store.fail("detach", usize::MAX);
     let _hub = rig.restart(hub).await;
-    rig.step(2).await;
-    assert_eq!(local.hellos(), 1, "two retries failed, the start waits");
-    let log = rig.log_text();
-    let told = log.matches("detached order not stored").count();
-    assert_eq!(told, 1, "one line, not one per retry: {log}");
-    rig.step(1).await;
     until(&local, "reconnected", || local.hellos() == 2).await;
-    for job in [&queued, &running] {
-        assert!(rig.active(job).await.unwrap().detached, "{job}");
-    }
+    settle().await;
+    local.result(&running, JobState::Passed, Some(0)).await;
+    settle().await;
+    assert!(rig.active(&running).await.is_none());
+    rig.store.fail("detach", 0);
+    rig.step(2).await;
+    assert!(rig.active(&queued).await.unwrap().detached);
+    let log = rig.log_text();
+    let stored = log.matches("detached order stored after a failed write").count();
+    assert_eq!(stored, 1, "{log}");
+    assert_eq!(log.matches("detached order not stored").count(), 2, "{log}");
 }
 
 #[test]
