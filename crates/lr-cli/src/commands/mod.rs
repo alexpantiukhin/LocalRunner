@@ -823,7 +823,8 @@ fn broker_add_flags(
     flags
 }
 
-/// The step `command` opens for its whole run. None for a command that serves in the foreground,
+/// The step `command` opens for its whole run: the command and what it does, so that the line is
+/// not taken for the state of a job (`status: asking the brokers (1 s)`). None for a command that serves in the foreground,
 /// that follows a log, that waits for a job (it reports by itself) or that a job hook runs.
 pub fn step_name(command: &Command) -> Option<&'static str> {
     Some(match command {
@@ -836,54 +837,95 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         }
         | Command::Hub {
             action: HubAction::Run { .. },
-        }
-        | Command::Broker {
-            action: BrokerAction::Run { .. },
-        }
-        | Command::Runner {
-            action: RunnerAction::Run { .. },
         } => return None,
         Command::Log(a) if a.follow => return None,
-        Command::Submit { .. } => "submit",
-        Command::Jobs { .. } => "jobs",
-        Command::Cancel { .. } => "cancel",
-        Command::Status { .. } => "status",
-        Command::Explain(_) => "explain",
-        Command::History(_) => "history",
-        Command::Log(_) => "log",
-        Command::Stats(_) => "stats",
-        Command::Runners(_) => "runners",
-        Command::Up { .. } => "up",
-        Command::Restart { .. } => "restart",
-        Command::Reload { .. } => "reload",
-        Command::Brokers { .. } => "brokers",
-        Command::Dashboard { .. } => "dashboard",
-        Command::Down { .. } => "down",
-        Command::Policy { .. } => "policy",
-        Command::Config { .. } => "config",
-        Command::Secret { .. } => "secret",
-        Command::Logging { .. } => "logging",
-        Command::Hub { .. } => "hub join",
+        Command::Submit { .. } => "submit: sending the order to the hub",
+        Command::Jobs { .. } => "jobs: asking the brokers",
+        Command::Cancel { .. } => "cancel: cancelling the order",
+        Command::Status { .. } => "status: asking the brokers",
+        Command::Explain(_) => "explain: asking the brokers",
+        Command::History(_) => "history: asking the brokers",
+        Command::Log(_) => "log: reading the log of the job",
+        Command::Stats(_) => "stats: asking the brokers",
+        Command::Runners(_) => "runners: asking the brokers",
+        Command::Up { .. } => "up: starting the roles",
+        Command::Restart { .. } => "restart: restarting the runners",
+        Command::Reload { .. } => "reload: rereading the settings of the running roles",
+        Command::Brokers { .. } => "brokers: asking the hub about its brokers",
+        Command::Dashboard { .. } => "dashboard: starting the dashboard",
+        Command::Down { .. } => "down: stopping the roles",
+        Command::Policy { action } => match action {
+            PolicyAction::Check { .. } => "policy check: checking the broker policy",
+            PolicyAction::Reload => "policy reload: applying the broker policy",
+            _ => "policy: changing the policy",
+        },
+        Command::Config { action } => match action {
+            ConfigAction::Set { .. } => "config set: changing the settings",
+            ConfigAction::Unset { .. } => "config unset: changing the settings",
+            ConfigAction::Get { .. } => "config get: reading the settings",
+            ConfigAction::Show { .. } => "config show: reading the settings",
+        },
+        Command::Secret { action } => match action {
+            SecretAction::Set { .. } => "secret set: storing the secret",
+            SecretAction::List { .. } => "secret list: asking the runners about their secrets",
+            SecretAction::Remove { .. } => "secret remove: removing the secret",
+        },
+        Command::Logging { .. } => {
+            "logging reload: rereading the log settings of the running roles"
+        }
+        Command::Hub { .. } => "hub join: joining the broker",
         Command::Broker { action } => match action {
-            BrokerAction::StartService { .. } => "broker start-service",
-            BrokerAction::InstallService { .. } => "broker install-service",
-            BrokerAction::UpdateService { .. } => "broker update-service",
-            _ => "broker",
+            BrokerAction::StartService { .. } => {
+                "broker start-service: starting the broker service"
+            }
+            BrokerAction::InstallService { .. } => {
+                "broker install-service: installing the broker service"
+            }
+            BrokerAction::UpdateService { .. } => {
+                "broker update-service: updating the broker service"
+            }
+            BrokerAction::Add { .. } => "broker add: asking the broker for a join code",
+            BrokerAction::Run { .. } => return None,
         },
         Command::Runner { action } => match action {
-            RunnerAction::Join { .. } => "runner join",
-            RunnerAction::RestartService { .. } => "runner restart-service",
-            _ => "runner",
+            RunnerAction::Join { .. } => "runner join: joining the broker",
+            RunnerAction::Config { .. } => "runner config: reading the settings of the runner",
+            RunnerAction::Outbox { .. } => "runner outbox drop: closing the entries of the job",
+            RunnerAction::Cache { .. } => "runner cache clean: removing the caches",
+            RunnerAction::RestartService { .. } => {
+                "runner restart-service: restarting the runner services"
+            }
+            RunnerAction::Add { .. } => "runner add: adding the runner",
+            RunnerAction::Delete { .. } => "runner delete: deleting the runner",
+            RunnerAction::List => "runner list: asking the broker about its runners",
+            RunnerAction::Remove { .. } => "runner remove: removing the runner from the broker",
+            RunnerAction::Run { .. } => return None,
         },
-        Command::Unmanaged { .. } => "unmanaged",
-        Command::Client { .. } => "client",
-        Command::Init { .. } => "init",
-        Command::Install { .. } => "install",
-        Command::Upgrade(_) => "upgrade",
-        Command::Uninstall { .. } => "uninstall",
-        Command::Autostart { .. } => "autostart",
-        Command::Profile { .. } => "profile",
-        Command::Doctor { .. } => "doctor",
+        Command::Unmanaged { action } => match action {
+            UnmanagedAction::Add { .. } => "unmanaged add: registering the runner",
+            UnmanagedAction::Label { .. } => "unmanaged label: changing the label of the runner",
+            UnmanagedAction::Remove { .. } => "unmanaged remove: unregistering the runner",
+        },
+        Command::Client { action } => match action {
+            ClientAction::List => "client list: asking the broker about its clients",
+            ClientAction::Remove { .. } => "client remove: removing the client from the broker",
+        },
+        Command::Init { .. } => "init: preparing this node",
+        Command::Install { .. } => "install: installing localrunner",
+        Command::Upgrade(_) => "upgrade: upgrading this node",
+        Command::Uninstall { .. } => "uninstall: removing localrunner",
+        Command::Autostart { switch, .. } => match switch {
+            Switch::On => "autostart on: turning the autostart on",
+            Switch::Off => "autostart off: turning the autostart off",
+            Switch::Status => "autostart status: reading what starts with the system",
+        },
+        Command::Profile { action } => match action {
+            ProfileAction::Check { .. } => {
+                "profile check: checking the profiles against the runners"
+            }
+            ProfileAction::Show { .. } => "profile show: reading the profile",
+        },
+        Command::Doctor { .. } => "doctor: checking this node",
     })
 }
 

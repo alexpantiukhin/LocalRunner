@@ -904,7 +904,7 @@ mod windows {
         drop(waiting);
         match started {
             Ok(process) => {
-                let _step = slow::step("working with administrator rights");
+                let _step = slow::step("running the command with administrator rights");
                 output.serve(process.0 as RawHandle)
             }
             Err(Launch::Refused) => Err(format!(

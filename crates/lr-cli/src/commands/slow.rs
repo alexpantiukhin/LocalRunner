@@ -21,9 +21,9 @@ pub const EVERY: Duration = Duration::from_secs(5);
 
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// The line for `name` that has worked for `elapsed`.
+/// The line of the step `name` that has lasted `elapsed`.
 pub fn progress_line(name: &str, elapsed: Duration) -> String {
-    format!("{name}: still working ({} s)", elapsed.as_secs())
+    format!("{name} ({} s)", elapsed.as_secs())
 }
 
 fn period(terminal: bool) -> Duration {
