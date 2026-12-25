@@ -261,18 +261,43 @@ async fn an_upgrade_restart_detaches_the_orders_of_a_living_sender_too() {
 }
 
 #[tokio::test]
-async fn an_order_whose_detaching_cannot_be_stored_is_still_kept_by_this_hub() {
+async fn an_order_detached_after_a_write_error_survives_a_second_restart() {
     let mut rig = Rig::new();
-    let (local, _, _, hub) = two_jobs_of_a_hub(&mut rig).await;
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
     rig.inspector.remove(SENDER_PID);
     rig.upgrade.store(true, Ordering::SeqCst);
     rig.store.fail("detach", 2);
-    let _hub = rig.restart(hub).await;
+    let hub = rig.restart(hub).await;
+    rig.upgrade.store(false, Ordering::SeqCst);
+    rig.step(20).await;
     until(&local, "reconnected", || local.hellos() == 2).await;
+
+    let _hub = rig.restart(hub).await;
+    until(&local, "reconnected again", || local.hellos() == 3).await;
     rig.step(20).await;
     assert!(local.cancels().is_empty());
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
+}
+
+#[tokio::test]
+async fn the_hub_does_not_go_on_starting_until_the_detached_orders_are_stored() {
+    let mut rig = Rig::new();
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.upgrade.store(true, Ordering::SeqCst);
+    rig.store.fail("detach", 3);
+    let _hub = rig.restart(hub).await;
+    rig.step(2).await;
+    assert_eq!(local.hellos(), 1, "two retries failed, the start waits");
     let log = rig.log_text();
-    assert!(log.contains("detached order not stored"), "{log}");
+    let told = log.matches("detached order not stored").count();
+    assert_eq!(told, 1, "one line, not one per retry: {log}");
+    rig.step(1).await;
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
 }
 
 #[test]
