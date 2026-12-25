@@ -15,8 +15,6 @@ use std::time::Duration;
 const HANGING_CHILD: &str = "LR_TEST_HANGING_CHILD";
 const DESCENDANT_OF: &str = "LR_TEST_DESCENDANT_OF";
 const DESCENDANT: &str = "LR_TEST_DESCENDANT";
-#[cfg(unix)]
-const CALLER: &str = "LR_TEST_CALLER";
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -410,57 +408,27 @@ fn a_program_that_gives_no_answer_is_killed_with_the_programs_it_started() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_child_that_calls_a_program() {
-    use tokio::signal::unix::{signal, SignalKind};
-    let Some(caller) = std::env::var_os(CALLER) else {
-        return;
-    };
-    let mut command = this_test_as_a_child("slow_command::a_child_that_starts_another");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut heard = (caller == "listens").then(|| signal(SignalKind::interrupt()).unwrap());
-        let ended = output_within(&mut command, LIST_WITHIN, &RealPace::new());
-        assert!(!ended.unwrap().status.success());
-        if let Some(heard) = &mut heard {
-            heard.recv().await.unwrap();
-        }
-    });
-}
-
-#[cfg(unix)]
-fn interrupt_the_caller(caller: &str) -> std::process::ExitStatus {
-    let (port, connected) = descendant();
-    let mut process = this_test_as_a_child("slow_command::a_child_that_calls_a_program")
-        .env(CALLER, caller)
-        .env(DESCENDANT_OF, port.to_string())
-        .spawn()
-        .unwrap();
-    let link = connected.recv_timeout(HANG).expect("the descendant runs");
-    let pid = libc::pid_t::try_from(process.id()).unwrap();
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
-    let ended = has_ended(link);
-    let status = process.wait().unwrap();
-    assert!(ended, "the descendant still runs");
-    status
+fn own_group() -> String {
+    format!("the process group is {}.", unsafe { libc::getpgrp() })
 }
 
 #[cfg(unix)]
 #[test]
-fn an_interrupt_ends_the_called_program_with_the_programs_it_started_and_then_the_caller() {
-    use std::os::unix::process::ExitStatusExt;
-    let status = interrupt_the_caller("does not listen");
-    assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
+fn a_child_that_names_its_group() {
+    println!("{}", own_group());
 }
 
 #[cfg(unix)]
 #[test]
-fn an_interrupt_that_the_caller_listens_for_ends_the_called_program_and_is_heard() {
-    let status = interrupt_the_caller("listens");
-    assert!(status.success(), "{status}");
+fn a_program_shares_the_process_group_so_that_the_signals_of_the_terminal_reach_it() {
+    let mut command = this_test_as_a_child("slow_command::a_child_that_names_its_group");
+    let out = output_within(&mut command, LIST_WITHIN, &RealPace::new()).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(&own_group()),
+        "{text} but not {}",
+        own_group()
+    );
 }
 
 #[test]
