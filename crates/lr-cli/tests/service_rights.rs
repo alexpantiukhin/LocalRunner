@@ -55,7 +55,7 @@ fn installing_the_broker_service_records_the_broker_role() {
     assert!(install_service_on(&Applies(false), &layout, &plan, &[]).is_err());
     assert_eq!(roles(&layout), [NodeRole::Hub]);
     install_service_on(&Applies(true), &layout, &plan, &[]).unwrap();
-    assert_eq!(roles(&layout), [NodeRole::Broker, NodeRole::Hub]);
+    assert_eq!(roles(&layout), [NodeRole::Hub, NodeRole::Broker]);
 }
 
 #[test]

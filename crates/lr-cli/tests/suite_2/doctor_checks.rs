@@ -1029,7 +1029,7 @@ mod unmanaged_doctor {
         assert_eq!(gh[0].status, Status::Warn);
         assert!(
             gh[0].detail.contains("missing")
-                && gh[0].detail.contains("run: localrunner unmanaged add gh"),
+                && gh[0].detail.contains("unmanaged add gh --kind actions"),
             "{}",
             gh[0].detail
         );

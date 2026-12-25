@@ -2817,9 +2817,17 @@ async fn the_broker_service_of_another_installation_is_only_named() {
         (c.old, c.new) = (Some(old), new);
         let o = run(c).await;
         assert!(o.result.is_ok(), "{:?}", o.result);
-        let named = o.said.iter().filter(|l| *l == FOREIGN_BROKER_SERVICE).count();
+        let named = o
+            .said
+            .iter()
+            .filter(|l| *l == FOREIGN_BROKER_SERVICE)
+            .count();
         assert_eq!(named, 1, "{:?}", o.said);
-        assert!(!o.said.iter().any(|l| l == BROKER_SERVICE_PLAN), "{:?}", o.said);
+        assert!(
+            !o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            "{:?}",
+            o.said
+        );
         assert!(
             !o.events.iter().any(|e| e.contains("service")),
             "{:?}",
@@ -2833,8 +2841,20 @@ async fn the_broker_service_of_this_installation_is_offered_an_update() {
     use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
     for roles_file in ["broker\nhub\nrunner\n", ""] {
         let o = run(installed_service_case(roles_file)).await;
-        assert!(o.said.iter().any(|l| l == BROKER_SERVICE_PLAN), "{:?}", o.said);
-        assert!(!o.said.iter().any(|l| l == FOREIGN_BROKER_SERVICE), "{:?}", o.said);
-        assert!(o.events.iter().any(|e| e == "update service"), "{:?}", o.events);
+        assert!(
+            o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            !o.said.iter().any(|l| l == FOREIGN_BROKER_SERVICE),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            o.events.iter().any(|e| e == "update service"),
+            "{:?}",
+            o.events
+        );
     }
 }
