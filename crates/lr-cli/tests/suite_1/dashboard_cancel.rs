@@ -24,7 +24,7 @@ async fn a_cancel_from_the_dashboard_reaches_the_broker_forced_with_its_actor_an
     until_step_runs(&layout, &running).await;
 
     let source = HubSource::new(layout.clone());
-    for job in [&running, &queued] {
+    for job in [&queued, &running] {
         source
             .cancel(
                 job,
