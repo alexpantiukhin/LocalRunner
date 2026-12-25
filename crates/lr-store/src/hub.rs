@@ -10,6 +10,7 @@ use lr_abstractions::{
 use lr_core::{JobId, Timestamp, Zone};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::any::Any;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,12 @@ impl SqliteHubStore {
         SqliteHubStore {
             db: self.db.keep_alive(guard),
         }
+    }
+
+    /// Resolves once the connection of this store is closed: after the handle was dropped and
+    /// every call still running on it has ended.
+    pub fn released(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.db.released()
     }
 
     /// The database file.

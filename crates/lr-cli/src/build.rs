@@ -22,7 +22,9 @@ use lr_obs::logger::Resource;
 use lr_obs::{Logger, LoggingConfig, Metrics, ObsEnv, RedactingSecrets};
 use lr_runner::{BrokerAddress, RunnerAgent, RunnerDeps};
 use lr_store::{SqliteBrokerStore, SqliteHubStore, SqliteRunnerStore};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 /// Key file of a hub or runner that joined a broker over the network.
@@ -147,6 +149,8 @@ pub struct BrokerParts {
     pub tls: Arc<TlsListening>,
     /// Diagnostics.
     pub logger: Arc<Logger>,
+    /// Resolves once `broker.db` is closed.
+    pub released: Released,
 }
 
 /// Builds the broker of `layout`: `policy.toml` checked at start (including `[listen]` and
@@ -178,6 +182,7 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
     let store = Arc::new(
         SqliteBrokerStore::open(&layout.root.join("broker.db")).map_err(|e| e.to_string())?,
     );
+    let released: Released = Box::pin(store.released());
     let identity = BrokerIdentity::load_or_create(&layout.root).map_err(|e| e.to_string())?;
     let registry = Arc::new(Registry::new(
         store.clone(),
@@ -248,6 +253,7 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         service: layout.is_service(),
     });
     Ok(BrokerParts {
+        released,
         broker,
         handle,
         admin,
@@ -268,6 +274,9 @@ fn logger_warn(logger: &Logger, clock: &Arc<dyn Clock>, message: &str) {
     ));
 }
 
+/// Resolves once a role's database is closed, after every holder of its store is gone.
+pub type Released = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// A hub ready to run.
 pub struct HubParts {
     /// The role.
@@ -276,6 +285,8 @@ pub struct HubParts {
     pub logger: Arc<Logger>,
     /// Its CLI channel, closed when the role stops.
     pub ipc: Arc<IpcListener>,
+    /// Resolves once `hub.db` is closed.
+    pub released: Released,
 }
 
 /// Whether this machine has a broker of its own for the hub to list as `local`: the broker
@@ -298,6 +309,7 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
     let policy = parse_hub_policy(&text).map_err(|e| e.to_string())?;
     let store =
         Arc::new(SqliteHubStore::open(&layout.root.join("hub.db")).map_err(|e| e.to_string())?);
+    let released: Released = Box::pin(store.released());
     let principal = current_os_principal().map_err(|e| e.to_string())?;
     let address = layout.hub_ipc(&principal);
     let ipc = Arc::new(
@@ -322,7 +334,12 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));
-    Ok(HubParts { hub, logger, ipc })
+    Ok(HubParts {
+        hub,
+        logger,
+        ipc,
+        released,
+    })
 }
 
 /// A runner ready to run, with its control channel.

@@ -10,6 +10,7 @@ use lr_abstractions::{
 };
 use lr_core::{JobId, Timestamp};
 use std::any::Any;
+use std::future::Future;
 use std::path::Path;
 
 /// `broker.db` with `logs/` next to it (spec 14), on SQLite: WAL, foreign keys, one connection
@@ -65,6 +66,12 @@ impl SqliteBrokerStore {
         SqliteBrokerStore {
             db: self.db.keep_alive(guard),
         }
+    }
+
+    /// Resolves once the connection of this store is closed: after the handle was dropped and
+    /// every call still running on it has ended.
+    pub fn released(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.db.released()
     }
 
     /// The database file.

@@ -13,6 +13,7 @@ use std::any::Any;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 
 /// Failure inside a blocking closure: a store-level refusal or a SQLite error.
 pub(crate) enum Fail {
@@ -73,8 +74,15 @@ pub(crate) fn read<T>(conn: &Connection, f: impl FnOnce(&Connection) -> R<T>) ->
     Ok(out)
 }
 
+/// The connection and the sender whose drop tells [`Db::released`] that it is closed: fields
+/// drop in declaration order, so the connection closes first.
+struct Held {
+    conn: Mutex<Option<Connection>>,
+    closed: watch::Sender<()>,
+}
+
 pub(crate) struct Db {
-    conn: Arc<Mutex<Option<Connection>>>,
+    conn: Arc<Held>,
     path: PathBuf,
     schema: &'static Schema,
     keep: Option<Arc<dyn Any + Send + Sync>>,
@@ -88,7 +96,10 @@ impl Db {
     ) -> Result<Db, StoreError> {
         let conn = schema::open(path, schema, create)?;
         Ok(Db {
-            conn: Arc::new(Mutex::new(Some(conn))),
+            conn: Arc::new(Held {
+                conn: Mutex::new(Some(conn)),
+                closed: watch::Sender::new(()),
+            }),
             path: path.to_path_buf(),
             schema,
             keep: None,
@@ -101,7 +112,8 @@ impl Db {
     }
 
     pub(crate) fn released(&self) -> impl Future<Output = ()> + Send + 'static {
-        std::future::ready(())
+        let mut closed = self.conn.closed.subscribe();
+        async move { while closed.changed().await.is_ok() {} }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -122,7 +134,7 @@ impl Db {
             schema,
             keep,
         } = self;
-        let old = conn.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let old = conn.conn.lock().unwrap_or_else(|p| p.into_inner()).take();
         drop(old);
         let mut db = Db::open(&path, schema, false)?;
         db.keep = keep;
@@ -137,7 +149,7 @@ impl Db {
         let conn = self.conn.clone();
         let name = self.schema.name;
         let joined = tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = conn.conn.lock().unwrap_or_else(|p| p.into_inner());
             match guard.as_mut() {
                 Some(c) => f(c),
                 None => Err(io_error(format!("{name} is closed"))),

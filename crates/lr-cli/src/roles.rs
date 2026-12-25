@@ -29,6 +29,7 @@ pub struct Running {
     listeners: Vec<Arc<IpcListener>>,
     events: Option<BusEvents>,
     graceful: bool,
+    released: Vec<build::Released>,
 }
 
 impl Running {
@@ -87,8 +88,9 @@ impl Running {
         self.halt();
     }
 
-    /// Stops the role like [`Running::stop`] and waits until its own tasks have ended, so
-    /// what they held is let go; for callers that reuse the role's state or addresses next.
+    /// Stops the role like [`Running::stop`] and waits until its own tasks have ended and the
+    /// database of a hub or broker is closed; for callers that reuse the role's state or
+    /// addresses next.
     pub async fn stopped(mut self) {
         let tasks = std::mem::take(&mut self.tasks);
         let exits = std::mem::take(&mut self.exits);
@@ -109,7 +111,7 @@ impl Running {
         for l in &listeners {
             l.closed().await;
         }
-        if let Some(tls) = &self.tls {
+        if let Some(tls) = self.tls.take() {
             tls.closed().await;
         }
         for t in tasks {
@@ -117,6 +119,9 @@ impl Running {
         }
         for e in exits {
             let _ = e.await;
+        }
+        for released in std::mem::take(&mut self.released) {
+            released.await;
         }
     }
 
@@ -171,6 +176,7 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
         listeners,
         events: Some(events),
         graceful: false,
+        released: vec![parts.released],
     })
 }
 
@@ -198,6 +204,7 @@ pub async fn start_hub_timed(
         listeners: vec![parts.ipc],
         events: None,
         graceful: true,
+        released: vec![parts.released],
     })
 }
 
@@ -254,6 +261,7 @@ pub async fn start_runners(
         listeners: Vec::new(),
         events: None,
         graceful: false,
+        released: Vec::new(),
     };
     for n in instance_names(&base, count)? {
         let parts = build::runner(layout, &n, config, foreground).await?;
