@@ -26,6 +26,7 @@ struct FakeHub {
     brokers: Vec<&'static str>,
     held: Mutex<BTreeMap<String, watch::Receiver<bool>>>,
     refusing: Mutex<BTreeSet<String>>,
+    hiding_cards: Mutex<BTreeSet<String>>,
     asked: Mutex<Vec<(String, ReadRequest)>>,
     runs: Mutex<BTreeMap<String, u64>>,
     open: watch::Sender<usize>,
@@ -38,6 +39,7 @@ impl FakeHub {
             brokers: brokers.to_vec(),
             held: Mutex::default(),
             refusing: Mutex::default(),
+            hiding_cards: Mutex::default(),
             asked: Mutex::default(),
             runs: Mutex::default(),
             open: watch::channel(0).0,
@@ -82,7 +84,9 @@ impl FakeHub {
         if let Some(mut gate) = gate {
             let _ = gate.wait_for(|open| *open).await;
         }
-        if self.refusing.lock().unwrap().contains(&name) {
+        let no_card = matches!(read.request, ReadRequest::HistoryShow { .. })
+            && self.hiding_cards.lock().unwrap().contains(&name);
+        if no_card || self.refusing.lock().unwrap().contains(&name) {
             return CliReply::Error(ProtocolError {
                 code: ProtocolErrorCode::Unavailable,
                 message: format!("broker {name} did not answer"),
@@ -101,7 +105,6 @@ impl FakeHub {
     }
 }
 
-/// The CLI end of a channel, which breaks when it is dropped, as a real one does.
 struct HangsUp(ChannelTransport);
 
 #[async_trait::async_trait]
@@ -713,4 +716,72 @@ async fn questions_a_silent_broker_leaves_open_are_bounded_and_the_newest_is_kep
         asked,
         "the newest question was kept"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_verdicts_of_the_broker_that_has_the_job_stay_when_its_card_fails() {
+    let dir = TempDir::new("slow-broker-no-card");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    hub.hiding_cards.lock().unwrap().insert("home".into());
+    let (told, _) = verdicts(&source, "run-home").await;
+    assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
+}
+
+fn hours(hours: u64) -> LoadQuery {
+    LoadQuery {
+        period_s: hours * 3600,
+        ..LoadQuery::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_stopped_after_its_view_was_shown_is_announced_with_the_one_that_stopped_it() {
+    let dir = TempDir::new("slow-broker-stopped");
+    let hub = FakeHub::new(&["office"]);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let _office = hub.hold("office");
+    for asked in 1..=8 {
+        let report = source.load(hours(asked)).await.expect("a report");
+        assert_eq!(report["pending"][0], "office");
+    }
+    hub.held.lock().unwrap().clear();
+    let newest = source.load(hours(9)).await.expect("a report");
+    assert_eq!(newest["brokers"][0]["name"], "office", "{newest}");
+
+    assert_eq!(late(&mut events).await, "office");
+    let again = source.load(hours(1)).await.expect("a report");
+    assert_eq!(again["brokers"][0]["name"], "office", "{again}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_view_that_waits_for_a_stopped_question_is_told_when_to_ask_again() {
+    let dir = TempDir::new("slow-broker-stopped-wait");
+    let hub = FakeHub::new(&["office"]);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let _office = hub.hold("office");
+    let start = Instant::now();
+    let first = async {
+        let report = source.load(hours(1)).await.expect("a report");
+        (report, start.elapsed())
+    };
+    let others = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        futures_util::future::join_all((2..=8).map(|asked| source.load(hours(asked)))).await;
+    };
+    let newest = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        hub.held.lock().unwrap().clear();
+        source.load(hours(9)).await.expect("a report")
+    };
+    let ((stopped, took), (), newest) = tokio::join!(first, others, newest);
+    assert!(took < ANSWER_WITHIN, "it is not held to the end: {took:?}");
+    assert_eq!(stopped["pending"][0], "office", "{stopped}");
+    assert_eq!(newest["brokers"][0]["name"], "office", "{newest}");
+
+    assert_eq!(late(&mut events).await, "office");
+    let again = source.load(hours(1)).await.expect("a report");
+    assert_eq!(again["brokers"][0]["name"], "office", "{again}");
 }
