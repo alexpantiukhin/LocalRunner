@@ -448,6 +448,8 @@ pub struct AutostartFound {
     pub service: Option<Option<bool>>,
     /// A login entry starts it (a scheduler task, a systemd user unit, a LaunchAgent).
     pub login: bool,
+    /// Linux: an enabled system unit localrunner did not install starts it.
+    pub unit: Option<crate::os_service::launch::SystemUnit>,
     /// Linux: `Linger` of the user (`loginctl show-user -p Linger`), `None` when unknown.
     pub linger: Option<bool>,
     /// The runner reaches its broker over the user's local channel and this OS gives such a
@@ -581,6 +583,7 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
             local_channel: runner_service::local_runner_refusal(os, &name, joined).is_some(),
             service,
             login,
+            unit: None,
             linger: if login { linger(os) } else { None },
         };
         out.extend(autostart_check(&name, &found));

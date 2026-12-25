@@ -2,7 +2,7 @@
 //! service, or by hand. `upgrade` restarts a role the way it was started, so the service
 //! manager keeps owning it.
 
-use super::autostart::unit_for_argv;
+use super::autostart::{unit_for_argv, Entry};
 use super::Os;
 
 /// What starts a role.
@@ -18,10 +18,31 @@ pub enum LaunchMode {
     Manual,
 }
 
+/// An enabled system unit that starts the hub or a runner and that localrunner did not install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemUnit {
+    /// The unit's name.
+    pub name: String,
+    /// Whether it runs now, when the manager said.
+    pub running: Option<bool>,
+}
+
+/// The system unit of `entry` that localrunner did not install: `None` when the entry's runner
+/// has its `managed` OS service, or no such unit is enabled.
+pub fn unmanaged_unit(
+    _entry: &Entry,
+    _managed: bool,
+    _probe: &dyn ServiceProbe,
+) -> Option<SystemUnit> {
+    None
+}
+
 /// Questions about the service managers of this machine.
 pub trait ServiceProbe {
     /// Whether the system manager has `unit` enabled.
     fn system_unit_enabled(&self, unit: &str) -> bool;
+    /// Whether the system unit runs; `None` when the manager does not say.
+    fn system_unit_running(&self, unit: &str) -> Option<bool>;
     /// Whether the unit file of the user manager exists.
     fn user_unit_exists(&self, unit: &str) -> bool;
     /// Whether the Windows service `name` is installed.
@@ -144,6 +165,10 @@ fn succeeded(program: &str, args: &[&str]) -> bool {
 impl ServiceProbe for SystemProbe {
     fn system_unit_enabled(&self, unit: &str) -> bool {
         cfg!(target_os = "linux") && succeeded("systemctl", &["is-enabled", "--quiet", unit])
+    }
+
+    fn system_unit_running(&self, unit: &str) -> Option<bool> {
+        super::state::named_service_running(Os::Linux, unit)
     }
 
     fn user_unit_exists(&self, unit: &str) -> bool {

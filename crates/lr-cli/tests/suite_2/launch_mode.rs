@@ -14,6 +14,9 @@ impl ServiceProbe for Probe {
     fn system_unit_enabled(&self, unit: &str) -> bool {
         self.system.contains(&unit)
     }
+    fn system_unit_running(&self, _unit: &str) -> Option<bool> {
+        None
+    }
     fn user_unit_exists(&self, unit: &str) -> bool {
         self.user.contains(&unit)
     }

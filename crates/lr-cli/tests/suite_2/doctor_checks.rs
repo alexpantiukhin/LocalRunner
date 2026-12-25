@@ -311,6 +311,7 @@ fn doctor_warns_that_a_login_autostart_stops_at_logout() {
         let found = AutostartFound {
             service: None,
             login: true,
+            unit: None,
             linger,
             local_channel: false,
         };
@@ -327,6 +328,7 @@ fn doctor_warns_that_a_login_autostart_stops_at_logout() {
     let nothing = AutostartFound {
         service: None,
         login: false,
+        unit: None,
         linger: Some(true),
         local_channel: false,
     };
@@ -343,6 +345,7 @@ fn doctor_sends_a_local_channel_runner_to_join_before_a_service() {
     let local = AutostartFound {
         service: None,
         login: true,
+        unit: None,
         linger: None,
         local_channel: true,
     };
@@ -371,6 +374,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let lingering = AutostartFound {
         service: None,
         login: true,
+        unit: None,
         linger: parse_linger("Linger=yes\n"),
         local_channel: false,
     };
@@ -381,6 +385,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
         let service = AutostartFound {
             service: Some(running),
             login: false,
+            unit: None,
             linger: None,
             local_channel: false,
         };
@@ -391,6 +396,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let stopped = AutostartFound {
         service: Some(Some(false)),
         login: false,
+        unit: None,
         linger: None,
         local_channel: false,
     };
@@ -400,6 +406,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let both = AutostartFound {
         service: Some(Some(true)),
         login: true,
+        unit: None,
         linger: None,
         local_channel: false,
     };
@@ -1454,4 +1461,35 @@ fn the_host_tells_one_volume_from_another() {
         let proc = std::path::Path::new("/proc");
         assert_eq!(HostDiskSpace.same_volume(&dir, proc), Some(false));
     }
+}
+
+#[test]
+fn doctor_knows_a_system_unit_localrunner_did_not_install() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let found = |running: Option<bool>, login: bool| AutostartFound {
+        service: None,
+        login,
+        unit: Some(SystemUnit {
+            name: "al-localrunner-runner-box.service".into(),
+            running,
+        }),
+        linger: None,
+        local_channel: false,
+    };
+    let c = autostart_check("box", &found(Some(true), false)).unwrap();
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert_eq!(
+        c.detail,
+        "system unit al-localrunner-runner-box.service (not installed by localrunner): starts \
+         after a reboot"
+    );
+    let c = autostart_check("box", &found(Some(false), false)).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(c.detail.contains("not running"), "{c:?}");
+    let c = autostart_check("box", &found(Some(true), true)).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(c.detail.contains("al-localrunner-runner-box.service"), "{c:?}");
+    assert!(c.detail.contains("autostart off runner box"), "{c:?}");
+    assert!(!c.detail.contains("--service"), "{c:?}");
 }

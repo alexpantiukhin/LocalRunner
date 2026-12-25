@@ -4,6 +4,7 @@
 use super::stop_window::StopWindow;
 use super::{RoleArg, Switch};
 use crate::init::{self, NodeRole};
+use crate::os_service::launch::{ServiceProbe, SystemProbe};
 use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
 use crate::os_service::runner_service::{self, RunnerServiceInputs};
 use crate::os_service::state::{named_restart_command, named_status_command};
@@ -535,6 +536,15 @@ pub fn autostart(
     )
 }
 
+/// What `autostart on|off` asks about the system units localrunner did not install, and where
+/// its note about one that `off` leaves or `on` skips goes.
+pub struct Units<'a> {
+    /// The service managers of the machine.
+    pub probe: &'a dyn ServiceProbe,
+    /// Prints one note line.
+    pub say: &'a dyn Fn(&str),
+}
+
 /// `autostart` in a process whose rights are `elevated`: the broker service needs them unless
 /// `--dry-run` (spec 16.5).
 pub fn autostart_with(
@@ -544,6 +554,25 @@ pub fn autostart_with(
     runner: Option<String>,
     dry_run: bool,
     elevated: bool,
+) -> Result<i32, String> {
+    let units = Units {
+        probe: &SystemProbe,
+        say: &|line| println!("{line}"),
+    };
+    autostart_units(layout, switch, role, runner, dry_run, elevated, &units)
+}
+
+/// [`autostart_with`] that learns about system units from `units`: `on` refuses a named hub or
+/// runner an enabled one already starts and skips it otherwise, `off` names the one it leaves.
+#[allow(clippy::too_many_arguments)]
+pub fn autostart_units(
+    layout: &Layout,
+    switch: Switch,
+    role: Option<RoleArg>,
+    runner: Option<String>,
+    dry_run: bool,
+    elevated: bool,
+    _units: &Units<'_>,
 ) -> Result<i32, String> {
     let on = switch == Switch::On;
     let requested = role;
@@ -1030,8 +1059,10 @@ pub struct AutostartRow {
     pub name: String,
     /// `login`, `service` or `none`.
     pub kind: String,
-    /// For a service: whether it runs now, when the manager said.
+    /// For a service or a unit: whether it runs now, when the manager said.
     pub running: Option<bool>,
+    /// For `unit`: the system unit's name.
+    pub unit: Option<String>,
 }
 
 impl AutostartRow {
@@ -1042,8 +1073,28 @@ impl AutostartRow {
             name: name.into(),
             kind: kind.into(),
             running,
+            unit: None,
         }
     }
+}
+
+/// How the OS starts `entry`, shown as `role` `name`: `service` is the runner's OS service and
+/// whether it runs, `login` whether a login entry starts it, and `probe` answers for a system
+/// unit localrunner did not install.
+pub fn autostart_row(
+    role: &str,
+    name: &str,
+    _entry: &Entry,
+    service: Option<Option<bool>>,
+    login: bool,
+    _probe: &dyn ServiceProbe,
+) -> AutostartRow {
+    let (kind, running) = match (service, login) {
+        (Some(running), _) => ("service", running),
+        (None, true) => ("login", None),
+        _ => ("none", None),
+    };
+    AutostartRow::new(role, name, kind, running)
 }
 
 /// The lines `autostart status` prints, one per row.
@@ -1118,12 +1169,14 @@ pub fn autostart_status(layout: &Layout, role: Option<RoleArg>, json: bool) -> R
                 })
                 .flatten();
             let login = crate::os_service::runner_service::login_entry_of(os, &user, &entry);
-            let (kind, running) = match (service, login) {
-                (Some(running), _) => ("service", running),
-                (None, true) => ("login", None),
-                _ => ("none", None),
-            };
-            rows.push(AutostartRow::new(role_name, &name, kind, running));
+            rows.push(autostart_row(
+                role_name,
+                &name,
+                &entry,
+                service,
+                login,
+                &SystemProbe,
+            ));
         }
     }
     if json {

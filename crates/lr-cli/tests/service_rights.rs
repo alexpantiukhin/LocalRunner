@@ -3,11 +3,13 @@ mod common;
 use common::TempDir;
 use lr_abstractions::fakes::ManualClock;
 use lr_cli::commands::service_cmd::{
-    admin_left, autostart, autostart_with, broker_left_for_admin, elevated_command,
-    install_service, install_service_with, report_lines, runner_service_command,
+    admin_left, autostart, autostart_row, autostart_status_json, autostart_status_lines,
+    autostart_units, autostart_with, broker_left_for_admin, elevated_command, install_service, install_service_with, report_lines, runner_service_command,
     runner_service_for, runner_service_with, update_service_before, update_service_on,
-    update_service_with, version_line, Deadline, ServiceContext, UpdateReport,
+    update_service_with, version_line, AutostartRow, Deadline, ServiceContext, Units, UpdateReport,
 };
+use lr_cli::os_service::autostart::Entry;
+use lr_cli::os_service::launch::{LaunchMode, ServiceProbe};
 use lr_cli::commands::stop_window::StopWindow;
 use lr_cli::commands::{RoleArg, Switch};
 use lr_cli::doctor::same_user_risk_for;
@@ -820,7 +822,6 @@ fn autostart_on_without_a_role_leaves_the_broker_out_but_off_and_an_explicit_rol
 
 #[test]
 fn autostart_status_lines_say_what_starts_how() {
-    use lr_cli::commands::service_cmd::{autostart_status_lines, AutostartRow};
     let rows = vec![
         AutostartRow::new("hub", "hub", "login", None),
         AutostartRow::new("runner", "r1", "service", Some(true)),
@@ -837,7 +838,7 @@ fn autostart_status_lines_say_what_starts_how() {
             "broker: on (OS service, stopped)".to_string(),
         ]
     );
-    let json = lr_cli::commands::service_cmd::autostart_status_json(&rows);
+    let json = autostart_status_json(&rows);
     assert_eq!(json[1]["kind"], "service");
     assert_eq!(json[1]["running"], true);
     assert_eq!(json[2]["on"], false);
@@ -879,4 +880,152 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
         "{late}"
     );
     assert_eq!(update(None).1, 3, "a step nobody waits for has no deadline");
+}
+
+#[derive(Default)]
+struct Managers {
+    enabled: Vec<&'static str>,
+    stopped: bool,
+}
+
+impl ServiceProbe for Managers {
+    fn system_unit_enabled(&self, unit: &str) -> bool {
+        self.enabled.contains(&unit)
+    }
+    fn system_unit_running(&self, _unit: &str) -> Option<bool> {
+        Some(!self.stopped)
+    }
+    fn user_unit_exists(&self, _unit: &str) -> bool {
+        false
+    }
+    fn windows_service_exists(&self, _name: &str) -> bool {
+        false
+    }
+    fn main_pid(&self, _mode: &LaunchMode) -> Option<u32> {
+        None
+    }
+}
+
+const HUB_UNIT: &str = "al-localrunner-hub.service";
+const BOX_UNIT: &str = "al-localrunner-runner-box.service";
+
+#[test]
+fn autostart_status_row_counts_a_system_unit_unless_localrunner_installed_the_service() {
+    let units = Managers {
+        enabled: vec![HUB_UNIT, BOX_UNIT],
+        ..Managers::default()
+    };
+    let boxed = Entry::Runner(Some("box".into()));
+    let cases: [(&Entry, Option<Option<bool>>, bool, &str, Option<&str>); 7] = [
+        (&Entry::Hub, None, false, "unit", Some(HUB_UNIT)),
+        (&Entry::Hub, None, true, "unit", Some(HUB_UNIT)),
+        (&boxed, None, false, "unit", Some(BOX_UNIT)),
+        (&boxed, Some(Some(true)), false, "service", None),
+        (&Entry::Runner(Some("other".into())), None, true, "login", None),
+        (&Entry::Runner(Some("other".into())), None, false, "none", None),
+        (&Entry::Runner(None), None, false, "none", None),
+    ];
+    for (entry, service, login, kind, unit) in cases {
+        let row = autostart_row("hub", "hub", entry, service, login, &units);
+        assert_eq!(
+            (row.kind.as_str(), row.unit.as_deref()),
+            (kind, unit),
+            "{entry:?} {service:?} {login}"
+        );
+    }
+}
+
+#[test]
+fn autostart_status_line_and_json_name_the_system_unit() {
+    let row = |stopped| {
+        let units = Managers {
+            enabled: vec![HUB_UNIT],
+            stopped,
+        };
+        autostart_row("hub", "hub", &Entry::Hub, None, false, &units)
+    };
+    let rows = [row(false), row(true)];
+    assert_eq!(
+        autostart_status_lines(&rows),
+        [
+            format!("hub: on (system unit {HUB_UNIT}, running; not installed by localrunner)"),
+            format!("hub: on (system unit {HUB_UNIT}, stopped; not installed by localrunner)"),
+        ]
+    );
+    let json = autostart_status_json(&rows);
+    assert_eq!(json[0]["kind"], "unit");
+    assert_eq!(json[0]["unit"], HUB_UNIT);
+    assert_eq!(json[0]["on"], true);
+    assert_eq!(json[0]["running"], true);
+    let plain = autostart_status_json(&[AutostartRow::new("hub", "hub", "none", None)]);
+    assert!(plain[0].get("unit").is_none(), "{plain}");
+}
+
+fn switched(
+    layout: &Layout,
+    switch: Switch,
+    role: RoleArg,
+    name: Option<&str>,
+) -> (Result<i32, String>, Vec<String>) {
+    let probe = Managers {
+        enabled: vec![HUB_UNIT, BOX_UNIT],
+        ..Managers::default()
+    };
+    let said = Mutex::new(Vec::new());
+    let say = |line: &str| said.lock().unwrap().push(line.to_string());
+    let units = Units {
+        probe: &probe,
+        say: &say,
+    };
+    let result = autostart_units(
+        layout,
+        switch,
+        Some(role),
+        name.map(str::to_string),
+        true,
+        false,
+        &units,
+    );
+    (result, said.into_inner().unwrap())
+}
+
+#[test]
+fn autostart_on_refuses_while_a_system_unit_is_enabled_and_off_names_the_one_it_leaves() {
+    let dir = TempDir::new("system-unit");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    joined_runner(&layout, "box");
+
+    for (role, name, who, unit) in [
+        (RoleArg::Hub, None, "hub", HUB_UNIT),
+        (RoleArg::Runner, Some("box"), "runner box", BOX_UNIT),
+    ] {
+        let (result, _) = switched(&layout, Switch::On, role, name);
+        assert_eq!(
+            result,
+            Err(format!(
+                "autostart on {who}: the system unit {unit} is enabled (not installed by \
+                 localrunner), and a login autostart would start {who} twice; keep the unit, or \
+                 disable it first: sudo systemctl disable --now {unit}"
+            ))
+        );
+        let (result, said) = switched(&layout, Switch::Off, role, name);
+        assert_eq!(result, Ok(0));
+        assert_eq!(
+            said,
+            [format!(
+                "{who}: the system unit {unit} (not installed by localrunner) is left enabled; \
+                 to stop it starting: sudo systemctl disable --now {unit}"
+            )]
+        );
+    }
+
+    let (result, said) = switched(&layout, Switch::On, RoleArg::Runner, None);
+    assert_eq!(result, Ok(0));
+    assert_eq!(
+        said,
+        [format!(
+            "runner box: skipped, the system unit {BOX_UNIT} (not installed by localrunner) \
+             starts it"
+        )]
+    );
 }
