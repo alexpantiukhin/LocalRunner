@@ -270,7 +270,7 @@ impl Hub {
         let targets = engine.targets(d.local_broker).await;
         engine.restore().await;
         if d.upgrade_live.is_some_and(|live| live()) {
-            engine.detach_restored().await;
+            engine.detach_restored(timing.tick).await;
         }
         engine.sample_outbox().await;
         let started = d.clock.now();
@@ -495,26 +495,37 @@ impl Engine {
 
     /// Detaches every restored order that is not cancelled, before the first round of the
     /// reaper: an upgrade stopped the hub, which ended each `run` and `submit --wait`, so their
-    /// submitters are gone or about to go, and no job is to be cancelled for that.
-    async fn detach_restored(&mut self) {
+    /// submitters are gone or about to go, and no job is to be cancelled for that. A failed
+    /// write is repeated every `pause` until it is stored, and the start waits for it: a later
+    /// restart without the upgrade would cancel an order detached in memory only.
+    async fn detach_restored(&mut self, pause: Duration) {
         let kept: Vec<JobId> = self
             .tracks
-            .iter_mut()
+            .iter()
             .filter(|(_, t)| !t.order.detached && !t.cancelled)
-            .map(|(job, t)| {
-                t.order.detached = true;
-                job.clone()
-            })
+            .map(|(job, _)| job.clone())
             .collect();
         for job in kept {
+            let mut told = false;
+            while let Err(e) = self.s.store.detach(&job).await {
+                if !told {
+                    self.store_failed(
+                        "storage failed: detached order not stored, the hub starts once it is",
+                        &job,
+                        &e,
+                    );
+                    told = true;
+                }
+                self.s.clock.sleep(pause).await;
+            }
+            if let Some(track) = self.tracks.get_mut(&job) {
+                track.order.detached = true;
+            }
             self.s.diag(
                 Level::Info,
                 "an upgrade restarted the hub: the job is kept as detached",
                 &[("job", &job.0)],
             );
-            if let Err(e) = self.s.store.detach(&job).await {
-                self.store_failed("detached order not stored", &job, &e);
-            }
         }
     }
 
