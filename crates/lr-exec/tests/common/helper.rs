@@ -136,6 +136,15 @@ pub fn run_if_requested() {
             say(&format!("{role}-bye\n"));
             std::process::exit(0);
         }
+        #[cfg(windows)]
+        "deaf-once" => {
+            announce(&role);
+            await_soft(LIFETIME);
+            say(&format!("got-soft-{role}\n"));
+            await_soft(LIFETIME);
+            say(&format!("{role}-bye\n"));
+            std::process::exit(0);
+        }
         "tree" => {
             spawn_grandchild();
             announce(&role);
