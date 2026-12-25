@@ -38,7 +38,8 @@ pub fn unmanaged_unit(
         return None;
     }
     let name = entry.unit();
-    probe.system_unit_enabled(&name).then(|| SystemUnit {
+    let state = probe.system_unit_state(&name)?;
+    matches!(state.as_str(), "enabled" | "enabled-runtime").then(|| SystemUnit {
         running: probe.system_unit_running(&name),
         name,
     })
