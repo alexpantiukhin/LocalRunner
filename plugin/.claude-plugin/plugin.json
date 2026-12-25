@@ -1,5 +1,5 @@
 {
   "name": "localrunner",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "description": "Resource-aware job queue: install, start, stop, autostart, inspect and submit heavy tasks (tests, builds, lint, deploys, migrations) from parallel agent sessions through one shared queue"
 }
