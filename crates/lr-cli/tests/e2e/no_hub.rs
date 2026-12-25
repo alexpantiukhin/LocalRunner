@@ -63,6 +63,7 @@ async fn answer_as_an_older_broker(listener: IpcListener) {
     let refusal = ProtocolError {
         code: ProtocolErrorCode::Unauthorized,
         message: "a slot-only connection serves only slots and unmanaged runners".into(),
+        supported: None,
     };
     send(t.as_ref(), BrokerToHub::Error(refusal)).await;
     let _ = t.recv().await;
