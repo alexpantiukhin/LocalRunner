@@ -194,6 +194,11 @@ fn job_card_shows_peaks() {
     snapshot.jobs[0].detail.summary.reason = Some(lr_proto::ReasonCode::ResourceExceeded);
     snapshot.jobs[0].detail.summary.peak_mem_mb = Some(900);
     snapshot.jobs[0].detail.summary.peak_disk_mb = Some(40);
+    snapshot.jobs[0].detail.summary.cpu_held = Some(lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 6.0,
+    });
     let html = render_snapshot(&snapshot, &[]);
     assert!(
         html.contains("\"reason\":\"resource_exceeded\""),
@@ -205,6 +210,8 @@ fn job_card_shows_peaks() {
     let card = &card[..card.find("var dl").unwrap()];
     assert!(card.contains("[\"Peak memory\", s.peak_mem_mb"));
     assert!(card.contains("[\"Peak disk\", s.peak_disk_mb"));
+    assert!(html.contains("\"held_ms\":4600"));
+    assert!(card.contains("[\"CPU quota\", s.cpu_held"));
 }
 
 #[test]

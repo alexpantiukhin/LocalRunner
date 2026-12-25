@@ -378,6 +378,7 @@ impl Engine {
             cancel_reason: lapsed.then(|| "the time to live of the slot ran out".to_string()),
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
             zone: None,
             priority,
             rule: None,

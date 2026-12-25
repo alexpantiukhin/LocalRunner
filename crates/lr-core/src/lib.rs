@@ -3,6 +3,7 @@
 pub mod admission;
 mod condition;
 mod condition_toml;
+mod cpu_held;
 pub mod dist;
 pub mod error;
 pub mod identity;
@@ -30,6 +31,7 @@ pub use admission::{
 };
 pub use condition::{glob_match, Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
 pub use condition_toml::RawWhen;
+pub use cpu_held::CpuHeld;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
 pub use identity::{

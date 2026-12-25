@@ -12,6 +12,7 @@ mod awake;
 mod boot;
 mod clock;
 mod console;
+mod cpu;
 #[cfg(unix)]
 mod guard;
 mod job;

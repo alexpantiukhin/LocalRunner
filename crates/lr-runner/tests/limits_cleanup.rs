@@ -178,6 +178,12 @@ fn owner_env_wins_over_existing_variables() {
     assert!(env.contains(&("B".into(), "9".into())) && env.contains(&("C".into(), "3".into())));
 }
 
+const QUOTA: lr_core::CpuHeld = lr_core::CpuHeld {
+    held_ms: 4_600,
+    run_ms: 12_000,
+    cores: 2.0,
+};
+
 #[tokio::test]
 async fn limits_reach_the_process_runner_and_peaks_are_reported() {
     let rig = Rig::new();
@@ -188,6 +194,7 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
         JobScript::new(vec![StepScript::new(Duration::ZERO, 0)]).usage(Usage {
             peak_mem_mb: Some(3000),
             peak_disk_mb: Some(700),
+            cpu_held: Some(QUOTA),
         }),
     );
     let (_c, _h) = rig.start();
@@ -198,6 +205,7 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
     let r = result_of(&b.until_result().await);
     assert_eq!(r.state, JobState::Passed);
     assert_eq!((r.peak_mem_mb, r.peak_disk_mb), (Some(3000), Some(700)));
+    assert_eq!(r.cpu_held, Some(QUOTA));
     let l = &rig.process.runs()[0].limits;
     assert_eq!(l.mode, Enforce::Kill);
     assert_eq!(
@@ -279,6 +287,7 @@ async fn exceeded_job_fails_with_the_resource_reason() {
             .usage(Usage {
                 peak_mem_mb: Some(5200),
                 peak_disk_mb: None,
+                cpu_held: None,
             })
             .exceeded(Exceeded {
                 resource: LimitedResource::Memory,

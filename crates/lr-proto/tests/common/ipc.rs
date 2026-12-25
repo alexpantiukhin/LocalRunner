@@ -82,6 +82,7 @@ pub fn cli_replies() -> Vec<CliReply> {
             state: JobState::Passed,
             exit_code: Some(0),
             reason: None,
+            cpu_held: None,
         },
         CliReply::Cancelled {
             jobs: vec![job(1), job(2)],

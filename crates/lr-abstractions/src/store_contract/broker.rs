@@ -316,6 +316,35 @@ pub async fn peaks_are_stored_with_the_final_state(store: &dyn BrokerStore) {
         .is_some_and(|r| r.starts_with("resource_exceeded: ")));
 }
 
+/// The time at the CPU quota reported with a final state is stored with the run; a run without it
+/// has none, and a late report cannot change it.
+pub async fn the_time_at_the_cpu_quota_is_stored_with_the_final_state(store: &dyn BrokerStore) {
+    let plain = running(store, "c1", "j1").await;
+    store
+        .transition(&plain, Transition::to(JobState::Passed, at(20)))
+        .await
+        .unwrap();
+    let job = store.job(&plain).await.unwrap().unwrap().job;
+    assert_eq!(job.cpu_held, None);
+    let key = running(store, "c1", "j2").await;
+    let held = lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 1.5,
+    };
+    let mut end = Transition::to(JobState::Passed, at(30));
+    end.cpu_held = Some(held);
+    store.transition(&key, end).await.unwrap();
+    let mut late = Transition::to(JobState::Failed, at(40));
+    late.cpu_held = Some(lr_core::CpuHeld { held_ms: 1, ..held });
+    assert_eq!(
+        store.transition(&key, late).await.unwrap(),
+        Applied::Ignored
+    );
+    let job = store.job(&key).await.unwrap().unwrap().job;
+    assert_eq!(job.cpu_held, Some(held));
+}
+
 /// A grant with a placement stores where the run went (zone of the runner, the priority and the
 /// rule it came from); a plain grant stores none, and a requeue forgets it.
 pub async fn grant_with_a_placement_is_stored_with_the_run(store: &dyn BrokerStore) {

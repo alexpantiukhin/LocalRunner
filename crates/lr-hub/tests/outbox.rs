@@ -183,6 +183,49 @@ async fn foreign_label_cancel_needs_force_and_is_logged() {
 }
 
 #[tokio::test]
+async fn the_end_of_an_order_tells_the_waiter_the_time_at_the_cpu_quota() {
+    let held = lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 6.0,
+    };
+    let mut rig = Rig::new();
+    let local = rig.local_broker(Script::local_runner());
+    rig.start();
+    let cli = rig.cli().await;
+    let mut req = submit("unit", None);
+    req.wait = true;
+    let job = cli.submit(req).await;
+    until(&local, "accepted", || local.orders().len() == 1).await;
+    let seq = local.next_seq(&job);
+    local
+        .send(BrokerToHub::JobResult(JobResult {
+            job: job.clone(),
+            seq,
+            state: JobState::Passed,
+            exit_code: Some(0),
+            reason: None,
+            detail: None,
+            peak_disk_mb: None,
+            peak_mem_mb: None,
+            cpu_held: Some(held),
+            finished_at: None,
+        }))
+        .await;
+    let end = CliReply::Exit {
+        job: job.clone(),
+        state: JobState::Passed,
+        exit_code: Some(0),
+        reason: None,
+        cpu_held: Some(held),
+    };
+    assert_eq!(cli.reply().await, end);
+    let later = rig.cli().await;
+    later.send(CliRequest::Wait { job }).await;
+    assert_eq!(later.reply().await, end);
+}
+
+#[tokio::test]
 async fn cancel_mine_touches_only_own_active_jobs() {
     let mut rig = Rig::new();
     let local = rig.local_broker(Script::local_runner());
@@ -300,6 +343,7 @@ async fn hub_absent_cancel_after_resume_is_shown_and_not_resent() {
             reason: Some(ReasonCode::HubAbsent),
             detail: None,
             peak_disk_mb: None,
+            cpu_held: None,
             peak_mem_mb: None,
             finished_at: None,
         }))
@@ -312,6 +356,7 @@ async fn hub_absent_cancel_after_resume_is_shown_and_not_resent() {
             state: JobState::Cancelled,
             exit_code: None,
             reason: Some(ReasonCode::HubAbsent),
+            cpu_held: None,
         }
     );
     settle().await;

@@ -31,6 +31,10 @@ fn not_run(step: &JobStep, state: StepState) -> StepOutcome {
 }
 
 impl<'a> Job<'a> {
+    async fn report_cpu(&mut self, index: usize, stop: &mut StopSignal) {
+        let _ = (index, stop);
+    }
+
     async fn output(&mut self, index: usize, data: Vec<u8>, stop: &mut StopSignal) {
         self.emitter
             .send(JobEvent::Output { index, data }, stop)
@@ -221,5 +225,73 @@ pub(crate) async fn run_job(
         steps,
         usage: job.usage,
         exceeded: job.exceeded,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SystemClock;
+    use lr_abstractions::stop_signal;
+    use lr_core::{CpuHeld, JobId};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Lines(Mutex<Vec<(usize, String)>>);
+
+    #[async_trait::async_trait]
+    impl JobOutput for Lines {
+        async fn emit(&self, event: JobEvent) {
+            if let JobEvent::Output { index, data } = event {
+                let text = String::from_utf8(data).unwrap();
+                self.0.lock().unwrap().push((index, text));
+            }
+        }
+    }
+
+    async fn reported(held_ms: u64, open: bool) -> (Option<CpuHeld>, Vec<(usize, String)>) {
+        let spec = JobSpec::new(JobId("j".into()), 60, Vec::new());
+        let lines = Lines::default();
+        let (waits, _) = watch::channel(0);
+        let (_handle, mut stop) = stop_signal();
+        let mut job = Job {
+            spec: &spec,
+            clock: &SystemClock,
+            waits: &waits,
+            secrets: Vec::new(),
+            emitter: Emitter::new(&lines),
+            usage: Usage {
+                cpu_held: Some(CpuHeld {
+                    held_ms,
+                    run_ms: 12_000,
+                    cores: 6.0,
+                }),
+                ..Usage::default()
+            },
+            exceeded: None,
+        };
+        job.emitter.line_open = open;
+        job.report_cpu(2, &mut stop).await;
+        let held = job.usage.cpu_held;
+        let seen = lines.0.lock().unwrap().clone();
+        (held, seen)
+    }
+
+    #[tokio::test]
+    async fn a_noticeable_time_at_the_quota_ends_the_log_with_one_line() {
+        let (held, lines) = reported(4_600, true).await;
+        assert_eq!(held.unwrap().held_ms, 4_600);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, 2);
+        assert!(lines[0].1.starts_with("\nlocalrunner: "), "{lines:?}");
+        assert!(
+            lines[0].1.contains("CPU quota (6 cores) for 4.6 s of 12 s"),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_time_below_the_threshold_is_neither_printed_nor_reported() {
+        assert_eq!(reported(900, false).await, (None, Vec::new()));
     }
 }

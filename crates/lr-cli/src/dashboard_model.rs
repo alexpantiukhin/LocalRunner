@@ -123,6 +123,7 @@ fn slot_summary(runner: &str, state: JobState, since: Timestamp) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
         zone: None,

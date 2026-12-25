@@ -34,6 +34,50 @@ fn a_summary_of_an_older_peer_parses_and_empty_new_fields_are_not_sent() {
 }
 
 #[test]
+fn the_time_at_the_cpu_quota_is_optional_on_the_wire() {
+    let held = lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 1.5,
+    };
+    let wire = json!({"held_ms": 4600, "run_ms": 12000, "cores": 1.5});
+
+    let mut result = job_result(3);
+    let old = serde_json::to_value(&result).unwrap();
+    assert!(!keys(&old).contains(&"cpu_held".to_string()));
+    assert_eq!(serde_json::from_value::<JobResult>(old).unwrap(), result);
+    result.cpu_held = Some(held);
+    let new = serde_json::to_value(&result).unwrap();
+    assert_eq!(new["cpu_held"], wire);
+    assert_eq!(serde_json::from_value::<JobResult>(new).unwrap(), result);
+
+    let mut row = summary();
+    let old = serde_json::to_value(&row).unwrap();
+    assert!(!keys(&old).contains(&"cpu_held".to_string()));
+    assert_eq!(serde_json::from_value::<JobSummary>(old).unwrap(), row);
+    row.cpu_held = Some(held);
+    let new = serde_json::to_value(&row).unwrap();
+    assert_eq!(new["cpu_held"], wire);
+    assert_eq!(serde_json::from_value::<JobSummary>(new).unwrap(), row);
+
+    let exit = |cpu_held| CliReply::Exit {
+        job: job(1),
+        state: JobState::Passed,
+        exit_code: Some(0),
+        reason: None,
+        cpu_held,
+    };
+    let old = serde_json::to_value(exit(None)).unwrap();
+    assert!(!old.to_string().contains("cpu_held"), "{old}");
+    assert_eq!(serde_json::from_value::<CliReply>(old).unwrap(), exit(None));
+    let new = serde_json::to_value(exit(Some(held))).unwrap();
+    assert_eq!(
+        serde_json::from_value::<CliReply>(new).unwrap(),
+        exit(Some(held))
+    );
+}
+
+#[test]
 fn a_summary_with_a_branch_from_an_older_peer_still_parses() {
     let mut v = serde_json::to_value(summary()).unwrap();
     v["branch"] = json!("x");

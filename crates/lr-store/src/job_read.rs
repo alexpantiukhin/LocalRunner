@@ -45,6 +45,7 @@ fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
         cancel_reason: r.get(20)?,
         peak_mem_mb: col_opt_u64(r, 21)?,
         peak_disk_mb: col_opt_u64(r, 22)?,
+        cpu_held: None,
         zone: r.get(23)?,
         priority: r.get(24)?,
         rule: r.get(25)?,

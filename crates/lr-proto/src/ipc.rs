@@ -351,6 +351,10 @@ pub enum CliReply {
         exit_code: Option<i32>,
         /// Reason code.
         reason: Option<ReasonCode>,
+        /// How long the job was at its CPU quota, when that was noticeable; absent from older
+        /// hubs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cpu_held: Option<lr_core::CpuHeld>,
     },
     /// Jobs a cancel touched.
     Cancelled {

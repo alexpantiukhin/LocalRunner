@@ -219,6 +219,7 @@ async fn an_order_cancelled_by_upgrade_is_stored_with_actor_upgrade() {
         reason: Some(ReasonCode::RunnerStopped),
         detail: Some("stopped by upgrade".into()),
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     }))

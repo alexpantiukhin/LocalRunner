@@ -329,6 +329,7 @@ impl Engine {
             detail,
             peak_mem_mb: peaks.0,
             peak_disk_mb: peaks.1,
+            cpu_held: None,
             finished_at: Some(self.now()),
         });
         self.close_run(job, state, reason, &msg).await;

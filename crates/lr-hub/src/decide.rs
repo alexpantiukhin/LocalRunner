@@ -43,6 +43,7 @@ fn result_end(
             state,
             exit_code,
             reason,
+            cpu_held: None,
         },
         state,
     }

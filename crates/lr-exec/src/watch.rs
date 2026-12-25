@@ -115,6 +115,7 @@ impl Watch {
         Usage {
             peak_mem_mb: self.mem.peak(),
             peak_disk_mb: self.disk.peak(),
+            cpu_held: None,
         }
     }
 

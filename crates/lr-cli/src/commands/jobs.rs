@@ -112,6 +112,8 @@ pub enum Ended {
         exit_code: Option<i32>,
         /// Reason code.
         reason: Option<ReasonCode>,
+        /// How long the job was at its CPU quota, when that was noticeable.
+        cpu_held: Option<lr_core::CpuHeld>,
     },
     /// The hub refused the order.
     Rejected,
@@ -269,6 +271,7 @@ async fn follow_to_end_with(
                 state,
                 exit_code,
                 reason,
+                ..
             } if &j == job => {
                 if let Some(line) = exit_notice(job, state, reason.as_ref(), announce) {
                     eprintln!("{line}");
@@ -277,6 +280,7 @@ async fn follow_to_end_with(
                     state,
                     exit_code,
                     reason,
+                    cpu_held: None,
                 });
             }
             CliReply::Rejected { code, detail } => {
@@ -318,6 +322,7 @@ pub fn ended_of(s: &lr_proto::JobSummary) -> Option<Ended> {
         state: s.state,
         exit_code: s.exit_code,
         reason: s.reason.clone(),
+        cpu_held: None,
     })
 }
 
@@ -382,6 +387,7 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
             state,
             exit_code,
             reason,
+            ..
         } => (
             serde_json::json!(state),
             serde_json::json!(exit_code),
@@ -899,6 +905,13 @@ pub fn wait_targets(
                 .ok_or_else(|| format!("job {id} is not a job of label {l} known to the hub")),
         })
         .collect()
+}
+
+/// The line `wait` prints on stderr after the result of a job that was at its CPU quota for a
+/// noticeable time.
+pub fn cpu_note(job: &JobId, ended: &Ended) -> Option<String> {
+    let _ = (job, ended);
+    None
 }
 
 /// One result line of `wait` over several jobs: job, profile (`-` when unknown), state.

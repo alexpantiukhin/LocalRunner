@@ -35,6 +35,7 @@ fn summary(peaks: Option<(u64, u64)>) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: peaks.map(|p| p.0),
         peak_disk_mb: peaks.map(|p| p.1),
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -130,6 +131,29 @@ fn the_card_names_the_os_of_the_runner_and_a_dash_without_it() {
         without.lines().any(|l| has_run(l, &["runner", "os", "-"])),
         "{without}"
     );
+}
+
+#[test]
+fn the_card_and_the_json_of_a_run_name_the_time_at_the_cpu_quota() {
+    let mut s = summary(None);
+    let bare = show_lines("local", &detail(s.clone())).join("\n");
+    assert!(!bare.contains("quota"), "{bare}");
+    let json = serde_json::to_value(detail(s.clone())).unwrap();
+    assert!(!json.to_string().contains("cpu_held"), "{json}");
+    s.cpu_held = Some(lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 6.0,
+    });
+    let text = show_lines("local", &detail(s.clone())).join("\n");
+    let words = "at the CPU quota (6 cores) for 4.6 s of 12 s";
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("cpu ") && l.ends_with(words)),
+        "{text}"
+    );
+    let json = serde_json::to_value(detail(s)).unwrap();
+    assert_eq!(json["summary"]["cpu_held"]["held_ms"], 4_600);
 }
 
 #[test]

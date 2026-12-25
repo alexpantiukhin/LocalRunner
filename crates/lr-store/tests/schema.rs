@@ -46,7 +46,7 @@ fn broker_db_has_the_tables_and_columns_of_the_er_diagram() {
     let path = d.path().join("broker.db");
     SqliteBrokerStore::open(&path).unwrap();
     let want = expect(&[
-        ("job", "client_key, id, project, source, label, note, cwd, profile, platform, runner_name, client_machine, client_label, os_user, secrets, queued_at, started_at, finished_at, state, exit_code, cancelled_by, cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, recv_seq_hub, recv_seq_runner, send_seq_runner"),
+        ("job", "client_key, id, project, source, label, note, cwd, profile, platform, runner_name, client_machine, client_label, os_user, secrets, queued_at, started_at, finished_at, state, exit_code, cancelled_by, cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, cpu_held_ms, cpu_run_ms, cpu_quota, recv_seq_hub, recv_seq_runner, send_seq_runner"),
         ("step", "client_key, job_id, ord, name, command, state, exit_code, started_at, finished_at, timeout_s"),
         ("job_spec", "client_key, job_id, resolved_json, order_json"),
         ("github_run", "client_key, job_id, repository, workflow, job_name, run_id, attempt, ref, actor, run_url"),
@@ -649,6 +649,37 @@ fn a_version_11_file_gets_the_label_column_of_unmanaged_runners_and_keeps_its_ro
         .unwrap();
     assert_eq!(label, None);
     assert!(path.with_file_name("broker.db.bak-11").is_file());
+}
+
+#[tokio::test]
+async fn a_version_12_file_gets_the_cpu_quota_columns_and_keeps_its_jobs() {
+    use lr_abstractions::store_contract::fixtures::{intake, T0};
+    use lr_abstractions::BrokerStore;
+    let d = common::dir();
+    let path = d.path().join("broker.db");
+    let i = intake("c1", "j1", "check", T0);
+    let key = i.job.key.clone();
+    {
+        let store = SqliteBrokerStore::open(&path).unwrap();
+        store.accept(i).await.unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    for column in ["cpu_held_ms", "cpu_run_ms", "cpu_quota"] {
+        let _ = conn.execute_batch(&format!("ALTER TABLE job DROP COLUMN {column};"));
+    }
+    conn.execute_batch("PRAGMA user_version = 12;").unwrap();
+    drop(conn);
+    let store = SqliteBrokerStore::open(&path).unwrap();
+    assert_eq!(schema::BROKER.version, 13);
+    assert_eq!(version_of(&path), 13);
+    let record = store.job(&key).await.unwrap().unwrap();
+    assert_eq!(record.job.cpu_held, None);
+    assert_eq!(record.job.project, "owner/repo");
+    let have = &columns(&path)["job"];
+    for column in ["cpu_held_ms", "cpu_run_ms", "cpu_quota"] {
+        assert!(have.contains(&column.to_string()), "{have:?}");
+    }
+    assert!(path.with_file_name("broker.db.bak-12").is_file());
 }
 
 #[test]

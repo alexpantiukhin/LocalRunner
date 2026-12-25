@@ -471,6 +471,7 @@ impl FakeBroker {
             reason: None,
             detail: None,
             peak_disk_mb: None,
+            cpu_held: None,
             peak_mem_mb: None,
             finished_at: None,
         }))
@@ -493,6 +494,7 @@ impl FakeBroker {
             reason: None,
             detail: None,
             peak_disk_mb: None,
+            cpu_held: None,
             peak_mem_mb: None,
             finished_at: Some(finished_at),
         }))

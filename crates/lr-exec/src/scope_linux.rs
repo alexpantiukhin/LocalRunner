@@ -690,6 +690,12 @@ impl Scope {
         self.cpu_capped
     }
 
+    /// The quota periods in which the kernel held the scope back, when it has a quota and they
+    /// can be read.
+    pub(crate) fn throttled_periods(&self) -> Option<u64> {
+        None
+    }
+
     pub(crate) fn memory_hold(&self) -> MemoryHold {
         self.hold
     }
@@ -1088,6 +1094,25 @@ mod tests {
         );
         assert_eq!(seen.peak_mb, 3);
         assert_eq!(scope.pids(), Some(vec![9]));
+    }
+
+    #[test]
+    fn the_throttled_periods_are_read_from_cpu_stat_under_a_quota() {
+        let fake = Fake::new("cpustat");
+        let dir = fake.group("lr-1-6", "cpu\n", "9\n");
+        let mut scope = Scope::bare(dir.clone());
+        scope.cpu_capped = true;
+        assert_eq!(scope.throttled_periods(), None);
+        std::fs::write(dir.join("cpu.stat"), "usage_usec 5\nuser_usec 4\n").unwrap();
+        assert_eq!(scope.throttled_periods(), None);
+        std::fs::write(
+            dir.join("cpu.stat"),
+            "usage_usec 900\nnr_periods 40\nnr_throttled 12\nthrottled_usec 7000000\n",
+        )
+        .unwrap();
+        assert_eq!(scope.throttled_periods(), Some(12));
+        scope.cpu_capped = false;
+        assert_eq!(scope.throttled_periods(), None);
     }
 
     #[test]

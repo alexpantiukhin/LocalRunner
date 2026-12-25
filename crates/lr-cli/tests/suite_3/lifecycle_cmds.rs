@@ -137,6 +137,7 @@ fn status_masks_the_last_lines_of_running_jobs() {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     };

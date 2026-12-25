@@ -19,6 +19,7 @@ pub(crate) struct Final {
     pub(crate) detail: Option<String>,
     pub(crate) peak_mem_mb: Option<u64>,
     pub(crate) peak_disk_mb: Option<u64>,
+    pub(crate) cpu_held: Option<lr_core::CpuHeld>,
 }
 
 impl Final {
@@ -30,6 +31,7 @@ impl Final {
             detail: Some(detail.into()),
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
         }
     }
 }
@@ -88,6 +90,7 @@ fn result_msg(job: &JobId, f: Final) -> RunnerToBroker {
         reason: f.reason,
         detail: f.detail,
         peak_disk_mb: f.peak_disk_mb,
+        cpu_held: None,
         peak_mem_mb: f.peak_mem_mb,
         finished_at: None,
     })
@@ -265,6 +268,7 @@ pub(crate) async fn on_cancel(s: &mut Session<'_>, c: RunnerCancel) {
             detail: Some("the runner had no record of the order".into()),
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
         };
         s.shared
             .outbox
@@ -307,6 +311,7 @@ pub(crate) async fn on_cancel(s: &mut Session<'_>, c: RunnerCancel) {
                 detail: Some("the order was received and never ran".into()),
                 peak_mem_mb: None,
                 peak_disk_mb: None,
+                cpu_held: None,
             };
             s.shared
                 .outbox

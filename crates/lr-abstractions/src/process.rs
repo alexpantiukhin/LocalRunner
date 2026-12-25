@@ -113,6 +113,8 @@ pub struct Usage {
     pub peak_mem_mb: Option<u64>,
     /// Peak size of the job directories, MB.
     pub peak_disk_mb: Option<u64>,
+    /// How long the job ran against its CPU quota, when that was noticeable.
+    pub cpu_held: Option<lr_core::CpuHeld>,
 }
 
 /// Everything a [`ProcessRunner`] needs to run one job.

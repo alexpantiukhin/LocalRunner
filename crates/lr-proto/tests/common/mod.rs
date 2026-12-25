@@ -178,6 +178,7 @@ pub fn summary() -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -291,6 +292,7 @@ pub fn job_result(seq: u64) -> JobResult {
         reason: Some(ReasonCode::RunnerRestarted),
         detail: Some("restarted".into()),
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     }

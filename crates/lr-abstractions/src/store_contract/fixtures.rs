@@ -53,6 +53,7 @@ pub fn intake(client: &str, job: &str, profile: &str, queued_at: Timestamp) -> I
             cancel_reason: None,
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
             zone: None,
             priority: None,
             rule: None,

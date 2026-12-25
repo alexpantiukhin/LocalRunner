@@ -175,6 +175,7 @@ fn summary(job: &str, state: JobState) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -811,6 +812,7 @@ fn a_wait_line_names_the_job_the_profile_and_the_state() {
         state,
         exit_code: Some(0),
         reason: None,
+        cpu_held: None,
     };
     let job = JobId("j1".into());
     assert_eq!(
@@ -822,6 +824,31 @@ fn a_wait_line_names_the_job_the_profile_and_the_state() {
         "j1 - Failed"
     );
     assert_eq!(wait_line(&job, None, &Ended::Rejected), "j1 - Rejected");
+}
+
+#[test]
+fn a_wait_names_the_time_at_the_cpu_quota_only_when_there_is_one() {
+    use lr_cli::commands::jobs::{cpu_note, ended_json, ended_of, Ended};
+    let mut s = summary("j1", JobState::Passed);
+    s.exit_code = Some(0);
+    let quiet = ended_of(&s).unwrap();
+    assert_eq!(cpu_note(&s.job, &quiet), None);
+    assert!(ended_json(&s.job, &quiet).get("cpu_held").is_none());
+    s.cpu_held = Some(lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 6.0,
+    });
+    let held = ended_of(&s).unwrap();
+    assert_eq!(
+        cpu_note(&s.job, &held).as_deref(),
+        Some("job j1: at the CPU quota (6 cores) for 4.6 s of 12 s; raise cpu in the profile or lower the parallelism")
+    );
+    assert_eq!(
+        ended_json(&s.job, &held)["cpu_held"],
+        serde_json::json!({"held_ms": 4600, "run_ms": 12000, "cores": 6.0})
+    );
+    assert_eq!(cpu_note(&s.job, &Ended::TimedOut), None);
 }
 
 #[test]
@@ -840,6 +867,7 @@ fn a_failed_wait_is_one_line_with_code_5_and_does_not_end_the_others() {
         state: JobState::Passed,
         exit_code: Some(0),
         reason: None,
+        cpu_held: None,
     };
     assert_eq!(
         wait_result(&job, Some("unit"), Ok(ok), false),
@@ -1073,6 +1101,7 @@ impl WaitHub {
                     state: JobState::Failed,
                     exit_code: Some(3),
                     reason: None,
+                    cpu_held: None,
                 },
                 CliRequest::Wait { job } => {
                     if job.0 == self.lost {

@@ -58,6 +58,7 @@ async fn fake_hub(then: Then) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) 
                     state: JobState::Failed,
                     exit_code: Some(3),
                     reason: None,
+                    cpu_held: None,
                 });
             }
             if then == Then::Fail {

@@ -428,6 +428,7 @@ fn record(job: &JobId, state: JobState, reason: Option<ReasonCode>) -> JobDetail
             github_run_url: None,
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
             labels: Vec::new(),
             cancelled_by: None,
         },

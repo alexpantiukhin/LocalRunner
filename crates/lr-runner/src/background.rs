@@ -188,6 +188,7 @@ async fn restarted(shared: &Shared, job: JobId) {
         reason: Some(ReasonCode::RunnerRestarted),
         detail: Some("the runner restarted while the job ran".into()),
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     });
