@@ -7,7 +7,7 @@
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
     sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
-    load: { report: null, error: "", asking: false, again: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
+    load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
   var FINAL = ["passed", "failed", "timeout", "cancelled", "lost"];
@@ -278,13 +278,14 @@
       if (n !== S.load.n) return;
       S.load.asking = false;
       renderLoad();
-      if (S.load.again) { S.load.again = false; askAwaited(null); }
+      askAwaited(S.load.again.splice(0));
     });
   }
-  function askAwaited(broker) {
+  function askAwaited(brokers) {
+    if (S.tab !== "stats") return;
+    if (S.load.asking) { S.load.again = S.load.again.concat(brokers); return; }
     var waited = S.load.report && S.load.report.pending || [];
-    if (S.tab !== "stats" || !waited.length || (broker && broker !== "hub" && waited.indexOf(broker) < 0)) return;
-    if (S.load.asking) S.load.again = true; else askLoad();
+    if (waited.length && brokers.some(function (b) { return b === "hub" || waited.indexOf(b) >= 0; })) askLoad();
   }
   function loadOptions(id, seen, chosen, any) {
     var box = $(id), known = seen.some(function (s) { return s.v === chosen; });
@@ -1221,7 +1222,7 @@
   function connect() {
     var conn = $("conn"), hint = $("conn-hint"), downSince = null;
     var es = new EventSource("/api/events");
-    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); askAwaited(null); };
+    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); askAwaited(["hub"]); };
     es.onerror = function () {
       conn.textContent = "reconnecting…"; conn.className = "conn down";
       if (downSince === null) downSince = Date.now();
@@ -1234,7 +1235,7 @@
       schedule();
       var broker = null;
       try { broker = JSON.parse(e.data).broker; } catch (x) { return; }
-      askAwaited(broker);
+      askAwaited([broker || "hub"]);
     });
   }
 

@@ -813,6 +813,24 @@ fn a_phone_chart_stacks_label_bar_and_value_and_a_wider_window_redraws_it_in_a_r
 }
 
 #[test]
+fn an_answer_that_comes_during_the_first_ask_of_the_stats_tab_is_not_missed() {
+    let mut waiting = report();
+    waiting["pending"] = json!(["office"]);
+    let out = run_with(
+        LIVE,
+        &waiting,
+        r##"
+  press("g"); press("s");
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "office", event: { type: "unknown" } }) });
+  await tick(); await tick();
+  out.asked = asks().length;
+"##,
+        "statistics_that_come_during_the_first_ask",
+    );
+    assert_eq!(out["asked"], 2, "{out}");
+}
+
+#[test]
 fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers() {
     let mut waiting = report();
     waiting["pending"] = json!(["office"]);
@@ -827,9 +845,11 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
   out.waiting = shown();
   update("home"); await tick();
   out.other = asks().length;
-  loadData = {full};
   update("office"); update("office"); await tick(); await tick();
   out.asked = asks().length;
+  loadData = {full};
+  update("office"); update("office"); await tick(); await tick();
+  out.answered = asks().length;
   out.full = shown();
   update("office"); sources[0].onopen(); await tick();
   out.settled = asks().length;
@@ -845,8 +865,9 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
     assert!(waiting.contains("home"), "the rest is shown: {waiting}");
     assert_eq!(out["other"], 1, "another broker does not ask again: {out}");
     assert_eq!(out["asked"], 3, "one ask at a time, then once more: {out}");
+    assert_eq!(out["answered"], 4, "the answer needs no other ask: {out}");
     assert!(!text(&out, "full").contains("still waiting"), "{out}");
-    assert_eq!(out["settled"], 3, "nothing is awaited any more: {out}");
+    assert_eq!(out["settled"], 4, "nothing is awaited any more: {out}");
 }
 
 #[test]
