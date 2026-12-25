@@ -1,18 +1,20 @@
-use crate::engine::{
-    Engine, Event, EXCLUDE_S, LOCAL_BROKER, MAX_ASKED_BACK, MOVE_CHECK_S, MOVE_PAUSE_S,
-};
+use crate::engine::{Due, Engine, Event, EXCLUDE_S, LOCAL_BROKER};
 use crate::limits::{Overflow, RECENT_MAX};
 use crate::orders::order_payload;
 use crate::rank::queue_entry;
-use crate::select::{allowed_zones, broker_zone, Candidate, Choice, Decision};
+use crate::select::{allowed_zones, broker_zone, Attempt, Candidate, Choice, Decision};
 use crate::track::{Finished, Stage};
-use lr_abstractions::{Frame, Level, OutboxKind, StoreError};
-use lr_core::{JobId, JobState, Timestamp};
+use crate::turns::Turn;
+use lr_abstractions::{Level, OutboxKind, StoreError};
+use lr_core::{JobId, JobState, RunnerStage, Timestamp};
 use lr_proto::{
-    CliReply, DiskRetry, DryRunVerdict, HubToBroker, OrderSpec, ProtocolErrorCode, ReasonCode,
-    RejectReason, TriedRunner, Withdraw,
+    CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
+    TriedRunner,
 };
-use tokio::sync::mpsc;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
 
 struct End {
     line: String,
@@ -48,9 +50,22 @@ fn result_end(
 
 pub(crate) const UP_HINT: &str = "no runner on your installation, start it: localrunner up";
 
+/// The outcome of `work`, or `None` as soon as the order it is done for needs it no longer.
+pub(crate) async fn unless_stopped<T>(
+    stopped: oneshot::Receiver<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stopped => None,
+        done = work => Some(done),
+    }
+}
+
 fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
-    let retry = spec.disk_retry.as_mut()?;
-    retry.avoid = retry.tried_at(broker);
+    if let Some(retry) = &mut spec.disk_retry {
+        retry.avoid = retry.tried_at(broker);
+    }
     serde_json::to_string(&order_payload(job, spec)).ok()
 }
 
@@ -64,24 +79,8 @@ impl Engine {
         warnings: Vec<String>,
         reply: mpsc::Sender<CliReply>,
     ) {
-        let candidates: Vec<Candidate> = self
-            .links
-            .iter()
-            .map(|(n, l)| Candidate {
-                name: n.clone(),
-                zone: broker_zone(n, l.zone),
-                out: l.out.clone(),
-            })
-            .collect();
-        let choice = Choice {
-            job: None,
-            policy: self.policy.brokers.clone(),
-            req: spec.requirements.clone(),
-            entry: queue_entry(JobId(String::new()), &spec),
-            probe: Some(Box::new(spec.clone())),
-            candidates,
-            shared: self.s.clone(),
-        };
+        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
+        choice.patient = true;
         tokio::spawn(async move {
             let runners = choice.survey().await;
             let verdict = match choice.run().await {
@@ -100,165 +99,175 @@ impl Engine {
         });
     }
 
-    pub(crate) fn start_selection(&mut self, job: &JobId) {
-        let Some(track) = self.tracks.get_mut(job) else {
-            return;
-        };
-        let Some(spec) = track.spec.clone() else {
-            return;
-        };
-        track.gen = track.gen.wrapping_add(1);
-        track.stage = Stage::Selecting;
-        track.next_select = None;
-        track.expire_exclusions(self.s.clock.now());
-        let gen = track.gen;
-        self.s.ledger().begin(job.clone(), gen);
-        let candidates: Vec<Candidate> = self
+    /// The question about `spec` to the brokers connected now, without the `excluded` ones.
+    pub(crate) fn choice(
+        &self,
+        job: JobId,
+        gen: Option<u64>,
+        mut spec: OrderSpec,
+        excluded: &BTreeMap<String, Timestamp>,
+    ) -> Choice {
+        spec.runner_stages = self.runner_stages(&spec);
+        let candidates = self
             .links
             .iter()
-            .filter(|(n, _)| !track.excluded.contains_key(*n))
+            .filter(|(n, _)| !excluded.contains_key(*n))
             .map(|(n, l)| Candidate {
                 name: n.clone(),
                 zone: broker_zone(n, l.zone),
                 out: l.out.clone(),
             })
             .collect();
-        let allowed = allowed_zones(&spec.requirements);
-        let any_allowed = candidates.iter().any(|c| allowed.contains(&c.zone));
-        if !any_allowed && !track.excluded.is_empty() {
-            let code = track.last_rejection.clone().map_or(
-                ReasonCode::Rejected(RejectReason::NoMatchingRunner),
-                |(code, _)| code,
-            );
-            let (tx, job) = (self.tx.clone(), job.clone());
-            let decision = Decision::Reject(code, String::new());
-            tokio::spawn(async move {
-                let _ = tx.send(Event::Selected { job, gen, decision }).await;
-            });
-            return;
-        }
-        let choice = Choice {
-            job: Some((job.clone(), gen)),
+        Choice {
+            entry: queue_entry(job.clone(), &spec),
+            job: gen.map(|gen| (job, gen)),
             policy: self.policy.brokers.clone(),
             req: spec.requirements.clone(),
-            entry: queue_entry(job.clone(), &spec),
             probe: Some(Box::new(spec)),
             candidates,
             shared: self.s.clone(),
-        };
-        let (tx, job) = (self.tx.clone(), job.clone());
-        tokio::spawn(async move {
-            let decision = choice.run().await;
-            let _ = tx.send(Event::Selected { job, gen, decision }).await;
-        });
-    }
-
-    /// Looks for waiting orders that another broker would start now: asks the allowed brokers
-    /// about each and gives the order back from the one that holds it (spec 3.1).
-    pub(crate) fn check_moves(&mut self, now: Timestamp) {
-        let jobs: Vec<JobId> = self
-            .tracks
-            .iter()
-            .filter(|(_, t)| {
-                t.stage == Stage::Accepted
-                    && !t.cancelled
-                    && t.spec.is_some()
-                    && !t.local_only()
-                    && t.moved_until.is_none_or(|at| at <= now)
-                    && t.move_declined.as_deref() != t.order.broker.as_deref()
-                    && t.order
-                        .broker
-                        .as_ref()
-                        .and_then(|b| self.links.get(b))
-                        .is_some_and(|l| l.out.is_some())
-            })
-            .map(|(j, _)| j.clone())
-            .collect();
-        for job in jobs {
-            let Some(track) = self.tracks.get_mut(&job) else {
-                continue;
-            };
-            let (Some(spec), Some(from)) = (track.spec.clone(), track.order.broker.clone()) else {
-                continue;
-            };
-            track.moved_until = Some(now.plus_secs(MOVE_CHECK_S));
-            track.expire_exclusions(now);
-            let gen = track.gen;
-            let candidates: Vec<Candidate> = self
-                .links
-                .iter()
-                .filter(|(n, _)| !track.excluded.contains_key(*n))
-                .map(|(n, l)| Candidate {
-                    name: n.clone(),
-                    zone: broker_zone(n, l.zone),
-                    out: l.out.clone(),
-                })
-                .collect();
-            let choice = Choice {
-                job: None,
-                policy: self.policy.brokers.clone(),
-                req: spec.requirements.clone(),
-                entry: queue_entry(job.clone(), &spec),
-                probe: Some(Box::new(spec)),
-                candidates,
-                shared: self.s.clone(),
-            };
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                let target = choice.move_target(&from).await;
-                let _ = tx
-                    .send(Event::MoveTarget {
-                        job,
-                        gen,
-                        from,
-                        target,
-                    })
-                    .await;
-            });
+            patient: false,
         }
     }
 
-    pub(crate) async fn on_move_target(
-        &mut self,
-        job: &JobId,
-        gen: u64,
-        from: &str,
-        target: Option<String>,
-    ) {
-        let now = self.now();
+    /// The stages the broker of `spec` is to order its runners by, as the policy says now.
+    pub(crate) fn runner_stages(&self, spec: &OrderSpec) -> Vec<RunnerStage> {
+        let entry = queue_entry(JobId(String::new()), spec);
+        self.policy.brokers.preference(&entry).runner_stages()
+    }
+
+    /// Puts the order in the line of those that choose a broker: the next one asks the brokers
+    /// only after the one before it was sent to its broker, or got none.
+    pub(crate) fn start_selection(&mut self, job: &JobId) {
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };
-        let Some(target) = target else {
-            return;
-        };
-        if track.gen != gen
-            || track.stage != Stage::Accepted
-            || track.cancelled
-            || track.order.broker.as_deref() != Some(from)
-        {
+        if track.spec.is_none() {
             return;
         }
-        let Some(out) = self.links.get(from).and_then(|l| l.out.clone()) else {
-            return;
-        };
-        let msg = HubToBroker::Withdraw(Withdraw { job: job.clone() });
-        let Ok(frame) = Frame::json(&msg) else {
-            return;
-        };
-        if out.try_send(frame).is_err() {
-            return;
-        }
-        track.moved_until = Some(now.plus_secs(MOVE_PAUSE_S));
-        track.asked_back += 1;
-        if track.asked_back >= MAX_ASKED_BACK {
-            track.move_declined = Some(from.to_string());
-        }
-        self.s.diag(
-            Level::Info,
-            "a waiting order is asked back to start at another broker",
-            &[("job", &job.0), ("from", from), ("target", &target)],
+        track.gen = track.gen.wrapping_add(1);
+        track.stage = Stage::Selecting;
+        track.next_select = None;
+        let gen = track.gen;
+        self.s.ledger().begin(job.clone(), gen);
+        self.await_turn(
+            Due::Choice {
+                job: job.clone(),
+                gen,
+                attempt: 1,
+            },
+            0,
         );
+    }
+
+    /// Sends [`Event::Turn`] when the turn of `due` comes. The place in the line is taken after
+    /// the pause, so nobody waits for a pausing order.
+    pub(crate) fn await_turn(&self, due: Due, pause_s: u64) {
+        let (turns, clock, tx) = (self.turns.clone(), self.s.clock.clone(), self.tx.clone());
+        let ticket = (pause_s == 0).then(|| turns.ticket());
+        tokio::spawn(async move {
+            let ticket = match ticket {
+                Some(t) => t,
+                None => {
+                    clock.sleep(Duration::from_secs(pause_s)).await;
+                    turns.ticket()
+                }
+            };
+            if let Some(turn) = ticket.wait().await {
+                let _ = tx.send(Event::Turn { due, turn }).await;
+            }
+        });
+    }
+
+    /// The order asks the brokers now, in its turn; the receiver ends when [`Engine::stop_asking`]
+    /// is called for it.
+    pub(crate) fn asks_now(&mut self, job: &JobId) -> oneshot::Receiver<()> {
+        let (stop, stopped) = oneshot::channel();
+        self.asking = Some((job.clone(), stop));
+        stopped
+    }
+
+    /// The order is cancelled or over: its questions end at once and the turn passes on.
+    pub(crate) fn stop_asking(&mut self, job: &JobId) {
+        self.asking.take_if(|(asking, _)| asking == job);
+    }
+
+    pub(crate) async fn on_turn(&mut self, due: Due, turn: Turn) {
+        match due {
+            Due::Choice { job, gen, attempt } => self.choose(job, gen, attempt, turn).await,
+            Due::Move { job } => self.ask_move(job, turn),
+        }
+    }
+
+    fn selecting(&self, job: &JobId, gen: u64) -> bool {
+        self.tracks
+            .get(job)
+            .is_some_and(|t| t.gen == gen && t.stage == Stage::Selecting)
+    }
+
+    async fn choose(&mut self, job: JobId, gen: u64, attempt: u32, turn: Turn) {
+        if !self.selecting(&job, gen) {
+            return;
+        }
+        let now = self.now();
+        let Some(track) = self.tracks.get_mut(&job) else {
+            return;
+        };
+        let Some(spec) = track.spec.clone() else {
+            return;
+        };
+        track.expire_exclusions(now);
+        let excluded = track.excluded.clone();
+        let last_rejection = track.last_rejection.clone();
+        let allowed = allowed_zones(&spec.requirements);
+        let choice = self.choice(job.clone(), Some(gen), spec, &excluded);
+        let any_allowed = choice.candidates.iter().any(|c| allowed.contains(&c.zone));
+        if !any_allowed && !excluded.is_empty() {
+            let code = last_rejection.map_or(
+                ReasonCode::Rejected(RejectReason::NoMatchingRunner),
+                |(code, _)| code,
+            );
+            let decision = Decision::Reject(code, String::new());
+            return self.on_decision(&job, gen, decision).await;
+        }
+        let tx = self.tx.clone();
+        let stopped = self.asks_now(&job);
+        tokio::spawn(async move {
+            let outcome = unless_stopped(stopped, choice.attempt(attempt)).await;
+            let _ = tx
+                .send(Event::Selected {
+                    job,
+                    gen,
+                    attempt,
+                    outcome,
+                    turn,
+                })
+                .await;
+        });
+    }
+
+    /// The outcome of one attempt, `None` when it was stopped; without a decision the order takes
+    /// a new place in the line after the pause.
+    pub(crate) async fn on_selected(
+        &mut self,
+        job: &JobId,
+        gen: u64,
+        attempt: u32,
+        outcome: Option<Attempt>,
+    ) {
+        let pause_s = match outcome {
+            Some(Attempt::Decided(decision)) => return self.on_decision(job, gen, decision).await,
+            Some(Attempt::Again { pause_s }) => pause_s,
+            None => return,
+        };
+        if self.selecting(job, gen) {
+            let due = Due::Choice {
+                job: job.clone(),
+                gen,
+                attempt: attempt.saturating_add(1),
+            };
+            self.await_turn(due, pause_s);
+        }
     }
 
     fn locally_refused(&self) -> Option<String> {
@@ -270,13 +279,19 @@ impl Engine {
     }
 
     pub(crate) async fn on_decision(&mut self, job: &JobId, gen: u64, decision: Decision) {
+        if !self.selecting(job, gen) {
+            return;
+        }
+        self.move_ended(job);
         let refused = self.locally_refused();
+        let stages = self
+            .tracks
+            .get(job)
+            .and_then(|t| t.spec.as_ref())
+            .map(|spec| self.runner_stages(spec));
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };
-        if track.gen != gen || track.stage != Stage::Selecting {
-            return;
-        }
         let unreachable = ReasonCode::Rejected(RejectReason::BrokersUnreachable);
         let decision = match decision {
             Decision::Reject(code, detail) if code == unreachable && track.tried_on_disk() => {
@@ -287,7 +302,11 @@ impl Engine {
         match decision {
             Decision::Chosen(name) => {
                 let mut saved = Ok(());
-                if track.tried_on_disk() {
+                let restaged = track.spec.as_mut().zip(stages).is_some_and(|(spec, now)| {
+                    let old = std::mem::replace(&mut spec.runner_stages, now);
+                    old != spec.runner_stages
+                });
+                if restaged || track.tried_on_disk() {
                     if let Some(payload) = track.spec.as_mut().and_then(|s| aimed_at(job, s, &name))
                     {
                         let now = self.s.clock.now();
@@ -552,6 +571,7 @@ impl Engine {
 
     fn close_track(&mut self, job: &JobId, end: End) {
         let End { reply, state, .. } = end;
+        self.stop_asking(job);
         for l in self.links.values_mut() {
             l.forget(job);
         }

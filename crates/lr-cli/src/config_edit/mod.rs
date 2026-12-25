@@ -5,6 +5,7 @@ mod change;
 mod document;
 mod elevate;
 mod records;
+mod stages;
 mod target;
 mod validate;
 mod value;
@@ -15,6 +16,7 @@ pub use apply::{
     LiveRoles, Phase, Readers, RestartOutcome, RestartPlan, RoleControl, RoleProcesses, TargetKind,
     EXIT_FILE_CHANGED, EXIT_WRITTEN_STEP_FAILED, EXPECT_BEFORE, RESTART_ONLY,
 };
+pub(crate) use change::replace_text;
 pub use change::{backup_failure, needs_rights, plan, write, write_with_counter, Change};
 pub use document::ConfigDoc;
 #[cfg(windows)]
@@ -29,6 +31,7 @@ pub use records::{
     add_local_user, add_name, add_rule, add_shared, remove_local_user, remove_name, remove_rule,
     remove_shared,
 };
-pub use target::{resolve, resolve_with, Target};
+pub use stages::{edit_stages, set_stages, stage_list, RuleRef, StageEdit, StageFields};
+pub use target::{edit_file, resolve, resolve_with, EditFile, Target};
 pub use validate::validate;
 pub use value::parse_value;

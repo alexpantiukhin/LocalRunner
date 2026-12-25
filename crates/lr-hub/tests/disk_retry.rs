@@ -440,6 +440,7 @@ fn record(job: &JobId, state: JobState, reason: Option<ReasonCode>) -> JobDetail
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
         runner_os: None,
     }

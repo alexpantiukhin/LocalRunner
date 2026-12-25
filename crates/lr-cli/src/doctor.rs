@@ -7,11 +7,12 @@ use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
+use crate::unmanaged_hooks::{add_command, review_hooks, HookFlags, HookState};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
 use lr_net::TlsDialer;
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DIAL_LIMIT: Duration = Duration::from_secs(5);
@@ -320,8 +321,9 @@ pub fn same_user_verdict_for(
     }
 }
 
-/// `allow_same_user_as_broker` of the `runner.toml` runner `name` of `layout` uses; `false`
-/// when the file is absent, unreadable or does not set it.
+/// `allow_same_user_as_broker` of the `runner.toml` that runner `name` of `layout` reads when it
+/// is started without `--config`; `false` when the file is absent, unreadable or does not set
+/// it.
 pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
     crate::build::runner_config_path(layout, name, None)
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -331,7 +333,11 @@ pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
 fn same_user(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let label = format!("runner {name} and broker user");
-        match same_user_verdict(layout, runner_allows_same_user(layout, &name)) {
+        let Ok(text) = crate::runner_file::text_in_use(layout, &name) else {
+            continue;
+        };
+        let allowed = crate::runner_config::allows_same_user_as_broker(&text);
+        match same_user_verdict(layout, allowed) {
             Ok(None) => {}
             Ok(Some(risk)) => out.push(check(
                 label,
@@ -394,9 +400,13 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let dir = layout.runner_dir(&name);
         let label = format!("runner {name}");
-        let text = crate::build::runner_config_path(layout, &name, None)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
+        let text = match crate::runner_file::text_in_use(layout, &name) {
+            Ok(text) => text,
+            Err(e) => {
+                out.push(check(label, Status::Fail, e));
+                continue;
+            }
+        };
         match RunnerConfig::parse(&text, Some(&name), &name, dir, host) {
             Err(e) => out.push(check(label, Status::Fail, e.to_string())),
             Ok(mut cfg) => {
@@ -811,7 +821,13 @@ pub fn runner_disk_checks(
                         .caps
                         .cache_used_mb
                         .zip(r.caps.cache_max_mb)
-                        .and_then(|(used, max)| cache_fit_note(r.caps.disk_mb, used, max))
+                        .and_then(|(used, max)| {
+                            cache_fit_note(
+                                r.caps.cache_free_mb.unwrap_or(r.caps.disk_mb),
+                                used,
+                                max,
+                            )
+                        })
                         .map(|note| ("cache", note));
                     disk.into_iter().chain(cache).map(move |(what, note)| {
                         check(
@@ -831,9 +847,7 @@ fn own_runner_settings(layout: &Layout) -> Vec<(String, lr_runner::RunnerSetting
         .runner_names()
         .into_iter()
         .filter_map(|name| {
-            let text = crate::build::runner_config_path(layout, &name, None)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .unwrap_or_default();
+            let text = crate::runner_file::text_in_use(layout, &name).ok()?;
             let dir = layout.runner_dir(&name);
             let cfg = RunnerConfig::parse(&text, Some(&name), &name, dir, host).ok()?;
             Some((name, cfg.settings))
@@ -847,8 +861,12 @@ pub trait HookFacts {
     fn os(&self) -> Os;
     /// The time now.
     fn now(&self) -> Timestamp;
-    /// Whether the file `path` exists.
-    fn exists(&self, path: &Path) -> bool;
+    /// The binary the hooks are to call.
+    fn exe(&self) -> PathBuf;
+    /// The directory flags hooks of this installation need.
+    fn flags(&self) -> HookFlags;
+    /// The bytes of the hook file `path`.
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Whether `<dir>/.env` sets both hook variables.
     fn env_sets_both_hooks(&self, dir: &Path) -> bool;
     /// The non-empty lines of the file `path`, oldest first; none when the file is missing, an
@@ -857,7 +875,11 @@ pub trait HookFacts {
 }
 
 /// The facts of this machine.
-pub struct HostHookFacts;
+#[derive(Debug, Clone, Default)]
+pub struct HostHookFacts {
+    /// The directory flags hooks of the checked installation need.
+    pub flags: HookFlags,
+}
 
 impl HookFacts for HostHookFacts {
     fn os(&self) -> Os {
@@ -866,8 +888,14 @@ impl HookFacts for HostHookFacts {
     fn now(&self) -> Timestamp {
         lr_exec::SystemClock.now()
     }
-    fn exists(&self, path: &Path) -> bool {
-        path.exists()
+    fn exe(&self) -> PathBuf {
+        std::env::current_exe().unwrap_or_default()
+    }
+    fn flags(&self) -> HookFlags {
+        self.flags.clone()
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
     }
     fn env_sets_both_hooks(&self, dir: &Path) -> bool {
         crate::unmanaged_hooks::env_sets_both_hooks(dir)
@@ -900,7 +928,8 @@ const HOOK_LOG_BYTES: u64 = 1024 * 1024;
 const HOOK_LOG_WINDOW_MS: u64 = 24 * 3600 * 1000;
 
 /// One check per unmanaged runner in `infos`: whether a hook has reached the broker, whether the
-/// hook files and the `.env` lines are in place (for the runners of this machine), and whether
+/// hook files and the `.env` lines are in place and the files are what this version writes (for
+/// the runners of this machine), and whether
 /// the hook log has lines of the last 24 hours (the hooks write it only when they refuse or
 /// fail, never on a granted or released slot; the oldest such line, the cause, is quoted);
 /// `ok` when all is in place.
@@ -937,10 +966,23 @@ fn unmanaged_checks_of(
             continue;
         };
         let label = format!("unmanaged runner {}", r.name);
-        let dir_text = u.dir.as_deref().unwrap_or("<dir>");
+        let here = broker_here && r.zone.is_none_or(|z| z == lr_core::Zone::Local);
+        let os = facts.os();
+        let review = u.dir.as_deref().filter(|_| here).map(|dir| {
+            let read = |path: &Path| facts.read(path);
+            let dir = Path::new(dir);
+            review_hooks(os, dir, &facts.exe(), &r.name, &facts.flags(), &read)
+        });
+        let settings = review.as_ref().map(|v| v.settings.clone());
         let fix = format!(
-            "run: localrunner unmanaged add {} --kind actions --dir {dir_text}",
-            r.name
+            "run: {}",
+            add_command(
+                os,
+                &r.name,
+                u.dir.as_deref().unwrap_or("<dir>"),
+                u.ttl_s,
+                &settings.unwrap_or_default()
+            )
         );
         let mut found = Vec::new();
         if u.hooks_seen_at.is_none() {
@@ -949,15 +991,33 @@ fn unmanaged_checks_of(
                 r.name
             ));
         }
-        let here = broker_here && r.zone.is_none_or(|z| z == lr_core::Zone::Local);
-        if let (Some(dir), true) = (u.dir.as_deref(), here) {
+        if let (Some(dir), Some(review)) = (u.dir.as_deref(), review) {
             let dir = Path::new(dir);
-            let files = crate::unmanaged_hooks::HookFiles::of(facts.os(), dir);
-            let mut missing: Vec<String> = [&files.started, &files.completed]
-                .iter()
-                .filter(|p| !facts.exists(p))
-                .map(|p| p.display().to_string())
-                .collect();
+            let files = crate::unmanaged_hooks::HookFiles::of(os, dir);
+            let mut missing: Vec<String> = Vec::new();
+            let wrong = match review.state {
+                HookState::Current => None,
+                HookState::Missing(paths) => {
+                    missing.extend(paths.iter().map(|p| p.display().to_string()));
+                    None
+                }
+                HookState::Outdated(_) => Some(
+                    "the job hooks differ from what this version writes, so they keep the behavior of an earlier one;".to_string(),
+                ),
+                HookState::OtherBinary(exe) => Some(format!(
+                    "the job hooks call another binary, {}; to make them call this one",
+                    exe.display()
+                )),
+                HookState::NotGenerated(why) => {
+                    Some(format!("{why}; move it aside first, then"))
+                }
+                HookState::Unreadable(why) => Some(format!(
+                    "cannot read {why}; as the OS user that owns the files"
+                )),
+            };
+            if let Some(wrong) = wrong {
+                found.push(format!("{}: {wrong} {fix}", r.name));
+            }
             if !facts.env_sets_both_hooks(dir) {
                 missing.push(format!("the hook lines of {}", dir.join(".env").display()));
             }
@@ -1086,12 +1146,16 @@ pub async fn unmanaged_unreachable_for(layout: &Layout, problems: &[String]) -> 
     if !problems.iter().any(|p| p.contains("unreachable")) {
         return Vec::new();
     }
-    let root = if layout.broker_is_service() {
-        crate::paths::service_root()
-    } else {
-        layout.root.clone()
-    };
-    unmanaged_unreachable_checks(problems, &unmanaged_names_in(&root).await)
+    unmanaged_unreachable_checks(problems, &unmanaged_names_in(&broker_root(layout)).await)
+}
+
+/// The state directory of the broker of `layout`: the service's when the broker runs as the OS
+/// service.
+pub fn broker_root(layout: &Layout) -> PathBuf {
+    match layout.broker_is_service() {
+        true => crate::paths::service_root(),
+        false => layout.root.clone(),
+    }
 }
 
 async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
@@ -1115,7 +1179,8 @@ pub async fn runner_listing_checks(
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
-    out.extend(unmanaged_checks_in(&per, &HostHookFacts));
+    let flags = HookFlags::of_layout(layout, crate::paths::default_root().as_deref());
+    out.extend(unmanaged_checks_in(&per, &HostHookFacts { flags }));
     out
 }
 

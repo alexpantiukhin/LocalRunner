@@ -1,4 +1,4 @@
-use crate::common::loopback::{place, until_state};
+use crate::common::loopback::{place, until_state, until_step_runs};
 use crate::common::{hub_events::until_online, TempDir};
 use lr_abstractions::{Dialer, Frame, HubStore, Transport, TransportError};
 use lr_cli::build::KEY_FILE;
@@ -134,6 +134,7 @@ async fn round_trip(live: &dyn Transport, req: u64) {
         req,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     });
     live.send(Frame::json(&query).unwrap()).await.unwrap();
     match next_message(live).await {
@@ -272,18 +273,12 @@ fn runner_toml() -> String {
 fn repo(dir: &TempDir) -> std::path::PathBuf {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".localrunner")).unwrap();
-    let slow = if cfg!(windows) {
-        "waitfor /t 120 lrswap"
-    } else {
-        "sleep 120"
-    };
+    let slow = toml::Value::String(crate::common::loopback::two_minute_command());
     let mut profiles = format!(
-        "[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"{slow}\"\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\nplatforms = [\"{PLATFORM}\"]\n"
+        "[profile.slow]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = {slow}\ntimeout_s = 300\nmem_mb = 256\ncpu = 1\nplatforms = [\"{PLATFORM}\"]\n"
     );
     for zone in ["lan", "remote"] {
-        profiles.push_str(&format!(
-            "\n[profile.slow.zone.{zone}]\ncommand = \"{slow}\"\n"
-        ));
+        profiles.push_str(&format!("\n[profile.slow.zone.{zone}]\ncommand = {slow}\n"));
     }
     std::fs::write(repo.join(".localrunner").join("profiles.toml"), profiles).unwrap();
     crate::common::init_repo(&repo);
@@ -333,7 +328,7 @@ async fn listen_swap_does_not_drop_a_running_job() {
     let repo = repo(&dir);
     let identity = crate::common::session(LABEL, None, &repo).expect("identity");
     let job = place(&layout, identity).await;
-    until_state(&layout, &job, JobState::Running).await;
+    until_step_runs(&layout, &job).await;
 
     reload_ok(&move_listen(&layout, &free_address().to_string()).await);
     let still = until_state(&layout, &job, JobState::Running).await;

@@ -115,6 +115,44 @@ pub fn definition_path(os: Os, name: &str) -> Option<PathBuf> {
     }
 }
 
+/// The user a runner service runs as, read from the text of its definition (a Linux unit or a
+/// macOS property list).
+pub fn definition_user(os: Os, text: &str) -> Option<String> {
+    let user = match os {
+        Os::Linux => text
+            .lines()
+            .find_map(|l| l.strip_prefix("User="))?
+            .to_string(),
+        Os::MacOs => text
+            .split_once("<key>UserName</key>")?
+            .1
+            .split_once("<string>")?
+            .1
+            .split_once("</string>")?
+            .0
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+        Os::Windows => return None,
+    };
+    Some(user.trim().to_string()).filter(|u| !u.is_empty())
+}
+
+/// The principal the service of runner `name` runs as, which names its control channel; `None`
+/// when its definition or account cannot be read.
+pub fn service_principal(os: Os, name: &str) -> Option<String> {
+    let user = match os {
+        Os::Windows => format!(r"NT SERVICE\{}", service_name(os, name)),
+        _ => definition_user(
+            os,
+            &std::fs::read_to_string(definition_path(os, name)?).ok()?,
+        )?,
+    };
+    principal(&user)
+}
+
 fn is_root(user: &str) -> bool {
     let bare = user.rsplit('\\').next().unwrap_or(user);
     ["root", "system", "localsystem"].contains(&bare.to_ascii_lowercase().as_str())

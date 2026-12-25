@@ -95,8 +95,8 @@ pub struct RunnerSettings {
     pub max_job_timeout_s: Option<u64>,
     /// `[cache]`.
     pub cache: Retention,
-    /// `[cache] min_free_gb`: while the volume of the job root has less free disk than this,
-    /// unused cache content is removed, and no job starts.
+    /// `[cache] min_free_gb`: while the volume of the cache folder has less free disk than
+    /// this, unused cache content is removed, and no job starts.
     pub cache_min_free_gb: Option<u64>,
     /// `[grace] broker_lost_kill_s`: may only shorten the broker's value.
     pub broker_lost_kill_s: Option<u64>,
@@ -399,8 +399,9 @@ impl RunnerSettings {
             .map(|gb| gb.saturating_mul(MB_PER_GB))
     }
 
-    /// The free disk below which no job starts: the larger of `[accept] min_free_disk_mb` and
-    /// `[cache] min_free_gb`.
+    /// The free disk below which no job starts when the cache folder is on the volume of the job
+    /// root: the larger of `[accept] min_free_disk_mb` and `[cache] min_free_gb`. On different
+    /// volumes each applies to its own.
     pub fn disk_floor_mb(&self) -> Option<u64> {
         self.accept_min_free_disk_mb.max(self.cache_min_free_mb())
     }
@@ -430,6 +431,7 @@ impl RunnerSettings {
                 .max_size_gb
                 .map(|gb| gb.saturating_mul(MB_PER_GB)),
             cache_used_mb,
+            cache_free_mb: None,
             service_mem_mb: self
                 .services
                 .iter()

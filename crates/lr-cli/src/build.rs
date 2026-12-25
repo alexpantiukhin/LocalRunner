@@ -106,10 +106,24 @@ fn ipc_dialer() -> Result<Arc<dyn Dialer>, String> {
     )))
 }
 
-fn dialer(key: &Path) -> Result<Arc<dyn Dialer>, String> {
+fn socket_warnings(
+    logger: &Arc<Logger>,
+    clock: &Arc<dyn Clock>,
+    role: Role,
+) -> Arc<lr_net::SocketWarnings> {
+    use lr_abstractions::{Level, LogSink, Record};
+    let (logger, clock) = (logger.clone(), clock.clone());
+    Arc::new(lr_net::SocketWarnings::new(move |text| {
+        logger.write(&Record::new(clock.now(), Level::Warn, role, "net", text));
+    }))
+}
+
+fn dialer(key: &Path, warnings: Arc<lr_net::SocketWarnings>) -> Result<Arc<dyn Dialer>, String> {
     let tls: Option<Arc<dyn Dialer>> = if key.exists() {
         let key = ClientKey::load(key).map_err(|e| format!("{}: {e}", key.display()))?;
-        Some(Arc::new(TlsDialer::new(Arc::new(key))))
+        Some(Arc::new(
+            TlsDialer::new(Arc::new(key)).with_warnings(warnings),
+        ))
     } else {
         None
     };
@@ -191,7 +205,8 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
     merged.add(ipc.clone() as Arc<dyn Listener>);
     let tls = Arc::new(
         TlsListening::new(identity, registry.clone(), merged.clone(), addresses)
-            .with_join_desk(desk),
+            .with_join_desk(desk)
+            .with_warnings(socket_warnings(&logger, &clock, Role::Broker)),
     );
     if registry
         .should_listen(clock.now())
@@ -290,11 +305,12 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
             .await
             .map_err(|e| format!("hub IPC {address}: {e}"))?,
     );
+    let warnings = socket_warnings(&logger, &clock, Role::Hub);
     let hub = Hub::new(HubDeps {
         clock,
         store,
         ipc: ipc.clone(),
-        dialer: dialer(&layout.root.join(KEY_FILE))?,
+        dialer: dialer(&layout.root.join(KEY_FILE), warnings)?,
         local_broker: local_broker_configured(layout).then(|| layout.broker_ipc()),
         inspector: Arc::new(OsProcessInspector),
         files: Arc::new(StdFiles),
@@ -302,6 +318,7 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
         meter: logger.metrics(),
         policy,
         name: crate::facts::host_name(),
+        log_read_bytes: lr_hub::LOG_READ_BYTES,
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));
@@ -374,21 +391,29 @@ pub fn broker_address(dir: &Path, layout: &Layout) -> Result<BrokerAddress, Stri
     }
 }
 
-/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the disk of
-/// `job_root` with `free_mb` free ([`crate::doctor::cache_fit_note`]), or that this was not
-/// checked because the cache folder could not be measured.
+/// What a runner start says about the cache limit `max_gb`: that it cannot fit on the volume of
+/// the cache folder of `job_root`, links followed ([`crate::doctor::cache_fit_note`]), or that
+/// this was not checked because the cache folder or the free space of its volume could not be
+/// measured.
 pub async fn cache_fit_start_warning(
     files: &dyn Files,
+    disk: &dyn lr_abstractions::DiskSpace,
     job_root: &Path,
-    free_mb: u64,
     max_gb: u64,
 ) -> Option<String> {
-    match files.size(&job_root.join("cache")).await {
-        Ok(used) => crate::doctor::cache_fit_note(
-            free_mb,
-            used / (1024 * 1024),
-            max_gb.saturating_mul(1024),
-        ),
+    let cache = job_root.join("cache");
+    match files.size(&cache).await {
+        Ok(used) => match disk.free_mb(&cache) {
+            Some(free) => crate::doctor::cache_fit_note(
+                free,
+                used / (1024 * 1024),
+                max_gb.saturating_mul(1024),
+            ),
+            None => Some(
+                "max_size_gb is not checked: the free space of the volume of the cache folder cannot be measured"
+                    .to_string(),
+            ),
+        },
         Err(e) => Some(format!(
             "max_size_gb is not checked: the cache folder cannot be measured: {e}"
         )),
@@ -439,6 +464,7 @@ pub async fn runner(
     foreground: bool,
 ) -> Result<RunnerParts, String> {
     check_runner_name(name)?;
+    let lock = crate::runner_lock::for_start(layout, name)?;
     let dir = layout.runner_dir(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if let Some(root) = &layout.job_root {
@@ -466,15 +492,18 @@ pub async fn runner(
     if let Some(max_gb) = cfg.settings.cache.max_size_gb {
         let root = &cfg.settings.job_root;
         if let Some(note) =
-            cache_fit_start_warning(&StdFiles, root, cfg.settings.disk_mb, max_gb).await
+            cache_fit_start_warning(&StdFiles, &host::HostDiskSpace, root, max_gb).await
         {
             eprintln!("runner {name}: warning: {note}");
         }
     }
     let clock = clock();
     let logger = logger(layout, &dir, Role::Runner, clock.clone(), foreground)?;
-    let store =
-        Arc::new(SqliteRunnerStore::open(&dir.join("runner.db")).map_err(|e| e.to_string())?);
+    let store = Arc::new(
+        SqliteRunnerStore::open(&dir.join("runner.db"))
+            .map_err(|e| e.to_string())?
+            .keep_alive(lock),
+    );
     let config_secrets = ConfigSecrets::new(cfg.secrets.clone());
     for (secret, why) in config_secrets.unavailable() {
         eprintln!("runner {name}: warning: secret {secret}: {why}; an order that needs it fails");
@@ -489,9 +518,11 @@ pub async fn runner(
     );
     let applied = cfg.clone();
     let broker = broker_address(&dir, layout)?;
+    crate::runner_file::record_start(layout, name, config)?;
+    let warnings = socket_warnings(&logger, &clock, Role::Runner);
     let agent = RunnerAgent::new(RunnerDeps {
         clock: clock.clone(),
-        dialer: dialer(&dir.join(KEY_FILE))?,
+        dialer: dialer(&dir.join(KEY_FILE), warnings)?,
         broker: broker.clone(),
         store,
         process: Arc::new(ExecRunner::new(clock)),

@@ -6,8 +6,9 @@ use lr_cli::commands::unmanaged_cmd::{add_with, add_with_flags, remove_with, Rep
 use lr_cli::os_service::Os;
 use lr_cli::paths::Layout;
 use lr_cli::unmanaged_hooks::{
-    remove_env, remove_hooks, write_env, write_hooks, write_hooks_with, EnvChange, HookFiles,
-    HookFlags, JOB_COMPLETED_VAR, JOB_STARTED_VAR,
+    add_command, hook_texts, remove_env, remove_hooks, review_hooks, write_env, write_hooks,
+    write_hooks_with, EnvChange, HookFiles, HookFlags, HookState, JOB_COMPLETED_VAR,
+    JOB_STARTED_VAR,
 };
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{
@@ -1115,4 +1116,115 @@ async fn unmanaged_add_with_max_wait_from_the_command_line_writes_it_into_the_ho
     );
     let completed = std::fs::read_to_string(&files.completed).unwrap();
     assert!(!completed.contains("--max-wait"), "{completed}");
+}
+
+fn review(os: Os, dir: &Path, exe: &Path) -> lr_cli::unmanaged_hooks::HookReview {
+    let read = |path: &Path| std::fs::read(path);
+    review_hooks(os, dir, exe, "ci", &HookFlags::default(), &read)
+}
+
+#[test]
+fn the_settings_of_a_generated_hook_are_read_back_for_either_shell() {
+    let dir = TempDir::new("hooks-review");
+    let flags = HookFlags {
+        state_dir: Some("/srv/it's a state".into()),
+        config_dir: Some("/srv/конфиг".into()),
+        max_wait: Some(Duration::from_secs(900)),
+    };
+    for (os, exe) in [
+        (Os::Linux, "/opt/o'brien/lr"),
+        (Os::Windows, "C:\\o'brien\\lr.exe"),
+    ] {
+        let exe = Path::new(exe);
+        write_hooks_with(os, dir.path(), exe, "ci", &flags).unwrap();
+        let found = review(os, dir.path(), exe);
+        assert_eq!(found.state, HookState::Current, "{os:?}");
+        assert_eq!(found.settings, flags, "{os:?}");
+        let moved = review(os, dir.path(), Path::new("/elsewhere/lr"));
+        assert_eq!(moved.state, HookState::OtherBinary(exe.into()));
+        assert_eq!(moved.settings, flags, "{os:?}");
+    }
+}
+
+#[test]
+fn a_hook_without_a_wait_is_outdated_and_gets_the_default_one() {
+    let dir = TempDir::new("hooks-outdated");
+    let files = write_hooks(Os::Linux, dir.path(), &exe(), "ci").unwrap();
+    let text = std::fs::read_to_string(&files.started).unwrap();
+    std::fs::write(&files.started, text.replace(" --max-wait 3600s", "")).unwrap();
+    let found = review(Os::Linux, dir.path(), &exe());
+    let [started, _] = hook_texts(Os::Linux, dir.path(), &exe(), "ci", &HookFlags::default());
+    assert_eq!(found.state, HookState::Outdated(vec![started]));
+    assert_eq!(found.settings.max_wait, Some(Duration::from_secs(3600)));
+}
+
+#[test]
+fn a_hook_of_another_runner_or_a_foreign_file_is_not_taken_for_a_generated_one() {
+    let dir = TempDir::new("hooks-foreign");
+    let files = write_hooks(Os::Linux, dir.path(), &exe(), "other").unwrap();
+    assert!(matches!(
+        review(Os::Linux, dir.path(), &exe()).state,
+        HookState::NotGenerated(why) if why.contains("job-started.sh")
+    ));
+    std::fs::remove_file(&files.started).unwrap();
+    std::fs::remove_file(&files.completed).unwrap();
+    assert_eq!(
+        review(Os::Linux, dir.path(), &exe()).state,
+        HookState::Missing(vec![files.started, files.completed])
+    );
+}
+
+#[test]
+fn the_command_that_writes_the_hooks_again_carries_every_setting() {
+    let flags = HookFlags {
+        state_dir: Some("/srv/a state".into()),
+        config_dir: Some("/srv/config".into()),
+        max_wait: Some(Duration::from_secs(900)),
+    };
+    assert_eq!(
+        add_command(Os::Linux, "ci", "/opt/my runner", 7200, &flags),
+        "localrunner --state-dir '/srv/a state' --config-dir '/srv/config' unmanaged add ci --kind actions --dir '/opt/my runner' --ttl 7200s --max-wait 900s"
+    );
+}
+
+#[test]
+fn the_directory_flags_of_an_installation_are_those_that_differ_from_the_default() {
+    let layout = Layout::new("/srv/state".into(), "/srv/state".into());
+    assert_eq!(
+        HookFlags::of_layout(&layout, Some(Path::new("/srv/state"))),
+        HookFlags::default()
+    );
+    let layout = Layout::new("/srv/state".into(), "/srv/config".into());
+    let flags = HookFlags::of_layout(&layout, Some(Path::new("/home/a")));
+    assert_eq!(flags.state_dir, Some("/srv/state".into()));
+    assert_eq!(flags.config_dir, Some("/srv/config".into()));
+}
+
+#[test]
+fn a_script_that_no_version_writes_is_edited_and_its_wait_stays_in_the_command() {
+    let changes = [
+        ("localrunner-hook.log", "my.log"),
+        (" slot ", " --state-dir '/a' --state-dir '/b' slot "),
+        (" --log ", " --log '/mine' --log "),
+    ];
+    for (os, exe) in [(Os::Linux, "/opt/lr"), (Os::Windows, "C:\\lr.exe")] {
+        for (from, to) in changes {
+            let dir = TempDir::new("hooks-edited");
+            let flags = HookFlags {
+                max_wait: Some(Duration::from_secs(900)),
+                ..HookFlags::default()
+            };
+            let files = write_hooks_with(os, dir.path(), Path::new(exe), "ci", &flags).unwrap();
+            let text = std::fs::read_to_string(&files.started).unwrap();
+            std::fs::write(&files.started, text.replace(from, to)).unwrap();
+            for binary in [exe, "/elsewhere/lr"] {
+                let found = review(os, dir.path(), Path::new(binary));
+                assert!(
+                    matches!(&found.state, HookState::NotGenerated(why) if why.contains("edited")),
+                    "{to}: {found:?}"
+                );
+                assert_eq!(found.settings.max_wait, flags.max_wait, "{to}");
+            }
+        }
+    }
 }

@@ -200,7 +200,7 @@ async fn role_and_name_select_the_targets() {
     }
     std::fs::write(
         layout.config_file("hub-policy.toml"),
-        "[brokers]\nstrategy = \"x\"\n",
+        "[brokers]\nstrategy = \"first\"\n",
     )
     .unwrap();
     assert_eq!(reload(&layout, Some(RoleArg::Hub), None).await, Ok(1));

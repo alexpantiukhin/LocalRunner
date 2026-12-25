@@ -1,13 +1,15 @@
 //! `policy allow-secret|remove-secret|allow-service|remove-service|add-local-user|
 //! remove-local-user|add-shared|remove-shared|add-runner-rule|remove-runner-rule` on the broker
-//! policy and `policy add-broker-rule|remove-broker-rule` on the hub policy: one record of a
+//! policy and `policy add-broker-rule|remove-broker-rule|add-broker-stage|change-broker-stage|
+//! move-broker-stage|remove-broker-stage|set-broker-stages` on the hub policy: one record of a
 //! list of tables, through the same change flow as `config set`.
 
 use crate::commands::config_cmd::elevated_dirs;
 use crate::config_edit::{
-    add_local_user, add_name, add_rule, add_shared, plan, remove_local_user, remove_name,
-    remove_rule, remove_shared, resolve, run_change_with, ApplyOpts, Change, ConfigDoc, Elevator,
-    LiveRoles, OsElevator, RoleControl, Target,
+    add_local_user, add_name, add_rule, add_shared, edit_stages, plan, remove_local_user,
+    remove_name, remove_rule, remove_shared, resolve, run_change_with, set_stages, stage_list,
+    ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles, OsElevator, RoleControl, RuleRef, StageEdit,
+    Target,
 };
 use crate::paths::Layout;
 use std::io::Write;
@@ -74,15 +76,27 @@ pub enum Record {
         when: String,
         /// `order`; empty: not set by the rule.
         order: Vec<String>,
-        /// `broker_zone_order`: `any` or zones separated by commas.
-        zone_order: Option<String>,
-        /// `strategy`.
-        strategy: Option<String>,
+        /// `stage`: a TOML list of inline tables; none: not set by the rule.
+        stages: Option<String>,
     },
     /// Remove the `[[brokers.rule]]` of this name.
     RemoveBrokerRule {
         /// Name of the rule.
         name: String,
+    },
+    /// Change one stage of `[[brokers.stage]]` or of a rule.
+    EditStage {
+        /// The rule whose stages change, by name or by number.
+        rule: Option<RuleRef>,
+        /// The change.
+        edit: StageEdit,
+    },
+    /// Replace whole lists of stages and take away the keys they replaced.
+    SetStages {
+        /// The list of `[brokers]`; none: left as it is.
+        top: Option<String>,
+        /// A rule and its list.
+        rules: Vec<(RuleRef, String)>,
     },
     /// Append a `[[routing.rule]]` to the broker policy.
     AddRunnerRule {
@@ -103,6 +117,7 @@ pub enum Record {
 const SECRETS: &str = "secrets.allow";
 const SERVICES: &str = "services.allow";
 const BROKER_RULES: &str = "brokers.rule";
+const BROKER_STAGES: &str = "brokers.stage";
 const RUNNER_RULES: &str = "routing.rule";
 
 fn condition(text: &str) -> Result<Value, String> {
@@ -119,10 +134,11 @@ fn names(items: &[String]) -> Value {
     Value::Array(items.iter().map(String::as_str).collect::<Array>())
 }
 
-fn zones(text: &str) -> Value {
-    match text.trim() {
-        "any" => Value::from("any"),
-        list => Value::Array(list.split(',').map(str::trim).collect::<Array>()),
+fn of_rule(rule: &Option<RuleRef>) -> String {
+    match rule {
+        Some(RuleRef::Name(name)) => format!("of rule `{name}`"),
+        Some(RuleRef::Number(n)) => format!("of rule number {n}"),
+        None => "of [brokers]".into(),
     }
 }
 
@@ -135,6 +151,8 @@ impl Record {
             Record::AddLocalUser { .. } | Record::RemoveLocalUser { .. } => "local_user",
             Record::AddShared { .. } | Record::RemoveShared { .. } => "shared",
             Record::AddBrokerRule { .. } | Record::RemoveBrokerRule { .. } => BROKER_RULES,
+            Record::EditStage { rule: Some(_), .. } => BROKER_RULES,
+            Record::EditStage { rule: None, .. } | Record::SetStages { .. } => BROKER_STAGES,
             Record::AddRunnerRule { .. } | Record::RemoveRunnerRule { .. } => RUNNER_RULES,
         }
     }
@@ -142,7 +160,10 @@ impl Record {
     /// The file the record belongs to.
     pub fn target(&self) -> Target {
         match self {
-            Record::AddBrokerRule { .. } | Record::RemoveBrokerRule { .. } => Target::Hub,
+            Record::AddBrokerRule { .. }
+            | Record::RemoveBrokerRule { .. }
+            | Record::EditStage { .. }
+            | Record::SetStages { .. } => Target::Hub,
             _ => Target::Broker,
         }
     }
@@ -157,6 +178,10 @@ impl Record {
                 | Record::AddBrokerRule { .. }
                 | Record::AddRunnerRule { .. }
         )
+    }
+
+    fn is_removal(&self) -> bool {
+        !self.is_add() && !matches!(self, Record::EditStage { .. } | Record::SetStages { .. })
     }
 
     /// The command-line words of the record: the verb and its arguments.
@@ -187,8 +212,7 @@ impl Record {
                 name,
                 when,
                 order,
-                zone_order,
-                strategy,
+                stages,
             } => {
                 let mut out: Vec<String> = ["add-broker-rule", name, "--when", when]
                     .map(String::from)
@@ -196,11 +220,45 @@ impl Record {
                 if !order.is_empty() {
                     out.extend(["--order".to_string(), order.join(",")]);
                 }
-                if let Some(zones) = zone_order {
-                    out.extend(["--zone-order".to_string(), zones.clone()]);
+                if let Some(stages) = stages {
+                    out.extend(["--stages".to_string(), stages.clone()]);
                 }
-                if let Some(strategy) = strategy {
-                    out.extend(["--strategy".to_string(), strategy.clone()]);
+                out
+            }
+            Record::EditStage { rule, edit } => {
+                let verb = |verb: &str, places: &[usize]| {
+                    std::iter::once(verb.to_string())
+                        .chain(places.iter().map(usize::to_string))
+                        .collect::<Vec<String>>()
+                };
+                let mut out = match edit {
+                    StageEdit::Add { fields, at } => {
+                        let mut out = verb("add-broker-stage", &[]);
+                        out.extend(fields.words());
+                        if let Some(at) = at {
+                            out.extend(["--at".to_string(), at.to_string()]);
+                        }
+                        out
+                    }
+                    StageEdit::Change { number, fields } => {
+                        let mut out = verb("change-broker-stage", &[*number]);
+                        out.extend(fields.words());
+                        out
+                    }
+                    StageEdit::Move { from, to } => verb("move-broker-stage", &[*from, *to]),
+                    StageEdit::Remove { number } => verb("remove-broker-stage", &[*number]),
+                };
+                if let Some(rule) = rule {
+                    out.extend(rule.words());
+                }
+                out
+            }
+            Record::SetStages { top, rules } => {
+                let mut out = vec!["set-broker-stages".to_string()];
+                out.extend(top.clone());
+                for (rule, list) in rules {
+                    out.extend(rule.words());
+                    out.push(list.clone());
                 }
                 out
             }
@@ -243,6 +301,8 @@ impl Record {
             Record::AddRunnerRule { name, .. } | Record::RemoveRunnerRule { name } => {
                 format!("runner rule `{name}`")
             }
+            Record::EditStage { rule, .. } => format!("the stages {}", of_rule(rule)),
+            Record::SetStages { .. } => "the stages".into(),
         }
     }
 
@@ -265,21 +325,19 @@ impl Record {
                 name,
                 when,
                 order,
-                zone_order,
-                strategy,
+                stages,
             } => {
                 let mut fields = vec![("when", condition(when)?)];
                 if !order.is_empty() {
                     fields.push(("order", names(order)));
                 }
-                if let Some(text) = zone_order {
-                    fields.push(("broker_zone_order", zones(text)));
-                }
-                if let Some(strategy) = strategy {
-                    fields.push(("strategy", Value::from(strategy.as_str())));
+                if let Some(text) = stages {
+                    fields.push(("stage", stage_list(text)?));
                 }
                 add_rule(doc, self.key(), name, &fields).map(one)
             }
+            Record::EditStage { rule, edit } => edit_stages(doc, rule.as_ref(), edit).map(|()| 1),
+            Record::SetStages { top, rules } => set_stages(doc, top.as_deref(), rules).map(|()| 1),
             Record::AddRunnerRule {
                 name,
                 when,
@@ -371,7 +429,7 @@ pub async fn edit_with(
 ) -> Result<i32, String> {
     let (change, count) = plan_record(layout, &args)?;
     let what = args.record.describe();
-    let removal = (!args.record.is_add() && !elevated_child).then(|| {
+    let removal = (args.record.is_removal() && !elevated_child).then(|| {
         let times = if count == 1 {
             "occurrence"
         } else {

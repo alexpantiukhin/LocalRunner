@@ -799,7 +799,7 @@ pub async fn stored_log(
     };
     let found = super::log_cmd::find_log(&client, None, &q, redactor, out).await;
     client.close().await;
-    found
+    found.map(|f| f.broker)
 }
 
 async fn own_jobs(

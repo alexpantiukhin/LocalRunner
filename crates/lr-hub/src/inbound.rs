@@ -157,6 +157,7 @@ impl Engine {
             }
             BrokerToHub::NotWaiting(n) if self.is_current(&n.job, name) => {
                 self.on_not_waiting(name, &n.job);
+                self.move_ended(&n.job);
             }
             BrokerToHub::Rejected(r) if self.is_current(&r.job, name) => {
                 if !self.rebroker(&r.job, name, r.code, r.detail).await {

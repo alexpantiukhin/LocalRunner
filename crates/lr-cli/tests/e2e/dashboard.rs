@@ -87,10 +87,15 @@ async fn dashboard_streams_queue_updates_after_the_token_exchange() {
     let (next_client, next) = submit(&main, &repo, "next", None).await;
     let event = page.until("job_queued over SSE", queued_of(&next)).await;
     assert_eq!(event["broker"], "local", "{event}");
-    let snap = snapshot(&page).await;
+    let snap = page
+        .until_check("the snapshot with the answer of the broker", || async {
+            let snap = snapshot(&page).await;
+            let fresh = job_of(&snap, &busy)?["stale"] == false;
+            fresh.then_some(snap)
+        })
+        .await;
     let running = job_of(&snap, &busy).unwrap_or_else(|| panic!("{snap}"));
     assert_eq!(running["list"], "running", "{snap}");
-    assert_eq!(running["stale"], false, "{snap}");
     let waiting = job_of(&snap, &next).unwrap_or_else(|| panic!("{snap}"));
     assert_eq!(waiting["list"], "queued", "{snap}");
 

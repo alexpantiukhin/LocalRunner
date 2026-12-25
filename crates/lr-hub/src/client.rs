@@ -1,7 +1,7 @@
 use crate::engine::{BrokerEvent, Event, Shared};
 use crate::limits::OUT_FRAMES;
 use lr_abstractions::{Frame, Level, Transport};
-use lr_core::Zone;
+use lr_core::{Timestamp, Zone};
 use lr_proto::{
     receive, BrokerToHub, Hello, HubToBroker, PeerKind, Received, HEARTBEAT_INTERVAL_S,
     MISSED_HEARTBEATS_OFFLINE, PROTOCOL_VERSION,
@@ -9,7 +9,7 @@ use lr_proto::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -22,14 +22,68 @@ pub(crate) fn silence_limit() -> Duration {
     Duration::from_secs(HEARTBEAT_INTERVAL_S.saturating_mul(u64::from(MISSED_HEARTBEATS_OFFLINE)))
 }
 
-pub(crate) const STREAM_FRAMES: usize = 1024;
+/// Bytes of one log read the hub holds for a reader slower than the broker.
+pub const LOG_READ_BYTES: usize = 64 * 1024 * 1024;
 
 type Key = (String, u64);
 
-#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) msg: BrokerToHub,
+    pub(crate) room: OwnedSemaphorePermit,
+}
+
+struct Stream {
+    tx: mpsc::UnboundedSender<Held>,
+    room: Arc<Semaphore>,
+}
+
+impl Stream {
+    fn hold(&self, msg: BrokerToHub, size: usize) -> bool {
+        let need = size.saturating_add(std::mem::size_of::<Held>());
+        u32::try_from(need)
+            .ok()
+            .and_then(|n| self.room.clone().try_acquire_many_owned(n).ok())
+            .is_some_and(|room| self.tx.send(Held { msg, room }).is_ok())
+    }
+}
+
 pub(crate) struct Pending {
+    log_read_bytes: usize,
     waiting: Mutex<HashMap<Key, oneshot::Sender<BrokerToHub>>>,
-    streams: Mutex<HashMap<Key, mpsc::Sender<BrokerToHub>>>,
+    streams: Mutex<HashMap<Key, Stream>>,
+    silent: Mutex<HashMap<String, Timestamp>>,
+}
+
+/// A question to a broker that nobody waits for once this is dropped.
+pub(crate) struct Question<'a> {
+    pending: &'a Pending,
+    broker: String,
+    req: u64,
+}
+
+impl Question<'_> {
+    pub(crate) fn broker(&self) -> &str {
+        &self.broker
+    }
+
+    /// The broker did not answer in time: choices do not wait for it until it answers any
+    /// capability query, reconnects, or `until` comes.
+    pub(crate) fn unanswered(self, until: Timestamp) {
+        let pending = self.pending;
+        if let Ok(mut waiting) = pending.waiting.lock() {
+            if waiting.remove(&key(&self.broker, self.req)).is_some() {
+                if let Ok(mut silent) = pending.silent.lock() {
+                    silent.insert(self.broker.clone(), until);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.pending.forget(self.req, &self.broker);
+    }
 }
 
 fn key(broker: &str, req: u64) -> Key {
@@ -37,10 +91,20 @@ fn key(broker: &str, req: u64) -> Key {
 }
 
 impl Pending {
-    pub(crate) fn stream(&self, req: u64, broker: &str) -> mpsc::Receiver<BrokerToHub> {
-        let (tx, rx) = mpsc::channel(STREAM_FRAMES);
+    pub(crate) fn new(log_read_bytes: usize) -> Pending {
+        Pending {
+            log_read_bytes,
+            waiting: Mutex::default(),
+            streams: Mutex::default(),
+            silent: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn stream(&self, req: u64, broker: &str) -> mpsc::UnboundedReceiver<Held> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let room = Arc::new(Semaphore::new(self.log_read_bytes));
         if let Ok(mut s) = self.streams.lock() {
-            s.insert(key(broker, req), tx);
+            s.insert(key(broker, req), Stream { tx, room });
         }
         rx
     }
@@ -57,18 +121,44 @@ impl Pending {
         }
     }
 
-    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub) -> Option<BrokerToHub> {
+    fn feed(&self, broker: &str, req: u64, msg: BrokerToHub, size: usize) -> Option<BrokerToHub> {
         let Ok(mut s) = self.streams.lock() else {
             return Some(msg);
         };
         let k = key(broker, req);
-        let Some(tx) = s.get(&k) else {
+        let Some(stream) = s.get(&k) else {
             return Some(msg);
         };
-        if tx.try_send(msg).is_err() {
+        if !stream.hold(msg, size) {
             s.remove(&k);
         }
         None
+    }
+
+    pub(crate) fn ask(
+        &self,
+        req: u64,
+        broker: &str,
+    ) -> (Question<'_>, oneshot::Receiver<BrokerToHub>) {
+        let rx = self.register(req, broker);
+        let question = Question {
+            pending: self,
+            broker: broker.to_string(),
+            req,
+        };
+        (question, rx)
+    }
+
+    pub(crate) fn is_silent(&self, broker: &str, now: Timestamp) -> bool {
+        self.silent
+            .lock()
+            .is_ok_and(|s| s.get(broker).is_some_and(|until| *until > now))
+    }
+
+    fn heard(&self, broker: &str) {
+        if let Ok(mut s) = self.silent.lock() {
+            s.remove(broker);
+        }
     }
 
     pub(crate) fn register(&self, req: u64, broker: &str) -> oneshot::Receiver<BrokerToHub> {
@@ -91,6 +181,9 @@ impl Pending {
             .lock()
             .ok()
             .and_then(|mut w| w.remove(&key(broker, req)));
+        if matches!(msg, BrokerToHub::CapabilitiesReply(_)) {
+            self.heard(broker);
+        }
         if let Some(tx) = waiter {
             let _ = tx.send(msg);
         }
@@ -198,6 +291,7 @@ async fn session(
             }
         };
     shared.diag(Level::Info, "broker connected", &[("broker", &target.name)]);
+    shared.pending.heard(&target.name);
     let (out_tx, out_rx) = mpsc::channel(OUT_FRAMES);
     if let Some(f) = crate::bus::subscription(shared) {
         let _ = out_tx.try_send(f);
@@ -274,6 +368,7 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 return;
             }
         };
+        let size = frame.as_bytes().len();
         let msg = match receive::<BrokerToHub>(frame.as_bytes(), PeerKind::Network) {
             Ok(Received::Message(m)) => m,
             Ok(Received::Ignored(_)) => continue,
@@ -295,9 +390,10 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
             }
             BrokerToHub::ReadReply(a) => {
                 let req = a.req;
-                if let Some(msg) = shared
-                    .pending
-                    .feed(&target.name, req, BrokerToHub::ReadReply(a))
+                if let Some(msg) =
+                    shared
+                        .pending
+                        .feed(&target.name, req, BrokerToHub::ReadReply(a), size)
                 {
                     shared.pending.deliver(&target.name, req, msg);
                 }
@@ -306,7 +402,7 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 let req = l.req;
                 shared
                     .pending
-                    .feed(&target.name, req, BrokerToHub::LogChunk(l));
+                    .feed(&target.name, req, BrokerToHub::LogChunk(l), size);
             }
             BrokerToHub::Event(e) => crate::bus::publish(shared, &target.name, e.event),
             BrokerToHub::Heartbeat | BrokerToHub::Welcome(_) | BrokerToHub::Joined(_) => {}
@@ -318,5 +414,67 @@ async fn reader(target: &Target, shared: &Shared, events: &mpsc::Sender<Event>, 
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lr_proto::LogChunk;
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    const MIB: usize = 1024 * 1024;
+
+    fn feed(p: &Pending, text: usize) {
+        let chunk = BrokerToHub::LogChunk(LogChunk {
+            req: 1,
+            text: "x".repeat(text),
+            end: false,
+        });
+        p.feed("b", 1, chunk, text);
+    }
+
+    #[test]
+    fn a_log_read_holds_64_mb_whatever_the_frame_size() {
+        for text in [8 * 1024, 64 * 1024, 680 * 1024] {
+            let p = Pending::new(LOG_READ_BYTES);
+            let mut rx = p.stream(1, "b");
+            for _ in 0..(128 * MIB / text) {
+                feed(&p, text);
+            }
+            let mut held = 0;
+            let end = loop {
+                match rx.try_recv() {
+                    Ok(_) => held += text,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(end, TryRecvError::Disconnected, "frames of {text} bytes");
+            assert!(
+                (60 * MIB..=64 * MIB).contains(&held),
+                "{held} bytes held in frames of {text} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_read_that_keeps_up_is_not_limited_by_its_length() {
+        let p = Pending::new(LOG_READ_BYTES);
+        let mut rx = p.stream(1, "b");
+        for _ in 0..300 {
+            feed(&p, 680 * 1024);
+            assert!(rx.try_recv().is_ok());
+        }
+    }
+
+    #[test]
+    fn frames_without_text_take_room_too() {
+        let p = Pending::new(LOG_READ_BYTES);
+        let mut rx = p.stream(1, "b");
+        for _ in 0..MIB {
+            feed(&p, 0);
+        }
+        while rx.try_recv().is_ok() {}
+        assert_eq!(rx.try_recv().err(), Some(TryRecvError::Disconnected));
     }
 }

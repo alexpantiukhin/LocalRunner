@@ -197,6 +197,37 @@ impl ReasonCode {
         }
     }
 
+    /// The code in words, as `explain`, `history show` and the dashboard say it.
+    pub fn words(&self) -> &'static str {
+        match self {
+            ReasonCode::RunnerStopped => "runner stopped",
+            ReasonCode::RunnerRemoved => "runner removed",
+            ReasonCode::BrokerUnavailable => "the broker was unavailable, the job was aborted",
+            ReasonCode::RunnerLost => "runner lost",
+            ReasonCode::ClientRemoved => "client key revoked",
+            ReasonCode::SenderGone => "the process that waited for the job ended",
+            ReasonCode::HubAbsent => "the hub was absent too long",
+            ReasonCode::ServiceFailed => "the runner service did not start",
+            ReasonCode::SecretMissing => "secret unavailable",
+            ReasonCode::RunnerRestarted => "runner restarted while the job was alive",
+            ReasonCode::CancelledByUser => "cancelled by the user",
+            ReasonCode::DiskInsufficient => "the runner ran out of disk",
+            ReasonCode::ResourceExceeded => "declared resources exceeded",
+            ReasonCode::RunnerDraining => "the runner was draining",
+            ReasonCode::Moved => "returned to the hub to run at another broker",
+            ReasonCode::Rejected(RejectReason::NoMatchingRunner) => "no runner matches",
+            ReasonCode::Rejected(RejectReason::NoRunnerOnMachine) => "no runner on the client machine",
+            ReasonCode::Rejected(RejectReason::PoolMemory) => "asks for more memory than the pool has",
+            ReasonCode::Rejected(RejectReason::PoolCpu) => "asks for more CPU than the pool has",
+            ReasonCode::Rejected(RejectReason::Timeout) => "timeout above the broker ceiling",
+            ReasonCode::Rejected(RejectReason::RunnerOffline) => {
+                "the runners that suit it stayed offline or had not reported their secrets for an hour"
+            }
+            ReasonCode::Rejected(_) => "refused by the broker policy",
+            ReasonCode::Other(_) => "code of a newer version",
+        }
+    }
+
     /// Whether this is a `rejected_*` code, known or from a newer minor version.
     pub fn is_rejection(&self) -> bool {
         self.as_str().starts_with(REJECTED_PREFIX)

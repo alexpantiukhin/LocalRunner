@@ -71,6 +71,7 @@ fn the_history_details_request_and_reply_round_trip() {
         jobs: Vec::new(),
         next: Some("c1".into()),
         total: None,
+        moved: None,
     };
     let text = serde_json::to_string(&reply).unwrap();
     assert_eq!(serde_json::from_str::<ReadReply>(&text).unwrap(), reply);
@@ -177,4 +178,16 @@ fn bound_args_are_optional_on_the_wire() {
     newer.bound_args = vec![("ref".into(), "main".into())];
     let parsed: OrderSpec = serde_json::from_value(serde_json::to_value(&newer).unwrap()).unwrap();
     assert_eq!(parsed, newer);
+}
+
+#[test]
+fn runner_capabilities_of_an_older_runner_have_no_cache_free_space() {
+    let v = serde_json::to_value(caps()).unwrap();
+    assert!(!keys(&v).contains(&"cache_free_mb".to_string()));
+    let old: WireCapabilities = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(old.cache_free_mb, None);
+    let mut newer = v;
+    newer["cache_free_mb"] = json!(68_000);
+    let parsed: WireCapabilities = serde_json::from_value(newer).unwrap();
+    assert_eq!(parsed.cache_free_mb, Some(68_000));
 }

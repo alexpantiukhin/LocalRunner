@@ -1,46 +1,70 @@
 use lr_abstractions::fakes::{channel_pair, ManualClock};
-use lr_abstractions::{Frame, LoadQuery, Peer, PeerAccess, Transport};
+use lr_abstractions::{DataSource, Frame, LoadQuery, Peer, PeerAccess, Transport};
+use lr_cli::dashboard::{HubDial, HubSource};
 use lr_cli::ipc_client::IpcClient;
-use lr_cli::load_model::{build_load, load_report};
+use lr_cli::load_model::load_report;
+use lr_cli::paths::Layout;
 use lr_core::{Dist, Endpoint, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, ClientLoad, FitCount, IpcChannel, IpcOpenReply, LoadFilter,
-    LoadView, PoolCapacity, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad,
+    LoadReport, LoadView, PoolCapacity, ReadReply, ReadRequest, RejectedCount, RunLoad, RunnerLoad,
     PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 
-type Answer = Box<dyn Fn(&CliRequest) -> CliReply + Send>;
+type Answer = Box<dyn Fn(&CliRequest) -> CliReply + Send + Sync>;
 
-async fn fake_hub(answer: Answer) -> (IpcClient, Arc<Mutex<Vec<CliRequest>>>) {
-    let peer = |user: &str| Peer {
-        endpoint: Endpoint::Ipc {
-            os_user: user.into(),
-        },
-        key: None,
-        access: PeerAccess::Local,
-    };
-    let clock = Arc::new(ManualClock::new(Timestamp(0)));
-    let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    tokio::spawn(async move {
-        let _hello = hub.recv().await.expect("hello");
-        let ready = IpcOpenReply::Ready {
-            version: PROTOCOL_VERSION,
+type Seen = Arc<Mutex<Vec<CliRequest>>>;
+
+struct FakeHub {
+    answer: Arc<Answer>,
+    seen: Seen,
+}
+
+#[async_trait::async_trait]
+impl HubDial for FakeHub {
+    async fn open(&self) -> Result<IpcClient, String> {
+        let peer = |user: &str| Peer {
+            endpoint: Endpoint::Ipc {
+                os_user: user.into(),
+            },
+            key: None,
+            access: PeerAccess::Local,
         };
-        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
-        while let Ok(frame) = hub.recv().await {
-            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
-            let reply = answer(&req);
-            log.lock().unwrap().push(req);
-            hub.send(Frame::json(&reply).unwrap()).await.unwrap();
-        }
-    });
-    let client = IpcClient::open(Box::new(cli), IpcChannel::Cli)
-        .await
-        .expect("the fake hub opens the channel");
-    (client, seen)
+        let clock = Arc::new(ManualClock::new(Timestamp(0)));
+        let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+        let (answer, log) = (self.answer.clone(), self.seen.clone());
+        tokio::spawn(async move {
+            let _hello = hub.recv().await.expect("hello");
+            let ready = IpcOpenReply::Ready {
+                version: PROTOCOL_VERSION,
+            };
+            hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+            while let Ok(frame) = hub.recv().await {
+                let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+                let reply = answer(&req);
+                log.lock().unwrap().push(req);
+                hub.send(Frame::json(&reply).unwrap()).await.unwrap();
+            }
+        });
+        IpcClient::open(Box::new(cli), IpcChannel::Cli).await
+    }
+}
+
+fn fake_hub(answer: Answer) -> (HubSource, Seen) {
+    let seen = Seen::default();
+    let hub = FakeHub {
+        answer: Arc::new(answer),
+        seen: seen.clone(),
+    };
+    let nowhere = std::env::temp_dir().join("lr-load-model-no-state");
+    let layout = Layout::new(nowhere.clone(), nowhere);
+    (HubSource::with_dial(layout, Arc::new(hub)), seen)
+}
+
+async fn build_load(source: &HubSource, query: &LoadQuery) -> LoadReport {
+    let report = source.load(query.clone()).await.expect("a report");
+    serde_json::from_value(report).expect("a load report")
 }
 
 fn broker(name: &str, available: bool) -> BrokerStatus {
@@ -380,8 +404,8 @@ async fn an_older_broker_goes_to_without_load_and_the_rest_still_show() {
             ))),
         ),
     ];
-    let (client, _seen) = fake_hub(hub_with(answers, &[])).await;
-    let report = build_load(&client, &query(3600)).await.expect("a report");
+    let (source, _seen) = fake_hub(hub_with(answers, &[]));
+    let report = build_load(&source, &query(3600)).await;
     assert_eq!(
         report.without_load,
         vec!["old".to_string(), "failing".into()]
@@ -399,16 +423,16 @@ async fn a_broker_that_is_not_available_goes_to_without_load_unless_the_filter_s
             RunLoad::default(),
         )))
     };
-    let (client, _seen) = fake_hub(hub_with(vec![("new", up())], &["down"])).await;
-    let report = build_load(&client, &query(3600)).await.expect("a report");
+    let (source, _seen) = fake_hub(hub_with(vec![("new", up())], &["down"]));
+    let report = build_load(&source, &query(3600)).await;
     assert_eq!(report.without_load, vec!["down".to_string()]);
     assert_eq!(report.brokers.len(), 1);
-    let (client, _seen) = fake_hub(hub_with(vec![("new", up())], &["down"])).await;
+    let (source, _seen) = fake_hub(hub_with(vec![("new", up())], &["down"]));
     let only = LoadQuery {
         broker: Some("new".into()),
         ..query(3600)
     };
-    let report = build_load(&client, &only).await.expect("a report");
+    let report = build_load(&source, &only).await;
     assert!(report.without_load.is_empty(), "{:?}", report.without_load);
 }
 
@@ -416,7 +440,7 @@ async fn a_broker_that_is_not_available_goes_to_without_load_unless_the_filter_s
 async fn the_broker_filter_asks_only_that_broker_and_the_client_and_runner_filters_go_to_the_broker(
 ) {
     let empty = || ReadReply::Load(Box::new(view(Vec::new(), Vec::new(), RunLoad::default())));
-    let (client, seen) = fake_hub(hub_with(vec![("a", empty()), ("b", empty())], &[])).await;
+    let (source, seen) = fake_hub(hub_with(vec![("a", empty()), ("b", empty())], &[]));
     let asked = LoadQuery {
         period_s: 3600,
         broker: Some("b".into()),
@@ -427,7 +451,7 @@ async fn the_broker_filter_asks_only_that_broker_and_the_client_and_runner_filte
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    build_load(&client, &asked).await.expect("a report");
+    build_load(&source, &asked).await;
     let after = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -471,13 +495,13 @@ async fn the_runner_filter_drops_the_rows_of_other_runners() {
             RunLoad::default(),
         ))),
     )];
-    let (client, _seen) = fake_hub(hub_with(answers, &[])).await;
+    let (source, _seen) = fake_hub(hub_with(answers, &[]));
     let asked = LoadQuery {
         period_s: 60,
         runner: Some("r1".into()),
         ..LoadQuery::default()
     };
-    let report = build_load(&client, &asked).await.expect("a report");
+    let report = build_load(&source, &asked).await;
     assert_eq!(report.runners.len(), 1);
     assert_eq!(report.runners[0].name, "r1");
     assert_eq!(report.brokers[0].runners, 1);

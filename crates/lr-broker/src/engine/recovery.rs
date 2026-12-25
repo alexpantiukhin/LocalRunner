@@ -79,6 +79,7 @@ impl Engine {
             accept_min_free_disk_mb: row.accept_min_free_disk_mb,
             cache_max_mb: Some(row.cache_max_mb),
             cache_used_mb: Some(row.cache_used_mb),
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: row.enforcement.clone(),
@@ -201,6 +202,7 @@ impl Engine {
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
                 avoid: avoided(&spec),
+                runner_stages: spec.runner_stages.clone(),
             },
             client: ClientView {
                 key: key.client.clone(),

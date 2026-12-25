@@ -359,12 +359,15 @@ impl Engine {
                 code,
                 detail,
             }),
-            HubToBroker::Read(call) => BrokerToHub::ReadReply(ReadAnswer {
-                req: call.req,
-                reply: ReadReply::Denied {
-                    reason: format!("{code}: {detail}"),
-                },
-            }),
+            HubToBroker::Read(call) => {
+                let answer = BrokerToHub::ReadReply(ReadAnswer {
+                    req: call.req,
+                    reply: ReadReply::Denied {
+                        reason: format!("{code}: {detail}"),
+                    },
+                });
+                return self.answer(conn, &answer);
+            }
             _ => return,
         };
         self.send(conn, &reply);
@@ -458,6 +461,7 @@ impl Engine {
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
                 avoid: avoided(spec),
+                runner_stages: spec.runner_stages.clone(),
             },
             client: ClientView {
                 key: client.key.clone(),

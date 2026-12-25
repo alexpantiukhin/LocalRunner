@@ -19,6 +19,36 @@ pub struct CancelRequest {
     pub reason: Option<String>,
 }
 
+/// The way of an order that changed brokers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrderMoves {
+    /// The brokers that gave the order back, the earliest first.
+    pub from: Vec<String>,
+    /// Whether some broker did not answer, so that a move may be missing.
+    pub partial: bool,
+}
+
+/// The verdicts on a job as far as the brokers gave them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdicts<V> {
+    /// The verdict of every runner of the brokers that answered; `None` when none was given.
+    pub fits: Option<Vec<V>>,
+    /// The brokers whose answer is still awaited; a live event of the broker announces it.
+    pub pending: Vec<String>,
+    /// The brokers that gave no answer.
+    pub unanswered: Vec<String>,
+}
+
+impl<V> From<Option<Vec<V>>> for Verdicts<V> {
+    fn from(fits: Option<Vec<V>>) -> Verdicts<V> {
+        Verdicts {
+            fits,
+            pending: Vec::new(),
+            unanswered: Vec::new(),
+        }
+    }
+}
+
 /// Which finished runs the history shows; an unset field does not narrow it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistorySearch {
@@ -37,7 +67,8 @@ pub struct HistorySearch {
     pub zone: Option<String>,
     /// Exactly this broker.
     pub broker: Option<String>,
-    /// Exactly this result: `passed`, `failed`, `timeout`, `cancelled`, `rejected` or `lost`.
+    /// Exactly this result: `passed`, `failed`, `timeout`, `cancelled`, `rejected`,
+    /// `moved` or `lost`.
     pub result: Option<String>,
     /// Only runs queued within this many seconds before now.
     pub period_s: Option<u64>,
@@ -125,10 +156,18 @@ pub trait DataSource: Send + Sync {
     /// The saved log of a job (from the broker, else the hub's copy).
     async fn log(&self, job: &JobId) -> Result<Vec<u8>, DataError>;
 
-    /// The verdict of every runner on `job`, from the broker that has it, as the runners are
-    /// now; `None` when that broker gives none (an older broker, or a reader who may not see
-    /// the fields of the order), [`DataError::NotFound`] when no reachable broker has the job.
-    async fn explain(&self, job: &JobId) -> Result<Option<Vec<Self::Verdict>>, DataError>;
+    /// The verdict of every runner on `job`, as the runners are now; without verdicts when the
+    /// broker that has the job gives none (an older broker, or a reader who may not see the
+    /// fields of the order) or is still awaited, [`DataError::NotFound`] when no reachable
+    /// broker has the job.
+    async fn explain(&self, job: &JobId) -> Result<Verdicts<Self::Verdict>, DataError>;
+
+    /// The brokers that gave `job` of the client `client_label` back to be placed at another one,
+    /// the earliest first. A source that keeps no moves gives none, which this default does.
+    async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {
+        let _ = (job, client_label);
+        Ok(OrderMoves::default())
+    }
 
     /// The load of the last `query.period_s` seconds as the JSON the load tab shows. A source
     /// that does not serve statistics answers [`DataError::Unavailable`], which this default does.

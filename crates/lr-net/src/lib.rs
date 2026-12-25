@@ -25,6 +25,7 @@ mod registry;
 mod slots;
 mod stream;
 mod tls;
+mod unsent;
 
 #[cfg(windows)]
 mod acl_windows;
@@ -70,3 +71,4 @@ pub use tls::{
     channel_binding, pinned_client_config, provider, server_name, BrokerIdentity, CERT_FILE,
     EXPORTER_LABEL, KEY_FILE,
 };
+pub use unsent::SocketWarnings;

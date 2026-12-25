@@ -7,6 +7,7 @@ mod caps;
 mod card_rows;
 mod common;
 mod dashboard;
+mod ending;
 mod frame;
 mod hub;
 mod ipc;
@@ -27,6 +28,7 @@ pub use caps::{
 pub use card_rows::{CardRow, CardTone};
 pub use common::*;
 pub use dashboard::*;
+pub use ending::ending_words;
 pub use frame::{
     decode, decode_for_peer, encode, encode_frame, parse_prefix, read_frame, receive, write_frame,
     DecodeError, FrameError, Message, PeerKind, Received, ADMIN_TYPES, FRAME_LIMIT, PREFIX_LEN,

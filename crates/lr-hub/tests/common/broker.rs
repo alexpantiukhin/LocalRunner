@@ -1,10 +1,11 @@
 use lr_abstractions::fakes::FakeNetwork;
 use lr_abstractions::{Frame, Listener, Peer, PeerAccess, Transport};
-use lr_core::{Endpoint, JobId, JobState, MachineRef, Timestamp, Zone};
+use lr_core::{Endpoint, JobId, JobState, Leftover, MachineRef, Timestamp, Zone};
 use lr_proto::{
-    decode, Accepted, BrokerLoad, BrokerToHub, CapabilitiesReply, Chunk, HubCancel, HubToBroker,
-    IntakeRefusal, JobResult, NotWaiting, Order, ProtocolError, ReasonCode, Rejected, Returned,
-    RunnerCaps, StartedNotice, Welcome, WireCapabilities, PROTOCOL_VERSION,
+    decode, Accepted, BrokerLoad, BrokerToHub, CapabilitiesQuery, CapabilitiesReply, Chunk,
+    HubCancel, HubToBroker, IntakeRefusal, JobResult, NotWaiting, Order, ProtocolError, ReasonCode,
+    Rejected, Returned, RunnerCaps, StartedNotice, Welcome, WindowLoad, WireCapabilities,
+    PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,14 @@ pub struct Script {
     pub refusal: Option<IntakeRefusal>,
     pub on_withdraw: OnWithdraw,
     pub load: Option<BrokerLoad>,
+    pub more_loads: Vec<WindowLoad>,
+    pub leftover: Option<Leftover>,
+    pub capacity: Option<usize>,
+}
+
+fn more_loads(q: &CapabilitiesQuery, script: &Script) -> Vec<WindowLoad> {
+    let asked = |l: &&WindowLoad| q.more_windows_s.contains(&l.window_s);
+    script.more_loads.iter().filter(asked).cloned().collect()
 }
 
 pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
@@ -55,6 +64,7 @@ pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
         accept_min_free_disk_mb: None,
         cache_max_mb: None,
         cache_used_mb: None,
+        cache_free_mb: None,
         service_mem_mb: Default::default(),
         commands: Default::default(),
         enforcement: None,
@@ -80,6 +90,9 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            more_loads: Vec::new(),
+            leftover: None,
+            capacity: None,
         }
     }
 
@@ -98,6 +111,9 @@ impl Script {
             refusal: None,
             on_withdraw: OnWithdraw::Ignore,
             load: None,
+            more_loads: Vec::new(),
+            leftover: None,
+            capacity: None,
         }
     }
 
@@ -112,6 +128,13 @@ impl Script {
             code,
             detail: detail.into(),
         });
+        self
+    }
+
+    /// The broker starts at most `capacity` orders at a time: the probe is answered from the
+    /// orders it holds then, as a broker that plans each order as it comes.
+    pub fn capacity(mut self, capacity: usize) -> Script {
+        self.capacity = Some(capacity);
         self
     }
 
@@ -134,6 +157,7 @@ struct State {
     conn: Option<Arc<dyn Transport>>,
     seq: BTreeMap<JobId, u64>,
     zone: Option<Zone>,
+    held: BTreeSet<JobId>,
 }
 
 #[derive(Clone)]
@@ -244,19 +268,24 @@ impl FakeBroker {
                 state.received.push(msg.clone());
                 if let HubToBroker::Order(o) = &msg {
                     state.seq.remove(&o.job);
+                    state.held.insert(o.job.clone());
                 }
             }
             self.touch();
             let script = self.script();
             match msg {
                 HubToBroker::CapabilitiesQuery(q) if script.answer_queries => {
+                    let held = self.state.lock().unwrap().held.len();
+                    let start_now = script.capacity.map(|c| held < c).or(script.start_now);
                     let reply = BrokerToHub::CapabilitiesReply(CapabilitiesReply {
                         req: q.req,
                         zone: zone.unwrap_or(Zone::Remote),
                         runners: script.runners.clone(),
-                        start_now: q.probe.as_ref().and(script.start_now),
+                        start_now: q.probe.as_ref().and(start_now),
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
                         load: q.load_window_s.and(script.load.clone()),
+                        more_loads: more_loads(&q, &script),
+                        leftover: q.probe.as_ref().and(script.leftover),
                     });
                     Self::reply(&t, &reply).await;
                 }
@@ -271,6 +300,7 @@ impl FakeBroker {
                         Self::reply(&t, &a).await;
                     }
                     OnOrder::Reject(code, detail) => {
+                        self.state.lock().unwrap().held.remove(&o.job);
                         let r = BrokerToHub::Rejected(Rejected {
                             job: o.job.clone(),
                             order_seq: o.seq,
@@ -282,6 +312,7 @@ impl FakeBroker {
                     OnOrder::Silent => {}
                 },
                 HubToBroker::Withdraw(w) if script.on_withdraw == OnWithdraw::Return => {
+                    self.state.lock().unwrap().held.remove(&w.job);
                     let seq = self.next_seq(&w.job);
                     let back = BrokerToHub::Returned(Returned {
                         job: w.job,
@@ -330,6 +361,16 @@ impl FakeBroker {
             .into_iter()
             .filter_map(|m| match m {
                 HubToBroker::Cancel(c) => Some(c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn withdrawn(&self) -> BTreeSet<JobId> {
+        self.received()
+            .into_iter()
+            .filter_map(|m| match m {
+                HubToBroker::Withdraw(w) => Some(w.job),
                 _ => None,
             })
             .collect()

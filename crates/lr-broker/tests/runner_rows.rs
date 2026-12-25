@@ -112,6 +112,7 @@ async fn after_a_restart_runners_are_offline_with_the_pool_as_capacity_and_remot
             req: 1,
             probe: None,
             load_window_s: None,
+            more_windows_s: Vec::new(),
         }))
         .await;
     let zone = loop {
@@ -142,6 +143,7 @@ async fn after_a_restart_runners_are_offline_with_the_pool_as_capacity_and_remot
         req: 2,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     }))
     .await;
     let reply = loop {

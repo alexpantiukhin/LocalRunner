@@ -104,6 +104,7 @@ fn messages_are_tagged_by_type_in_snake_case() {
             req: 1,
             probe: None,
             load_window_s: None,
+            more_windows_s: Vec::new(),
         })),
         "capabilities_query"
     );
@@ -308,7 +309,9 @@ fn link_reply_without_since_parses() {
             connected: true,
             since: None,
             config_hash: None,
-            running_job: None
+            running_job: None,
+            version: None,
+            secrets: Default::default()
         }
     );
 }

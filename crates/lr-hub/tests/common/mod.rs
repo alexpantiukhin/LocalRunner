@@ -128,10 +128,20 @@ pub fn repo_root() -> PathBuf {
     }
 }
 
-pub async fn settle() {
-    for _ in 0..3000 {
-        tokio::task::yield_now().await;
+struct Resume;
+
+impl Drop for Resume {
+    fn drop(&mut self) {
+        tokio::time::resume();
     }
+}
+
+/// Returns once every other task waits: a paused clock reaches the end of the sleep only when
+/// the runtime has nothing left to run.
+pub async fn settle() {
+    tokio::time::pause();
+    let _resume = Resume;
+    tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
 const STRIDE_S: u64 = 5;
@@ -182,12 +192,6 @@ pub async fn until_any(bs: &[&FakeBroker], what: &str, cond: impl FnMut() -> boo
     wait_on(bs.iter().map(|b| b.changes()).collect(), what, cond).await;
 }
 
-async fn yields(n: usize) {
-    for _ in 0..n {
-        tokio::task::yield_now().await;
-    }
-}
-
 pub fn identity(label: &str) -> Identity {
     Identity {
         label: label.into(),
@@ -203,6 +207,12 @@ pub fn identity(label: &str) -> Identity {
         source: Source::Session,
     }
 }
+
+pub fn staged(list: &str) -> lr_hub::HubPolicy {
+    lr_hub::parse_hub_policy(&format!("[brokers]\nstage = {list}")).unwrap()
+}
+
+pub const MOST_RUNNERS: &str = r#"[{ by = "zone", order = ["local", "lan", "remote"] }, { by = "resources", prefer = "largest", measure = "runners" }]"#;
 
 pub fn submit(profile: &str, platform: Option<&str>) -> SubmitRequest {
     SubmitRequest {
@@ -243,6 +253,7 @@ pub struct Rig {
     pub policy: HubPolicy,
     pub local: bool,
     pub hub_clock: Option<ManualClock>,
+    pub log_read_bytes: usize,
 }
 
 impl Rig {
@@ -273,6 +284,7 @@ impl Rig {
             policy: HubPolicy::default(),
             local: false,
             hub_clock: None,
+            log_read_bytes: lr_hub::LOG_READ_BYTES,
         }
     }
 
@@ -318,6 +330,7 @@ impl Rig {
             meter: self.meter.clone(),
             policy: self.policy.clone(),
             name: "laptop".into(),
+            log_read_bytes: self.log_read_bytes,
         }
     }
 
@@ -420,8 +433,9 @@ impl Cli {
 
     pub async fn recv_frame(&self) -> Option<Frame> {
         tokio::select! {
+            biased;
             r = self.t.recv() => r.ok(),
-            _ = yields(30000) => None,
+            _ = settle() => None,
         }
     }
 

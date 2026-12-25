@@ -17,6 +17,7 @@ fn detail() -> JobDetail {
         secrets: vec!["registry_auth".into()],
         cancelled_by: None,
         wait_reason: Some("runner busy".into()),
+        cancel_text: None,
         needs: None,
     }
 }
@@ -54,6 +55,8 @@ fn snapshot() -> DashboardSnapshot {
                 priority: None,
                 requested: None,
                 needs: Vec::new(),
+                ending: None,
+                moved_from: Vec::new(),
             })
             .collect(),
         runners: vec![BrokerRunners {
@@ -66,7 +69,18 @@ fn snapshot() -> DashboardSnapshot {
             },
             runners: vec![runner_info()],
             stale: true,
-            note: None,
+            note: Some("still waiting for its answer".into()),
+            pending: true,
+        }],
+        history_silent: vec![SilentBroker {
+            broker: "home".into(),
+            note: "no connection".into(),
+            pending: false,
+        }],
+        queue_silent: vec![SilentBroker {
+            broker: "home".into(),
+            note: "still waiting for its answer".into(),
+            pending: true,
         }],
         runner_cards: vec![RunnerCardRows {
             broker: "home".into(),
@@ -80,6 +94,8 @@ fn snapshot() -> DashboardSnapshot {
             offset: 100,
             limit: 100,
             total: 250,
+            approximate: false,
+            partial: true,
         }),
         queue_count: Some(GridCount {
             shown: 50,
@@ -129,6 +145,27 @@ fn a_job_row_of_an_older_hub_and_a_list_of_a_newer_one_still_read() {
     runners.as_object_mut().unwrap().remove("stale");
     let runners: BrokerRunners = serde_json::from_value(runners).unwrap();
     assert!(!runners.stale);
+}
+
+#[test]
+fn the_marks_of_an_awaited_broker_are_optional_and_left_out_when_unset() {
+    let mut json = serde_json::to_value(snapshot()).unwrap();
+    assert_eq!(json["queue_silent"][0]["pending"], true);
+    assert_eq!(json["runners"][0]["pending"], true);
+    assert_eq!(json["history_page"]["partial"], true);
+    assert!(json["history_silent"][0].get("pending").is_none());
+    json.as_object_mut().unwrap().remove("queue_silent");
+    for (of, mark) in [("runners", "pending"), ("history_page", "partial")] {
+        let place = match of {
+            "runners" => &mut json[of][0],
+            _ => &mut json[of],
+        };
+        place.as_object_mut().unwrap().remove(mark);
+    }
+    let old: DashboardSnapshot = serde_json::from_value(json).unwrap();
+    assert!(old.queue_silent.is_empty());
+    assert!(!old.runners[0].pending);
+    assert!(!old.history_page.unwrap().partial);
 }
 
 #[test]

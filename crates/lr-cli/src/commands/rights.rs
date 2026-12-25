@@ -276,7 +276,19 @@ pub fn run_with_rights_consent(
     yes: bool,
     run: impl FnOnce() -> Result<i32, String>,
 ) -> Result<i32, String> {
-    let exe = this_binary()?;
+    run_with_rights_from(&this_binary()?, need, session, args, yes, run)
+}
+
+/// [`run_with_rights_consent`] that re-runs, and names in the line to run by hand, the binary
+/// `exe` instead of this one: `upgrade` runs from a temporary folder that is removed after it.
+pub fn run_with_rights_from(
+    exe: &Path,
+    need: &Need<'_>,
+    session: &Session,
+    args: &[String],
+    yes: bool,
+    run: impl FnOnce() -> Result<i32, String>,
+) -> Result<i32, String> {
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
     let mut err = std::io::stderr();
@@ -287,7 +299,7 @@ pub fn run_with_rights_consent(
         &mut console,
         &OsElevator,
         Os::current(),
-        &exe,
+        exe,
         None,
         yes,
         &mut err,

@@ -5,6 +5,7 @@ use crate::listen_addr::ListenAddr;
 use crate::slots::{Limits, Slot, Slots};
 use crate::stream::StreamTransport;
 use crate::tls::{channel_binding, BrokerIdentity};
+use crate::unsent::{bound_unsent, SocketWarnings};
 use async_trait::async_trait;
 use lr_abstractions::{Listener, Peer, PeerAccess, Transport, TransportError};
 use lr_core::Endpoint;
@@ -51,6 +52,7 @@ struct Shared {
     own: Fingerprint,
     gate: Arc<dyn KeyGate>,
     slots: Arc<Slots>,
+    warnings: Arc<SocketWarnings>,
 }
 
 impl TlsListener {
@@ -64,12 +66,33 @@ impl TlsListener {
         TlsListener::bind_with(addr, identity, gate, Limits::default()).await
     }
 
+    /// Like [`TlsListener::bind`], reporting refused socket options to `warnings`.
+    pub async fn bind_warned(
+        addr: ListenAddr,
+        identity: &BrokerIdentity,
+        gate: Arc<dyn KeyGate>,
+        warnings: Arc<SocketWarnings>,
+    ) -> Result<TlsListener, NetError> {
+        TlsListener::bind_all(addr, identity, gate, Limits::default(), warnings).await
+    }
+
     /// Like [`TlsListener::bind`] with explicit limits.
     pub async fn bind_with(
         addr: ListenAddr,
         identity: &BrokerIdentity,
         gate: Arc<dyn KeyGate>,
         limits: Limits,
+    ) -> Result<TlsListener, NetError> {
+        let silent = Arc::new(SocketWarnings::silent());
+        TlsListener::bind_all(addr, identity, gate, limits, silent).await
+    }
+
+    async fn bind_all(
+        addr: ListenAddr,
+        identity: &BrokerIdentity,
+        gate: Arc<dyn KeyGate>,
+        limits: Limits,
+        warnings: Arc<SocketWarnings>,
     ) -> Result<TlsListener, NetError> {
         let tcp = TcpListener::bind(addr.socket_addr()).await?;
         let local = tcp.local_addr()?;
@@ -80,6 +103,7 @@ impl TlsListener {
             own: identity.fingerprint(),
             gate,
             slots,
+            warnings,
         });
         let (tx, rx) = mpsc::channel(1);
         let (released_tx, released) = watch::channel(false);
@@ -161,6 +185,7 @@ async fn handshake(
     shared: &Shared,
 ) -> Option<StreamTransport> {
     let _ = stream.set_nodelay(true);
+    bound_unsent(&stream, &shared.warnings);
     let mut tls = shared.acceptor.accept(stream).await.ok()?;
     let binding = channel_binding(tls.get_ref().1).ok()?;
     let gate = JoiningGate {

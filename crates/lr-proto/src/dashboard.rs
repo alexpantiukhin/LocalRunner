@@ -58,6 +58,25 @@ pub struct DashboardJob {
     /// The waiting slot of an unmanaged runner this queued row stands for; absent for a job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_slot: Option<WaitingSlot>,
+    /// How the job ended in words, as [`crate::ending_words`]; absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+    /// The brokers that gave the order back before this record, the earliest first, as far as
+    /// the history that was read shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_from: Vec<String>,
+}
+
+/// A broker whose part of a view could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilentBroker {
+    /// Broker name.
+    pub broker: String,
+    /// Why it was not read.
+    pub note: String,
+    /// The answer is still awaited: it is added when it comes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// The runners of one broker with its pool load.
@@ -76,6 +95,9 @@ pub struct BrokerRunners {
     /// Why the values are not fresh (`no answer in 3 s`); absent when they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The broker is reachable and its answer is still awaited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// Everything the dashboard page shows at one moment (spec 9.1, 9.3); one model feeds the
@@ -102,6 +124,13 @@ pub struct DashboardSnapshot {
     /// the brokers do not report the total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_count: Option<GridCount>,
+    /// The brokers whose finished runs are missing here or are the last known ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_silent: Vec<SilentBroker>,
+    /// The reachable brokers whose running and queued jobs are missing here or are the last known
+    /// ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue_silent: Vec<SilentBroker>,
 }
 
 /// The card of one runner as rows, built once for the CLI and the dashboard.
@@ -125,6 +154,13 @@ pub struct HistoryPage {
     pub limit: u64,
     /// Runs of all brokers that the search matches.
     pub total: u64,
+    /// Whether `total` is only an upper bound: records of moved orders that were not matched
+    /// with their final record are counted in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+    /// Whether `total` counts only the brokers that answered: some of the brokers asked did not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// A grid that a hard limit may have cut: the rows it shows and the rows there are.

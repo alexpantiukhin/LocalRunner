@@ -3,8 +3,8 @@ use crate::condition::Condition;
 use crate::model::{Timestamp, Zone};
 use crate::queue::{ClientView, Order, QueueEntry, RunnerView, ServeLog};
 use crate::ranking::Ranked;
-use crate::routing::sort_by_preference;
-use crate::scheduler::{PoolLimits, Reject, Scheduler, Wait};
+use crate::routing::{sort_by_preference, sort_by_stages};
+use crate::scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 use crate::strategy::dispatch_order;
 use std::str::FromStr;
 
@@ -142,12 +142,20 @@ pub trait Policy {
     fn gate(&self, entry: &QueueEntry, running: &[&QueueEntry]) -> Result<(), Wait>;
     /// `[pool]` budget.
     fn pool(&self) -> &PoolLimits;
-    /// The suitable runners of `entry`, the most preferred first.
+    /// The suitable runners of `entry`, the most preferred first, while `free` of the pool is
+    /// free and the order takes `mem_on` MB on a runner.
     fn rank_runners<'a>(
         &self,
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
+        free: Free,
+        mem_on: &dyn Fn(&RunnerView) -> u64,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>>;
+    /// Memory `entry` takes on `runner`, in MB, with the services it would start there.
+    fn order_mem_mb(&self, entry: &QueueEntry, runner: &RunnerView) -> u64 {
+        let _ = runner;
+        entry.order.requirements.mem_mb
+    }
     /// What set the runner order of `entry`: a rule or the default list; `None` when neither
     /// applies.
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
@@ -422,10 +430,17 @@ impl Policy for RulePolicy {
         &self,
         entry: &QueueEntry,
         mut candidates: Vec<(&'a RunnerView, Zone)>,
+        free: Free,
+        mem_on: &dyn Fn(&RunnerView) -> u64,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
-        let (order, reason) = self.chosen_runner_order(entry);
-        let reason = reason.unwrap_or_else(|| "zone, memory, cores, name".to_string());
+        let (order, _) = self.chosen_runner_order(entry);
+        let reason = self
+            .runner_order_reason(entry)
+            .unwrap_or_else(|| "zone, memory, cores, name".to_string());
         sort_by_preference(&mut candidates, &self.runner_zone_order);
+        let stages = &entry.order.runner_stages;
+        let cpu = entry.order.requirements.cpu;
+        sort_by_stages(&mut candidates, stages, &self.pool, free, mem_on, cpu);
         candidates.sort_by_key(|(runner, _)| {
             order
                 .iter()
@@ -442,7 +457,17 @@ impl Policy for RulePolicy {
     }
 
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
-        self.chosen_runner_order(entry).1
+        let own = self.chosen_runner_order(entry).1;
+        let stages = &entry.order.runner_stages;
+        if stages.is_empty() {
+            return own;
+        }
+        let stages: Vec<String> = stages.iter().map(ToString::to_string).collect();
+        let stages = format!("stages of the hub: {}", stages.join("; "));
+        Some(match own {
+            Some(own) => format!("{own}, then {stages}"),
+            None => stages,
+        })
     }
 
     fn group_of(&self, client: &ClientView) -> String {

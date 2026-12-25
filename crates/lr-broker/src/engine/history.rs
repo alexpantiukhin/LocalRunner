@@ -4,10 +4,14 @@ use crate::api::{
     detail_of, mask_detail, mask_summary, record_summary, wire_source, Access, Viewer,
 };
 use lr_abstractions::{JobFilter, JobRecord};
-use lr_proto::{HistoryFilter, JobDetail, JobSummary, ReadReply, RunKind, WireSource};
+use lr_proto::{HistoryFilter, JobDetail, JobSummary, ReadReply, ReasonCode, RunKind, WireSource};
 
 fn start_of(f: &HistoryFilter) -> Option<String> {
     f.offset.map(|o| o.to_string()).or_else(|| f.cursor.clone())
+}
+
+fn gave_back(s: &JobSummary) -> bool {
+    s.state.is_final() && s.reason == Some(ReasonCode::Moved)
 }
 
 impl Engine {
@@ -55,7 +59,8 @@ impl Engine {
                     .profile
                     .as_ref()
                     .is_none_or(|p| s.profile.as_ref() == Some(p));
-                (profile_ok && passes(&f.project, &f.source, &f.label, &s, source))
+                let wanted = f.moved.is_none_or(|w| w == gave_back(&s));
+                (wanted && profile_ok && passes(&f.project, &f.source, &f.label, &s, source))
                     .then_some((rec, a, s))
             })
             .collect())
@@ -65,12 +70,14 @@ impl Engine {
         match self.visible_runs(viewer, &f).await {
             Ok(runs) => {
                 let total = runs.len() as u64;
+                let moved = runs.iter().filter(|(_, _, s)| gave_back(s)).count() as u64;
                 let jobs = runs.into_iter().map(|(_, _, s)| s).collect();
                 let (jobs, next) = page(jobs, &start_of(&f), f.effective_limit());
                 ReadReply::History {
                     jobs,
                     next,
                     total: Some(total),
+                    moved: Some(moved),
                 }
             }
             Err(reply) => reply,
@@ -81,6 +88,7 @@ impl Engine {
         match self.visible_runs(viewer, &f).await {
             Ok(runs) => {
                 let total = runs.len() as u64;
+                let moved = runs.iter().filter(|(_, _, s)| gave_back(s)).count() as u64;
                 let (runs, next) = page(runs, &start_of(&f), f.effective_limit());
                 let jobs: Vec<JobDetail> = runs
                     .into_iter()
@@ -93,6 +101,7 @@ impl Engine {
                     jobs,
                     next,
                     total: Some(total),
+                    moved: Some(moved),
                 }
             }
             Err(reply) => reply,

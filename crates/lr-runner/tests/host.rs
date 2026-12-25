@@ -362,3 +362,14 @@ async fn unreadable_reservation_refuses_rather_than_counting_zero() {
     );
     assert_eq!(rig.files.file(&ledger().join("runner-a.mb")), None);
 }
+
+#[tokio::test]
+async fn capabilities_report_the_free_disk_of_the_cache_volume() {
+    let rig = Rig::new();
+    rig.disk.set(Path::new("/"), 2000);
+    rig.disk.set(&state_dir().join("cache"), 68_000);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    let caps = b.hello.capabilities.clone().expect("runner capabilities");
+    assert_eq!((caps.disk_mb, caps.cache_free_mb), (2000, Some(68_000)));
+}

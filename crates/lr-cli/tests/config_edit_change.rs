@@ -16,6 +16,7 @@ fn scratch(name: &str) -> (Layout, PathBuf) {
 fn change(path: PathBuf, before: &str, after: &str) -> Change {
     Change {
         path,
+        copied_from: None,
         before: before.into(),
         after: after.into(),
         warnings: Vec::new(),
@@ -122,12 +123,12 @@ fn widens_lists_allow_elevated() {
 fn plan_reads_a_missing_file_as_empty() {
     let (layout, dir) = scratch("missing");
     let c = plan(&layout, &Target::Hub, |d| {
-        d.set("brokers.strategy", "least_loaded", false)
+        d.set("brokers.order", "[\"office\"]", false)
     })
     .unwrap();
     assert_eq!(c.before, "");
     assert_eq!(c.path, dir.join("hub-policy.toml"));
-    assert!(c.after.contains("least_loaded"));
+    assert!(c.after.contains("office"));
 }
 
 #[test]
@@ -280,4 +281,23 @@ fn accepted_risks_is_set_as_a_top_level_array_and_an_unknown_risk_is_refused() {
         d.set("accepted_risks", "[\"anything\"]", false)
     })
     .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_own_copy_takes_the_permissions_of_the_template() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, dir) = scratch("copymode");
+    let template = dir.join("runner.toml");
+    std::fs::write(&template, "old\n").unwrap();
+    std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let own = dir.join("runner").join("a").join("runner.toml");
+    let mut c = change(own.clone(), "old\n", "new\n");
+    c.copied_from = Some(template.clone());
+    let clock = ManualClock::new(Timestamp(1_795_459_151_000));
+    assert_eq!(write(&c, &clock).unwrap(), own, "nothing to back up");
+    let mode = std::fs::metadata(&own).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "new\n");
+    assert_eq!(std::fs::read_to_string(&template).unwrap(), "old\n");
 }

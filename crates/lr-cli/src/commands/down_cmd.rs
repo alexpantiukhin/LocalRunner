@@ -7,6 +7,7 @@
 
 use super::confirm::{proceed, Console, Stdio, Strength};
 use super::stop_window::StopWindow;
+use super::upgrade_pool::{channel_failure, unset, LinkAnswer};
 use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
 use crate::os_service::{service_binary, service_installed, Os};
@@ -237,6 +238,28 @@ async fn runner(
     }
 }
 
+async fn link_at(address: &str) -> LinkAnswer {
+    let client = match IpcClient::connect(address, IpcChannel::RunnerControl).await {
+        Ok(client) => client,
+        Err(e) => return channel_failure(&e),
+    };
+    let reply = client.call::<_, ControlReply>(&RunnerControl::Status).await;
+    client.close().await;
+    match reply {
+        Ok(ControlReply::Link {
+            connected,
+            version,
+            secrets,
+            ..
+        }) => LinkAnswer::Link {
+            connected,
+            version,
+            unset_secrets: unset(&secrets),
+        },
+        _ => LinkAnswer::Silent,
+    }
+}
+
 async fn hub(layout: &Layout, principal: &str) -> Result<bool, String> {
     let address = layout.hub_ipc(principal);
     let c = match IpcClient::connect(&address, IpcChannel::Cli).await {
@@ -459,9 +482,9 @@ pub trait Roles: Send + Sync {
     async fn dashboard_running(&self) -> bool {
         false
     }
-    /// Starts the dashboard of this user in the background; the link it prints, or why it did
-    /// not start.
-    async fn start_dashboard(&self) -> Result<String, String> {
+    /// Starts the dashboard of this user in the background from binary `exe`; the link it
+    /// prints, or why it did not start.
+    async fn start_dashboard(&self, _exe: &Path) -> Result<String, String> {
         Err("this installation cannot start a dashboard".into())
     }
     /// Stops the broker as [`stop_broker`] does.
@@ -481,6 +504,15 @@ pub trait Roles: Send + Sync {
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         Vec::new()
     }
+    /// The unmanaged runners registered in the broker of this machine; `hub`: the hub runs and
+    /// can be asked.
+    async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
+        super::upgrade_hooks::Registrations::Known(Vec::new())
+    }
+    /// What the control channel of runner `name` says of its link to the broker.
+    async fn runner_link(&self, _name: &str) -> LinkAnswer {
+        LinkAnswer::Silent
+    }
     /// The OS service of runner `name` when one is installed: whether it runs (`None`: the
     /// service manager did not say); `None` without a service.
     async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
@@ -488,7 +520,7 @@ pub trait Roles: Send + Sync {
     }
     /// Starts the OS services of runners `names` again, asking for administrator rights once;
     /// the names that were started. The default starts none.
-    async fn start_runner_services(&self, _names: &[String]) -> Vec<String> {
+    async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
     /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
@@ -498,7 +530,7 @@ pub trait Roles: Send + Sync {
     }
     /// Replaces the binary of the broker OS service with this one and restarts the service,
     /// asking the OS for administrator rights; why the service was not updated as an error.
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {
         Ok(())
     }
     /// The roles of `layout` that answer now.
@@ -649,8 +681,27 @@ impl Roles for IpcRoles<'_> {
         }
     }
 
-    async fn start_dashboard(&self) -> Result<String, String> {
-        crate::dashboard::background_link(self.layout).await
+    async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {
+        crate::dashboard::background_link_from(self.layout, exe).await
+    }
+
+    async fn runner_link(&self, name: &str) -> LinkAnswer {
+        let answer = link_at(&self.layout.runner_ipc(&self.principal, name)).await;
+        if answer != LinkAnswer::Silent || self.runner_service(name).await.is_none() {
+            return answer;
+        }
+        let os = Os::current();
+        let runner = name.to_string();
+        let owner = ask_manager(None, move || {
+            crate::os_service::runner_service::service_principal(os, &runner)
+        })
+        .await;
+        match owner {
+            Some(owner) if owner != self.principal => {
+                link_at(&self.layout.runner_ipc(&owner, name)).await
+            }
+            _ => answer,
+        }
     }
 
     async fn stop_broker(&self) -> Result<Option<Vec<String>>, String> {
@@ -665,6 +716,10 @@ impl Roles for IpcRoles<'_> {
         super::upgrade_pool::all_runners(self.layout).await
     }
 
+    async fn unmanaged_runners(&self, hub: bool) -> super::upgrade_hooks::Registrations {
+        super::upgrade_hooks::registrations(self.layout, hub).await
+    }
+
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
         let os = Os::current();
         let name = name.to_string();
@@ -675,7 +730,7 @@ impl Roles for IpcRoles<'_> {
         .await
     }
 
-    async fn start_runner_services(&self, names: &[String]) -> Vec<String> {
+    async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let mut args = super::rights::layout_args(self.layout);
         args.extend(["runner".into(), "restart-service".into()]);
@@ -686,13 +741,11 @@ impl Roles for IpcRoles<'_> {
         };
         let names = names.to_vec();
         let yes = self.yes;
-        let by_hand = std::env::current_exe().map_or_else(
-            |_| "localrunner runner restart-service".to_string(),
-            |exe| crate::config_edit::elevated_command_line_as(Os::current(), &exe, &args, None),
-        );
+        let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
+        let exe = exe.to_path_buf();
         let restarted = names.clone();
         let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_consent(&need, &session, &args, yes, || {
+            super::rights::run_with_rights_from(&exe, &need, &session, &args, yes, || {
                 Ok(super::service_cmd::restart_runner_services_on(
                     &crate::os_service::OsSystem,
                     Os::current(),
@@ -722,14 +775,20 @@ impl Roles for IpcRoles<'_> {
         !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
     }
 
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, exe: &Path) -> Result<(), String> {
+        let exe = exe.to_path_buf();
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let layout = self.layout.clone();
         update_service_within(&lr_exec::SystemClock, &self.layout.root, move |window| {
             let args = update_service_args(&layout, window);
-            super::rights::run_with_rights_consent(&UPDATE_SERVICE, &session, &args, true, || {
-                super::service_cmd::update_service(false, Some(window))
-            })
+            super::rights::run_with_rights_from(
+                &exe,
+                &UPDATE_SERVICE,
+                &session,
+                &args,
+                true,
+                || super::service_cmd::update_service(false, Some(window)),
+            )
         })
         .await
     }

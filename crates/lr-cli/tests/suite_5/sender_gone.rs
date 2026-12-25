@@ -1,5 +1,5 @@
 use crate::common::hub_events::HANG;
-use crate::common::loopback::{layout, repo, until_ready, until_state};
+use crate::common::loopback::{layout, repo, until_ready, until_state, until_step_runs};
 use crate::common::TempDir;
 use lr_cli::roles::{start_broker, start_hub_timed, start_runners};
 use lr_core::{JobId, JobState};
@@ -83,7 +83,7 @@ async fn a_workflow_run_whose_step_is_killed_is_cancelled_by_the_reaper_with_sen
             break JobId(id.trim().to_string());
         }
     };
-    let running = until_state(&layout, &job, JobState::Running).await;
+    let running = until_step_runs(&layout, &job).await;
     assert_eq!(running.source, Some(WireSource::Github));
     assert_eq!(
         running.github_run_url.as_deref(),

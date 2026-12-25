@@ -242,14 +242,9 @@ async fn outbox_drops_chunks_over_the_limit_but_keeps_the_result() {
     r.acked(4).await;
     let mut back = h.local_hub("alex").await;
     back.sync().await;
-    let kinds: Vec<OutboxKind> = h
-        .store
-        .pending_results(ALEX)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let pending = h.store.pending_results(ALEX).await.unwrap();
+    let mut kinds: Vec<OutboxKind> = pending.iter().map(|e| e.kind).collect();
+    kinds.dedup();
     assert_eq!(
         kinds,
         vec![
@@ -258,6 +253,13 @@ async fn outbox_drops_chunks_over_the_limit_but_keeps_the_result() {
             OutboxKind::JobResult
         ]
     );
+    let chunks: usize = pending
+        .iter()
+        .filter(|e| e.kind == OutboxKind::Chunk)
+        .map(|e| e.payload.len())
+        .sum();
+    assert!(chunks > big.len(), "{chunks} bytes of output are kept");
+    assert!(chunks <= 1024 * 1024, "{chunks} bytes of output are kept");
     let log = h.store.read_log(&JobKey::new(ALEX, "j1")).await.unwrap();
     assert_eq!(log.len(), 2 * big.len());
 }

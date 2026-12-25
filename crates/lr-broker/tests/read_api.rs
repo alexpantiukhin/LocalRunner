@@ -44,6 +44,7 @@ async fn log_of(c: &mut Conn, job: &str) -> Result<String, ReadReply> {
             tail: None,
             follow: false,
             client: None,
+            small_frames: false,
         },
     }))
     .await;
@@ -601,6 +602,7 @@ async fn capabilities_query_reports_runner_zones_relative_to_the_hub() {
         req: 4,
         probe: None,
         load_window_s: None,
+        more_windows_s: Vec::new(),
     }))
     .await;
     let reply = loop {
@@ -869,8 +871,38 @@ async fn explain_gives_the_structured_detail_and_the_upper_bound_of_the_wait() {
             assert!(q.requested.is_some());
         }
     }
-    assert_eq!(line, Some(detail));
+    assert_eq!(line, Some(*detail));
     assert!(status.running[0].requested.is_some());
+}
+
+#[tokio::test]
+async fn explain_gives_the_parts_of_a_wait_apart_from_the_text() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    alex.send(&order("j1", req(512, 1, 600))).await;
+    alex.accepted().await;
+    r.assign().await;
+    r.send(&started("j1", 1)).await;
+    alex.send(&order_labelled("j2", req(512, 1, 300), &["work"]))
+        .await;
+    alex.accepted().await;
+    let ReadReply::Explain { wait, text, .. } = alex.read(explain_of("j2")).await else {
+        panic!("explain")
+    };
+    let wait = wait.expect("a waiting order has the parts of its wait");
+    assert!(
+        text.starts_with(&format!("waits: {} with order j1", wait.reason)),
+        "{text}"
+    );
+    assert!(!wait.reason.contains("order j1"), "{wait:?}");
+    assert_eq!(wait.labels, vec!["work"]);
+    assert!(wait.priority.is_some(), "{wait:?}");
+    assert_eq!(wait.routing, None);
+    let ReadReply::Explain { wait, .. } = alex.read(explain_of("j1")).await else {
+        panic!("explain")
+    };
+    assert_eq!(wait, None, "a running order has no wait");
 }
 
 #[tokio::test]
@@ -1052,13 +1084,19 @@ async fn history_offset_skips_runs_and_the_answer_counts_them_all() {
             ..HistoryFilter::default()
         })
     };
-    let ReadReply::History { jobs, next, total } = alex.read(page(1, Some(1))).await else {
+    let ReadReply::History {
+        jobs, next, total, ..
+    } = alex.read(page(1, Some(1))).await
+    else {
         panic!("history")
     };
     let ids: Vec<&str> = jobs.iter().map(|j| j.job.0.as_str()).collect();
     assert_eq!(ids, ["j2"], "the second most recently finished");
     assert_eq!((next.as_deref(), total), (Some("2"), Some(3)));
-    let ReadReply::History { jobs, next, total } = alex.read(page(2, Some(2))).await else {
+    let ReadReply::History {
+        jobs, next, total, ..
+    } = alex.read(page(2, Some(2))).await
+    else {
         panic!("history")
     };
     let ids: Vec<&str> = jobs.iter().map(|j| j.job.0.as_str()).collect();
@@ -1784,4 +1822,31 @@ async fn fits_of_an_order_no_runner_suits_give_each_runner_its_own_reason_only()
         );
         assert!(f.reasons.iter().any(|r| r.contains("gpu")), "{f:?}");
     }
+}
+
+#[tokio::test]
+async fn the_record_of_a_cancelled_order_carries_the_text_of_the_user() {
+    let h = Harness::start("");
+    let (_r, mut alex) = pool_with_jobs(&h).await;
+    alex.send(&cancel("j2", 2)).await;
+    cancel_acked(&mut alex).await;
+    let ReadReply::Job(shown) = alex.read(show("j2")).await else {
+        panic!("the record")
+    };
+    assert_eq!(shown.cancel_text.as_deref(), Some("stop"));
+    let ReadReply::Details { jobs, .. } = alex
+        .read(ReadRequest::HistoryDetails(HistoryFilter::default()))
+        .await
+    else {
+        panic!("details")
+    };
+    let j2 = jobs.iter().find(|d| d.summary.job.0 == "j2").unwrap();
+    assert_eq!(j2.cancel_text.as_deref(), Some("stop"));
+    let mut bob = h.local_hub("bob").await;
+    let ReadReply::Job(theirs) = bob.read(show("j2")).await else {
+        panic!("the record at summary visibility")
+    };
+    assert_eq!(theirs.summary.state, JobState::Cancelled);
+    assert_eq!(theirs.cancelled_by, None);
+    assert_eq!(theirs.cancel_text, None, "hidden with the canceller");
 }

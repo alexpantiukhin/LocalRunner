@@ -8,7 +8,7 @@ use crate::job::{
     Order, OrderSpec, Rejected, Returned, StartedNotice, StepResult, Withdraw, CHUNK_TEXT_LIMIT,
 };
 use crate::seq::{final_result, seq_from_one, Direction, Sequenced};
-use lr_core::{JobId, Timestamp, Zone};
+use lr_core::{JobId, Leftover, Timestamp, Zone};
 use serde::{Deserialize, Serialize};
 
 /// The hub asks which runners a broker has (spec 3.1).
@@ -25,7 +25,16 @@ pub struct CapabilitiesQuery {
     /// does not ask for it and from senders of an earlier minor version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_window_s: Option<u64>,
+    /// Further windows the load is wanted for, answered in `more_loads`. Absent when one window
+    /// is enough and from senders of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_windows_s: Vec<u64>,
 }
+
+/// The largest number of load windows of one [`CapabilitiesQuery`], `load_window_s` included:
+/// each one makes the broker read its stored runs. A hub policy that needs more is refused, and a
+/// broker leaves the windows above it unanswered.
+pub const MAX_LOAD_WINDOWS: usize = 8;
 
 /// One runner in a capabilities reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +74,24 @@ pub struct CapabilitiesReply {
     /// minor version and when the broker could not read its history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<BrokerLoad>,
+    /// The loads over `more_windows_s`. Absent from brokers of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_loads: Vec<WindowLoad>,
+    /// What is left once the order of the query runs: on the runner that would start it now, or,
+    /// when none would, on the runner the broker prefers for it, with an idle pool. Absent
+    /// without an order, when no connected runner suits it and from brokers of an earlier minor
+    /// version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftover: Option<Leftover>,
+}
+
+/// The load of a broker over one of the further windows of a query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowLoad {
+    /// The window, s.
+    pub window_s: u64,
+    /// The load.
+    pub load: BrokerLoad,
 }
 
 /// What a broker is doing now and did over the window of the query.

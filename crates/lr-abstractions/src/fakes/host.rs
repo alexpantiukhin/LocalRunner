@@ -35,6 +35,17 @@ impl DiskSpace for FakeDiskSpace {
             .max_by_key(|(root, _)| root.components().count())
             .map(|(_, free)| *free)
     }
+
+    fn same_volume(&self, a: &Path, b: &Path) -> Option<bool> {
+        let volumes = self.volumes.lock().unwrap();
+        let root_of = |path: &Path| {
+            volumes
+                .keys()
+                .filter(|root| path.starts_with(root))
+                .max_by_key(|root| root.components().count())
+        };
+        Some(root_of(a)? == root_of(b)?)
+    }
 }
 
 #[derive(Default)]

@@ -295,9 +295,33 @@ async fn exceeded_job_fails_with_the_resource_reason() {
     assert_eq!(r.reason, Some(ReasonCode::ResourceExceeded));
     assert_eq!(
         r.detail.as_deref(),
-        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; raise mem_mb in the profile")
+        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile")
     );
     assert_eq!(r.peak_mem_mb, Some(5200));
+}
+
+#[tokio::test]
+async fn a_job_held_at_the_ceiling_is_not_said_to_be_stopped() {
+    let mut rig = Rig::new();
+    rig.settings.enforce = Some(Enforce::Limit);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.script(
+        "job-1",
+        JobScript::new(vec![StepScript::new(Duration::ZERO, 0)]).exceeded(Exceeded {
+            resource: LimitedResource::Memory,
+            limit_mb: 5000,
+            declared_mb: Some(4000),
+            peak_mb: 5000,
+        }),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, job(4000, 0)).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(
+        r.detail.as_deref(),
+        Some("declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5000 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile")
+    );
 }
 
 #[tokio::test]
@@ -949,4 +973,53 @@ async fn a_foreign_entry_that_cannot_be_forgotten_still_counts_against_the_limit
     let _b = Broker::accept(&rig).await;
     rig.settle().await;
     assert!(!rig.files.exists(&cache_dir("mine")).await.unwrap());
+}
+
+async fn after_a_job_with_a_separate_cache_volume(job_mb: u64, cache_mb: u64) -> Rig {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.disk.set(Path::new("/"), job_mb);
+    rig.disk.set(&state_dir().join("cache"), cache_mb);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    run_one_job(&b, cached_job("target")).await;
+    rig
+}
+
+#[tokio::test]
+async fn low_free_space_is_measured_on_the_volume_of_the_cache_folder() {
+    let rig = after_a_job_with_a_separate_cache_volume(5000, 100).await;
+    assert!(!rig.files.exists(&cache_dir("unused")).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_full_job_volume_does_not_evict_the_cache_of_another_volume() {
+    let rig = after_a_job_with_a_separate_cache_volume(100, 5000).await;
+    assert!(rig.files.is_dir(&cache_dir("unused")));
+}
+
+#[tokio::test]
+async fn a_disk_failure_on_the_job_volume_keeps_the_cache_of_another_volume() {
+    let mut rig = Rig::new();
+    rig.settings.accept_min_free_disk_mb = Some(10_000);
+    rig.files.mkdir(Path::new("/w/tree"));
+    rig.disk.set(Path::new("/"), 100);
+    rig.disk.set(&state_dir().join("cache"), 5000);
+    rig.script(
+        "job-1",
+        JobScript::new(vec![
+            StepScript::new(Duration::ZERO, 1).output(b"write: No space left on device\n")
+        ]),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.settle().await;
+    index(&rig, "unused", 5, START).await;
+    b.assign("job-1", 1, job(0, 0)).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::DiskInsufficient));
+    assert!(rig.files.is_dir(&cache_dir("unused")));
 }

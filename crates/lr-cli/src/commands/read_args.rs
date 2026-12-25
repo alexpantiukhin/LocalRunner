@@ -5,6 +5,7 @@ use super::timefmt::{parse_since, Since};
 use super::SourceArg;
 use clap::{Args, Subcommand, ValueEnum};
 use lr_core::JobState;
+use regex::Regex;
 use std::path::PathBuf;
 
 /// `--result` of `history`.
@@ -57,6 +58,10 @@ pub struct ExplainArgs {
     /// Only this broker.
     #[arg(long)]
     pub broker: Option<String>,
+    /// Print the details of a wait: the runners that do not suit the order, each runner of the
+    /// other brokers, the priority, the choice of the broker and the meaning of the bound.
+    #[arg(long)]
+    pub verbose: bool,
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
@@ -179,13 +184,23 @@ pub struct LogArgs {
     pub tail: Option<u64>,
     /// The whole log, nothing cut and nothing filtered: what `log` prints without `--tail`,
     /// said outright (also for the log of a remote broker).
-    #[arg(long, conflicts_with_all = ["tail", "grep"])]
+    #[arg(long, conflicts_with_all = ["tail", "search"])]
     pub full: bool,
     /// Only the lines that contain this text, with `--around` lines of context.
-    #[arg(long, value_name = "TEXT", conflicts_with = "follow")]
+    #[arg(long, value_name = "TEXT", group = "search", conflicts_with = "follow")]
     pub grep: Option<String>,
-    /// With `--grep`: this many lines before and after each match.
-    #[arg(long, value_name = "N", requires = "grep", default_value_t = 0)]
+    /// Only the lines this regular expression matches, with `--around` lines of context;
+    /// `(?i)` ignores case.
+    #[arg(
+        long,
+        value_name = "PATTERN",
+        group = "search",
+        conflicts_with = "follow",
+        value_parser = Regex::new
+    )]
+    pub regex: Option<Regex>,
+    /// With `--grep` or `--regex`: this many lines before and after each match.
+    #[arg(long, value_name = "N", requires = "search", default_value_t = 0)]
     pub around: usize,
     /// Keep following the log of a running job until it ends.
     #[arg(short = 'f', long)]
@@ -194,7 +209,7 @@ pub struct LogArgs {
     #[arg(long)]
     pub broker: Option<String>,
     /// Print JSON lines `{job, text, end: false}`, then `{job, broker, end: true, profile, args}`
-    /// (no `profile` and `args` with `--grep`).
+    /// (no `profile` and `args` with `--grep` or `--regex`).
     #[arg(long)]
     pub json: bool,
 }

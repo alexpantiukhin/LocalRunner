@@ -33,6 +33,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
             offset: Some(40),
             mine: true,
             kind: Some(RunKind::Slot),
+            moved: Some(false),
         }),
         ReadRequest::HistoryShow {
             job: job(1),
@@ -48,6 +49,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
             tail: Some(50),
             follow: true,
             client: None,
+            small_frames: true,
         },
         ReadRequest::Stats(StatsFilter {
             client: None,
@@ -121,6 +123,7 @@ pub fn read_replies() -> Vec<ReadReply> {
             jobs: vec![summary()],
             next: None,
             total: None,
+            moved: None,
         },
         ReadReply::Job(Box::new(JobDetail {
             runner_os: None,
@@ -134,12 +137,13 @@ pub fn read_replies() -> Vec<ReadReply> {
             secrets: vec!["registry_auth".into()],
             cancelled_by: Some("dashboard:alex".into()),
             wait_reason: None,
+            cancel_text: None,
             needs: None,
         })),
         ReadReply::Explain {
             job: job(1),
             text: "waits for rule 2".into(),
-            detail: Some(lr_proto::WaitDetail {
+            detail: Some(Box::new(lr_proto::WaitDetail {
                 blocking: vec![lr_proto::BlockingJob {
                     slot: None,
                     job: job(2),
@@ -152,13 +156,18 @@ pub fn read_replies() -> Vec<ReadReply> {
                 unnamed: 1,
                 bound_s: 3000,
                 typical_s: None,
-            }),
+            })),
             fits: Some(vec![lr_proto::RunnerFit {
                 runner: "r1".into(),
                 fits: false,
                 reasons: vec!["adb not found".into()],
                 state: RunnerLiveness::Offline,
             }]),
+            wait: Some(Box::new(lr_proto::WaitParts {
+                reason: "the runner is busy".into(),
+                labels: vec!["work".into()],
+                ..Default::default()
+            })),
         },
         ReadReply::Fits {
             fits: vec![lr_proto::RunnerFit {

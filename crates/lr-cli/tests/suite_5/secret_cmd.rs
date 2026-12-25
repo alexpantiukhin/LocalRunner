@@ -125,6 +125,217 @@ async fn remove_takes_the_entry_out_and_deletes_its_file() {
     assert!(!toml.contains("TOKEN"), "{toml}");
 }
 
+fn two_runners(dir: &TempDir) -> Layout {
+    let layout = with_runner(dir);
+    std::fs::create_dir_all(layout.runner_dir("r2")).unwrap();
+    std::fs::write(layout.config_file("runner.toml"), RUNNER).unwrap();
+    layout
+}
+
+async fn remove(layout: &Layout, runner: &str, name: &str) -> (Result<i32, String>, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = remove_with(
+        layout,
+        runner,
+        name,
+        false,
+        false,
+        false,
+        &FakeElevator::new(Ok(0)),
+        &FakeControl::new(false, false),
+        &mut out,
+        &mut err,
+    )
+    .await;
+    (code, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn a_secret_of_a_runner_without_an_own_copy_does_not_reach_its_sibling() {
+    let dir = TempDir::new("secret-sibling");
+    let layout = two_runners(&dir);
+    let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "s3cret").await;
+    assert_eq!(code, Ok(0), "{out}");
+    let own = layout.runner_dir("r1").join("runner.toml");
+    assert!(std::fs::read_to_string(own).unwrap().contains("TOKEN"));
+    let template = layout.config_file("runner.toml");
+    assert_eq!(std::fs::read_to_string(template).unwrap(), RUNNER);
+    assert!(!layout.runner_dir("r2").join("runner.toml").exists());
+}
+
+#[tokio::test]
+async fn a_secret_of_an_unknown_runner_is_refused_before_its_value_is_written() {
+    let dir = TempDir::new("secret-unknown");
+    let layout = two_runners(&dir);
+    let mut a = args("TOKEN", ValueSource::Stdin);
+    a.runner = "r11".into();
+    let (code, _) = set(&layout, a, "s3cret").await;
+    assert!(code.unwrap_err().contains("r11"));
+    assert!(!layout.root.join("secrets").exists());
+    let (code, _) = remove(&layout, "r11", "TOKEN").await;
+    assert!(code.unwrap_err().contains("r11"));
+}
+
+fn secret_from(path: &std::path::Path) -> std::path::PathBuf {
+    let table: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let from = table["secret"]["TOKEN"]["from"].as_str().unwrap();
+    from.strip_prefix("file:").unwrap().into()
+}
+
+fn naming(value: &std::path::Path) -> String {
+    let from = toml::Value::String(format!("file:{}", value.display()));
+    format!("{RUNNER}\n[secret.TOKEN]\nfrom = {from}\n")
+}
+
+#[tokio::test]
+async fn set_never_changes_a_value_that_the_template_or_another_runner_names() {
+    for shared_by_template in [true, false] {
+        let dir = TempDir::new("secret-shared-value");
+        let layout = two_runners(&dir);
+        let shared = layout.root.join("secrets").join("r1").join("TOKEN");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, "old").unwrap();
+        let reader = match shared_by_template {
+            true => layout.config_file("runner.toml"),
+            false => layout.runner_dir("r2").join("runner.toml"),
+        };
+        std::fs::write(&reader, naming(&shared)).unwrap();
+
+        let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "new").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "old");
+        assert_eq!(secret_from(&reader), shared);
+        let own = layout.runner_dir("r1").join("runner.toml");
+        let value = secret_from(&own);
+        assert_ne!(value, shared);
+        assert_eq!(std::fs::read_to_string(&value).unwrap(), "new");
+
+        let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "newer").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert_eq!(secret_from(&own), value, "its own file is used again");
+        assert_eq!(std::fs::read_to_string(&value).unwrap(), "newer");
+
+        let (code, out) = remove(&layout, "r1", "TOKEN").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert!(!value.exists(), "the value of r1 is deleted");
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "old");
+    }
+}
+
+#[tokio::test]
+async fn two_secrets_of_one_runner_that_name_one_value_file_do_not_change_each_other() {
+    let dir = TempDir::new("secret-two-names");
+    let layout = two_runners(&dir);
+    let shared = layout.root.join("secrets").join("r1").join("TOKEN");
+    std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    std::fs::write(&shared, "old").unwrap();
+    let from = toml::Value::String(format!("file:{}", shared.display()));
+    let both = format!("{}\n[secret.OTHER]\nfrom = {from}\n", naming(&shared));
+    let own = layout.runner_dir("r1").join("runner.toml");
+    std::fs::write(&own, &both).unwrap();
+
+    let (code, out) = remove(&layout, "r1", "TOKEN").await;
+    assert_eq!(code, Ok(0), "{out}");
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "old");
+    assert!(out.contains("kept"), "{out}");
+
+    std::fs::write(&own, &both).unwrap();
+    let (code, out) = set(&layout, args("TOKEN", ValueSource::Stdin), "new").await;
+    assert_eq!(code, Ok(0), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&shared).unwrap(),
+        "old",
+        "OTHER keeps its value"
+    );
+    let value = secret_from(&own);
+    assert_ne!(value, shared);
+    assert_eq!(std::fs::read_to_string(&value).unwrap(), "new");
+}
+
+#[tokio::test]
+async fn a_config_that_cannot_be_checked_stops_set_and_remove_before_anything_changes() {
+    for gone in [false, true] {
+        let dir = TempDir::new("secret-unchecked");
+        let layout = two_runners(&dir);
+        let value = layout.root.join("secrets").join("r1").join("TOKEN");
+        std::fs::create_dir_all(value.parent().unwrap()).unwrap();
+        std::fs::write(&value, "old").unwrap();
+        let own = layout.runner_dir("r1").join("runner.toml");
+        std::fs::write(&own, naming(&value)).unwrap();
+        let unreadable = match gone {
+            true => {
+                let started = dir.path().join("gone.toml");
+                lr_cli::runner_file::record_start(&layout, "r2", Some(&started)).unwrap();
+                started
+            }
+            false => {
+                let broken = layout.runner_dir("r2").join("runner.toml");
+                std::fs::write(&broken, format!("{}broken = [", naming(&value))).unwrap();
+                broken
+            }
+        };
+
+        let (code, _) = set(&layout, args("TOKEN", ValueSource::Stdin), "new").await;
+        let e = code.unwrap_err();
+        assert!(e.contains(&unreadable.display().to_string()), "{e}");
+        let (code, _) = remove(&layout, "r1", "TOKEN").await;
+        let e = code.unwrap_err();
+        assert!(e.contains(&unreadable.display().to_string()), "{e}");
+
+        assert_eq!(std::fs::read_to_string(&value).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), naming(&value));
+    }
+}
+
+#[tokio::test]
+async fn remove_deletes_no_file_that_the_entry_did_not_name() {
+    let dir = TempDir::new("secret-foreign");
+    let layout = two_runners(&dir);
+    let own_dir = layout.root.join("secrets").join("r1");
+    std::fs::create_dir_all(&own_dir).unwrap();
+    let default = own_dir.join("TOKEN");
+    let other = own_dir.join("OTHER");
+    let outside = dir.path().join("token.txt");
+    for file in [&default, &other, &outside] {
+        std::fs::write(file, "keep").unwrap();
+    }
+    let own = layout.runner_dir("r1").join("runner.toml");
+    let env = format!("{RUNNER}\n[secret.TOKEN]\nfrom = \"env:TOKEN\"\n");
+    for text in [naming(&outside), naming(&other), env] {
+        std::fs::write(&own, text).unwrap();
+        let (code, out) = remove(&layout, "r1", "TOKEN").await;
+        assert_eq!(code, Ok(0), "{out}");
+        assert!(!std::fs::read_to_string(&own).unwrap().contains("TOKEN"));
+        for file in [&default, &other, &outside] {
+            assert!(file.exists(), "{} is kept: {out}", file.display());
+        }
+    }
+}
+
+#[tokio::test]
+async fn remove_keeps_a_value_file_that_the_template_still_names() {
+    let dir = TempDir::new("secret-template");
+    let layout = two_runners(&dir);
+    let value = layout.root.join("secrets").join("r1").join("TOKEN");
+    std::fs::create_dir_all(value.parent().unwrap()).unwrap();
+    std::fs::write(&value, "s3cret").unwrap();
+    let from = toml::Value::String(format!("file:{}", value.display()));
+    let text = format!("{RUNNER}\n[secret.TOKEN]\nfrom = {from}\n");
+    let template = layout.config_file("runner.toml");
+    std::fs::write(&template, &text).unwrap();
+
+    let (code, out) = remove(&layout, "r1", "TOKEN").await;
+    assert_eq!(code, Ok(0), "{out}");
+    let own = std::fs::read_to_string(layout.runner_dir("r1").join("runner.toml")).unwrap();
+    assert!(!own.contains("TOKEN"), "{own}");
+    assert_eq!(std::fs::read_to_string(&template).unwrap(), text);
+    assert!(value.exists(), "r2 reads the value through the template");
+    assert!(
+        out.contains("kept") && out.contains(&template.display().to_string()),
+        "{out}"
+    );
+}
+
 fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
     use lr_proto::{RunnerInfo, WireCapabilities, WireSecret};
     RunnerInfo {
@@ -156,6 +367,7 @@ fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,

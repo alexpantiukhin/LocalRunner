@@ -3,6 +3,7 @@
 //! `--history`; logs only with `--with-logs`, and then only those the brokers give this client,
 //! read through the hub and masked by the secret redactor.
 
+use super::history_cmd::is_moved;
 use super::jobs::hub;
 use super::log_cmd::{cli_redactor, find_log_with, LogPrinter, LogQuery};
 use super::{SnapshotArgs, SourceArg};
@@ -24,12 +25,19 @@ pub fn default_path() -> PathBuf {
 }
 
 /// The jobs whose logs `--with-logs` asks for: running and finished ones, with their broker.
+/// A record that says only that the order was moved gives way to the other one of the same job.
 pub fn log_targets(snapshot: &DashboardSnapshot) -> Vec<(String, JobId)> {
+    let summaries = || snapshot.jobs.iter().map(|j| &j.detail.summary);
+    let known: std::collections::BTreeSet<&JobId> = summaries()
+        .filter(|s| !is_moved(s))
+        .map(|s| &s.job)
+        .collect();
     snapshot
         .jobs
         .iter()
         .filter(|j| matches!(j.list, DashboardList::Running | DashboardList::History))
         .filter(|j| j.slot.is_none())
+        .filter(|j| !is_moved(&j.detail.summary) || !known.contains(&j.detail.summary.job))
         .filter_map(|j| Some((j.broker.clone()?, j.detail.summary.job.clone())))
         .collect()
 }

@@ -223,6 +223,7 @@ fn history_flags_become_the_brokers_filter() {
             offset: None,
             mine: false,
             kind: None,
+            moved: Some(false),
         }
     );
     let Command::History(own) = parse(&["history"]) else {
@@ -352,6 +353,7 @@ fn the_card_names_the_client_label_and_lists_the_profile_labels() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let text = show_lines("local", &detail).join("\n");
@@ -533,6 +535,7 @@ fn history_show_prints_the_card_with_steps_and_no_secret_values() {
         secrets: vec!["registry_auth".into()],
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let text = show_lines("local", &detail).join("\n");
@@ -684,6 +687,7 @@ fn stats_and_runners_print_per_broker() {
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,
@@ -865,6 +869,8 @@ fn a_snapshot_asks_logs_of_running_and_finished_jobs_on_their_broker() {
         priority: None,
         requested: None,
         needs: Vec::new(),
+        ending: None,
+        moved_from: Vec::new(),
     };
     let snap = DashboardSnapshot {
         taken_at: Timestamp(0),
@@ -876,6 +882,8 @@ fn a_snapshot_asks_logs_of_running_and_finished_jobs_on_their_broker() {
             row("done", Some("b2"), DashboardList::History),
         ],
         runners: Vec::new(),
+        history_silent: Vec::new(),
+        queue_silent: Vec::new(),
         runner_cards: Vec::new(),
         history_page: None,
         queue_count: None,
@@ -974,6 +982,7 @@ fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo 
             accept_min_free_disk_mb: None,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: Default::default(),
             commands: Default::default(),
             enforcement: None,
@@ -1023,6 +1032,7 @@ fn status_with_a_job_id_parses_and_prints_its_state_and_reason() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: Some("the runner is busy with order j1 (3 min)".into()),
+        cancel_text: None,
         needs: None,
     };
     detail.summary.state = JobState::Queued;
@@ -1059,6 +1069,7 @@ fn status_of_a_job_has_a_top_level_state_and_finished() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     for (state, name, finished) in [
@@ -1101,6 +1112,7 @@ fn a_record_moved_for_a_disk_retry_is_not_finished() {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     };
     let one = job_status_document("office", "j2", "any text", Some(&detail));
@@ -1885,6 +1897,131 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
     assert!(other_broker_lines("vps", &rows[1..2]).is_empty());
 }
 
+fn waiting() -> (lr_proto::WaitParts, lr_proto::WaitDetail) {
+    let parts = lr_proto::WaitParts {
+        reason: "the runner is busy".into(),
+        unsuited: vec!["r9: bash not found".into(), "r8: no tag x".into()],
+        labels: vec!["work".into()],
+        priority: Some("no rule sets a priority: 0".into()),
+        runner_order: Some("rule `near`".into()),
+        routing: Some("routing: default preference\n  1. local: configured order".into()),
+    };
+    let ahead = |job: &str, running, elapsed_s, timeout_s| lr_proto::BlockingJob {
+        job: JobId(job.into()),
+        label: Some("dev".into()),
+        profile: Some("unit".into()),
+        running,
+        elapsed_s,
+        timeout_s,
+        slot: None,
+    };
+    let detail = lr_proto::WaitDetail {
+        blocking: vec![ahead("j1", true, 180, 1800), ahead("j22", false, 0, 600)],
+        unnamed: 2,
+        bound_s: 1860,
+        typical_s: None,
+    };
+    (parts, detail)
+}
+
+fn asked(verbose: bool) -> lr_cli::commands::ExplainArgs {
+    let args: &[&str] = match verbose {
+        true => &["explain", "j3", "--verbose"],
+        false => &["explain", "j3"],
+    };
+    let Command::Explain(asked) = parse(args) else {
+        panic!("explain");
+    };
+    asked
+}
+
+fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
+    let row = |broker: &str, runner: &str, fits: bool| lr_cli::dashboard::FitRow {
+        broker: broker.into(),
+        fit: lr_proto::RunnerFit {
+            runner: runner.into(),
+            fits,
+            reasons: if fits { vec![] } else { vec!["busy".into()] },
+            state: RunnerLiveness::Online,
+        },
+    };
+    vec![
+        row("local", "a", false),
+        row("vps", "b", true),
+        row("vps", "d", false),
+        row("office-lan", "c", false),
+    ]
+}
+
+#[test]
+fn explain_of_a_waiting_order_is_split_into_short_blocks() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let (parts, detail) = waiting();
+    let lines = waiting_card(&asked(false), "local", &parts, Some(&detail), &fit_rows())
+        .lines(&Out::plain());
+    assert_eq!(
+        lines,
+        vec![
+            "why            the runner is busy",
+            "job            j3",
+            "broker         local",
+            "queue ahead    j1   running  3 min of 30 min  profile unit, label dev",
+            "               j22  queued   timeout 10 min   profile unit, label dev",
+            "               2 more ahead that you may not see",
+            "               no later than 31 min",
+            "other brokers  vps         fits: b",
+            "               office-lan  does not fit",
+            "details        localrunner explain j3 --verbose",
+        ]
+    );
+}
+
+#[test]
+fn explain_verbose_adds_the_details_of_the_wait() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let (parts, detail) = waiting();
+    let text = waiting_card(&asked(true), "local", &parts, Some(&detail), &fit_rows())
+        .lines(&Out::plain())
+        .join("\n");
+    for line in [
+        "bound           no later than 31 min: the remaining timeouts",
+        "other brokers   broker vps, runner b: fits",
+        "                broker office-lan, runner c: does not fit: busy",
+        "not suitable    r9: bash not found",
+        "                r8: no tag x",
+        "profile labels  work",
+        "priority        no rule sets a priority: 0",
+        "runner order    rule `near`",
+        "routing         default preference",
+        "                  1. local: configured order",
+    ] {
+        assert!(text.contains(line), "{line:?} not in\n{text}");
+    }
+    assert!(!text.contains("--verbose"), "{text}");
+}
+
+#[test]
+fn explain_of_a_waiting_order_without_a_queue_or_other_brokers_has_neither_block() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let parts = lr_proto::WaitParts {
+        reason: "no suitable runner is online".into(),
+        ..Default::default()
+    };
+    let text = waiting_card(&asked(false), "local", &parts, None, &[])
+        .lines(&Out::plain())
+        .join("\n");
+    assert!(!text.contains("queue ahead"), "{text}");
+    assert!(!text.contains("other brokers"), "{text}");
+}
+
+#[test]
+fn explain_takes_verbose() {
+    let Command::Explain(e) = parse(&["explain", "j2", "--verbose"]) else {
+        panic!("explain");
+    };
+    assert!(e.verbose);
+}
+
 #[test]
 fn the_pool_line_names_the_reservations_for_load_outside_the_broker() {
     let mut pool = default_pool();
@@ -2089,16 +2226,90 @@ fn explain_of_a_finished_order_names_the_runner_its_broker_and_the_system() {
 #[test]
 fn a_job_stopped_for_a_ceiling_is_named_with_the_claim_the_peak_and_the_ceiling() {
     use lr_cli::commands::read_cmd::exceeded_line;
-    let text = "finished: failed, declared resources exceeded (resource_exceeded); declared mem_mb exceeded: declared 6144 MB, ceiling 7680 MB, peak 7900 MB; raise mem_mb in the profile; memory peak 7900 MB, disk peak 40 MB";
+    let text = "finished: failed, declared resources exceeded (resource_exceeded); declared mem_mb exceeded: declared 6144 MB, ceiling 7680 MB, peak 7900 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile; memory peak 7900 MB, disk peak 40 MB";
     assert_eq!(
         exceeded_line(text).as_deref(),
-        Some("stopped: memory above the runner ceiling (claim 6144 MB, peak 7900 MB, ceiling 7680 MB); raise mem_mb in the profile")
+        Some("stopped: memory above the runner ceiling (claim 6144 MB, peak 7900 MB, ceiling 7680 MB); ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile")
     );
-    let disk = "finished: failed; declared disk_mb exceeded: declared 100 MB, ceiling 125 MB, peak 130 MB; raise disk_mb in the profile";
+    let disk = "finished: failed; declared disk_mb exceeded: declared 100 MB, ceiling 125 MB, peak 130 MB; ceiling = disk_mb × 1.25; the peak is a lower bound: the job was stopped there; raise disk_mb in the profile";
     assert!(exceeded_line(disk)
         .unwrap()
         .starts_with("stopped: disk above"));
     assert_eq!(exceeded_line("finished: passed; memory peak 5804 MB"), None);
+}
+
+#[test]
+fn a_job_held_at_the_ceiling_is_not_said_to_be_stopped() {
+    use lr_cli::commands::read_cmd::exceeded_line;
+    let held = "finished: failed; declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5000 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile";
+    assert_eq!(
+        exceeded_line(held).as_deref(),
+        Some("failed: memory at the runner ceiling (claim 4000 MB, peak 5000 MB, ceiling 5000 MB); ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile")
+    );
+}
+
+#[test]
+fn a_ceiling_text_of_an_earlier_runner_claims_neither_a_stop_nor_a_hold() {
+    use lr_cli::commands::read_cmd::exceeded_line;
+    let earlier = "finished: failed; declared mem_mb exceeded: declared 1000 MB, ceiling 1001 MB, peak 1001 MB; raise mem_mb in the profile";
+    assert_eq!(
+        exceeded_line(earlier).as_deref(),
+        Some("failed: memory at the runner ceiling (claim 1000 MB, peak 1001 MB, ceiling 1001 MB); ceiling ≈ mem_mb × 1.00 (rounded); the peak is a lower bound; raise mem_mb in the profile")
+    );
+}
+
+#[test]
+fn history_show_labels_a_held_job_as_failed_and_not_as_stopped() {
+    let detail = JobDetail {
+        runner_os: None,
+        summary: summary("j", 0),
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        wait_reason: None,
+        cancel_text: None,
+        needs: None,
+    };
+    let lines = |line| {
+        lr_cli::commands::history_cmd::show_lines_full(
+            "local",
+            &detail,
+            &Out::plain(),
+            None,
+            Some(line),
+            &[],
+        )
+        .join("\n")
+    };
+    let held = lines("failed: memory at the runner ceiling");
+    assert!(has_words(&held, &["failed", "memory", "at"]), "{held}");
+    assert!(!held.contains("stopped"), "{held}");
+    let stopped = lines("memory above the runner ceiling");
+    assert!(
+        has_words(&stopped, &["stopped", "memory", "above"]),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn the_details_hint_keeps_the_broker_and_the_client() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let Command::Explain(asked) = parse(&["explain", "j3", "--broker", "vps", "--client", "k1"])
+    else {
+        panic!("explain");
+    };
+    let parts = lr_proto::WaitParts::default();
+    let lines = waiting_card(&asked, "vps", &parts, None, &[]).lines(&Out::plain());
+    let hint = lines.last().unwrap();
+    assert!(
+        hint.ends_with("localrunner explain j3 --broker vps --client k1 --verbose"),
+        "{hint}"
+    );
 }
 
 #[test]
@@ -2180,6 +2391,7 @@ fn record(given: &[(&str, &str)], bound: &[(&str, &str)]) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: Some(JobNeeds {
             requirements: requirements(),
             args: pairs(given).into_iter().collect(),
@@ -2334,6 +2546,29 @@ async fn the_header_without_arguments_or_record() {
         printed_log(record(&[], &[]), &["--grep", "b1"]).await,
         "b1\n"
     );
+}
+
+#[tokio::test]
+async fn a_regex_filters_the_log_without_the_header() {
+    let flags = ["--regex", "^b[0-9]$"];
+    assert_eq!(printed_log(record(&[], &[]), &flags).await, "b1\n");
+}
+
+#[tokio::test]
+async fn the_last_json_line_of_a_search_names_the_profile_and_the_arguments() {
+    let bound = [("ref", "main"), ("token", "abc def")];
+    for search in [["--regex", "^b"], ["--grep", "b1"], ["--grep", "nothing"]] {
+        let flags = [search[0], search[1], "--json"];
+        let json = printed_log(record(&[], &bound), &flags).await;
+        assert!(!json.contains("=== job "), "{json}");
+        let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            last,
+            serde_json::json!({"job": "j1", "broker": "office", "end": true,
+                "profile": "unit", "args": {"ref": "main", "token": "***"}}),
+            "{search:?}"
+        );
+    }
 }
 
 #[tokio::test]

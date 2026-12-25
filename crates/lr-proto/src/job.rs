@@ -71,6 +71,11 @@ pub struct OrderSpec {
     /// Absent from older senders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_retry: Option<DiskRetry>,
+    /// The stages of the hub that order the runners of the receiving broker which suit the
+    /// order. Absent from older senders and when the hub configures none: the broker orders
+    /// them by its own policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runner_stages: Vec<lr_core::RunnerStage>,
 }
 
 /// A runner that already failed an order on a full disk.

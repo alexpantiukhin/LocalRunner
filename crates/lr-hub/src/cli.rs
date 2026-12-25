@@ -76,7 +76,7 @@ impl Engine {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
-        let (spec, mut warnings) = (built.spec, Vec::<String>::new());
+        let (mut spec, mut warnings) = (built.spec, Vec::<String>::new());
         warnings.extend(
             req.args
                 .iter()
@@ -96,6 +96,7 @@ impl Engine {
                         .into(),
             });
         }
+        spec.runner_stages = self.runner_stages(&spec);
         if req.dry_run {
             self.dry_run(spec, warnings, reply.clone());
             return None;
@@ -334,6 +335,7 @@ impl Engine {
         let now = self.now();
         let line = crate::logs::cancel_line(c.name, now, c.force, &c.code, c.reason);
         self.log_copy(job, &line).await;
+        self.stop_asking(job);
         let Some(track) = self.tracks.get_mut(job) else {
             return;
         };
@@ -394,6 +396,7 @@ impl Engine {
                 jobs,
                 next: None,
                 total: None,
+                moved: None,
             },
         }
     }
@@ -420,6 +423,7 @@ impl Engine {
                 text: format!("rejected: {detail} ({})", code.as_str()),
                 detail: None,
                 fits: None,
+                wait: None,
             },
             _ => lr_proto::ReadReply::Job(Box::new(lr_proto::JobDetail {
                 runner_os: None,
@@ -433,6 +437,7 @@ impl Engine {
                 secrets: Vec::new(),
                 cancelled_by: None,
                 wait_reason: Some(format!("rejected: {detail} ({})", code.as_str())),
+                cancel_text: None,
                 needs: None,
             })),
         };
@@ -475,13 +480,21 @@ impl Engine {
             ));
         }
         let wait = Duration::from_secs(self.policy.brokers.query_timeout_s);
-        if let ReadRequest::Log { follow, .. } = &r.request {
+        let mut request = r.request.clone();
+        if let ReadRequest::Log {
+            follow,
+            small_frames,
+            ..
+        } = &mut request
+        {
+            *small_frames = true;
+            let follow = *follow;
             for (broker, out) in targets {
                 let read = LogRead {
                     broker,
                     out,
-                    request: r.request.clone(),
-                    follow: *follow,
+                    request: request.clone(),
+                    follow,
                     wait,
                 };
                 relay_log(self.s.clone(), read, reply.clone());
@@ -601,8 +614,14 @@ impl Engine {
 }
 
 fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_proto::ReadReply {
-    if let lr_proto::ReadReply::Explain { job, text, .. } = &mut reply {
+    if let lr_proto::ReadReply::Explain {
+        job, text, wait, ..
+    } = &mut reply
+    {
         if let Some(routing) = s.ledger().routing(job, broker) {
+            if let Some(parts) = wait {
+                parts.routing = Some(routing.clone());
+            }
             text.push('\n');
             text.push_str(&routing);
         }

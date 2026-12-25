@@ -592,3 +592,117 @@ async fn new_tags_reach_the_broker_while_a_job_is_running() {
     };
     assert!(update.capabilities.tags.contains("gpu"));
 }
+
+async fn heartbeat_free_disk(job_mb: u64, cache_mb: u64) -> Option<u64> {
+    let mut rig = Rig::new();
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.load.set(Some(lr_abstractions::LoadSample {
+        free_mem_mb: 2048,
+        cpu_busy_percent: 40,
+        cpu_cores: 8,
+    }));
+    rig.disk.set(std::path::Path::new("/"), job_mb);
+    rig.disk.set(&common::state_dir().join("cache"), cache_mb);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.advance(15 * SEC).await;
+    match b
+        .until(|m| matches!(m, RunnerToBroker::Heartbeat { .. }))
+        .await
+    {
+        RunnerToBroker::Heartbeat { load: Some(l) } => l.free_disk_mb,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_short_cache_volume_lowers_the_free_disk_of_the_heartbeat() {
+    assert_eq!(heartbeat_free_disk(12_288, 100).await, Some(100));
+    assert_eq!(heartbeat_free_disk(12_288, 5000).await, Some(12_288));
+}
+
+fn floors(job_mb: u64, cache_mb: Option<u64>) -> Rig {
+    let mut rig = Rig::new();
+    rig.settings.accept_min_free_disk_mb = Some(500);
+    rig.settings.cache_min_free_gb = Some(1);
+    rig.load.set(Some(lr_abstractions::LoadSample {
+        free_mem_mb: 2048,
+        cpu_busy_percent: 40,
+        cpu_cores: 8,
+    }));
+    rig.disk.set(std::path::Path::new("/"), job_mb);
+    if let Some(mb) = cache_mb {
+        rig.disk.set(&common::state_dir().join("cache"), mb);
+    }
+    rig
+}
+
+fn advertised(m: &RunnerToBroker) -> Option<u64> {
+    match m {
+        RunnerToBroker::CapabilitiesUpdate(u) => u.capabilities.accept_min_free_disk_mb,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn beat_disk(m: &RunnerToBroker) -> Option<u64> {
+    match m {
+        RunnerToBroker::Heartbeat { load: Some(l) } => l.free_disk_mb,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn hello_floor(rig: &Rig) -> Option<u64> {
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(rig).await;
+    b.hello
+        .capabilities
+        .clone()
+        .expect("runner capabilities")
+        .accept_min_free_disk_mb
+}
+
+#[tokio::test]
+async fn each_floor_applies_to_its_own_volume() {
+    assert_eq!(hello_floor(&floors(800, Some(5000))).await, Some(500));
+    assert_eq!(hello_floor(&floors(800, Some(100))).await, Some(1024));
+    assert_eq!(hello_floor(&floors(5000, None)).await, Some(1024));
+}
+
+#[tokio::test]
+async fn a_cache_volume_that_runs_short_or_recovers_changes_the_floor_before_the_heartbeat() {
+    let rig = floors(800, Some(5000));
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    let cache = common::state_dir().join("cache");
+    for (free, floor, reported) in [(100, 1024, 100), (5000, 500, 800)] {
+        rig.disk.set(&cache, free);
+        rig.advance(15 * SEC).await;
+        let update = b
+            .until(|m| matches!(m, RunnerToBroker::CapabilitiesUpdate(_)))
+            .await;
+        assert_eq!(advertised(&update), Some(floor));
+        let beat = b
+            .until(|m| matches!(m, RunnerToBroker::Heartbeat { .. }))
+            .await;
+        assert_eq!(beat_disk(&beat), Some(reported));
+    }
+}
+
+#[tokio::test]
+async fn the_disk_is_reported_without_a_load_sample() {
+    let rig = floors(800, Some(100));
+    rig.load.set(None);
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    rig.advance(15 * SEC).await;
+    let beat = b
+        .until(|m| matches!(m, RunnerToBroker::Heartbeat { .. }))
+        .await;
+    match beat {
+        RunnerToBroker::Heartbeat { load: Some(l) } => {
+            assert_eq!(l.free_disk_mb, Some(100));
+            assert_eq!((l.free_mem_mb, l.cpu_cores), (u64::MAX, 0));
+        }
+        other => panic!("{other:?}"),
+    }
+}

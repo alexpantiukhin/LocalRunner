@@ -39,8 +39,8 @@ pub(crate) async fn runner_status(
 }
 
 /// One warning per running runner of `layout` whose `runner.toml` changed after it was
-/// applied. The file compared is the one the runner finds by default (its own directory, else
-/// the template of the configuration directory).
+/// applied. The file compared is the one the runner reads ([`crate::runner_file::in_use`]); a
+/// file it was started with that cannot be read is a warning too.
 pub async fn lines(layout: &Layout) -> Vec<String> {
     let Ok(principal) = lr_net::current_os_principal() else {
         return Vec::new();
@@ -50,10 +50,10 @@ pub async fn lines(layout: &Layout) -> Vec<String> {
         let Some(reply) = runner_status(layout, &principal, &name).await else {
             continue;
         };
-        let text = crate::build::runner_config_path(layout, &name, None)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-        out.extend(drift_line(&name, &text, &reply));
+        match crate::runner_file::text_in_use(layout, &name) {
+            Ok(text) => out.extend(drift_line(&name, &text, &reply)),
+            Err(e) => out.push(e),
+        }
     }
     out
 }

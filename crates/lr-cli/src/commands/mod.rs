@@ -6,6 +6,7 @@ pub mod config_cmd;
 pub mod confirm;
 pub mod down_cmd;
 pub mod dry_run;
+pub mod explain_view;
 pub mod history_cmd;
 pub mod jobs;
 pub mod join_cmd;
@@ -24,6 +25,7 @@ pub mod rights;
 pub mod roles_cmd;
 pub mod runner_cache_cmd;
 pub mod runner_config_cmd;
+pub mod runner_dir_cmd;
 pub mod runner_outbox_cmd;
 pub mod secret_cmd;
 pub mod service_cmd;
@@ -38,6 +40,7 @@ pub mod up_cmd;
 pub mod upgrade_cmd;
 pub mod upgrade_compose;
 pub mod upgrade_fetch;
+pub mod upgrade_hooks;
 pub mod upgrade_jobs;
 pub mod upgrade_pool;
 pub mod variant_check;
@@ -646,7 +649,12 @@ async fn policy(
     elevated_child: bool,
     expected_before: Option<String>,
 ) -> Result<i32, String> {
+    use crate::config_edit::{RuleRef, StageEdit};
     use policy_edit_cmd::{Record, RecordArgs};
+    let stage = |rule: args::RuleArgs, edit, flags| {
+        let rule = rule.into();
+        (Record::EditStage { rule, edit }, flags)
+    };
     let (record, flags) = match action {
         PolicyAction::Check { file } => return admin_cmd::policy_check(layout, file).await,
         PolicyAction::Reload => return admin_cmd::policy_reload(layout).await,
@@ -672,19 +680,67 @@ async fn policy(
             name,
             when,
             order,
-            zone_order,
-            strategy,
+            stages,
             flags,
         } => (
             Record::AddBrokerRule {
                 name,
                 when,
                 order,
-                zone_order,
-                strategy,
+                stages,
             },
             flags,
         ),
+        PolicyAction::AddBrokerStage {
+            fields,
+            at,
+            rule,
+            flags,
+        } => {
+            let fields = fields.into();
+            stage(rule, StageEdit::Add { fields, at }, flags)
+        }
+        PolicyAction::ChangeBrokerStage {
+            number,
+            fields,
+            rule,
+            flags,
+        } => {
+            let fields = fields.into();
+            stage(rule, StageEdit::Change { number, fields }, flags)
+        }
+        PolicyAction::MoveBrokerStage {
+            from,
+            to,
+            rule,
+            flags,
+        } => stage(rule, StageEdit::Move { from, to }, flags),
+        PolicyAction::RemoveBrokerStage {
+            number,
+            rule,
+            flags,
+        } => stage(rule, StageEdit::Remove { number }, flags),
+        PolicyAction::SetBrokerStages {
+            stages,
+            rules,
+            numbered,
+            flags,
+        } => {
+            let mut lists: Vec<(RuleRef, String)> = rules
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[name, list]| (RuleRef::Name(name.clone()), list.clone()))
+                .collect();
+            for [number, list] in numbered.as_chunks::<2>().0 {
+                let number = number
+                    .parse()
+                    .map_err(|_| format!("--rule-number expects a number, got `{number}`"))?;
+                lists.push((RuleRef::Number(number), list.clone()));
+            }
+            let rules = lists;
+            (Record::SetStages { top: stages, rules }, flags)
+        }
         PolicyAction::RemoveBrokerRule { name, flags } => {
             (Record::RemoveBrokerRule { name }, flags)
         }
@@ -1106,6 +1162,8 @@ pub async fn run(cli: Cli) -> i32 {
             RunnerAction::RestartService { names } => {
                 service_cmd::restart_runner_services(&names, crate::host::is_elevated())
             }
+            RunnerAction::Add { name } => runner_dir_cmd::add(&layout, &name),
+            RunnerAction::Delete { name, yes } => runner_dir_cmd::delete(&layout, &name, yes).await,
             RunnerAction::List => {
                 let result = admin_cmd::simple(&layout, lr_proto::AdminRequest::RunnerList).await;
                 let tail: Vec<String> = vec!["runner".into(), "list".into()];

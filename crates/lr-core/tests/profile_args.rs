@@ -33,6 +33,27 @@ fn args_table_parses() {
     );
 }
 
+fn names(p: &Profile) -> Vec<&str> {
+    p.args.iter().map(|a| a.name.as_str()).collect()
+}
+
+#[test]
+fn args_keep_the_order_the_profile_declares_them_in() {
+    let tables = format!(
+        "[defaults]\nprelude = \"set -e\"\n{BASE}[profile.t.args.zeta]\n[profile.other]\nzones = [\"local\"]\ncommand = \"x\"\n[profile.other.args.beta]\n[profile.other.args.alpha]\n[profile.t.args.alpha]\ndefault = \"a\"\n[profile.t.args.mid]\nmany = true\n"
+    );
+    let all = parse_profiles(&tables).unwrap();
+    assert_eq!(names(&all[0]), ["beta", "alpha"]);
+    assert_eq!(names(&all[1]), ["zeta", "alpha", "mid"]);
+    for args in [
+        "args = { zeta = {}, alpha = { default = \"a\" }, mid = {} }\n",
+        "args.zeta.many = true\nargs.alpha.default = \"a\"\nargs.zeta.default = \"z\"\nargs.mid = {}\n",
+        "[profile.t.args]\nzeta = {}\nalpha = {}\nmid = {}\n",
+    ] {
+        assert_eq!(names(&one(&format!("{BASE}{args}"))), ["zeta", "alpha", "mid"], "{args}");
+    }
+}
+
 #[test]
 fn many_and_join_parse() {
     let p = one(&with_arg("many = true\njoin = \",\""));

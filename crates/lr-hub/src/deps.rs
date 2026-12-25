@@ -26,4 +26,6 @@ pub struct HubDeps {
     pub policy: HubPolicy,
     /// Name of this hub in `hello`.
     pub name: String,
+    /// Bytes of one log read held for a slow reader ([`crate::LOG_READ_BYTES`]).
+    pub log_read_bytes: usize,
 }

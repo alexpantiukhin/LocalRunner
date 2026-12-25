@@ -2,12 +2,12 @@ mod common;
 
 use common::broker::{FakeBroker, OnWithdraw, Script};
 use common::*;
-use lr_core::{JobId, JobState, Zone};
-use lr_hub::{parse_hub_policy, BalanceMetric, BrokerStrategy, HubPolicy};
+use lr_core::{JobId, JobState, Leftover, Zone};
+use lr_hub::{parse_hub_policy, HubPolicy};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest,
     DryRunVerdict, HubToBroker, JobDetail, JobSummary, NotWaiting, ReadAnswer, ReadReply,
-    ReadRequest, ReasonCode, SubmitRequest,
+    ReadRequest, ReasonCode, SubmitRequest, WindowLoad,
 };
 
 fn load(running: u32, fill_bp: u32) -> BrokerLoad {
@@ -41,10 +41,10 @@ struct Lan {
 }
 
 impl Lan {
-    async fn start(scripts: Vec<Script>, metric: BalanceMetric) -> Lan {
-        let mut policy = HubPolicy::default();
-        policy.brokers.strategy = BrokerStrategy::Balanced;
-        policy.brokers.balance_metric = metric;
+    async fn start(scripts: Vec<Script>, metric: &str) -> Lan {
+        let policy = staged(&format!(
+            r#"[{{ by = "load", metric = "jobs" }}, {{ by = "load", metric = "{metric}" }}]"#
+        ));
         Lan::with_policy(scripts, policy).await
     }
 
@@ -65,7 +65,7 @@ impl Lan {
     }
 
     async fn fill(scripts: Vec<Script>) -> Lan {
-        Lan::start(scripts, BalanceMetric::Fill).await
+        Lan::start(scripts, "fill").await
     }
 
     fn placed(&self) -> Vec<usize> {
@@ -127,6 +127,34 @@ async fn a_burst_is_spread_over_fitting_brokers() {
 }
 
 #[tokio::test]
+async fn a_broker_filled_by_an_earlier_order_of_a_burst_is_not_treated_as_free() {
+    let lan = Lan::fill(vec![
+        lan(Some(load(0, 3000))).capacity(1),
+        lan(Some(load(1, 1000))).start_now(false),
+        lan(Some(load(1, 2000))).start_now(false),
+    ])
+    .await;
+    lan.burst(4).await;
+    assert_eq!(lan.placed(), [2, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_burst_fills_the_free_runners_whatever_the_stages() {
+    for stages in [
+        "[]",
+        MOST_RUNNERS,
+        r#"[{ by = "load", metric = "jobs" }]"#,
+        r#"[{ by = "resources", prefer = "smallest", measure = "memory" }]"#,
+    ] {
+        let policy = staged(stages);
+        let scripts = [2, 1, 1].map(|c| lan(Some(load(0, 0))).capacity(c));
+        let lan = Lan::with_policy(scripts.into(), policy).await;
+        lan.burst(4).await;
+        assert_eq!(lan.placed(), [2, 1, 1], "{stages}");
+    }
+}
+
+#[tokio::test]
 async fn a_burst_over_busy_brokers_is_spread_too() {
     let busy = |fill| lan(Some(load(1, fill))).start_now(false);
     let lan = Lan::fill(vec![busy(1000), busy(2000), busy(3000)]).await;
@@ -150,14 +178,10 @@ async fn the_metric_setting_chooses_the_figure() {
             ..load(0, fill_bp)
         }))
     };
-    for (metric, placed) in [
-        (BalanceMetric::Fill, [1, 0]),
-        (BalanceMetric::Busy, [1, 0]),
-        (BalanceMetric::Runs, [0, 1]),
-    ] {
+    for (metric, placed) in [("fill", [1, 0]), ("busy", [1, 0]), ("runs", [0, 1])] {
         let lan = Lan::start(vec![figures(10, 5, 100), figures(20, 1, 200)], metric).await;
         lan.place().await;
-        assert_eq!(lan.placed(), placed, "{metric:?}");
+        assert_eq!(lan.placed(), placed, "{metric}");
     }
 }
 
@@ -338,29 +362,38 @@ async fn a_dry_run_claims_nothing() {
 }
 
 #[tokio::test]
-async fn the_load_is_asked_only_for_a_balanced_choice() {
-    for (strategy, window) in [
-        (BrokerStrategy::Balanced, Some(21_600)),
-        (BrokerStrategy::First, None),
+async fn the_load_is_asked_only_for_a_load_stage() {
+    for (stages, window, more) in [
+        (
+            r#"[{ by = "load", metric = "jobs" }, { by = "load", metric = "fill", window = "6h" }]"#,
+            Some(21_600),
+            vec![],
+        ),
+        (
+            r#"[{ by = "load", metric = "runs", window = "6h" }, { by = "load", metric = "busy", window = "1h" }, { by = "load", metric = "fill", window = "6h" }]"#,
+            Some(21_600),
+            vec![3600],
+        ),
+        (r#"[{ by = "load", metric = "jobs" }]"#, Some(60), vec![]),
+        ("[]", None, vec![]),
     ] {
         let mut rig = Rig::new();
-        rig.policy.brokers.strategy = strategy;
-        rig.policy.brokers.balance_window_s = 21_600;
+        rig.policy = staged(stages);
         rig.join("lan-a").await;
         let a = rig.broker("lan-a", Zone::Lan, lan(Some(load(0, 0))));
         rig.start();
         until(&a, "broker connected", || a.resumed()).await;
         rig.cli().await.submit(order()).await;
         until(&a, "order placed", || a.orders().len() == 1).await;
-        let asked: Vec<Option<u64>> = a
+        let asked: Vec<(Option<u64>, Vec<u64>)> = a
             .received()
             .into_iter()
             .filter_map(|m| match m {
-                HubToBroker::CapabilitiesQuery(q) => Some(q.load_window_s),
+                HubToBroker::CapabilitiesQuery(q) => Some((q.load_window_s, q.more_windows_s)),
                 _ => None,
             })
             .collect();
-        assert_eq!(asked, [window], "{strategy:?}");
+        assert_eq!(asked, [(window, more)], "{stages}");
     }
 }
 
@@ -405,14 +438,25 @@ async fn answer_explain(lan: &Lan, broker: usize, job: &JobId, asked: Explaining
                 text: "waits: no free runner".into(),
                 detail: None,
                 fits: None,
+                wait: Some(Box::new(lr_proto::WaitParts {
+                    reason: "no free runner".into(),
+                    ..Default::default()
+                })),
             },
         }))
         .await;
     match cli.reply().await {
         CliReply::Read {
-            reply: ReadReply::Explain { text, .. },
+            reply: ReadReply::Explain { text, wait, .. },
             ..
-        } => text,
+        } => {
+            assert_eq!(
+                wait.and_then(|w| w.routing),
+                text.split_once('\n')
+                    .map(|(_, routing)| routing.to_string())
+            );
+            text
+        }
         other => panic!("expected an explain, got {other:?}"),
     }
 }
@@ -426,7 +470,7 @@ fn heavy_rule() -> HubPolicy {
     parse_hub_policy(
         r#"
 [brokers]
-strategy = "balanced"
+stage = [{ by = "zone", order = ["local", "lan", "remote"] }, { by = "load", metric = "jobs" }, { by = "load", metric = "fill" }]
 
 [[brokers.rule]]
 name = "heavy"
@@ -449,8 +493,9 @@ fn short_history() -> Vec<Script> {
 
 const HEAVY_BLOCK: &str = "waits: no free runner
 routing: rule `heavy`
-  1. lan-b: in work 0, fill 12%
-  2. lan-a: in work 1, fill 40%, history 3600s of 86400s";
+  stages: zone local > lan > remote; load jobs; load fill over 24h; then the configured order
+  1. lan-b: zone lan; in work 0; fill 12%
+  2. lan-a: zone lan; in work 1; fill 40%, history 3600s of 86400s";
 
 #[tokio::test]
 async fn explain_shows_the_rule_and_the_candidates_load() {
@@ -492,16 +537,13 @@ async fn explain_names_the_default_preference_and_the_compared_figure() {
             ..load(running, 0)
         }))
     };
-    for (metric, figure) in [
-        (BalanceMetric::Busy, "busy 90s"),
-        (BalanceMetric::Runs, "runs 7"),
-    ] {
+    for (metric, figure) in [("busy", "busy 90s"), ("runs", "runs 7")] {
         let lan = Lan::start(vec![figures(0), lan(None)], metric).await;
         let job = lan.place().await;
         assert_eq!(
             explained(&lan, 0, &job).await,
             format!(
-                "waits: no free runner\nrouting: default preference\n  1. lan-a: in work 0, {figure}\n  2. lan-b: no load report"
+                "waits: no free runner\nrouting: default preference\n  stages: load jobs; load {metric} over 24h; then the configured order\n  1. lan-a: in work 0; {figure}\n  2. lan-b: no load report"
             )
         );
     }
@@ -601,6 +643,7 @@ fn elsewhere(job: &JobId, state: JobState) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
         runner_os: None,
     }
@@ -623,4 +666,221 @@ async fn a_reply_that_arrives_while_the_order_is_given_back_has_no_routing() {
     release.send(()).unwrap();
     lan.until_placed(2).await;
     assert_eq!(lan.placed(), [1, 1]);
+}
+
+fn leaves(mem_mb: u64, cpu: u32, share_bp: u32) -> Script {
+    let mut script = lan(None);
+    script.leftover = Some(Leftover {
+        mem_mb,
+        cpu,
+        share_bp,
+    });
+    script
+}
+
+async fn first_of(scripts: Vec<Script>, stages: &str) -> (usize, String) {
+    let lan = Lan::with_policy(scripts, staged(stages)).await;
+    let job = lan.place().await;
+    let chosen = lan.placed().iter().position(|n| *n == 1).unwrap();
+    (chosen, explained(&lan, chosen, &job).await)
+}
+
+#[tokio::test]
+async fn the_broker_with_the_smallest_leftover_goes_first_and_an_unknown_one_last() {
+    let scripts = || {
+        vec![
+            lan(None),
+            leaves(30_000, 2, 9_000),
+            leaves(2_000, 12, 5_000),
+        ]
+    };
+    let by = |prefer: &str, measure: &str| {
+        format!(r#"[{{ by = "resources", prefer = "{prefer}", measure = "{measure}" }}]"#)
+    };
+    for (prefer, measure, chosen) in [
+        ("smallest", "memory", 2),
+        ("largest", "memory", 1),
+        ("smallest", "cpu", 1),
+        ("largest", "cpu", 2),
+        ("smallest", "fill", 2),
+        ("largest", "fill", 1),
+    ] {
+        let (first, _) = first_of(scripts(), &by(prefer, measure)).await;
+        assert_eq!(first, chosen, "{prefer} {measure}");
+    }
+    let (_, text) = first_of(scripts(), &by("smallest", "memory")).await;
+    assert_eq!(
+        text,
+        "waits: no free runner
+routing: default preference
+  stages: resources smallest memory; then the configured order
+  1. lan-c: 2000 MB left
+  2. lan-b: 30000 MB left
+  3. lan-a: no resources report"
+    );
+}
+
+#[tokio::test]
+async fn brokers_equal_within_a_step_go_to_the_next_stage() {
+    let with_jobs = |mem_mb, running| {
+        let mut script = leaves(mem_mb, 1, 100);
+        script.load = Some(load(running, 0));
+        script
+    };
+    let scripts = || vec![with_jobs(1_000, 3), with_jobs(3_000, 1)];
+    let stages = |step: &str| {
+        format!(
+            r#"[{{ by = "resources", prefer = "smallest", measure = "memory"{step} }}, {{ by = "load", metric = "jobs" }}]"#
+        )
+    };
+    assert_eq!(first_of(scripts(), &stages("")).await.0, 0);
+    let (chosen, text) = first_of(scripts(), &stages(", step = 4096")).await;
+    assert_eq!(chosen, 1);
+    assert!(
+        text.contains("stages: resources smallest memory, step 4096 MB; load jobs;"),
+        "{text}"
+    );
+    assert!(text.contains("1. lan-b: 3000 MB left; in work 1"), "{text}");
+}
+
+#[tokio::test]
+async fn each_load_stage_reads_the_load_of_its_own_window() {
+    let runs = |day, hour| {
+        let mut script = lan(Some(BrokerLoad {
+            runs: day,
+            ..load(0, 0)
+        }));
+        script.more_loads = vec![WindowLoad {
+            window_s: 3600,
+            load: BrokerLoad {
+                runs: hour,
+                ..load(0, 0)
+            },
+        }];
+        script
+    };
+    let stages = r#"[{ by = "load", metric = "runs", step = 10 }, { by = "load", metric = "runs", window = "1h" }]"#;
+    let (chosen, text) = first_of(vec![runs(3, 9), runs(8, 2)], stages).await;
+    assert_eq!(chosen, 1);
+    assert!(text.contains("1. lan-b: runs 8; runs 2"), "{text}");
+}
+
+#[tokio::test]
+async fn a_zone_stage_that_is_not_the_first_only_breaks_ties() {
+    for (far_runs, near_runs, chosen) in [(0, 5, 0), (5, 5, 1)] {
+        let mut rig = Rig::new();
+        rig.policy = staged(
+            r#"[{ by = "load", metric = "runs" }, { by = "zone", order = ["local", "lan", "remote"] }]"#,
+        );
+        rig.join("far").await;
+        rig.join("near").await;
+        let script = |zone, runs| {
+            let mut s = Script::linux(zone).start_now(true);
+            s.load = Some(BrokerLoad { runs, ..load(0, 0) });
+            s
+        };
+        let far = rig.broker("far", Zone::Remote, script(Zone::Remote, far_runs));
+        let near = rig.broker("near", Zone::Lan, script(Zone::Lan, near_runs));
+        rig.start();
+        let all = [&far, &near];
+        for b in all {
+            until(b, "broker connected", || b.resumed()).await;
+        }
+        settle().await;
+        rig.cli().await.submit(order()).await;
+        let placed = || all.map(|b| b.orders().len());
+        until_any(&all, "order placed", || placed().iter().sum::<usize>() == 1).await;
+        assert_eq!(placed()[chosen], 1, "{far_runs} {near_runs}");
+    }
+}
+
+#[tokio::test]
+async fn zones_of_one_step_are_compared_by_the_next_stage() {
+    let mut rig = Rig::new();
+    rig.policy = staged(
+        r#"[{ by = "zone", order = ["remote+lan", "local"] }, { by = "resources", prefer = "smallest", measure = "memory" }]"#,
+    );
+    rig.join("far").await;
+    rig.join("near").await;
+    let script = |zone, mem_mb| {
+        let mut s = leaves(mem_mb, 1, 0);
+        s.runners[0].zone = zone;
+        s
+    };
+    let far = rig.broker("far", Zone::Remote, script(Zone::Remote, 9_000));
+    let near = rig.broker("near", Zone::Lan, script(Zone::Lan, 1_000));
+    rig.start();
+    let all = [&far, &near];
+    for b in all {
+        until(b, "broker connected", || b.resumed()).await;
+    }
+    settle().await;
+    rig.cli().await.submit(order()).await;
+    until(&near, "order placed", || near.orders().len() == 1).await;
+    assert!(far.orders().is_empty());
+}
+
+#[tokio::test]
+async fn the_order_and_the_probe_carry_the_stages_for_the_runners() {
+    let stages = r#"[{ by = "zone", order = ["remote", "lan", "local"] }, { by = "load", metric = "jobs" }, { by = "resources", prefer = "smallest", measure = "memory" }]"#;
+    for (policy, sent) in [(staged(stages), 2), (HubPolicy::default(), 0)] {
+        let lan = Lan::with_policy(vec![lan(None)], policy).await;
+        lan.place().await;
+        assert_eq!(lan.brokers[0].orders()[0].spec.runner_stages.len(), sent);
+        let probes: Vec<usize> = lan.brokers[0]
+            .received()
+            .into_iter()
+            .filter_map(|m| match m {
+                HubToBroker::CapabilitiesQuery(q) => Some(q.probe?.runner_stages.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(probes, [sent]);
+    }
+}
+
+#[tokio::test]
+async fn zone_then_the_tightest_fit_then_the_least_busy() {
+    let stages = r#"[{ by = "zone", order = ["remote", "lan", "local"] }, { by = "resources", prefer = "smallest", measure = "memory" }, { by = "load", metric = "busy" }]"#;
+    let brokers = [
+        ("near", Zone::Lan, 100, 0),
+        ("roomy", Zone::Remote, 9_000, 0),
+        ("tight-busy", Zone::Remote, 2_000, 50_000),
+        ("tight-idle", Zone::Remote, 2_000, 1_000),
+    ];
+    let place = |free: [bool; 4]| async move {
+        let mut rig = Rig::new();
+        rig.policy = staged(stages);
+        for (name, ..) in brokers {
+            rig.join(name).await;
+        }
+        let mut all = Vec::new();
+        for ((name, zone, mem_mb, busy_ms), free) in brokers.into_iter().zip(free) {
+            let mut script = Script::linux(zone).start_now(free);
+            script.leftover = Some(Leftover {
+                mem_mb,
+                cpu: 1,
+                share_bp: 0,
+            });
+            script.load = Some(BrokerLoad {
+                busy_ms,
+                ..load(0, 0)
+            });
+            all.push(rig.broker(name, zone, script));
+        }
+        rig.start();
+        for b in &all {
+            until(b, "broker connected", || b.resumed()).await;
+        }
+        settle().await;
+        rig.cli().await.submit(order()).await;
+        let refs: Vec<&_> = all.iter().collect();
+        let chosen = || all.iter().position(|b| b.orders().len() == 1);
+        until_any(&refs, "order placed", || chosen().is_some()).await;
+        brokers[chosen().unwrap()].0
+    };
+    assert_eq!(place([true; 4]).await, "tight-idle");
+    assert_eq!(place([true, true, true, false]).await, "tight-busy");
+    assert_eq!(place([true, true, false, false]).await, "roomy");
+    assert_eq!(place([true, false, false, false]).await, "near");
 }

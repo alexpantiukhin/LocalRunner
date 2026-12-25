@@ -12,8 +12,8 @@ use lr_broker::policy::{
 };
 use lr_broker::BrokerHandle;
 use lr_net::{
-    BrokerIdentity, CodeRequest, IpcAccess, IpcListener, ListenAddr, Registry, TlsListener,
-    DEFAULT_PORT,
+    BrokerIdentity, CodeRequest, IpcAccess, IpcListener, ListenAddr, Registry, SocketWarnings,
+    TlsListener, DEFAULT_PORT,
 };
 use lr_obs::Logger;
 use lr_proto::{AdminReply, AdminRequest};
@@ -62,6 +62,7 @@ pub struct TlsListening {
     sockets: Mutex<Vec<(ListenAddr, Arc<TlsListener>)>>,
     starting: tokio::sync::Mutex<()>,
     desk: Option<Arc<crate::join::JoinDesk>>,
+    warnings: Arc<SocketWarnings>,
 }
 
 impl TlsListening {
@@ -82,7 +83,14 @@ impl TlsListening {
             sockets: Mutex::new(Vec::new()),
             starting: tokio::sync::Mutex::new(()),
             desk: None,
+            warnings: Arc::new(SocketWarnings::silent()),
         }
+    }
+
+    /// Socket options the system refuses to these listeners are reported to `warnings`.
+    pub fn with_warnings(mut self, warnings: Arc<SocketWarnings>) -> TlsListening {
+        self.warnings = warnings;
+        self
     }
 
     /// Joining connections of these listeners go to `desk` (spec 3.8).
@@ -176,7 +184,7 @@ impl TlsListening {
 
     async fn bind(&self, addr: &ListenAddr) -> Result<Arc<TlsListener>, String> {
         let gate: Arc<dyn lr_net::KeyGate> = self.registry.clone();
-        TlsListener::bind(*addr, &self.identity, gate)
+        TlsListener::bind_warned(*addr, &self.identity, gate, self.warnings.clone())
             .await
             .map(Arc::new)
             .map_err(|e| format!("listen {}: {e}", addr.socket_addr()))

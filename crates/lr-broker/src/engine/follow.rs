@@ -1,10 +1,11 @@
 use super::conn::ConnId;
+use super::wire::{log_pieces, log_read_pieces};
 use super::Engine;
 use crate::api::Viewer;
 use crate::MAX_SUBSCRIPTIONS;
 use lr_abstractions::{Frame, JobKey};
 use lr_core::JobId;
-use lr_proto::{split_text, BrokerToHub, LogChunk, ReadReply, CHUNK_TEXT_LIMIT};
+use lr_proto::{BrokerToHub, LogChunk, ReadReply};
 
 pub(crate) struct Follow {
     pub(crate) conn: ConnId,
@@ -13,8 +14,8 @@ pub(crate) struct Follow {
     step: Option<Option<u32>>,
 }
 
-fn frames(req: u64, text: &str, end: bool) -> Vec<Frame> {
-    let mut out: Vec<Frame> = split_text(text, CHUNK_TEXT_LIMIT)
+fn frames(req: u64, pieces: Vec<&str>, end: bool) -> Vec<Frame> {
+    let mut out: Vec<Frame> = pieces
         .into_iter()
         .filter(|p| !p.is_empty())
         .filter_map(|p| {
@@ -55,6 +56,7 @@ impl Engine {
         client: Option<&str>,
         step: Option<String>,
         tail: Option<u64>,
+        small_frames: bool,
     ) -> Result<(), ReadReply> {
         if self.held_streams(conn) >= MAX_SUBSCRIPTIONS {
             return Err(ReadReply::Failed {
@@ -67,7 +69,7 @@ impl Engine {
         let text = self.log(viewer, job, client, step.clone(), tail).await?;
         let key = rec.job.key;
         let Some(live) = self.find(&key) else {
-            self.send_log(conn, req, &text);
+            self.send_log(conn, req, &text, small_frames);
             return Ok(());
         };
         let filter = step.map(|name| {
@@ -77,7 +79,7 @@ impl Engine {
                 .position(|s| s.name == name)
                 .map(|i| i as u32)
         });
-        let mut first = frames(req, &text, false);
+        let mut first = frames(req, log_read_pieces(&text, small_frames), false);
         if first.is_empty() {
             first.extend(
                 Frame::json(&BrokerToHub::LogChunk(LogChunk {
@@ -106,7 +108,7 @@ impl Engine {
             .map(|f| (f.conn, f.req))
             .collect();
         for (conn, req) in targets {
-            self.send_ordered(conn, frames(req, text, false));
+            self.send_ordered(conn, frames(req, log_pieces(text), false));
         }
     }
 
@@ -122,7 +124,7 @@ impl Engine {
             .partition(|f| &f.key == key);
         self.follows = keep;
         for f in done {
-            self.send_ordered(f.conn, frames(f.req, "", true));
+            self.send_ordered(f.conn, frames(f.req, Vec::new(), true));
         }
     }
 }

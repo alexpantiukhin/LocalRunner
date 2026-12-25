@@ -6,6 +6,7 @@ fn same_order(a: &OrderSpec, b: &OrderSpec) -> bool {
         && a.identity.label == b.identity.label
         && a.identity.cwd == b.identity.cwd
         && a.args == b.args
+        && a.requirements.platform == b.requirements.platform
 }
 
 impl Engine {

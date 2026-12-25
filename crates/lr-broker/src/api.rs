@@ -94,6 +94,7 @@ pub fn mask_detail(mut d: JobDetail, access: Access) -> Option<JobDetail> {
         d.steps.clear();
         d.secrets.clear();
         d.cancelled_by = None;
+        d.cancel_text = None;
         d.wait_reason = None;
         d.needs = None;
     }
@@ -144,6 +145,12 @@ fn rejection_text(row: &JobRow) -> Option<String> {
         return None;
     };
     text.split_once(": ").map(|(_, d)| d.to_string())
+}
+
+/// The text the user gave with a cancel (`cancelled_by_user: text`).
+fn user_cancel_text(row: &JobRow) -> Option<String> {
+    let (code, text) = row.cancel_reason.as_deref()?.split_once(": ")?;
+    (reason_of(Some(code)) == Some(ReasonCode::CancelledByUser)).then(|| text.to_string())
 }
 
 /// The sentence about the peaks of a finished run, `None` when the runner reported none.
@@ -294,6 +301,7 @@ pub fn detail_of(rec: &JobRecord, wait_reason: Option<String>) -> JobDetail {
         secrets: row.secrets.clone(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         wait_reason,
+        cancel_text: user_cancel_text(row),
         needs: stored_needs(rec),
     }
 }

@@ -30,6 +30,7 @@ fn runner() -> RunnerInfo {
             accept_min_free_disk_mb: None,
             cache_max_mb: Some(2048),
             cache_used_mb: Some(512),
+            cache_free_mb: None,
             service_mem_mb: BTreeMap::new(),
             commands: set(&["deploy"]),
             enforcement: Some("os".into()),

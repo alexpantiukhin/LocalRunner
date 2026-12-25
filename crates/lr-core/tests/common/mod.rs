@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
 use lr_core::{
-    Accept, Capabilities, ClientView, Condition, Declared, Endpoint, JobId, MachineRef, Order,
-    PoolLimits, QueueEntry, Requirements, Rule, RulePolicy, RunnerView, RunningJob, Site,
+    Accept, Capabilities, ClientView, Condition, Declared, Endpoint, Free, JobId, MachineRef,
+    Order, PoolLimits, QueueEntry, Requirements, Rule, RulePolicy, RunnerView, RunningJob, Site,
     Timestamp, Zone,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,18 @@ pub fn policy(mem_mb: u64, cpu: u32) -> RulePolicy {
     p
 }
 
+pub fn idle(policy: &RulePolicy) -> Free {
+    Free {
+        mem_mb: policy.pool.mem_mb,
+        cpu: policy.pool.cpu,
+    }
+}
+
+pub fn declared_mem(entry: &QueueEntry) -> impl Fn(&RunnerView) -> u64 {
+    let mem_mb = entry.order.requirements.mem_mb;
+    move |_| mem_mb
+}
+
 pub fn client(label: &str) -> ClientView {
     ClientView {
         key: format!("key-{label}"),
@@ -80,6 +92,7 @@ pub fn entry_with(
             declared: Declared::default(),
             wanted_priority: None,
             avoid: Default::default(),
+            runner_stages: Vec::new(),
         },
         client: client(label),
         accepted_at: Timestamp(enqueued_ms),

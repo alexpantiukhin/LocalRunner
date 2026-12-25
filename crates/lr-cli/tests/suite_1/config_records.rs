@@ -5,10 +5,12 @@ use lr_cli::commands::down_cmd::Target as Role;
 use lr_cli::commands::policy_edit_cmd::{edit_with, Record, RecordArgs};
 use lr_cli::config_edit::{
     add_local_user, add_name, add_shared, remove_local_user, remove_name, remove_shared, ConfigDoc,
+    RuleRef, StageEdit, StageFields,
 };
 use lr_cli::init::HUB_POLICY_TEMPLATE;
 use lr_cli::paths::Layout;
-use lr_hub::policy::{parse_hub_policy, ZoneOrder};
+use lr_hub::policy::parse_hub_policy;
+use lr_hub::stage::stages_toml;
 use std::path::PathBuf;
 
 struct Run {
@@ -669,8 +671,7 @@ fn heavy_rule(when: &str) -> Record {
         name: "heavy".into(),
         when: when.into(),
         order: Vec::new(),
-        zone_order: Some("any".into()),
-        strategy: None,
+        stages: Some("[{ by = 'load', metric = 'jobs' }]".into()),
     }
 }
 
@@ -696,8 +697,8 @@ async fn add_and_remove_broker_rule_edits_hub_policy() {
     assert_eq!(parsed.brokers.rules.len(), 1);
     assert_eq!(parsed.brokers.rules[0].name.as_deref(), Some("heavy"));
     assert_eq!(
-        parsed.brokers.rules[0].broker_zone_order,
-        Some(ZoneOrder::Any)
+        stages_toml(parsed.brokers.rules[0].stages.as_ref().unwrap()),
+        r#"[{ by = "load", metric = "jobs" }]"#
     );
 
     let again = run(&layout, heavy_rule("{ mem_mb = { ge = 4096 } }"), &roles).await;
@@ -724,7 +725,7 @@ async fn add_and_remove_broker_rule_edits_hub_policy() {
 async fn a_broker_rule_with_client_label_is_not_written() {
     let dir = TempDir::new("records-broker-rule-trusted");
     let layout = layout_with(&dir, "");
-    let start = "[brokers]\nstrategy = \"first\"\n";
+    let start = "[brokers]\norder = [\"office\"]\n";
     std::fs::write(hub_policy(&layout), start).unwrap();
     let roles = FakeControl::new(false, true);
     for when in ["{ client_label = \"ci\" }", "project = 1", "{ bogus = 1 }"] {
@@ -766,4 +767,447 @@ async fn add_runner_rule_edits_broker_policy() {
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     assert!(loaded(&read()).routing.rules.is_empty());
     assert!(read().starts_with(start), "{}", read());
+}
+
+#[tokio::test]
+async fn a_rule_is_recognized_in_every_form_its_condition_is_written_in() {
+    let head = "[[routing.rule]]\nname = \"gpu\"\nrunner_order = [\"r2\"]\n";
+    let sized = "{ project = \"x\", mem_mb = { ge = 4096 } }";
+    let either = "{ any = [{ project = \"x\" }, { project = \"y\" }] }";
+    for (when, written) in [
+        (sized, "\n[routing.rule.when]\nproject = \"x\"\nmem_mb = { ge = 4096 }\n"),
+        (
+            sized,
+            "\n# why\n[routing.rule.when] # here\nproject = 'x' # this one\nmem_mb = { ge = 4_096 } # big\n",
+        ),
+        (
+            sized,
+            "\n[routing.rule.when]\nproject = \"x\"\n\n[routing.rule.when.mem_mb]\nge = 4096 # big\n",
+        ),
+        (sized, "when.project = \"x\"\nwhen.mem_mb.ge = 4096\n"),
+        (
+            "{ project = \"x\", not = { project = \"y\" } }",
+            "\n[routing.rule.when]\nproject = \"x\"\n\n[routing.rule.when.not]\nproject = \"y\"\n",
+        ),
+        (
+            either,
+            "\n[[routing.rule.when.any]]\nproject = \"x\"\n\n[[routing.rule.when.any]]\nproject = \"y\" # other\n",
+        ),
+        (
+            either,
+            "\n[routing.rule.when]\nany = [\n  { project = \"x\" }, # one\n  { project = \"y\" },\n]\n",
+        ),
+    ] {
+        for text in [format!("{head}{written}"), format!("{head}{written}").replace('\n', "\r\n")] {
+            let dir = TempDir::new("records-rule-forms");
+            let layout = layout_with(&dir, &text);
+            let roles = FakeControl::new(false, true);
+            let add = |when: &str| Record::AddRunnerRule {
+                name: "gpu".into(),
+                when: when.into(),
+                runners: vec!["r2".into()],
+            };
+            let again = run(&layout, add(when), &roles).await;
+            assert_eq!(again.code, Ok(0), "{text}: {} {}", again.out, again.err);
+            assert!(again.out.contains("already present"), "{text}: {}", again.out);
+            let other = run(&layout, add("{ project = \"z\" }"), &roles).await;
+            let refused = other.code.unwrap_err();
+            assert!(refused.contains("remove it first"), "{refused}");
+            let kept = std::fs::read_to_string(policy(&layout)).unwrap();
+            assert_eq!(kept.replace("\r\n", "\n"), text.replace("\r\n", "\n"));
+        }
+    }
+}
+
+fn load_by(metric: &str) -> StageFields {
+    StageFields {
+        by: Some("load".into()),
+        metric: Some(metric.into()),
+        ..StageFields::default()
+    }
+}
+
+fn zones_by(order: &[&str]) -> StageFields {
+    StageFields {
+        by: Some("zone".into()),
+        order: order.iter().map(|s| s.to_string()).collect(),
+        ..StageFields::default()
+    }
+}
+
+fn add(fields: StageFields) -> StageEdit {
+    StageEdit::Add { fields, at: None }
+}
+
+async fn staged(
+    start: &str,
+    rule: Option<RuleRef>,
+    edits: Vec<StageEdit>,
+) -> Result<String, String> {
+    let dir = TempDir::new("records-stages");
+    let layout = layout_with(&dir, "");
+    std::fs::write(hub_policy(&layout), start).unwrap();
+    let roles = FakeControl::new(false, true);
+    for edit in edits {
+        let rule = rule.clone();
+        let r = run(&layout, Record::EditStage { rule, edit }, &roles).await;
+        assert_eq!(r.code?, 0, "{} {}", r.out, r.err);
+        assert!(
+            !r.out.contains("already") && !r.out.contains("removed"),
+            "{}",
+            r.out
+        );
+    }
+    Ok(std::fs::read_to_string(hub_policy(&layout)).unwrap())
+}
+
+fn in_effect(text: &str) -> String {
+    let policy = parse_hub_policy(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    stages_toml(&policy.brokers.stages.unwrap())
+}
+
+#[tokio::test]
+async fn the_first_added_stage_starts_from_the_default_list() {
+    let text = staged("# mine\n", None, vec![add(load_by("jobs"))])
+        .await
+        .unwrap();
+    assert!(text.contains("# mine\n"), "{text}");
+    assert_eq!(
+        in_effect(&text),
+        r#"[{ by = "zone", order = ["local", "lan", "remote"] }, { by = "load", metric = "jobs" }]"#
+    );
+    let text = staged(
+        HUB_POLICY_TEMPLATE,
+        None,
+        vec![add(zones_by(&["remote+lan", "local"]))],
+    )
+    .await
+    .unwrap();
+    assert!(text.contains("# ttl_hours = 24"), "{text}");
+    assert_eq!(
+        in_effect(&text),
+        r#"[{ by = "zone", order = ["remote+lan", "local"] }]"#
+    );
+}
+
+#[tokio::test]
+async fn stages_written_as_tables_keep_their_form_and_comments() {
+    let start = r#"# head
+[brokers]
+order = ["a"]
+
+# nearest
+[[brokers.stage]]
+by = "zone"
+order = ["local", "lan", "remote"]
+
+# then the free ones
+[[brokers.stage]]
+by = "load"
+metric = "jobs" # now
+
+[outbox]
+ttl_hours = 5
+"#;
+    let step = StageFields {
+        metric: Some("busy".into()),
+        step: Some("10m".into()),
+        ..StageFields::default()
+    };
+    let memory = StageFields {
+        by: Some("resources".into()),
+        prefer: Some("smallest".into()),
+        measure: Some("memory".into()),
+        step: Some("4096".into()),
+        ..StageFields::default()
+    };
+    let edits = vec![
+        StageEdit::Change {
+            number: 2,
+            fields: step,
+        },
+        StageEdit::Move { from: 2, to: 1 },
+        StageEdit::Add {
+            fields: memory,
+            at: Some(2),
+        },
+    ];
+    let text = staged(start, None, edits).await.unwrap();
+    assert_eq!(
+        text,
+        r#"# head
+[brokers]
+order = ["a"]
+
+# then the free ones
+[[brokers.stage]]
+by = "load"
+metric = "busy" # now
+step = "10m"
+
+[[brokers.stage]]
+by = "resources"
+prefer = "smallest"
+measure = "memory"
+step = 4096
+
+# nearest
+[[brokers.stage]]
+by = "zone"
+order = ["local", "lan", "remote"]
+
+[outbox]
+ttl_hours = 5
+"#
+    );
+    let remove = |number| StageEdit::Remove { number };
+    let text = staged(&text, None, vec![remove(3), remove(1), remove(1)])
+        .await
+        .unwrap();
+    assert!(
+        text.contains("stage = []") && text.contains("ttl_hours = 5"),
+        "{text}"
+    );
+    assert_eq!(in_effect(&text), "[]");
+}
+
+#[tokio::test]
+async fn stages_written_as_a_list_stay_a_list() {
+    let start = r#"[brokers]
+stage = [
+  { by = "load", metric = "jobs" },
+  # quiet ones
+  { by = "load", metric = "runs", window = "6h" },
+] # keep
+"#;
+    let edits = vec![
+        StageEdit::Change {
+            number: 1,
+            fields: zones_by(&["remote", "lan", "local"]),
+        },
+        add(load_by("fill")),
+    ];
+    assert_eq!(
+        staged(start, None, edits).await.unwrap(),
+        r#"[brokers]
+stage = [
+  { by = "zone", order = ["remote", "lan", "local"] },
+  # quiet ones
+  { by = "load", metric = "runs", window = "6h" },
+  { by = "load", metric = "fill" },
+] # keep
+"#
+    );
+}
+
+#[tokio::test]
+async fn the_stages_of_a_rule_start_from_the_list_of_brokers() {
+    let start = r#"[brokers]
+
+[[brokers.stage]]
+by = "load"
+metric = "jobs"
+
+[[brokers.rule]]
+name = "heavy"
+order = ["a"]
+
+[[brokers.rule]]
+order = ["b"]
+"#;
+    let name = |name: &str| RuleRef::Name(name.into());
+    for (rule, index) in [
+        (name("heavy"), 0),
+        (RuleRef::Number(1), 0),
+        (RuleRef::Number(2), 1),
+    ] {
+        let text = staged(
+            start,
+            Some(rule),
+            vec![add(zones_by(&["remote", "lan", "local"]))],
+        )
+        .await
+        .unwrap();
+        let parsed = parse_hub_policy(&text).unwrap();
+        assert_eq!(
+            stages_toml(parsed.brokers.rules[index].stages.as_ref().unwrap()),
+            r#"[{ by = "load", metric = "jobs" }, { by = "zone", order = ["remote", "lan", "local"] }]"#
+        );
+        assert!(parsed.brokers.rules[1 - index].stages.is_none());
+        assert_eq!(in_effect(&text), r#"[{ by = "load", metric = "jobs" }]"#);
+    }
+    for (rule, says) in [
+        (name("2"), "--rule-number"),
+        (name("light"), "`light`"),
+        (RuleRef::Number(0), "number 0"),
+        (RuleRef::Number(3), "number 3"),
+    ] {
+        let refused = staged(start, Some(rule), vec![add(load_by("fill"))]).await;
+        assert!(refused.unwrap_err().contains(says));
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_stage_change_is_refused() {
+    let start = "[brokers]\nstage = [{ by = \"load\", metric = \"jobs\" }]\n";
+    for (edit, says) in [
+        (StageEdit::Remove { number: 2 }, "no stage 2"),
+        (StageEdit::Move { from: 1, to: 0 }, "no stage 0"),
+        (
+            StageEdit::Add {
+                fields: load_by("runs"),
+                at: Some(3),
+            },
+            "--at 3",
+        ),
+        (add(load_by("speed")), "metric"),
+        (add(zones_by(&["local"])), "order"),
+        (
+            StageEdit::Change {
+                number: 1,
+                fields: StageFields {
+                    prefer: Some("smallest".into()),
+                    ..StageFields::default()
+                },
+            },
+            "prefer",
+        ),
+    ] {
+        let refused = staged(start, None, vec![edit]).await.unwrap_err();
+        assert!(refused.contains(says), "{says}: {refused}");
+    }
+}
+
+#[tokio::test]
+async fn an_old_file_moves_to_the_stages_with_the_printed_command() {
+    let old = r#"# mine
+[brokers]
+order = ["office"] # first
+strategy = "balanced"
+balance_window = "6h"
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+broker_zone_order = "any"
+
+[[brokers.rule]]
+order = ["b"]
+"#;
+    let dir = TempDir::new("records-old-stages");
+    let layout = layout_with(&dir, "");
+    std::fs::write(hub_policy(&layout), old).unwrap();
+    let roles = FakeControl::new(false, true);
+    let one = Record::EditStage {
+        rule: None,
+        edit: add(load_by("jobs")),
+    };
+    let refused = run(&layout, one, &roles).await.code.unwrap_err();
+    let line = refused
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("localrunner policy set-broker-stages ")
+        })
+        .unwrap_or_else(|| panic!("{refused}"));
+    let quoted: Vec<&str> = line.split('"').collect();
+    assert_eq!(quoted[2].trim(), "--rule heavy", "{line}");
+    let set = Record::SetStages {
+        top: Some(quoted[1].into()),
+        rules: vec![(RuleRef::Name("heavy".into()), quoted[3].into())],
+    };
+    let mut dry = args(set.clone());
+    dry.dry_run = true;
+    let r = run_with(&layout, dry, &roles, &FakeElevator::new(Ok(0))).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let read = || std::fs::read_to_string(hub_policy(&layout)).unwrap();
+    assert_eq!(read(), old);
+    let r = run(&layout, set, &roles).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert_eq!(
+        read(),
+        r#"# mine
+[brokers]
+order = ["office"] # first
+stage = [
+  { by = "zone", order = ["local", "lan", "remote"] },
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "fill", window = "6h" },
+]
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+stage = [
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "fill", window = "6h" },
+]
+
+[[brokers.rule]]
+order = ["b"]
+"#
+    );
+}
+
+fn typed_words(line: &str) -> Vec<String> {
+    line.split('"')
+        .enumerate()
+        .flat_map(|(i, part)| match i % 2 {
+            1 => vec![part.to_string()],
+            _ => part.split_whitespace().map(String::from).collect(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_printed_command_repairs_a_file_whose_rule_is_named_like_a_number() {
+    let old = r#"[brokers]
+strategy = "least_loaded"
+
+[[brokers.rule]]
+order = ["a"]
+broker_zone_order = "any"
+
+[[brokers.rule]]
+name = "1"
+order = ["b"]
+strategy = "first"
+
+[[brokers.rule]]
+name = "it's $HOME"
+order = ["c"]
+strategy = "balanced"
+"#;
+    let dir = TempDir::new("records-numbered-rule");
+    let layout = layout_with(&dir, "");
+    std::fs::write(hub_policy(&layout), old).unwrap();
+    let refused = parse_hub_policy(old).unwrap_err().to_string();
+    let line = refused
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("localrunner "))
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert!(!line.contains('$'), "{line}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(&layout.root)
+        .arg("--config-dir")
+        .arg(&layout.config)
+        .args(typed_words(line))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{line}: {out:?}");
+    let text = std::fs::read_to_string(hub_policy(&layout)).unwrap();
+    let policy = parse_hub_policy(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let zone = r#"{ by = "zone", order = ["local", "lan", "remote"] }"#;
+    let runners = r#"{ by = "resources", prefer = "largest", measure = "runners" }"#;
+    assert_eq!(in_effect(&text), format!("[{zone}, {runners}]"));
+    let rules: Vec<String> = policy
+        .brokers
+        .rules
+        .iter()
+        .map(|r| stages_toml(r.stages.as_ref().unwrap()))
+        .collect();
+    assert_eq!(rules[0], format!("[{runners}]"));
+    assert_eq!(rules[1], format!("[{zone}]"));
+    assert!(rules[2].contains("jobs"), "{}", rules[2]);
 }

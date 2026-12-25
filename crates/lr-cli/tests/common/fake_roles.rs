@@ -2,10 +2,11 @@ use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
 use lr_cli::commands::up_cmd::RunningRoles;
-use lr_cli::commands::upgrade_pool::PoolRunner;
+use lr_cli::commands::upgrade_hooks::Registrations;
+use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -57,6 +58,20 @@ pub struct FakeRoles {
     pub dashboard: bool,
     pub dashboard_fails: bool,
     pub dashboard_starts: AtomicUsize,
+    /// The binaries the dashboard and the runner services were started from.
+    pub started_from: Mutex<Vec<PathBuf>>,
+    /// What the control channel of every runner answers.
+    pub link: LinkAnswer,
+    /// The runner whose control channel never answers; with it set, the others answer only
+    /// after a second.
+    pub link_hangs: Option<String>,
+    /// Every control channel answers once and is silent from then on.
+    pub link_once: bool,
+    link_asked: AtomicUsize,
+    /// The unmanaged runners registered in the broker of this machine.
+    pub unmanaged: Registrations,
+    /// Whether the registrations were asked for with a running hub.
+    pub unmanaged_asked: Mutex<Vec<bool>>,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -99,6 +114,13 @@ impl FakeRoles {
             dashboard: false,
             dashboard_fails: false,
             dashboard_starts: AtomicUsize::new(0),
+            started_from: Mutex::default(),
+            link: LinkAnswer::Unaskable("the test asks no channel".into()),
+            link_hangs: None,
+            link_once: false,
+            link_asked: AtomicUsize::new(0),
+            unmanaged: Registrations::Known(Vec::new()),
+            unmanaged_asked: Mutex::default(),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
@@ -158,7 +180,30 @@ impl Roles for FakeRoles {
         self.dashboard
     }
 
-    async fn start_dashboard(&self) -> Result<String, String> {
+    async fn runner_link(&self, name: &str) -> LinkAnswer {
+        if let Some(hanging) = &self.link_hangs {
+            if hanging == name {
+                std::future::pending::<()>().await;
+            }
+            let later = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+            tokio::time::sleep_until(later).await;
+        }
+        if self.link_once && self.link_asked.fetch_add(1, Ordering::SeqCst) > 0 {
+            return LinkAnswer::Silent;
+        }
+        self.link.clone()
+    }
+
+    async fn unmanaged_runners(&self, hub: bool) -> Registrations {
+        if self.unmanaged != Registrations::Known(Vec::new()) {
+            self.event("read registrations");
+        }
+        self.unmanaged_asked.lock().unwrap().push(hub);
+        self.unmanaged.clone()
+    }
+
+    async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {
+        self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.dashboard_starts.fetch_add(1, Ordering::SeqCst);
         match self.dashboard_fails {
             true => Err("the port is busy".into()),
@@ -166,7 +211,8 @@ impl Roles for FakeRoles {
         }
     }
 
-    async fn start_runner_services(&self, names: &[String]) -> Vec<String> {
+    async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
+        self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.service_starts.lock().unwrap().push(names.to_vec());
         match self.service_rights {
             true => names.to_vec(),
@@ -253,7 +299,7 @@ impl Roles for FakeRoles {
         self.agrees
     }
 
-    async fn update_broker_service(&self) -> Result<(), String> {
+    async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {
         self.event("update service");
         let update = self.update.lock().unwrap().take();
         if let Some(update) = update {

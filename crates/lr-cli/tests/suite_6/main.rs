@@ -3,6 +3,7 @@ mod common;
 mod slow_command;
 
 mod job_card_zones;
+mod runner_add_delete;
 mod slot_cmd;
 mod unmanaged_cmd;
 mod up_processes;

@@ -13,11 +13,13 @@ use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
 use super::upgrade_pool::{
-    plan_lines, pool, reconnected, report_lines, unset_secret_lines, PoolRunner, Reconnected,
+    asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
+    Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
+use crate::unmanaged_hooks::HookFlags;
 use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
 use std::future::Future;
@@ -497,6 +499,7 @@ impl Job<'_> {
         console: &mut Console<'_>,
         interrupt: impl Future<Output = ()>,
     ) -> Result<i32, String> {
+        let installed = self.dir.join(binary_name());
         let old_text = self.old.map_or("unknown", |v| v.text.as_str());
         let mut versions = Card::new();
         versions.row("installed", old_text);
@@ -508,7 +511,7 @@ impl Job<'_> {
             Verdict::UpToDate => {
                 println!("already up to date");
                 if !self.dry_run && self.service_update_agreed(roles, console) {
-                    update_service(roles).await;
+                    update_service(roles, &installed).await;
                 }
                 return Ok(0);
             }
@@ -648,7 +651,7 @@ impl Job<'_> {
         }
         let replaced = replace_binary(system, &copies).await;
         if agreed && replaced.is_ok() {
-            update_service(roles).await;
+            update_service(roles, &installed).await;
         }
         let mut code = 0;
         for role in again {
@@ -668,7 +671,7 @@ impl Job<'_> {
         replaced?;
         let dashboard_line = match dashboard_was_running && !self.dry_run {
             false => None,
-            true => Some(match roles.start_dashboard().await {
+            true => Some(match roles.start_dashboard(&installed).await {
                 Ok(_) => (
                     Level::Info,
                     "dashboard: started again; the old link stopped working, get a new one with `localrunner dashboard`"
@@ -685,7 +688,7 @@ impl Job<'_> {
         let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() {
             true => Vec::new(),
-            false => roles.start_runner_services(&names).await,
+            false => roles.start_runner_services(&names, &installed).await,
         };
         let left: std::collections::BTreeSet<String> = names
             .iter()
@@ -718,10 +721,23 @@ impl Job<'_> {
         for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
-        for line in unset_secret_lines(&listed, &restarted) {
+        let secrets = match self.running.hub {
+            true => unset_secret_lines(&listed, &restarted),
+            false => told_secret_lines(&listed),
+        };
+        for line in secrets {
             summary.line(Level::Warn, line);
         }
         if let Some((level, line)) = dashboard_line {
+            summary.line(level, line);
+        }
+        let hooks = super::upgrade_hooks::refresh(
+            os,
+            &installed,
+            &roles.unmanaged_runners(self.running.hub).await,
+            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+        );
+        for (level, line) in hooks {
             summary.line(level, line);
         }
         for name in &started {
@@ -773,6 +789,9 @@ impl Job<'_> {
         if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
+        if !self.running.hub {
+            return self.ask_runners(roles, &names).await;
+        }
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
         let mut now = Vec::new();
         let mut read_once = false;
@@ -813,6 +832,61 @@ impl Job<'_> {
                     .collect();
                 return (seen, now);
             }
+            tokio::time::sleep(RECONNECT_POLL).await;
+        }
+    }
+
+    async fn ask_runners(
+        &self,
+        roles: &dyn Roles,
+        names: &[String],
+    ) -> (Vec<(String, Reconnected)>, Vec<PoolRunner>) {
+        let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
+        let answers = futures_util::future::join_all(
+            names.iter().map(|name| self.ask_runner(roles, name, until)),
+        )
+        .await;
+        let mut seen = Vec::new();
+        let mut listed = Vec::new();
+        for (name, (answer, unset_secrets)) in names.iter().zip(answers) {
+            listed.push(PoolRunner {
+                name: name.clone(),
+                machine: None,
+                version: None,
+                online: true,
+                kind: Kind::Unknown,
+                unset_secrets,
+            });
+            let (back, last) = asked(answer, &self.new.text);
+            let refused = match last {
+                true => None,
+                false => super::upgrade_pool::runner_refusal(self.layout, name),
+            };
+            seen.push((name.clone(), refused.map_or(back, Reconnected::Refused)));
+        }
+        (seen, listed)
+    }
+
+    async fn ask_runner(
+        &self,
+        roles: &dyn Roles,
+        name: &str,
+        until: tokio::time::Instant,
+    ) -> (LinkAnswer, Vec<(String, String)>) {
+        let mut given = LinkAnswer::Silent;
+        let mut secrets = Vec::new();
+        loop {
+            let Ok(answer) = tokio::time::timeout_at(until, roles.runner_link(name)).await else {
+                return (given, secrets);
+            };
+            if let LinkAnswer::Link { unset_secrets, .. } = &answer {
+                secrets.clone_from(unset_secrets);
+            }
+            let (_, last) = asked(answer.clone(), &self.new.text);
+            if last || tokio::time::Instant::now() >= until {
+                return (answer, secrets);
+            }
+            given = answer;
             tokio::time::sleep(RECONNECT_POLL).await;
         }
     }
@@ -941,8 +1015,8 @@ impl Job<'_> {
     }
 }
 
-async fn update_service(roles: &dyn Roles) {
-    if let Err(e) = roles.update_broker_service().await {
+async fn update_service(roles: &dyn Roles, installed: &Path) {
+    if let Err(e) = roles.update_broker_service(installed).await {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
 }

@@ -1,6 +1,6 @@
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
-use lr_cli::commands::log_cmd::{find_log, LogQuery};
+use lr_cli::commands::log_cmd::{find_log, LogQuery, NEXT_RUN_WITHIN};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
 use lr_obs::Redactor;
@@ -27,6 +27,7 @@ struct Run {
 struct Phase {
     runs: [Option<Run>; 2],
     held: bool,
+    known: bool,
     truncated: bool,
 }
 
@@ -56,6 +57,7 @@ fn held(runs: [Option<Run>; 2]) -> Phase {
     Phase {
         runs,
         held: true,
+        known: true,
         truncated: false,
     }
 }
@@ -64,7 +66,15 @@ fn over(runs: [Option<Run>; 2]) -> Phase {
     Phase {
         runs,
         held: false,
+        known: true,
         truncated: false,
+    }
+}
+
+fn foreign(runs: [Option<Run>; 2]) -> Phase {
+    Phase {
+        known: false,
+        ..over(runs)
     }
 }
 
@@ -114,6 +124,7 @@ fn detail(run: Run) -> JobDetail {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: None,
     }
 }
@@ -171,12 +182,18 @@ impl Script {
                 }
             }
             CliRequest::Jobs { label, active } => {
-                assert!(active, "a finished order is not held");
-                let known = self.now().held && label == LABEL;
-                self.advance();
+                let now = self.now();
+                let listed = match active {
+                    true => now.held.then_some(JobState::Queued),
+                    false => now.known.then_some(JobState::Cancelled),
+                };
+                if active {
+                    self.advance();
+                }
                 CliReply::Jobs {
-                    jobs: known
-                        .then(|| summary(JobState::Queued, None))
+                    jobs: listed
+                        .filter(|_| label == LABEL)
+                        .map(|state| summary(state, None))
                         .into_iter()
                         .collect(),
                 }
@@ -242,6 +259,8 @@ async fn hub(script: Arc<Mutex<Script>>) -> IpcClient {
 
 struct Followed {
     broker: String,
+    moved: bool,
+    waited: Duration,
     text: String,
     asked: Vec<(String, Option<u64>)>,
 }
@@ -267,13 +286,16 @@ async fn read(phases: Vec<Phase>, follow: bool) -> Followed {
     let mut text = String::new();
     let mut out = |t: &str| text.push_str(t);
     let reading = find_log(&client, None, &query, &redactor, &mut out);
-    let broker = tokio::time::timeout(HANG, reading)
+    let start = tokio::time::Instant::now();
+    let found = tokio::time::timeout(HANG + NEXT_RUN_WITHIN, reading)
         .await
         .expect("the read never ends")
         .expect("the log is read");
     let asked = script.lock().unwrap().asked.clone();
     Followed {
-        broker,
+        broker: found.broker,
+        moved: found.moved,
+        waited: start.elapsed(),
         text,
         asked,
     }
@@ -339,6 +361,52 @@ async fn a_follow_ends_when_the_hub_no_longer_holds_the_moved_order() {
     ])
     .await;
     assert_eq!((f.broker.as_str(), f.text.as_str()), ("old", "first\n"));
+    assert_eq!((f.moved, f.waited), (false, Duration::ZERO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_of_an_order_of_another_client_goes_on_at_its_next_run() {
+    let given_back = moved(JobState::Failed, "first\n");
+    let f = followed(vec![
+        foreign([run(JobState::Running, "first\n"), None]),
+        foreign([given_back, None]),
+        foreign([given_back, None]),
+        foreign([given_back, run(JobState::Passed, "second\n")]),
+    ])
+    .await;
+    assert_eq!(
+        (f.broker.as_str(), f.text.as_str(), f.moved),
+        ("new", "first\nsecond\n", false)
+    );
+    assert!(f.waited < NEXT_RUN_WITHIN, "{:?}", f.waited);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_of_an_order_of_another_client_waits_for_the_next_run_of_a_moved_one() {
+    let given_back = moved(JobState::Failed, "first\n");
+    let f = followed(vec![
+        foreign([given_back, None]),
+        foreign([given_back, None]),
+        foreign([given_back, run(JobState::Passed, "second\n")]),
+    ])
+    .await;
+    assert_eq!(
+        (f.broker.as_str(), f.text.as_str(), f.moved),
+        ("new", "second\n", false)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_of_an_order_of_another_client_stops_waiting_and_says_it_moved() {
+    let given_back = moved(JobState::Failed, "first\n");
+    for first in [run(JobState::Running, "first\n"), given_back] {
+        let f = followed(vec![foreign([first, None]), foreign([given_back, None])]).await;
+        assert_eq!(
+            (f.broker.as_str(), f.text.as_str(), f.moved),
+            ("old", "first\n", true)
+        );
+        assert_eq!(f.waited, NEXT_RUN_WITHIN);
+    }
 }
 
 #[tokio::test(start_paused = true)]

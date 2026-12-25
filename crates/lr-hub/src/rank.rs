@@ -1,7 +1,9 @@
-use crate::policy::{BalanceMetric, BrokerStrategy, BrokersPolicy, ZoneOrder};
+use crate::policy::BrokersPolicy;
 use crate::select::ranked;
-use lr_core::{ClientView, Declared, Endpoint, JobId, Order, QueueEntry, Ranked, Zone};
+use crate::stage::Stage;
+use lr_core::{ClientView, Declared, Endpoint, JobId, Leftover, Order, QueueEntry, Ranked, Zone};
 use lr_proto::{BrokerLoad, OrderSpec};
+use std::collections::BTreeMap;
 
 /// A broker that has a runner for the order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,37 +15,14 @@ pub struct BrokerCandidate {
     /// How many of its runners suit the order.
     pub runners: usize,
     /// Jobs the broker reports as running plus the orders this hub placed there and the broker
-    /// does not report yet.
-    pub in_work: u32,
-    /// The load the broker reported. Absent unless the strategy is `balanced`, and from a broker
-    /// that does not report it.
-    pub load: Option<BrokerLoad>,
-}
-
-fn figure(metric: BalanceMetric, load: &BrokerLoad) -> u64 {
-    match metric {
-        BalanceMetric::Busy => load.busy_ms,
-        BalanceMetric::Runs => load.runs,
-        BalanceMetric::Fill => u64::from(load.fill_bp),
-    }
-}
-
-fn balance_reason(metric: BalanceMetric, window_s: u64, candidate: &BrokerCandidate) -> String {
-    let in_work = candidate.in_work;
-    let Some(load) = &candidate.load else {
-        return "no load report".to_string();
-    };
-    let compared = match metric {
-        BalanceMetric::Busy => format!("busy {}s", load.busy_ms / 1000),
-        BalanceMetric::Runs => format!("runs {}", load.runs),
-        BalanceMetric::Fill => format!("fill {}%", load.fill_bp / 100),
-    };
-    let history = if load.covered_s < window_s {
-        format!(", history {}s of {window_s}s", load.covered_s)
-    } else {
-        String::new()
-    };
-    format!("in work {in_work}, {compared}{history}")
+    /// does not report yet. Absent when the broker reported no load.
+    pub in_work: Option<u32>,
+    /// The loads the broker reported, by window in seconds. Empty without a load stage and from a
+    /// broker that does not report them.
+    pub loads: BTreeMap<u64, BrokerLoad>,
+    /// What the order would leave on the runner it starts on. Absent from a broker that does not
+    /// report it.
+    pub leftover: Option<Leftover>,
 }
 
 /// How the hub ranks brokers. The hub applies the zone boundary of the order and the fit of the
@@ -66,8 +45,9 @@ pub trait BrokerRanker: Send + Sync {
     ) -> Vec<Ranked<BrokerCandidate>>;
 }
 
-/// The ranking of `[brokers]` in `hub-policy.toml`: `broker_zone_order`, `order` and `strategy`,
-/// each taken from the first `[[brokers.rule]]` that matches the order when the rule sets it.
+/// The ranking of `[brokers]` in `hub-policy.toml`: the stages one after another, then `order`,
+/// each taken from the first `[[brokers.rule]]` that matches the order when the rule sets it. The
+/// groups are the zone steps when the zone is the first stage; else all brokers are one group.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PolicyRanker;
 
@@ -79,22 +59,19 @@ impl BrokerRanker for PolicyRanker {
         brokers: &[(String, Zone)],
     ) -> Vec<Vec<String>> {
         let preference = policy.preference(entry);
-        let group = |wanted: Option<Zone>| {
-            let names = brokers
-                .iter()
-                .filter(|(_, zone)| wanted.is_none_or(|w| *zone == w))
-                .map(|(n, _)| n.clone())
-                .collect();
+        let names = |of: &[&(String, Zone)]| {
+            let names = of.iter().map(|(n, _)| n.clone()).collect();
             ranked(names, preference.order)
         };
-        let groups = match preference.zone_order {
-            ZoneOrder::Ranked(zones) => zones.iter().map(|z| group(Some(*z))).collect(),
-            ZoneOrder::Any => vec![group(None)],
-        };
-        groups
-            .into_iter()
-            .filter(|g: &Vec<String>| !g.is_empty())
-            .collect()
+        let mut steps: BTreeMap<usize, Vec<&(String, Zone)>> = BTreeMap::new();
+        for broker in brokers {
+            let step = match preference.stages.first() {
+                Some(Stage::Zone(order)) => order.rank(broker.1),
+                _ => 0,
+            };
+            steps.entry(step).or_default().push(broker);
+        }
+        steps.values().map(|step| names(step)).collect()
     }
 
     fn rank(
@@ -103,29 +80,17 @@ impl BrokerRanker for PolicyRanker {
         entry: &QueueEntry,
         mut fitting: Vec<BrokerCandidate>,
     ) -> Vec<Ranked<BrokerCandidate>> {
-        let strategy = policy.preference(entry).strategy;
-        let metric = policy.balance_metric;
-        match strategy {
-            BrokerStrategy::First => {}
-            BrokerStrategy::LeastLoaded => {
-                fitting.sort_by_key(|c| std::cmp::Reverse(c.runners));
-            }
-            BrokerStrategy::Balanced => fitting.sort_by_key(|c| {
-                let recent = c.load.as_ref().map(|l| figure(metric, l));
-                (c.load.is_none(), c.in_work, recent)
-            }),
-        }
+        let stages = policy.preference(entry).stages;
+        fitting.sort_by_cached_key(|c| stages.iter().map(|s| s.key(c)).collect::<Vec<_>>());
         fitting
             .into_iter()
             .map(|candidate| {
-                let reason = match strategy {
-                    BrokerStrategy::First => "configured order".to_string(),
-                    BrokerStrategy::LeastLoaded => {
-                        format!("{} suitable runners", candidate.runners)
-                    }
-                    BrokerStrategy::Balanced => {
-                        balance_reason(metric, policy.balance_window_s, &candidate)
-                    }
+                let mut figures: Vec<String> =
+                    stages.iter().map(|s| s.figure(&candidate)).collect();
+                figures.dedup();
+                let reason = match figures.is_empty() {
+                    true => "configured order".to_string(),
+                    false => figures.join("; "),
                 };
                 Ranked { candidate, reason }
             })
@@ -142,6 +107,7 @@ pub(crate) fn queue_entry(job: JobId, spec: &OrderSpec) -> QueueEntry {
             declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
             wanted_priority: spec.wanted_priority,
             avoid: Default::default(),
+            runner_stages: Vec::new(),
         },
         client: ClientView {
             key: String::new(),

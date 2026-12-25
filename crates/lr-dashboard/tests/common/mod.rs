@@ -74,6 +74,7 @@ fn job(
             secrets: vec![],
             cancelled_by: None,
             wait_reason: (state == JobState::Queued).then(|| "runner busy".into()),
+            cancel_text: None,
             needs: None,
         },
         last_lines: if state == JobState::Running {
@@ -86,6 +87,8 @@ fn job(
         priority: None,
         requested: None,
         needs: Vec::new(),
+        ending: None,
+        moved_from: Vec::new(),
     }
 }
 
@@ -129,6 +132,8 @@ pub fn snapshot() -> DashboardSnapshot {
             ),
         ],
         runners: vec![],
+        history_silent: Vec::new(),
+        queue_silent: Vec::new(),
         runner_cards: vec![],
         history_page: None,
         queue_count: None,

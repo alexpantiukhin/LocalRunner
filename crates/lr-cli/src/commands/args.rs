@@ -1,5 +1,6 @@
 //! Arguments of the grouped commands (spec 11.1).
 
+use clap::error::{ContextKind, ContextValue};
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -130,8 +131,8 @@ pub enum PolicyAction {
     },
     /// Append a `[[brokers.rule]]` to `hub-policy.toml` and reload the hub: what the orders
     /// matching `--when` choose differently from `[brokers]`; the first matching rule wins. A
-    /// rule sets at least one of `--order`, `--zone-order` and `--strategy`. The defaults are
-    /// set with `config set hub brokers.order|brokers.broker_zone_order|brokers.strategy`.
+    /// rule sets `--order`, `--stages` or both; its stages replace the whole list of `[brokers]`.
+    /// The defaults are set with `config set hub brokers.order` and `add-broker-stage`.
     AddBrokerRule {
         /// Name of the rule.
         name: String,
@@ -142,12 +143,76 @@ pub enum PolicyAction {
         /// Broker names, the most preferred first.
         #[arg(long, value_delimiter = ',', value_name = "BROKER")]
         order: Vec<String>,
-        /// `any` (zones have no priority) or `remote,lan,local` in the order of preference.
-        #[arg(long, value_name = "ZONES")]
-        zone_order: Option<String>,
-        /// `first`, `least_loaded` or `balanced`.
-        #[arg(long)]
-        strategy: Option<String>,
+        /// The stages as a TOML list, such as `[{ by = 'load', metric = 'jobs' }]`; `[]`: only
+        /// the order.
+        #[arg(long, value_name = "TOML")]
+        stages: Option<String>,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Add a `[[brokers.stage]]` to `hub-policy.toml` and reload the hub. The stages compare the
+    /// brokers that can take an order one after another: brokers equal on a stage go to the next
+    /// one, after the last one `brokers.order` decides. A broker that can start the order now
+    /// always goes before one where it would wait. While the file has no stages the list starts
+    /// as the default one (zones local, lan, remote), which an added zone stage replaces.
+    AddBrokerStage {
+        #[command(flatten)]
+        fields: StageArgs,
+        /// Its place in the list, from 1; last when omitted.
+        #[arg(long, value_name = "N")]
+        at: Option<usize>,
+        #[command(flatten)]
+        rule: RuleArgs,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Set the given keys of a stage and keep the others; with `--by` the whole stage is
+    /// replaced by the given keys.
+    ChangeBrokerStage {
+        /// The place of the stage, from 1.
+        number: usize,
+        #[command(flatten)]
+        fields: StageArgs,
+        #[command(flatten)]
+        rule: RuleArgs,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Move a stage to another place in the list.
+    MoveBrokerStage {
+        /// The place of the stage, from 1.
+        from: usize,
+        /// Its new place.
+        to: usize,
+        #[command(flatten)]
+        rule: RuleArgs,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Remove a stage. Without stages only `brokers.order` decides; `config unset hub
+    /// brokers.stage` returns to the default.
+    RemoveBrokerStage {
+        /// The place of the stage, from 1.
+        number: usize,
+        #[command(flatten)]
+        rule: RuleArgs,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Replace whole lists of stages in one change. It also takes away the removed keys
+    /// `strategy`, `balance_metric`, `balance_window` and `broker_zone_order` at the same places,
+    /// so it moves an old file to the stages: the error about the removed keys prints the command.
+    SetBrokerStages {
+        /// The stages of `[brokers]` as a TOML list, such as
+        /// `[{ by = 'zone', order = ['remote+lan', 'local'] }]`; `[]`: only the order.
+        #[arg(value_name = "TOML", required_unless_present_any = ["rules", "numbered"])]
+        stages: Option<String>,
+        /// The stages of the `[[brokers.rule]]` of this name; repeatable.
+        #[arg(long = "rule", num_args = 2, value_names = ["NAME", "TOML"])]
+        rules: Vec<String>,
+        /// The stages of the `[[brokers.rule]]` at this place in the file, from 1; repeatable.
+        #[arg(long = "rule-number", num_args = 2, value_names = ["N", "TOML"])]
+        numbered: Vec<String>,
         #[command(flatten)]
         flags: RecordFlags,
     },
@@ -182,6 +247,68 @@ pub enum PolicyAction {
     },
 }
 
+/// The rule whose stages a command changes; none: the stages of `[brokers]`.
+#[derive(Args, Debug, Clone)]
+pub struct RuleArgs {
+    /// Work on the stages of the `[[brokers.rule]]` of this name; without stages of its own it
+    /// starts with a copy of the list of `[brokers]`.
+    #[arg(long, value_name = "NAME", conflicts_with = "rule_number")]
+    pub rule: Option<String>,
+    /// The same for the `[[brokers.rule]]` at this place in the file, from 1.
+    #[arg(long, value_name = "N")]
+    pub rule_number: Option<usize>,
+}
+
+impl From<RuleArgs> for Option<crate::config_edit::RuleRef> {
+    fn from(a: RuleArgs) -> Self {
+        use crate::config_edit::RuleRef;
+        let number = a.rule_number.map(RuleRef::Number);
+        a.rule.map(RuleRef::Name).or(number)
+    }
+}
+
+/// The keys of one stage. A key that does not apply to `--by` is refused.
+#[derive(Args, Debug, Clone)]
+#[group(id = "stage", required = true, multiple = true)]
+pub struct StageArgs {
+    /// What the stage compares: `zone`, `resources` or `load`.
+    #[arg(long)]
+    pub by: Option<String>,
+    /// zone: the zones, the most preferred first; `remote+lan,local` puts two on one step.
+    #[arg(long, value_delimiter = ',', value_name = "ZONE")]
+    pub order: Vec<String>,
+    /// resources: `smallest` or `largest` leftover after the order.
+    #[arg(long)]
+    pub prefer: Option<String>,
+    /// resources: `memory` (MB), `cpu` (cores), `fill` (percent) or `runners` (how many suit).
+    #[arg(long)]
+    pub measure: Option<String>,
+    /// load, the lowest first: `jobs` in work now, or `busy` time, `runs` or `fill` over the window.
+    #[arg(long)]
+    pub metric: Option<String>,
+    /// load: the period the metric covers, such as 30m, 6h or 7d (24h when omitted).
+    #[arg(long)]
+    pub window: Option<String>,
+    /// Values in one bucket of this size are equal: a number in the unit of the figure, a period
+    /// such as 10m for `busy`.
+    #[arg(long)]
+    pub step: Option<String>,
+}
+
+impl From<StageArgs> for crate::config_edit::StageFields {
+    fn from(a: StageArgs) -> Self {
+        crate::config_edit::StageFields {
+            by: a.by,
+            order: a.order,
+            prefer: a.prefer,
+            measure: a.measure,
+            metric: a.metric,
+            window: a.window,
+            step: a.step,
+        }
+    }
+}
+
 /// The flags of every `policy` command that changes a record.
 #[derive(Args, Debug, Clone, Copy)]
 pub struct RecordFlags {
@@ -193,7 +320,7 @@ pub struct RecordFlags {
     pub restart: bool,
 }
 
-/// Parses the target of `config`: `broker`, `hub`, `runner:<name>` or `logging`.
+/// Parses the target of `config`: `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
 pub fn parse_target(text: &str) -> Result<crate::config_edit::Target, String> {
     text.parse()
 }
@@ -204,7 +331,7 @@ pub enum ConfigAction {
     /// Set one key in the file the role reads, show the diff, write it with a backup and reload
     /// the role.
     Set {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key, such as `queue.strategy`.
@@ -224,7 +351,7 @@ pub enum ConfigAction {
     },
     /// Remove one key from the file the role reads; the role uses its default.
     Unset {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key.
@@ -238,7 +365,7 @@ pub enum ConfigAction {
     },
     /// Print the value of one key.
     Get {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
         /// The dotted key.
@@ -246,7 +373,7 @@ pub enum ConfigAction {
     },
     /// Print the path and the text of the file the role reads.
     Show {
-        /// `broker`, `hub`, `runner:<name>` or `logging`.
+        /// `broker`, `hub`, `runner:<name>`, `runner-template` or `logging`.
         #[arg(value_parser = parse_target)]
         target: crate::config_edit::Target,
     },
@@ -461,8 +588,8 @@ pub enum RunnerAction {
         #[arg(long, value_delimiter = ',')]
         tags: Vec<String>,
     },
-    /// Show the `runner.toml` a runner reads, or with `--diff` how its own copy differs from
-    /// the template.
+    /// Show the `runner.toml` a runner reads (the file it was started with, its own copy or the
+    /// template), or with `--diff` how it differs from the template.
     Config {
         /// Runner name.
         name: String,
@@ -488,6 +615,21 @@ pub enum RunnerAction {
         /// Runner names.
         #[arg(required = true)]
         names: Vec<String>,
+    },
+    /// Add a local runner that `up`, `down` and `autostart` know; on an installation without
+    /// a runner the default one is added too.
+    Add {
+        /// Runner name.
+        name: String,
+    },
+    /// Stop a local runner and delete it: its autostart and its directory (asks for
+    /// confirmation). `runner remove` revokes its key on the broker.
+    Delete {
+        /// Runner name.
+        name: String,
+        /// Confirm without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Runners of the pool (on the broker).
     List,
@@ -772,8 +914,128 @@ pub struct UpgradeArgs {
 /// than the installed `version`, whose instructions (a skill, a README) name it.
 pub fn newer_release_hint(version: &str) -> String {
     format!(
-        "this is localrunner {version}: the flag may belong to a newer release; update with `localrunner upgrade`"
+        "this is localrunner {version}; a newer release may have the flag: `localrunner upgrade`"
     )
+}
+
+/// What the binary says about a flag its command does not have: the flags that look like it (or,
+/// with none, all the long flags of the command), the usage of the command, then
+/// [`newer_release_hint`]. `None` when the unexpected argument of `error` is not a flag.
+pub fn unknown_flag_report(
+    mut cli: clap::Command,
+    args: &[String],
+    error: &clap::Error,
+    version: &str,
+) -> Option<String> {
+    let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    if !flag.starts_with('-') {
+        return None;
+    }
+    cli.build();
+    let command = addressed_command(&cli, args, flag);
+    let longs: Vec<&str> = command
+        .get_arguments()
+        .filter(|a| !a.is_hide_set())
+        .filter_map(|a| a.get_long())
+        .filter(|long| !["help", "version"].contains(long))
+        .collect();
+    let typed = flag.trim_start_matches('-');
+    let mut near: Vec<(usize, &str)> = longs
+        .iter()
+        .filter_map(|long| Some((likeness(typed, long)?, *long)))
+        .collect();
+    near.sort();
+    let dashed = |names: &mut dyn Iterator<Item = &str>| {
+        names
+            .map(|n| format!("--{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut report = format!("error: unexpected argument '{flag}' found\n\n");
+    if !near.is_empty() {
+        let list = dashed(&mut near.iter().take(SIMILAR_FLAGS).map(|(_, n)| *n));
+        report.push_str(&format!("  similar flags: {list}\n\n"));
+    } else if !longs.is_empty() {
+        let name = command.get_bin_name().unwrap_or(command.get_name());
+        let list = dashed(&mut longs.iter().copied());
+        report.push_str(&format!("  flags of `{name}`: {list}\n\n"));
+    }
+    let usage = command.clone().render_usage();
+    report.push_str(&format!("{usage}\n\n  {}", newer_release_hint(version)));
+    Some(report)
+}
+
+const SIMILAR_FLAGS: usize = 3;
+
+fn addressed_command<'a>(
+    cli: &'a clap::Command,
+    args: &[String],
+    unknown: &str,
+) -> &'a clap::Command {
+    let mut command = cli;
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        if word == "--" || is_unknown_flag(word, unknown) {
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let value_follows = command.get_arguments().any(|a| {
+                a.get_long() == Some(long)
+                    && a.get_action().takes_values()
+                    && !a.is_require_equals_set()
+            });
+            if value_follows {
+                words.next();
+            }
+        } else if let Some(sub) = command.find_subcommand(word) {
+            command = sub;
+        }
+    }
+    command
+}
+
+fn is_unknown_flag(word: &str, unknown: &str) -> bool {
+    if word.split('=').next() == Some(unknown) {
+        return true;
+    }
+    match (word.strip_prefix('-'), unknown.strip_prefix('-')) {
+        (Some(cluster), Some(short)) => {
+            !cluster.starts_with('-') && short.len() == 1 && cluster.contains(short)
+        }
+        _ => false,
+    }
+}
+
+fn likeness(typed: &str, long: &str) -> Option<usize> {
+    let distance = edit_distance(typed, long);
+    let close = distance <= (typed.chars().count() / 3).max(1);
+    let part = typed.len().min(long.len()) >= 3 && (long.contains(typed) || typed.contains(long));
+    (close || part).then_some(distance)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut rows = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in rows[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let replaced = rows[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut best = replaced.min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = best;
+        }
+    }
+    rows[a.len()][b.len()]
 }
 
 /// The commands whose submitter label is given with `--as`, never `--label`.

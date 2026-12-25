@@ -100,6 +100,10 @@ pub struct WireCapabilities {
     pub cache_max_mb: Option<u64>,
     /// Cache fill in MB.
     pub cache_used_mb: Option<u64>,
+    /// Free space in MB on the volume of the cache folder, links followed; absent from runners
+    /// of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_free_mb: Option<u64>,
     /// `memory_mb` of each declared service, so the broker reserves it before the service
     /// starts (spec 3.11); absent from runners of an earlier minor version.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -172,6 +176,7 @@ impl From<&Capabilities> for WireCapabilities {
             accept_min_free_disk_mb: c.accept.min_free_disk_mb,
             cache_max_mb: None,
             cache_used_mb: None,
+            cache_free_mb: None,
             service_mem_mb: BTreeMap::new(),
             commands: c.commands.clone(),
             enforcement: None,

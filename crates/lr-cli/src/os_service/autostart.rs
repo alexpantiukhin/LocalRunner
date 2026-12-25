@@ -3,6 +3,7 @@
 //! enabled it and without administrator rights.
 
 use super::quote::{systemd_command_line, windows_command_line, xml};
+use super::runner_service::split_command_line;
 use super::{Action, Os, Tolerate};
 use std::path::{Path, PathBuf};
 
@@ -221,6 +222,152 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
                 Action::run("launchctl", &["bootstrap", &domain, &s(&path)]),
             ]
         }
+    }
+}
+
+/// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts
+/// the installation of `a`: a `localrunner` binary or its launcher, wherever it lies, with the
+/// same role and runner name, state directory and configuration directory. `false` when that cannot be told.
+pub fn points_at(definition: &str, a: &AutostartInputs) -> bool {
+    let Some((program, found)) = definition_command(definition, a.os) else {
+        return false;
+    };
+    if !is_localrunner(&program, a.os) {
+        return false;
+    }
+    let ours = role_args(a);
+    let is_dir = |i: usize| i > 0 && matches!(ours[i - 1].as_str(), "--state-dir" | "--config-dir");
+    found.len() == ours.len()
+        && found.iter().zip(&ours).enumerate().all(|(i, (f, o))| {
+            if is_dir(i) {
+                same_directory(f, o)
+            } else {
+                f == o
+            }
+        })
+}
+
+fn same_directory(a: &str, b: &str) -> bool {
+    let (a, b) = (Path::new(a), Path::new(b));
+    if !a.has_root() || !b.has_root() {
+        return false;
+    }
+    a.components().eq(b.components())
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn unxml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn between<'t>(text: &'t str, open: &str, close: &str) -> Option<&'t str> {
+    let rest = &text[text.find(open)? + open.len()..];
+    Some(&rest[..rest.find(close)?])
+}
+
+fn is_localrunner(program: &str, os: Os) -> bool {
+    let program = program.trim_matches('"');
+    match os {
+        Os::Windows => {
+            let file = program.rsplit(['/', '\\']).next().unwrap_or_default();
+            ["localrunner", "localrunner.exe", WINDOWS_LAUNCHER]
+                .iter()
+                .any(|name| file.eq_ignore_ascii_case(name))
+        }
+        _ => program.rsplit('/').next() == Some("localrunner"),
+    }
+}
+
+fn definition_command(definition: &str, os: Os) -> Option<(String, Vec<String>)> {
+    let mut words = match os {
+        Os::Windows => {
+            let program = unxml(between(definition, "<Command>", "</Command>")?);
+            let line = unxml(between(definition, "<Arguments>", "</Arguments>")?);
+            let mut words = split_command_line(&format!("x {line}"));
+            words[0] = program;
+            words
+        }
+        Os::Linux => {
+            let line = definition
+                .lines()
+                .find_map(|l| l.strip_prefix("ExecStart="))?;
+            systemd_words(line)?
+        }
+        Os::MacOs => {
+            let mut rest = between(definition, "<array>", "</array>")?;
+            let mut words = Vec::new();
+            while let Some(word) = between(rest, "<string>", "</string>") {
+                words.push(unxml(word));
+                rest = &rest[rest.find("</string>")? + "</string>".len()..];
+            }
+            words
+        }
+    };
+    if words.is_empty() {
+        return None;
+    }
+    let args = words.split_off(1);
+    Some((words.pop()?, args))
+}
+
+fn systemd_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut chars = line.trim().chars().peekable();
+    while chars.peek().is_some() {
+        if chars.next()? != '"' {
+            return None;
+        }
+        let mut word = String::new();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => word.push(chars.next()?),
+                c @ ('%' | '$') => {
+                    chars.next_if_eq(&c)?;
+                    word.push(c);
+                }
+                c => word.push(c),
+            }
+        }
+        words.push(word);
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+    }
+    Some(words)
+}
+
+/// The definition of the autostart entry of `a.entry` as the OS holds it: the XML of the
+/// scheduler task, the unit or the agent; `None` when it cannot be read.
+pub fn read_definition(a: &AutostartInputs) -> Option<String> {
+    let path = match a.os {
+        Os::Windows => {
+            let schtasks = super::programs::program_path("schtasks").ok()?;
+            let out = std::process::Command::new(schtasks)
+                .args(["/Query", "/TN", &task_name(a), "/XML"])
+                .output()
+                .ok()?;
+            return out.status.success().then(|| decoded(&out.stdout));
+        }
+        Os::Linux => user_unit(a).1,
+        Os::MacOs => agent(a).1,
+    };
+    std::fs::read_to_string(path).ok()
+}
+
+fn decoded(bytes: &[u8]) -> String {
+    match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => String::from_utf16_lossy(
+            &wide
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .collect::<Vec<_>>(),
+        ),
+        None => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 

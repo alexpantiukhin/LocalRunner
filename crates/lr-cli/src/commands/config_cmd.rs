@@ -1,11 +1,12 @@
 //! `config set|unset|get|show`: one setting of the file a role reads.
 
 use crate::config_edit::{
-    plan, resolve, run_change_with, ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles, OsElevator,
-    RoleControl, Target,
+    edit_file, plan, resolve, run_change_with, ApplyOpts, Change, ConfigDoc, Elevator, LiveRoles,
+    OsElevator, RoleControl, Target,
 };
 use crate::paths::{service_root, Layout};
 use std::io::Write;
+use std::path::Path;
 
 /// What `config set` or `config unset` does to the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub fn target_word(target: &Target) -> String {
         Target::Broker => "broker".into(),
         Target::Hub => "hub".into(),
         Target::Runner(name) => format!("runner:{name}"),
+        Target::RunnerTemplate => "runner-template".into(),
         Target::Logging => "logging".into(),
     }
 }
@@ -56,11 +58,13 @@ pub fn target_word(target: &Target) -> String {
 /// file the service's own directories, else those of `layout`.
 pub fn elevated_dirs(layout: &Layout, change: &Change) -> Vec<String> {
     let service = service_root();
-    let (root, config) = if change.path.starts_with(&service) {
-        (service.clone(), service)
-    } else {
-        (layout.root.clone(), layout.config.clone())
-    };
+    if change.path.starts_with(&service) {
+        return dirs(&service, &service);
+    }
+    dirs(&layout.root, &layout.config)
+}
+
+fn dirs(root: &Path, config: &Path) -> Vec<String> {
     vec![
         "--state-dir".to_string(),
         root.display().to_string(),
@@ -69,10 +73,13 @@ pub fn elevated_dirs(layout: &Layout, change: &Change) -> Vec<String> {
     ]
 }
 
-/// The arguments of the elevated re-run of `args`: [`elevated_dirs`], then the same command
-/// without `--dry-run`.
+/// The arguments of the elevated re-run of `args`: [`elevated_dirs`] (for a runner always the
+/// directories of `layout`, wherever its file is), then the same command without `--dry-run`.
 pub fn child_command(layout: &Layout, args: &EditArgs, change: &Change) -> Vec<String> {
-    let mut out = elevated_dirs(layout, change);
+    let mut out = match args.target {
+        Target::Runner(_) | Target::RunnerTemplate => dirs(&layout.root, &layout.config),
+        _ => elevated_dirs(layout, change),
+    };
     out.push("config".to_string());
     match &args.edit {
         Edit::Set { key, value, string } => {
@@ -99,12 +106,12 @@ pub fn child_command(layout: &Layout, args: &EditArgs, change: &Change) -> Vec<S
 /// Reads the file of `args.target`, applies the edit and validates it; nothing is written. An
 /// unset of a key the file does not have is an error.
 pub fn plan_edit(layout: &Layout, args: &EditArgs) -> Result<Change, String> {
-    let path = resolve(layout, &args.target)?;
+    let file = edit_file(layout, &args.target)?;
     plan(layout, &args.target, |doc| match &args.edit {
         Edit::Set { key, value, string } => doc.set(key, value, *string),
         Edit::Unset { key } => match doc.unset(key)? {
             true => Ok(()),
-            false => Err(format!("`{key}` is not set in {}", path.display())),
+            false => Err(format!("`{key}` is not set in {}", file.source().display())),
         },
     })
 }

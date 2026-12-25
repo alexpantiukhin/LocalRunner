@@ -13,10 +13,12 @@ use crate::paths::Layout;
 use lr_core::JobId;
 use lr_obs::{LoggingConfig, Redactor};
 use lr_proto::{CliRead, CliReply, CliRequest, JobSummary, ReadReply, ReadRequest};
+use regex::Regex;
 use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 const MAX_PENDING: usize = 64 * 1024;
 const OWNER_POLL: Duration = Duration::from_secs(1);
@@ -112,8 +114,29 @@ pub struct LogQuery {
     pub follow: bool,
 }
 
+/// How long a followed log waits for the next run of a moved order this hub does not know.
+pub const NEXT_RUN_WITHIN: Duration = Duration::from_secs(30);
+
+/// Where a log was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundLog {
+    /// The broker's name.
+    pub broker: String,
+    /// The followed order was given back, and no next run appeared within [`NEXT_RUN_WITHIN`].
+    pub moved: bool,
+}
+
+impl FoundLog {
+    fn at(broker: String) -> FoundLog {
+        FoundLog {
+            broker,
+            moved: false,
+        }
+    }
+}
+
 /// Reads the log of `q.job` from the first broker that has it and hands the redacted text to
-/// `out` as it comes; the result is the broker's name. A refusal of the broker ends it.
+/// `out` as it comes; the result names the broker. A refusal of the broker ends it.
 /// Without `broker` a followed log is the one of the broker that holds the order now, and it
 /// goes on at the next broker when the order is given back; a log that is not followed is the
 /// one of a run that was given back only when the order has no other.
@@ -123,7 +146,7 @@ pub async fn find_log(
     q: &LogQuery,
     redactor: &Arc<Redactor>,
     out: &mut dyn FnMut(&str),
-) -> Result<String, String> {
+) -> Result<FoundLog, String> {
     find_log_with(client, broker, q, LogPrinter::new(redactor.clone()), out).await
 }
 
@@ -148,6 +171,7 @@ async fn read_log(
             tail: q.tail,
             follow: q.follow,
             client: None,
+            small_frames: false,
         },
     });
     client.send(&req).await?;
@@ -170,16 +194,37 @@ async fn read_log(
     }
 }
 
-async fn hub_holds(client: &IpcClient, job: &JobId, label: &str) -> Result<bool, String> {
+async fn hub_lists(
+    client: &IpcClient,
+    job: &JobId,
+    label: &str,
+    active: bool,
+) -> Result<bool, String> {
     let req = CliRequest::Jobs {
         label: label.to_string(),
-        active: true,
+        active,
     };
     match client.call::<_, CliReply>(&req).await? {
         CliReply::Jobs { jobs } => Ok(jobs.iter().any(|j| j.job == *job)),
         CliReply::Error(e) => Err(e.message),
         other => Err(format!("unexpected answer: {other:?}")),
     }
+}
+
+enum Holding {
+    Held,
+    Over,
+    Unknown,
+}
+
+async fn holding(client: &IpcClient, job: &JobId, label: &str) -> Result<Holding, String> {
+    if hub_lists(client, job, label, true).await? {
+        return Ok(Holding::Held);
+    }
+    Ok(match hub_lists(client, job, label, false).await? {
+        true => Holding::Over,
+        false => Holding::Unknown,
+    })
 }
 
 async fn record(client: &IpcClient, broker: &str, job: &JobId) -> Option<JobSummary> {
@@ -222,11 +267,12 @@ async fn follow_owner(
     q: &LogQuery,
     printer: &LogPrinter,
     out: &mut dyn FnMut(&str),
-) -> Result<Option<String>, String> {
+) -> Result<Option<FoundLog>, String> {
     let mut q = q.clone();
     let mut shown: Option<String> = None;
     let mut label = String::new();
     let mut held = true;
+    let mut waiting: Option<Instant> = None;
     loop {
         let found = find_job(client, None, &q.job).await;
         if let Ok((_, d)) = &found {
@@ -234,6 +280,7 @@ async fn follow_owner(
         }
         match found {
             Ok((b, d)) if !is_moved(&d.summary) || (!held && shown.is_none()) => {
+                let moved = is_moved(&d.summary) && waiting.is_some();
                 match read_log(client, &b, &q, printer.fresh(), out).await? {
                     LogEnd::Ended => {}
                     LogEnd::Refused(_) if shown.is_none() => return Ok(None),
@@ -244,17 +291,43 @@ async fn follow_owner(
                     || record(client, &b, &q.job)
                         .await
                         .is_none_or(|now| !is_moved(&now) && now.queued_at == d.summary.queued_at);
-                shown = Some(b);
                 if over {
-                    return Ok(shown);
+                    return Ok(Some(FoundLog { broker: b, moved }));
                 }
+                shown = Some(b);
                 q.tail = None;
                 held = true;
+                waiting = None;
             }
             Err(_) if shown.is_none() => return Ok(None),
-            _ if !held => return Ok(shown),
+            _ if !held => {
+                return Ok(shown.map(|broker| FoundLog {
+                    broker,
+                    moved: waiting.is_some(),
+                }))
+            }
             _ => {
-                held = hub_holds(client, &q.job, &label).await?;
+                held = match holding(client, &q.job, &label).await? {
+                    Holding::Held => {
+                        waiting = None;
+                        true
+                    }
+                    Holding::Over => {
+                        waiting = None;
+                        false
+                    }
+                    Holding::Unknown => {
+                        let since = waiting.get_or_insert_with(|| {
+                            eprintln!(
+                                "job {} was given back by its broker; waiting up to {} s for its next run",
+                                q.job,
+                                NEXT_RUN_WITHIN.as_secs()
+                            );
+                            Instant::now()
+                        });
+                        since.elapsed() < NEXT_RUN_WITHIN
+                    }
+                };
                 if held {
                     tokio::time::sleep(OWNER_POLL).await;
                 }
@@ -270,12 +343,12 @@ pub async fn find_log_with(
     q: &LogQuery,
     printer: LogPrinter,
     out: &mut dyn FnMut(&str),
-) -> Result<String, String> {
+) -> Result<FoundLog, String> {
     if q.follow && broker.is_none() {
-        if let Some(b) = follow_owner(client, q, &printer, out).await? {
+        if let Some(found) = follow_owner(client, q, &printer, out).await? {
             let (_, problems) = reachable(client, None).await?;
             warn_unreachable(&problems);
-            return Ok(b);
+            return Ok(found);
         }
     }
     let (names, mut problems) = reachable(client, broker).await?;
@@ -291,7 +364,7 @@ pub async fn find_log_with(
         let refused = match end {
             LogEnd::Ended if q.follow => {
                 warn_unreachable(&problems);
-                return Ok(b);
+                return Ok(FoundLog::at(b));
             }
             LogEnd::Ended => {
                 found.push((b, held));
@@ -309,7 +382,7 @@ pub async fn find_log_with(
     if let Some((b, text)) = choose_log(without_moved(client, &q.job, found).await) {
         out(&text);
         warn_unreachable(&problems);
-        return Ok(b);
+        return Ok(FoundLog::at(b));
     }
     if let Ok((_, text, _)) =
         super::read_cmd::explain_with_detail(client, &q.job, broker, None).await
@@ -324,6 +397,14 @@ pub async fn find_log_with(
         problems.push("use --broker to ask one broker".to_string());
     }
     Err(problems.join("\n"))
+}
+
+/// What `log -f` says when it stops waiting for the next run of a moved order.
+pub fn moved_note(job: &JobId, broker: &str) -> String {
+    format!(
+        "job {job} was given back by broker {broker} (moved) and no next run appeared within {} s; when it runs again, `localrunner log {job} -f` shows it",
+        NEXT_RUN_WITHIN.as_secs()
+    )
 }
 
 fn warn_unreachable(problems: &[String]) {
@@ -361,10 +442,24 @@ pub fn choose_log(found: Vec<(String, String)>) -> Option<(String, String)> {
 /// The lines of `text` that contain `needle`, with `around` lines before and after each one;
 /// groups that do not touch are told apart by a line `--`. Empty when nothing matches.
 pub fn grep_lines(text: &str, needle: &str, around: usize) -> String {
+    matching_lines(text, around, |line| line.contains(needle))
+}
+
+/// [`grep_lines`] for the lines `pattern` matches; a line is matched without its end, so `$`
+/// stands before it.
+pub fn regex_lines(text: &str, pattern: &Regex, around: usize) -> String {
+    matching_lines(text, around, |line| {
+        let line = match line.strip_suffix('\n') {
+            Some(ended) => ended.strip_suffix('\r').unwrap_or(ended),
+            None => line,
+        };
+        pattern.is_match(line)
+    })
+}
+
+fn matching_lines(text: &str, around: usize, matches: impl Fn(&str) -> bool) -> String {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let hits: Vec<usize> = (0..lines.len())
-        .filter(|i| lines[*i].contains(needle))
-        .collect();
+    let hits: Vec<usize> = (0..lines.len()).filter(|i| matches(lines[*i])).collect();
     let mut out = String::new();
     let mut next = 0usize;
     for hit in hits {
@@ -439,9 +534,10 @@ pub async fn log_on(
         tail: a.tail,
         follow: a.follow,
     };
-    let described = match a.grep {
-        Some(_) => None,
-        None => Some(describe(client, a.broker.as_deref(), &q.job).await),
+    let searched = a.grep.is_some() || a.regex.is_some();
+    let described = match searched && !a.json {
+        true => None,
+        false => Some(describe(client, a.broker.as_deref(), &q.job).await),
     };
     let mut header = described.as_ref().filter(|_| !a.json).map(|d| {
         let args: Vec<(String, String)> = d
@@ -453,12 +549,16 @@ pub async fn log_on(
     });
     let mut print = |text: &str| {
         let filtered;
-        let text = match &a.grep {
-            Some(needle) => {
+        let text = match (&a.grep, &a.regex) {
+            (Some(needle), _) => {
                 filtered = grep_lines(text, needle, a.around);
                 filtered.as_str()
             }
-            None => text,
+            (None, Some(pattern)) => {
+                filtered = regex_lines(text, pattern, a.around);
+                filtered.as_str()
+            }
+            (None, None) => text,
         };
         if text.is_empty() {
             return;
@@ -475,9 +575,13 @@ pub async fn log_on(
             out(text);
         }
     };
-    let broker = find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
+    let FoundLog { broker, moved } =
+        find_log(client, a.broker.as_deref(), &q, redactor, &mut print).await?;
     if let Some(header) = header.take() {
         out(&header);
+    }
+    if moved {
+        eprintln!("warn {}", moved_note(&q.job, &broker));
     }
     if a.json {
         let mut last = json!({ "job": q.job, "broker": broker, "end": true });

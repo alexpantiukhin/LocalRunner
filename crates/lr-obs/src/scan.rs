@@ -229,6 +229,25 @@ fn is_authorization(word: &str) -> bool {
     word.eq_ignore_ascii_case("auth") || segments(word).iter().any(|s| s == "authorization")
 }
 
+const SOURCE_EXTENSIONS: &[&str] = &[
+    "rs", "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "java", "kt", "c", "h", "cc", "cpp",
+    "hpp", "cs", "rb", "php", "swift", "scala", "sh", "ps1",
+];
+
+fn is_source_position(word: &str, rest: &str) -> bool {
+    let is_source_file = word
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && SOURCE_EXTENSIONS.contains(&ext));
+    let Some(position) = rest.strip_prefix(':').filter(|_| is_source_file) else {
+        return false;
+    };
+    let after = position.trim_start_matches(|c: char| c.is_ascii_digit());
+    after.len() < position.len()
+        && after.chars().next().is_none_or(|c| {
+            c.is_whitespace() || matches!(c, ':' | ',' | ';' | ')' | ']' | '}' | '"' | '\'' | '>')
+        })
+}
+
 pub(crate) fn key_values(s: &str, named: bool, sensitive: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut from = 0;
@@ -252,7 +271,11 @@ pub(crate) fn key_values(s: &str, named: bool, sensitive: impl Fn(&str) -> bool)
             j += 1;
         }
         j = take_while(s, j, |c| c == ' ' || c == '\t');
-        if !s[j..].starts_with(['=', ':']) || s[j..].starts_with("://") {
+        if !s[j..].starts_with(['=', ':'])
+            || s[j..].starts_with("://")
+            || s[j..].starts_with("::")
+            || is_source_position(word, &s[end..])
+        {
             continue;
         }
         let until = if is_authorization(word) || s[j..].starts_with(':') {

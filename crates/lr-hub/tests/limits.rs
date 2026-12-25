@@ -138,8 +138,9 @@ async fn replies_beyond_256_per_cli_connection_are_dropped_and_counted() {
 async fn closed_or_hung(cli: &Cli) -> bool {
     loop {
         let next = tokio::select! {
+            biased;
             r = cli.t.recv() => Some(r.is_err()),
-            _ = async { for _ in 0..30000 { tokio::task::yield_now().await; } } => None,
+            _ = settle() => None,
         };
         match next {
             Some(true) => return true,

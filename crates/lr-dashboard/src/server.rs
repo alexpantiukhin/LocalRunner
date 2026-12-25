@@ -211,6 +211,7 @@ where
             .route("/api/snapshot", get(snapshot_json::<D>))
             .route("/api/log/{job}", get(log::<D>))
             .route("/api/explain/{job}", get(explain::<D>))
+            .route("/api/moves/{job}", get(moves::<D>))
             .route("/api/load", get(load::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
@@ -443,9 +444,44 @@ where
     }
 }
 
+#[derive(Deserialize)]
+struct MovesQuery {
+    #[serde(default)]
+    client: String,
+}
+
+#[derive(Serialize)]
+struct Moves {
+    moved_from: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
+}
+
+async fn moves<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Path(job): Path<String>,
+    Query(query): Query<MovesQuery>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    match state.source.moves(&JobId(job), &query.client).await {
+        Ok(moves) => Json(Moves {
+            moved_from: moves.from,
+            partial: moves.partial,
+        })
+        .into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
 #[derive(Serialize)]
 struct Fits<T> {
     fits: Option<Vec<T>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered: Vec<String>,
 }
 
 async fn explain<D>(State(state): State<Arc<AppState<D>>>, Path(job): Path<String>) -> Response
@@ -454,7 +490,12 @@ where
     D::Verdict: Serialize,
 {
     match state.source.explain(&JobId(job)).await {
-        Ok(fits) => Json(Fits { fits }).into_response(),
+        Ok(told) => Json(Fits {
+            fits: told.fits,
+            pending: told.pending,
+            unanswered: told.unanswered,
+        })
+        .into_response(),
         Err(e) => data_error(&e),
     }
 }

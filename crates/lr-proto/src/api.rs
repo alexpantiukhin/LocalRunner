@@ -131,6 +131,11 @@ pub struct HistoryFilter {
     /// Absent from older senders, and an older broker ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<RunKind>,
+    /// Only the records of orders the broker gave back (`moved`), or only the others: a moved
+    /// order did not end here. Absent shows both; absent from older senders, and an older broker
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<bool>,
 }
 
 /// What a history record is: an order that ran, or the hold of a slot of an unmanaged runner.
@@ -232,6 +237,11 @@ pub enum ReadRequest {
         /// Client key of the run when several clients use this JobId.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
+        /// The asker holds a log of any length in frames of a few KB, so the broker need not
+        /// limit their number. Set by a hub; absent (`false`) from senders of an earlier minor
+        /// version, which drop a log read of 1024 frames they did not pass on yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        small_frames: bool,
     },
     /// Statistics and saturation.
     Stats(StatsFilter),
@@ -383,6 +393,10 @@ pub struct JobDetail {
     pub secrets: Vec<String>,
     /// Who cancelled it, as in [`JobSummary::cancelled_by`]; absent when not known.
     pub cancelled_by: Option<String>,
+    /// The free text the user gave with the cancel; absent without one, for a reader who does
+    /// not see the order fields, and from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_text: Option<String>,
     /// Why it waits, for a queued job.
     pub wait_reason: Option<String>,
     /// What the order needs from a runner, read from the stored order; absent for a reader who
@@ -485,6 +499,18 @@ pub struct BlockingJob {
     pub slot: Option<String>,
 }
 
+impl BlockingJob {
+    /// How far along it is: `3 min of 30 min`, `timeout 10 min` for a queued job, `held 6 min`
+    /// for a slot.
+    pub fn timing(&self) -> String {
+        match (&self.slot, self.running) {
+            (Some(_), _) => format!("held {}", span(self.elapsed_s)),
+            (None, true) => format!("{} of {}", span(self.elapsed_s), span(self.timeout_s)),
+            (None, false) => format!("timeout {}", span(self.timeout_s)),
+        }
+    }
+}
+
 /// A slot an unmanaged runner holds: the whole pool, until its hook releases it or its time to
 /// live runs out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,6 +557,30 @@ pub struct WaitingSlot {
     /// Its place in the broker's waiting list, orders and slots together, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+}
+
+/// The wait of a queued order in parts, for a reader that lays it out itself; the same facts
+/// as the text of `explain`, without who the order waits for and the bound, which are
+/// [`WaitDetail`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WaitParts {
+    /// Why it waits.
+    pub reason: String,
+    /// The runners that do not suit it, one `name: why` each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsuited: Vec<String>,
+    /// The labels of the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// Where the priority comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// The rule or list by which the broker prefers runners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_order: Option<String>,
+    /// How the hub chose the broker; filled by the hub, never by the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<String>,
 }
 
 /// Who a waiting order waits for and for how long at most.
@@ -611,6 +661,15 @@ impl WaitDetail {
             0 => None,
             1 => Some(format!("waits for the slot of {}", held[0])),
             _ => Some(format!("waits for the slots of {}", held.join(", "))),
+        }
+    }
+
+    /// The bound alone: `no later than 31 min`, or `up to 2 h 0 min by the slot TTL` when a
+    /// held slot is ahead.
+    pub fn short_bound(&self) -> String {
+        match self.blocking.iter().any(|b| b.slot.is_some()) {
+            true => format!("up to {} by the slot TTL", span(self.bound_s)),
+            false => format!("no later than {}", span(self.bound_s)),
         }
     }
 
@@ -953,6 +1012,10 @@ pub enum ReadReply {
         /// reader who pages; absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
+        /// How many of the `total` runs are records of orders the broker gave back (`moved`);
+        /// absent from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved: Option<u64>,
     },
     /// Answer to `history_show`.
     Job(Box<JobDetail>),
@@ -965,6 +1028,9 @@ pub enum ReadReply {
         /// As in [`ReadReply::History`]; absent from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
+        /// As in [`ReadReply::History`]; absent from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved: Option<u64>,
     },
     /// Answer to `explain`.
     Explain {
@@ -975,12 +1041,16 @@ pub enum ReadReply {
         /// Who the order waits for and the upper bound of the wait, for an order that waits
         /// for capacity; absent otherwise and from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<WaitDetail>,
+        detail: Option<Box<WaitDetail>>,
         /// The verdict of every runner known to the broker, except those offline for
         /// [`LONG_OFFLINE_S`] or longer; absent for a reader who may not see the fields of the
         /// order, for a finished job whose stored order is unreadable, and from an older broker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fits: Option<Vec<RunnerFit>>,
+        /// The parts of the wait of a queued order; absent otherwise, for a reader who may not
+        /// see the fields of the order, and from an older broker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<Box<WaitParts>>,
     },
     /// Answer to `stats`.
     Stats(StatsView),

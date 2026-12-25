@@ -415,3 +415,87 @@ async fn a_cancel_while_the_order_is_asked_back_wins_over_the_move() {
     );
     assert!(rig.active(&job).await.is_none());
 }
+
+struct Queue {
+    rig: Rig,
+    far: common::broker::FakeBroker,
+    lan: common::broker::FakeBroker,
+}
+
+async fn three_waiting_at_lan(on_withdraw: OnWithdraw) -> Queue {
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker(
+        "far",
+        Zone::Remote,
+        Script::linux(Zone::Remote).start_now(false),
+    );
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan)
+            .start_now(false)
+            .on_withdraw(on_withdraw),
+    );
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    let cli = rig.cli().await;
+    for _ in 0..3 {
+        cli.submit(submit("remote", Some("linux"))).await;
+    }
+    until(&lan, "orders placed", || lan.orders().len() == 3).await;
+    settle().await;
+    Queue { rig, far, lan }
+}
+
+#[tokio::test]
+async fn one_free_runner_takes_one_waiting_order_back() {
+    let q = three_waiting_at_lan(OnWithdraw::Return).await;
+    q.far.set(|s| s.capacity = Some(1));
+    q.rig.leap(16).await;
+    until(&q.far, "placed again", || q.far.orders().len() == 1).await;
+    q.rig.leap(40).await;
+    assert_eq!(q.lan.withdraws(), 1, "the others would only wait there");
+    assert_eq!((q.far.orders().len(), q.lan.orders().len()), (1, 3));
+}
+
+#[tokio::test]
+async fn one_check_moves_as_many_orders_as_start_elsewhere() {
+    let q = three_waiting_at_lan(OnWithdraw::Return).await;
+    q.far.set(|s| s.capacity = Some(2));
+    q.rig.leap(16).await;
+    until(&q.far, "placed again", || q.far.orders().len() == 2).await;
+    assert_eq!(q.lan.withdraws(), 2);
+}
+
+#[tokio::test]
+async fn an_order_that_is_not_given_back_does_not_stop_the_moves_of_the_others() {
+    let q = three_waiting_at_lan(OnWithdraw::Ignore).await;
+    q.far.set(|s| s.start_now = Some(true));
+    q.rig.leap(5).await;
+    assert_eq!(q.lan.withdrawn().len(), 1, "one move at a time");
+    q.rig.leap(45).await;
+    assert_eq!(q.lan.withdrawn().len(), 3);
+}
+
+#[tokio::test]
+async fn a_cancel_while_a_move_is_looked_for_lets_the_next_order_ask_at_once() {
+    let q = three_waiting_at_lan(OnWithdraw::Return).await;
+    let first = q.lan.orders()[0].job.clone();
+    let before = q.far.queries();
+    q.far.set(|s| s.answer_queries = false);
+    q.rig.leap(5).await;
+    assert_eq!(q.far.queries(), before + 1);
+    let cli = q.rig.cli().await;
+    cli.send(CliRequest::Cancel(CancelRequest {
+        actor: identity("agent"),
+        target: CancelTarget::Job(first),
+        force: false,
+        reason: None,
+    }))
+    .await;
+    assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
+    settle().await;
+    assert_eq!(q.far.queries(), before + 2, "no time passed");
+}

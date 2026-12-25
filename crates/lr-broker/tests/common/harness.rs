@@ -474,11 +474,16 @@ impl Conn {
     }
 
     pub async fn sync(&mut self) -> Vec<BrokerToHub> {
-        let (_, before) = self.call(ReadRequest::Runners).await;
-        before
-            .into_iter()
-            .map(|v| serde_json::from_value(v).unwrap())
-            .collect()
+        self.send(&hello("again", None)).await;
+        let mut before = Vec::new();
+        loop {
+            match self.hub().await {
+                BrokerToHub::Error(e) if e.message.starts_with("already registered") => {
+                    return before
+                }
+                other => before.push(other),
+            }
+        }
     }
 
     pub async fn try_value(&mut self) -> Option<Value> {

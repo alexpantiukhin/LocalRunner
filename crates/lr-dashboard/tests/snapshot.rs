@@ -165,14 +165,16 @@ fn job_card_shows_secret_names_without_values() {
 }
 
 #[test]
-fn job_card_shows_the_reason_code_of_the_end() {
+fn job_card_shows_the_end_in_words() {
     let mut snapshot = common::snapshot();
     snapshot.jobs[0].detail.summary.reason = Some(lr_proto::ReasonCode::SenderGone);
+    snapshot.jobs[0].ending = Some("cancelled by the hub (sender_gone)".into());
     let html = render_snapshot(&snapshot, &[]);
     assert!(
         html.contains("\"reason\":\"sender_gone\""),
         "the card data carries the code"
     );
+    assert!(html.contains("\"ending\":\"cancelled by the hub (sender_gone)\""));
     let script = include_str!("../src/page.js");
     let card = &script[script.find("function fillCard(").unwrap()..];
     let card = &card[..card.find("var dl").unwrap()];
@@ -181,8 +183,8 @@ fn job_card_shows_the_reason_code_of_the_end() {
         "s is the summary of the card"
     );
     assert!(
-        card.contains("[\"Reason\", s.reason]"),
-        "the card lists the code under Reason"
+        card.contains("[\"Outcome\", j.ending]"),
+        "the card lists the end in words under Outcome"
     );
 }
 

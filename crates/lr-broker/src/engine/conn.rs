@@ -3,21 +3,50 @@ use lr_proto::{HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 
 pub(crate) type ConnId = u64;
 
 pub(crate) const COMMAND_QUEUE: usize = 256;
+const URGENT_BURST: usize = 8;
 
 pub(crate) enum Out {
     Frame(Frame),
     Close,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    Urgent,
+    Ordered,
+}
+
 pub(crate) struct Outlet {
-    pub(crate) out: mpsc::Sender<Out>,
+    urgent: mpsc::Sender<Out>,
+    ordered: mpsc::Sender<Out>,
     pub(crate) kill: watch::Sender<bool>,
     pub(crate) drain: Arc<AtomicBool>,
+}
+
+fn used(lane: &mpsc::Sender<Out>) -> usize {
+    lane.max_capacity() - lane.capacity()
+}
+
+impl Outlet {
+    pub(crate) fn ordered_queued(&self) -> usize {
+        used(&self.ordered)
+    }
+
+    pub(crate) fn push(&self, lane: Lane, out: Out) -> Result<(), TrySendError<Out>> {
+        if used(&self.urgent) + used(&self.ordered) >= super::OUT_QUEUE_FRAMES {
+            return Err(TrySendError::Full(out));
+        }
+        match lane {
+            Lane::Urgent => self.urgent.try_send(out),
+            Lane::Ordered => self.ordered.try_send(out),
+        }
+    }
 }
 
 pub(crate) enum Command {
@@ -59,7 +88,8 @@ pub(crate) async fn spawn(
     clock: Arc<dyn Clock>,
 ) {
     let t: Arc<dyn Transport> = Arc::from(transport);
-    let (out, mut rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
+    let (urgent, mut urgent_rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
+    let (ordered, mut ordered_rx) = mpsc::channel(super::OUT_QUEUE_FRAMES);
     let (kill, kill_rx) = watch::channel(false);
     let drain = Arc::new(AtomicBool::new(false));
     let wants = drain.clone();
@@ -67,7 +97,12 @@ pub(crate) async fn spawn(
     let opened = Command::Opened {
         conn: id,
         peer: t.peer().clone(),
-        outlet: Outlet { out, kill, drain },
+        outlet: Outlet {
+            urgent,
+            ordered,
+            kill,
+            drain,
+        },
     };
     if cmds.send(opened).await.is_err() {
         return;
@@ -77,26 +112,33 @@ pub(crate) async fn spawn(
     let mut writer_kill = kill_rx.clone();
     tokio::spawn(async move {
         let mut next = beat_clock.now().plus_secs(HEARTBEAT_INTERVAL_S);
+        let mut burst = 0;
         loop {
-            let frame = tokio::select! {
-                m = rx.recv() => match m {
-                    Some(Out::Frame(f)) => f,
-                    Some(Out::Close) | None => {
-                        writer.close().await;
-                        break;
-                    }
-                },
+            let out = tokio::select! {
+                biased;
+                _ = killed(&mut writer_kill) => break,
                 _ = beat_clock.sleep_until(next) => {
                     next = next.plus_secs(HEARTBEAT_INTERVAL_S);
-                    heartbeat()
+                    Some(Out::Frame(heartbeat()))
                 }
-                _ = killed(&mut writer_kill) => break,
+                Some(m) = urgent_rx.recv(), if burst < URGENT_BURST || ordered_rx.is_empty() => {
+                    burst += 1;
+                    Some(m)
+                }
+                m = ordered_rx.recv() => {
+                    burst = 0;
+                    m
+                }
+            };
+            let Some(Out::Frame(frame)) = out else {
+                writer.close().await;
+                break;
             };
             tokio::select! {
                 sent = writer.send(frame) => if sent.is_err() { break },
                 _ = killed(&mut writer_kill) => break,
             }
-            if rx.len() <= super::REPLAY_WINDOW / 2
+            if ordered_rx.len() <= super::REPLAY_WINDOW / 2
                 && wants.swap(false, Ordering::SeqCst)
                 && notify.send(Command::Drained { conn: id }).await.is_err()
             {
@@ -138,6 +180,32 @@ mod tests {
     use lr_abstractions::fakes::{channel_pair, ManualClock};
     use lr_abstractions::PeerAccess;
     use lr_core::{Endpoint, Timestamp};
+
+    #[tokio::test]
+    async fn frames_queued_before_the_engine_forgets_a_connection_are_still_written() {
+        let clock = Arc::new(ManualClock::new(Timestamp(0)));
+        let peer = Peer {
+            endpoint: Endpoint::Ipc {
+                os_user: "alex".into(),
+            },
+            key: None,
+            access: PeerAccess::Local,
+        };
+        let (client, server) = channel_pair(clock.clone(), peer.clone(), peer);
+        let (tx, mut rx) = mpsc::channel(2);
+        spawn(1, Box::new(server), tx, clock).await;
+        let Some(Command::Opened { outlet, .. }) = rx.recv().await else {
+            panic!("the connection is announced first");
+        };
+        for (lane, body) in [(Lane::Ordered, b"1"), (Lane::Urgent, b"0")] {
+            let frame = Frame::from_bytes(body.to_vec());
+            assert!(outlet.push(lane, Out::Frame(frame)).is_ok());
+        }
+        drop(outlet);
+        assert_eq!(client.recv().await.unwrap().as_bytes(), b"0");
+        assert_eq!(client.recv().await.unwrap().as_bytes(), b"1");
+        assert!(client.recv().await.is_err());
+    }
 
     #[tokio::test]
     async fn reader_waits_for_room_in_the_command_queue_and_loses_nothing() {

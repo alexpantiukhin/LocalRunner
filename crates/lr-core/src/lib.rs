@@ -6,6 +6,7 @@ mod condition_toml;
 pub mod dist;
 pub mod error;
 pub mod identity;
+mod key_order;
 pub mod matching;
 pub mod model;
 pub mod policy;
@@ -20,6 +21,7 @@ pub mod requirements;
 pub mod routing;
 pub mod scheduler;
 pub mod source_github;
+pub mod stage;
 pub mod strategy;
 pub mod zone;
 
@@ -56,8 +58,9 @@ pub use queue::{
 };
 pub use ranking::Ranked;
 pub use requirements::{cache_env_var, MachineRef, Requirements};
-pub use routing::{check_runners, sort_by_preference, suitable, suitable_for};
+pub use routing::{check_runners, sort_by_preference, sort_by_stages, suitable, suitable_for};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 pub use source_github::identity_from_github;
+pub use stage::{bucket_key, Leftover, Measure, Prefer, ResourceStage, RunnerStage, ZoneRanking};
 pub use strategy::dispatch_order;
 pub use zone::{network_of, zone_between, zone_of, Endpoint, NamedNetworks, Site};

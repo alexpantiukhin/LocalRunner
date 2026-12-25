@@ -24,6 +24,7 @@ async fn log_reply(c: &mut Conn, step: Option<&str>, follow: bool) -> Result<Str
             tail: None,
             follow,
             client: None,
+            small_frames: false,
         },
     }))
     .await;
@@ -113,6 +114,7 @@ async fn local_runner_machine_is_hidden_from_other_clients() {
             req: 5,
             probe: None,
             load_window_s: None,
+            more_windows_s: Vec::new(),
         }))
         .await;
         let caps = loop {

@@ -72,6 +72,7 @@ async fn live_results_wait_behind_the_replay() {
             tail: None,
             follow: false,
             client: None,
+            small_frames: false,
         },
     }))
     .await;

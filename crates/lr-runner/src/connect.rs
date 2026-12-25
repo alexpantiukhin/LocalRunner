@@ -686,12 +686,21 @@ pub(crate) async fn session(
             }
             _ = clock.sleep_until(next_beat) => {
                 next_beat = after(next_beat, heartbeat);
-                if !s
-                    .send(&RunnerToBroker::Heartbeat {
+                shared.follow_disk_floor();
+                let floor_changed = shared.state().caps_dirty;
+                let sent = if floor_changed {
+                    s.flush(&mut inbox).await
+                } else {
+                    s.send(&RunnerToBroker::Heartbeat {
                         load: shared.machine_load(),
                     })
-                    .await {
+                    .await
+                };
+                if !sent {
                     return s.lost();
+                }
+                if inbox.take_heard() {
+                    last_rx = shared.now();
                 }
                 next_probe = after(shared.now(), PROBE_EVERY);
                 if shared.upgrade_gone().await {

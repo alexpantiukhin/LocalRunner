@@ -19,6 +19,7 @@ mod limits;
 mod logs;
 pub use logs::not_found_hint;
 mod metrics;
+mod moves;
 mod orders;
 pub use orders::{order_needs, NotDerived, RunResources};
 mod outbox;
@@ -26,13 +27,19 @@ pub mod policy;
 mod rank;
 pub mod reaper;
 mod relay;
+pub mod removed;
 pub mod select;
+pub mod stage;
 mod track;
+mod turns;
 
+pub use client::LOG_READ_BYTES;
 pub use deps::HubDeps;
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};
 pub use policy::{
-    parse_hub_policy, BalanceMetric, BrokerStrategy, BrokersPolicy, HubPolicy, HubPolicyError,
-    HubRule, OnExpire, OutboxPolicy, Preference, ZoneOrder, ZoneQuery,
+    parse_hub_policy, BrokersPolicy, HubPolicy, HubPolicyError, HubRule, OnExpire, OutboxPolicy,
+    Preference, ZoneQuery,
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};
+pub use removed::REMOVED_BROKER_KEYS;
+pub use stage::{LoadMetric, LoadStage, Stage};

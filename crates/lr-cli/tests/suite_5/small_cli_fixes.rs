@@ -64,6 +64,73 @@ fn the_binary_adds_the_release_hint_to_an_unknown_flag() {
     assert!(err.contains(env!("CARGO_PKG_VERSION")), "{err}");
 }
 
+fn refused(args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .args(args)
+        .output()
+        .expect("the binary runs");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    err
+}
+
+#[test]
+fn an_unknown_flag_shows_similar_flags_and_usage_before_the_release() {
+    let err = refused(&["log", "j1", "--gerp", "x"]);
+    let at = |needle: &str| {
+        err.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {err}"))
+    };
+    assert!(
+        at("unexpected argument '--gerp'") < at("similar flags: --grep"),
+        "{err}"
+    );
+    assert!(at("similar flags: --grep") < at("Usage: "), "{err}");
+    assert!(at("Usage: ") < at("newer release"), "{err}");
+    assert!(err.contains("localrunner log"), "{err}");
+    assert!(!err.contains("flags of "), "{err}");
+    let last = err.trim_end().lines().last().unwrap();
+    assert!(
+        last.contains("newer release") && last.contains(env!("CARGO_PKG_VERSION")),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_flag_unlike_any_other_lists_the_flags_of_the_command() {
+    let err = refused(&["--state-dir", "log", "history", "show", "--zzzzzzzz=1"]);
+    assert!(
+        err.contains("flags of `localrunner history show`: "),
+        "{err}"
+    );
+    for flag in ["--broker", "--json", "--state-dir", "--config-dir"] {
+        assert!(err.contains(flag), "{flag}: {err}");
+    }
+    for hidden in ["--help", "--elevated", "--since"] {
+        assert!(!err.contains(hidden), "{hidden}: {err}");
+    }
+    assert!(!err.contains("similar flags"), "{err}");
+}
+
+#[test]
+fn an_unknown_flag_before_the_command_is_judged_without_the_words_after_it() {
+    for flag in ["--zzzzzzzz", "-z"] {
+        let err = refused(&[flag, "log", "j1"]);
+        assert!(err.contains("flags of `localrunner`: "), "{err}");
+        assert!(err.contains("Usage: localrunner [OPTIONS]"), "{err}");
+        assert!(!err.contains("--grep"), "{err}");
+    }
+}
+
+#[test]
+fn a_stray_argument_is_not_blamed_on_an_old_release() {
+    let err = refused(&["jobs", "stray"]);
+    assert!(err.contains("unexpected argument 'stray'"), "{err}");
+    assert!(err.contains("Usage: "), "{err}");
+    assert!(!err.contains("newer release"), "{err}");
+    assert!(!err.contains("localrunner upgrade"), "{err}");
+}
+
 #[test]
 fn the_label_hint_stays_the_more_specific_one() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))

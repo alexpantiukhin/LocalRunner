@@ -9,6 +9,7 @@ use crate::paths::Layout;
 use crate::release::{fetch_release_with, from_offline, latest_version, Fetch};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Runs the downloaded binary with an argument list and returns its exit code.
 pub type Spawn<'a> = dyn Fn(&Path, &[String]) -> Result<i32, String> + 'a;
@@ -159,10 +160,12 @@ pub fn relaunch_args(layout: &Layout, args: &UpgradeArgs) -> Vec<String> {
 }
 
 fn scratch_dir() -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("lr-upgrade-{}-{nanos}", std::process::id()));
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lr-upgrade-{}-{nanos}-{n}", std::process::id()));
     #[cfg(unix)]
     let builder = {
         use std::os::unix::fs::DirBuilderExt;
@@ -348,4 +351,28 @@ pub fn spawn_inherited(binary: &Path, argv: &[String]) -> Result<i32, String> {
         .status()
         .map(|s| s.code().unwrap_or(1))
         .map_err(|e| format!("{}: {e}", binary.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scratch_dir;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn scratch_directories_made_at_the_same_moment_do_not_collide() {
+        let made = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| (0..50).map(|_| scratch_dir()).collect::<Vec<_>>()))
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let dirs: BTreeSet<_> = made.iter().flatten().cloned().collect();
+        for dir in &dirs {
+            std::fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(dirs.len(), 400, "{:?}", made.iter().find(|d| d.is_err()));
+    }
 }

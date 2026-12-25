@@ -5,7 +5,8 @@
 use super::read_cmd::fetch_runners;
 use super::upgrade_cmd::{Version, RECONNECT_WITHIN};
 use crate::paths::Layout;
-use lr_proto::RunnerInfo;
+use lr_proto::{RunnerInfo, WireSecret};
+use std::collections::BTreeMap;
 
 /// How a runner of the pool can be updated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,19 +53,23 @@ pub fn is_own_name(listed: &str, name: &str) -> bool {
     listed == name || listed.strip_prefix(LOCAL) == Some(name)
 }
 
+/// The secrets of `secrets` that have no value now, as (name, source); a `keychain` source is
+/// left out because this build does not read it.
+pub fn unset(secrets: &BTreeMap<String, WireSecret>) -> Vec<(String, String)> {
+    secrets
+        .iter()
+        .filter(|(_, s)| !s.set && s.source != "keychain")
+        .map(|(n, s)| (n.clone(), s.source.clone()))
+        .collect()
+}
+
 /// The runners of the brokers the hub knows, without those of this installation named in `own`
 /// (see [`is_own`]).
 pub fn rows(infos: impl IntoIterator<Item = RunnerInfo>, own: &[String]) -> Vec<PoolRunner> {
     infos
         .into_iter()
         .map(|r| PoolRunner {
-            unset_secrets: r
-                .caps
-                .secrets
-                .iter()
-                .filter(|(_, s)| !s.set && s.source != "keychain")
-                .map(|(n, s)| (n.clone(), s.source.clone()))
-                .collect(),
+            unset_secrets: unset(&r.caps.secrets),
             name: r.name,
             machine: r.caps.machine.map(|m| m.0),
             version: r.caps.version,
@@ -178,6 +183,69 @@ pub fn config_refusal(layout: &Layout, name: &str) -> Option<String> {
     .map(|e| format!("{}: {e}", path.display()))
 }
 
+/// What the control channel of a restarted runner of this installation said, asked on a node
+/// without a hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAnswer {
+    /// The runner answered.
+    Link {
+        /// Whether it has a welcomed session with its broker.
+        connected: bool,
+        /// Its `localrunner` version; `None` from a build that does not report it.
+        version: Option<String>,
+        /// Its declared secrets that have no value now, as (name, source).
+        unset_secrets: Vec<(String, String)>,
+    },
+    /// Nothing answered on the channel now; a runner that is still starting looks like this.
+    Silent,
+    /// The channel cannot answer this user, for this reason.
+    Unaskable(String),
+}
+
+/// What a failed connection to a runner's control channel says: `error` is why it failed.
+pub fn channel_failure(error: &str) -> LinkAnswer {
+    match super::admin_cmd::access_denied(error) || error.contains("untrusted_server") {
+        true => LinkAnswer::Unaskable(format!("its control channel cannot be accessed ({error})")),
+        false => LinkAnswer::Silent,
+    }
+}
+
+/// What `answer` tells of a restarted runner that is to be on version `new`, and whether that
+/// is final: an answer that is not may change while the runner starts.
+pub fn asked(answer: LinkAnswer, new: &str) -> (Reconnected, bool) {
+    match answer {
+        LinkAnswer::Link {
+            connected: true,
+            version: Some(v),
+            ..
+        } if v == new => (Reconnected::Yes, true),
+        LinkAnswer::Link {
+            connected: true,
+            version: Some(v),
+            ..
+        } => (Reconnected::OtherVersion(v), true),
+        LinkAnswer::Link {
+            connected: true,
+            version: None,
+            ..
+        } => (
+            Reconnected::Unasked("its control channel does not report a version".into()),
+            true,
+        ),
+        LinkAnswer::Link {
+            connected: false, ..
+        } => (Reconnected::No, false),
+        LinkAnswer::Unaskable(why) => (Reconnected::Unasked(why), true),
+        LinkAnswer::Silent => (
+            Reconnected::Unasked(format!(
+                "its control channel did not answer within {} s",
+                RECONNECT_WITHIN.as_secs()
+            )),
+            false,
+        ),
+    }
+}
+
 /// Whether a runner that `upgrade` restarted came back to its broker on the new version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reconnected {
@@ -192,6 +260,8 @@ pub enum Reconnected {
     /// The check could not read the pool (the broker answered late or not at all), so it is
     /// not known whether the runner is back.
     Unread(String),
+    /// There is no hub and the runner itself could not tell, for this reason.
+    Unasked(String),
 }
 
 /// The lines about the secrets that a runner `upgrade` restarted has no value for now, read from
@@ -210,13 +280,30 @@ pub fn unset_secret_lines(
         let Some(row) = listed.iter().find(|r| is_own(r, name) && r.online) else {
             continue;
         };
-        for (secret, source) in &row.unset_secrets {
-            out.push(format!(
-                "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner runners {name}`, store a value with `localrunner secret set {name} {secret}`)"
-            ));
-        }
+        out.extend(secret_lines(name, &row.unset_secrets));
     }
     out
+}
+
+/// The secret lines of a node without a hub: every row of `listed` is what a restarted runner
+/// said on its own control channel, so it counts whatever its link to the broker and its
+/// version.
+pub fn told_secret_lines(listed: &[PoolRunner]) -> Vec<String> {
+    listed
+        .iter()
+        .flat_map(|r| secret_lines(&r.name, &r.unset_secrets))
+        .collect()
+}
+
+fn secret_lines<'a>(
+    name: &'a str,
+    unset: &'a [(String, String)],
+) -> impl Iterator<Item = String> + 'a {
+    unset.iter().map(move |(secret, source)| {
+        format!(
+            "runner {name}: secret {secret} (source {source}) has no value after the restart; jobs that need it will not start here (see `localrunner doctor`, store a value with `localrunner secret set {name} {secret}`)"
+        )
+    })
 }
 
 /// The report's lines after the replacement: the runners of this installation that `upgrade`
@@ -244,6 +331,9 @@ pub fn report_lines(
             Reconnected::Unread(why) => Some(format!(
                 "{name}: not known whether it reconnected: the check could not read the pool within {} s ({why}); look at it: localrunner runners",
                 RECONNECT_WITHIN.as_secs()
+            )),
+            Reconnected::Unasked(why) => Some(format!(
+                "{name}: not known whether it reconnected: there is no hub, and {why}; check it: localrunner doctor"
             )),
             Reconnected::OtherVersion(v) => Some(format!(
                 "{name}: reconnected on version {v}, not {}; check which binary it runs: localrunner doctor",

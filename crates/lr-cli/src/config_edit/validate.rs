@@ -4,11 +4,11 @@ use crate::paths::Layout;
 use crate::runner_config::RunnerConfig;
 use std::path::PathBuf;
 
-fn runner_warnings(name: &str, text: &str) -> Result<Vec<String>, String> {
+fn runner_warnings(name: Option<&str>, text: &str) -> Result<Vec<String>, String> {
     RunnerConfig::parse(
         text,
-        Some(name),
         name,
+        name.unwrap_or("runner"),
         PathBuf::from("."),
         host::resources(),
     )
@@ -34,7 +34,11 @@ pub fn validate(target: &Target, text: &str, layout: &Layout) -> Result<Vec<Stri
         Target::Logging => lr_obs::LoggingConfig::parse(text)
             .map(|_| Vec::new())
             .map_err(|e| e.to_string()),
-        Target::Runner(name) => {
+        Target::Runner(_) | Target::RunnerTemplate => {
+            let name = match target {
+                Target::Runner(name) => Some(name.as_str()),
+                _ => None,
+            };
             let warnings = runner_warnings(name, text)?;
             let before = resolve(layout, target)
                 .ok()

@@ -3,7 +3,7 @@ use lr_core::{Requirements, Zone};
 use lr_proto::{JobDetail, JobNeeds, JobSummary};
 use std::collections::BTreeMap;
 
-fn card(zones_default: bool) -> String {
+fn card(zones_default: bool, zones: &[Zone]) -> String {
     let summary: JobSummary = serde_json::from_value(serde_json::json!({
         "job": "j1", "client_label": "", "state": "queued", "platform": null, "runner": null,
         "queued_at": 0, "started_at": null, "finished_at": null, "exit_code": null,
@@ -22,6 +22,7 @@ fn card(zones_default: bool) -> String {
         secrets: Vec::new(),
         cancelled_by: None,
         wait_reason: None,
+        cancel_text: None,
         needs: Some(JobNeeds {
             requirements: Requirements {
                 platform: None,
@@ -35,7 +36,7 @@ fn card(zones_default: bool) -> String {
                 services: Vec::new(),
                 secrets: Default::default(),
                 cache: Vec::new(),
-                zones: Some([Zone::Local, Zone::Shared].into_iter().collect()),
+                zones: Some(zones.iter().copied().collect()),
                 commands: Default::default(),
                 variant_gate: BTreeMap::new(),
                 env: Default::default(),
@@ -49,8 +50,8 @@ fn card(zones_default: bool) -> String {
 }
 
 #[test]
-fn the_card_says_any_zone_when_zones_were_not_given() {
-    let text = card(true);
+fn the_card_says_any_zone_when_nothing_restricts_them() {
+    let text = card(true, &Zone::ALL);
     assert!(
         text.contains("zones") && text.contains("any (default)"),
         "{text}"
@@ -59,8 +60,16 @@ fn the_card_says_any_zone_when_zones_were_not_given() {
 }
 
 #[test]
+fn the_card_names_the_zones_the_profile_restricts() {
+    let text = card(true, &[Zone::Local]);
+    assert!(text.contains("local (from the profile)"), "{text}");
+    assert!(!text.contains("any (default)"), "{text}");
+}
+
+#[test]
 fn the_card_lists_the_zones_that_were_given() {
-    let text = card(false);
+    let text = card(false, &[Zone::Local, Zone::Shared]);
     assert!(text.contains("local, shared"), "{text}");
     assert!(!text.contains("any (default)"), "{text}");
+    assert!(!text.contains("from the profile"), "{text}");
 }

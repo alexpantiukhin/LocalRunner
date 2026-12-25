@@ -25,7 +25,7 @@ pub fn local_facts(layout: &Layout) -> Vec<RunnerFacts> {
         .runner_names()
         .into_iter()
         .filter_map(|name| {
-            let path = crate::build::runner_config_path(layout, &name, None)?;
+            let path = crate::runner_file::in_use(layout, &name).ok().flatten()?;
             let text = std::fs::read_to_string(path).ok()?;
             let cfg = crate::runner_config::RunnerConfig::parse(
                 &text,

@@ -22,6 +22,7 @@ button, input, select {
   border-radius: 4px; padding: 4px 8px;
 }
 button { cursor: pointer; }
+button:disabled { color: var(--muted); opacity: .6; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; }
 .grow { flex: 1; }
@@ -52,6 +53,7 @@ tr.slot td[data-col="job"] { font-style: italic; }
 .state-passed { color: var(--ok); }
 .state-failed, .state-timeout, .state-lost { color: var(--bad); }
 .state-cancelled, .state-cancelling, .state-rejected { color: var(--warn); }
+.state-moved { color: var(--muted); }
 .card { position: fixed; z-index: 6; right: 0; top: 0; bottom: 0; width: min(720px, 100%); overflow-y: auto;
   background: var(--bg); border-left: 1px solid var(--line); box-shadow: -4px 0 12px rgba(0,0,0,.2); }
 .card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; padding: 0 12px; margin: 0; }

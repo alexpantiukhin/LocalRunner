@@ -74,13 +74,13 @@ function graphRunner(r, reachable) {
 
 function graphMachine(name, entry, jobs, showAll) {
   var status = entry.status, group = entry.group;
-  var reachable = (status ? status.available !== false : true) && !(group && group.stale);
+  var reachable = (status ? status.available !== false : true) && !(group && group.stale && !group.pending);
   var m = {
     broker: name,
     zone: graphZone(status && status.zone),
     state: reachable ? "online" : "offline",
     note: group && group.note ? group.note : null,
-    pool: graphPool(group && group.pool),
+    pool: graphPool(group && !(group.pending && !group.runners.length) && group.pool),
     queue: jobs.filter(function (j) { return j.list === "queued" && j.broker === name; }).length,
     outbox: status && typeof status.outbox === "number" ? status.outbox : null,
     version: status && status.version ? status.version : null,

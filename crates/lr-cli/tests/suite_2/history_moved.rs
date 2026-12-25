@@ -1,6 +1,7 @@
 use lr_cli::commands::history_cmd::{
-    continues_at, history_lines_for, is_moved, json_entries, shown_state,
+    continues_at, history_lines_for, is_moved, json_entries, show_lines, shown_state,
 };
+use lr_cli::dashboard::detail_of;
 use lr_cli::render::Out;
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{JobSummary, ReasonCode};
@@ -167,4 +168,20 @@ fn a_record_given_back_for_a_disk_retry_is_moved_although_it_failed() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["moved_from"], "local");
     assert!(!is_moved(&summary("j2", JobState::Failed, None)));
+}
+
+#[test]
+fn the_card_says_in_words_who_cancelled_the_order_and_why() {
+    let mut s = summary("j1", JobState::Cancelled, Some(ReasonCode::SenderGone));
+    s.cancelled_by = Some("agent-1".into());
+    let text = show_lines("vps", &detail_of(s, Vec::new(), None)).join("\n");
+    assert!(
+        text.contains(
+            "cancelled by the hub: the process that waited for the job ended (sender_gone)"
+        ),
+        "{text}"
+    );
+    let moved = summary("j1", JobState::Cancelled, Some(ReasonCode::Moved));
+    let text = show_lines("local", &detail_of(moved, Vec::new(), None)).join("\n");
+    assert!(text.contains("moved: not cancelled"), "{text}");
 }

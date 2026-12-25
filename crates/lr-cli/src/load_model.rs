@@ -1,14 +1,17 @@
 //! The load report of the hub: the load views of the brokers merged into rows.
 
-use crate::commands::view::{known_brokers, read};
+use crate::commands::view::{problem, read};
+use crate::dashboard_reads::{Desk, Got};
 use crate::ipc_client::IpcClient;
+use futures_util::future::join_all;
 use lr_abstractions::LoadQuery;
 use lr_core::{Dist, Timestamp};
 use lr_proto::{
-    fill_bp, GroupReport, LoadFilter, LoadReport, LoadView, ReadReply, ReadRequest, RejectedCount,
-    RunLoad,
+    fill_bp, BrokerStatus, GroupReport, LoadFilter, LoadReport, LoadView, ReadReply, ReadRequest,
+    RejectedCount, RunLoad,
 };
 use std::collections::BTreeMap;
+use tokio::time::Instant;
 
 #[derive(Default)]
 struct Acc {
@@ -180,6 +183,7 @@ pub fn load_report(
             .collect(),
         wait_ms: wait.summary(),
         without_load,
+        pending: Vec::new(),
         rejected: rejected.map(|mut rows| {
             rows.sort_by(|a, b| b.orders.cmp(&a.orders).then_with(|| a.code.cmp(&b.code)));
             rows
@@ -191,41 +195,71 @@ fn now() -> Timestamp {
     crate::commands::timefmt::now()
 }
 
-/// Asks the available brokers (only `query.broker` when set) for their load of the last
-/// `query.period_s` seconds and merges the answers. A broker that does not know the request
-/// or fails, and one that is not available, goes to `without_load`. With a runner filter the rows of other runners are
-/// dropped, since a broker lists every runner.
-pub async fn build_load(client: &IpcClient, query: &LoadQuery) -> Result<LoadReport, String> {
+/// The load of `broker` for `filter`. With a runner filter the rows of other runners are dropped,
+/// since a broker lists every runner.
+pub(crate) async fn read_load(
+    client: &IpcClient,
+    broker: &str,
+    filter: LoadFilter,
+) -> Result<LoadView, String> {
+    let only = filter.runner.clone();
+    match read(client, broker, ReadRequest::Load(filter)).await? {
+        ReadReply::Load(mut view) => {
+            if let Some(only) = only {
+                view.runners.retain(|r| r.runner == only);
+            }
+            Ok(*view)
+        }
+        other => Err(problem(broker, &other)),
+    }
+}
+
+/// The load of `brokers` (only `query.broker` when set) of the last `query.period_s` seconds, as
+/// far as they answer by `by`. A broker that does not know the request or fails, and one that is
+/// not available, goes to `without_load`; one whose answer is still awaited goes to `pending`.
+pub(crate) async fn build_load(
+    desk: &Desk,
+    brokers: Vec<BrokerStatus>,
+    query: &LoadQuery,
+    by: Instant,
+) -> LoadReport {
     let taken_at = now();
-    let since = Timestamp(
-        taken_at
-            .0
-            .saturating_sub(query.period_s.saturating_mul(1000)),
-    );
+    let window = query.period_s.saturating_mul(1000);
     let filter = LoadFilter {
         client: query.client.clone(),
         runner: query.runner.clone(),
-        since: Some(since),
+        since: Some(Timestamp(taken_at.0.saturating_sub(window))),
     };
-    let mut views = Vec::new();
-    let mut without_load = Vec::new();
-    for b in known_brokers(client).await? {
-        if query.broker.as_deref().is_some_and(|w| w != b.name) {
-            continue;
+    let only = query.broker.as_deref();
+    let asked = brokers
+        .into_iter()
+        .filter(|b| only.is_none_or(|only| only == b.name));
+    let answers = join_all(asked.map(|b| {
+        let filter = filter.clone();
+        async move {
+            let got = match b.available {
+                true => Some(desk.load(&b.name, query, filter, by).await),
+                false => None,
+            };
+            (b.name, got)
         }
-        if !b.available {
-            without_load.push(b.name);
-            continue;
-        }
-        match read(client, &b.name, ReadRequest::Load(filter.clone())).await {
-            Ok(ReadReply::Load(mut view)) => {
-                if let Some(only) = &query.runner {
-                    view.runners.retain(|r| &r.runner == only);
-                }
-                views.push((b.name, *view));
-            }
-            _ => without_load.push(b.name),
+    }))
+    .await;
+    let (mut views, mut without_load, mut pending) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, got) in answers {
+        match got {
+            Some(Got {
+                missing: Some(m), ..
+            }) if m.running => pending.push(name),
+            Some(Got {
+                value: Some(view),
+                missing: None,
+            }) => views.push((name, LoadView::clone(&view))),
+            _ => without_load.push(name),
         }
     }
-    Ok(load_report(views, without_load, taken_at))
+    LoadReport {
+        pending,
+        ..load_report(views, without_load, taken_at)
+    }
 }

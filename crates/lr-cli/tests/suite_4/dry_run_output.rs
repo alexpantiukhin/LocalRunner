@@ -62,6 +62,7 @@ fn spec() -> OrderSpec {
         labels: Vec::new(),
         zones_default: false,
         disk_retry: None,
+        runner_stages: Vec::new(),
     }
 }
 

@@ -4,7 +4,7 @@
 
 use super::jobs::hub;
 use super::timefmt::{format_ms, format_time, now};
-use super::view::{print_json, problem, reachable, read, source_name};
+use super::view::{print_json, problem, reachable, read, read_all, source_name};
 use super::{HistoryFilters, ResultArg, ShowArgs, SourceArg};
 use crate::ipc_client::IpcClient;
 use crate::needs_rows::{mask_needs, needs_rows};
@@ -12,11 +12,14 @@ use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{
-    HistoryFilter, JobDetail, JobSummary, ReadReply, ReadRequest, ReasonCode, WireSource,
+    ending_words, HistoryFilter, JobDetail, JobSummary, ReadReply, ReadRequest, ReasonCode,
+    WireSource, HISTORY_LIMIT_MAX,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
-/// The broker's filter from the flags: without `--client` and `--all` only this client's runs.
+/// The broker's filter from the flags: without `--client` and `--all` only this client's runs;
+/// an order that was given back is neither `cancelled` nor `failed`.
 pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
     HistoryFilter {
         client: f.client.clone(),
@@ -42,6 +45,7 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Order => lr_proto::RunKind::Order,
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
+        moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)).then_some(false),
     }
 }
 
@@ -313,17 +317,19 @@ pub fn show_lines_on(
     out: &Out,
     runner_os: Option<&str>,
 ) -> Vec<String> {
-    show_lines_full(broker, d, out, runner_os, None)
+    show_lines_full(broker, d, out, runner_os, None, &[])
 }
 
 /// [`show_lines_on`] with the line that names why the job was stopped for a ceiling (see
-/// [`super::read_cmd::exceeded_line`]).
+/// [`super::read_cmd::exceeded_line`]) and the brokers that gave the order back before `broker`
+/// (see [`moves_of`]).
 pub fn show_lines_full(
     broker: &str,
     d: &JobDetail,
     out: &Out,
     runner_os: Option<&str>,
     stopped: Option<&str>,
+    moved_from: &[String],
 ) -> Vec<String> {
     let s = &d.summary;
     let source = source_name(d.source.or(s.source));
@@ -363,7 +369,12 @@ pub fn show_lines_full(
     card.row("queued", format_time(s.queued_at));
     card.row("started", when(s.started_at));
     card.row("finished", when(s.finished_at));
-    card.row_opt("stopped", stopped.map(str::to_string));
+    if let Some(line) = stopped {
+        match line.strip_prefix("failed: ") {
+            Some(rest) => card.row("failed", rest.to_string()),
+            None => card.row("stopped", line.to_string()),
+        }
+    }
     if let Some(m) = s.peak_mem_mb {
         card.row("peak mem", format!("{m} MB"));
     }
@@ -371,10 +382,8 @@ pub fn show_lines_full(
         card.row("peak disk", format!("{m} MB"));
     }
     card.row_opt("github", d.github_run_url.clone());
-    card.row_opt(
-        "cancelled",
-        d.cancelled_by.clone().filter(|b| !b.is_empty()),
-    );
+    card.row_opt("outcome", ending_words(d));
+    card.row_opt("moved", way_text(moved_from, broker));
     card.row_opt("waits", d.wait_reason.clone());
     if !d.secrets.is_empty() {
         card.row("secrets", d.secrets.join(", "));
@@ -432,7 +441,8 @@ pub async fn fetch_history(
 }
 
 /// [`fetch_history`] and how many records the brokers match in all (their `total` summed with
-/// the refused orders of the hub); `None` when a broker did not say.
+/// the refused orders of the hub); `None` when a broker did not say. A broker that is too old to
+/// know the filter `moved` answers with the moved records too, and they are left out here.
 pub async fn fetch_history_counted(
     client: &IpcClient,
     broker: Option<&str>,
@@ -443,7 +453,13 @@ pub async fn fetch_history_counted(
     let mut total = Some(0u64);
     for b in names {
         match read(client, &b, ReadRequest::History(filter.clone())).await {
-            Ok(ReadReply::History { jobs, total: t, .. }) => {
+            Ok(ReadReply::History {
+                mut jobs, total: t, ..
+            }) => {
+                let answered = jobs.len();
+                jobs.retain(|s| !(filter.moved == Some(false) && is_moved(s)));
+                let left_out = (answered - jobs.len()) as u64;
+                let t = t.map(|t| t.saturating_sub(left_out));
                 total = total.zip(t).map(|(a, b)| a + b);
                 per.push((b, jobs));
             }
@@ -492,13 +508,17 @@ pub fn json_entries(rows: &[(String, JobSummary)]) -> Vec<Value> {
     out
 }
 
-/// `history [filters]`.
-pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> {
-    let client = hub(layout).await?;
-    let filter = history_filter(&f, now());
+struct Found {
+    rows: Vec<(String, JobSummary)>,
+    problems: Vec<String>,
+    limit: usize,
+    total: u64,
+}
+
+async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result<Found, String> {
+    let filter = history_filter(f, now);
     let (per, problems, total) =
-        fetch_history_counted(&client, f.broker.as_deref(), &filter).await?;
-    client.close().await;
+        fetch_history_counted(client, f.broker.as_deref(), &filter).await?;
     let per = if f.result == Some(ResultArg::Rejected) {
         per.into_iter()
             .map(|(b, jobs)| (b, jobs.into_iter().filter(is_rejected).collect()))
@@ -522,23 +542,120 @@ pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> 
     let matched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
     let limit = filter.effective_limit() as usize;
     let rows = newest_first(per, limit);
+    let narrowed_here = f.result == Some(ResultArg::Rejected)
+        || filter.ran_since.is_some()
+        || filter.ran_until.is_some();
+    let total = match (narrowed_here, total) {
+        (false, Some(t)) => t.max(matched),
+        _ => matched,
+    };
+    Ok(Found {
+        rows,
+        problems,
+        limit,
+        total,
+    })
+}
+
+/// The records of the orders of `rows` at the brokers that gave them back, the latest first, and
+/// a line per broker that could not be asked. A read by a result leaves these records out.
+async fn moves_behind(
+    client: &IpcClient,
+    rows: &[(String, JobSummary)],
+    asked: &HistoryFilter,
+) -> Result<(Vec<(String, JobSummary)>, Vec<String>), String> {
+    let orders: BTreeSet<(&JobId, &str)> = rows
+        .iter()
+        .map(|(_, s)| (&s.job, s.client_label.as_str()))
+        .collect();
+    if orders.is_empty() {
+        return Ok(Default::default());
+    }
+    let (names, mut problems) = reachable(client, None).await?;
+    let mut per = Vec::new();
+    for b in names {
+        let mut kept = Vec::new();
+        let mut pos = 0;
+        loop {
+            let filter = HistoryFilter {
+                client: asked.client.clone(),
+                mine: asked.mine,
+                moved: Some(true),
+                limit: Some(HISTORY_LIMIT_MAX),
+                offset: (pos > 0).then_some(pos),
+                ..HistoryFilter::default()
+            };
+            let (jobs, total) = match read(client, &b, ReadRequest::History(filter)).await {
+                Ok(ReadReply::History {
+                    jobs, total, moved, ..
+                }) => (jobs, total.filter(|_| moved.is_some())),
+                Ok(other) => {
+                    problems.push(problem(&b, &other));
+                    break;
+                }
+                Err(e) => {
+                    problems.push(e);
+                    break;
+                }
+            };
+            let got = jobs.len() as u64;
+            pos += got;
+            kept.extend(
+                jobs.into_iter()
+                    .filter(|s| is_moved(s) && orders.contains(&(&s.job, s.client_label.as_str()))),
+            );
+            if got == 0 || total.is_none_or(|t| pos >= t) {
+                break;
+            }
+        }
+        per.push((b, kept));
+    }
+    Ok((newest_first(per, usize::MAX), problems))
+}
+
+/// The answer of `history --json`. With a result the moves are read apart, so that the entry of
+/// an order still says where it came from.
+pub async fn history_json(
+    client: &IpcClient,
+    f: &HistoryFilters,
+    now: Timestamp,
+) -> Result<Value, String> {
+    let Found {
+        mut rows,
+        mut problems,
+        limit,
+        total,
+    } = found(client, f, now).await?;
+    let shown = rows.len() as u64;
+    if f.result.is_some() {
+        let (moves, unread) = moves_behind(client, &rows, &history_filter(f, now)).await?;
+        rows.extend(moves);
+        for p in unread {
+            if !problems.contains(&p) {
+                problems.push(p);
+            }
+        }
+    }
+    Ok(json!({
+        "jobs": json_entries(&rows),
+        "problems": problems,
+        "limit": limit,
+        "total": total,
+        "truncated": total > shown,
+    }))
+}
+
+/// `history [filters]`.
+pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> {
+    let client = hub(layout).await?;
     if f.json {
-        let narrowed_here = f.result == Some(ResultArg::Rejected)
-            || filter.ran_since.is_some()
-            || filter.ran_until.is_some();
-        let total = match (narrowed_here, total) {
-            (false, Some(t)) => t.max(matched),
-            _ => matched,
-        };
-        let shown = rows.len() as u64;
-        print_json(&json!({
-            "jobs": json_entries(&rows),
-            "problems": problems,
-            "limit": limit,
-            "total": total,
-            "truncated": total > shown,
-        }))?;
+        let answer = history_json(&client, &f, now()).await;
+        client.close().await;
+        print_json(&answer?)?;
     } else {
+        let answer = found(&client, &f, now()).await;
+        client.close().await;
+        let Found { rows, problems, .. } = answer?;
         let out = match f.wide {
             true => Out::detect().unshortened(),
             false => Out::detect(),
@@ -561,6 +678,7 @@ pub async fn find_job(
     job: &JobId,
 ) -> Result<(String, JobDetail), String> {
     let (names, mut problems) = reachable(client, broker).await?;
+    let later = |a: &JobDetail, b: &JobDetail| a.summary.finished_at > b.summary.finished_at;
     let mut moved: Option<(String, JobDetail)> = None;
     for b in names {
         let req = ReadRequest::HistoryShow {
@@ -569,7 +687,9 @@ pub async fn find_job(
         };
         match read(client, &b, req).await {
             Ok(ReadReply::Job(d)) if is_moved(&d.summary) => {
-                moved.get_or_insert((b, *d));
+                if moved.as_ref().is_none_or(|(_, m)| later(&d, m)) {
+                    moved = Some((b, *d));
+                }
             }
             Ok(ReadReply::Job(d)) => return Ok((b, *d)),
             Ok(ReadReply::NotFound { .. }) => {}
@@ -585,6 +705,46 @@ pub async fn find_job(
         format!("job {job} is not found on the brokers of this hub"),
     );
     Err(problems.join("\n"))
+}
+
+fn way_text(moved_from: &[String], broker: &str) -> Option<String> {
+    let way = moved_from.iter().map(String::as_str).chain([broker]);
+    (!moved_from.is_empty()).then(|| way.collect::<Vec<_>>().join(" -> "))
+}
+
+/// The brokers that gave `job` of the client `client_label` back, the earliest first, and a line
+/// per broker that could not be asked.
+pub async fn moves_of(
+    client: &IpcClient,
+    job: &JobId,
+    client_label: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (names, mut problems) = reachable(client, None).await?;
+    let asked = names
+        .iter()
+        .map(|b| {
+            let show = ReadRequest::HistoryShow {
+                job: job.clone(),
+                client: None,
+            };
+            (b.clone(), show)
+        })
+        .collect();
+    let mut moves = Vec::new();
+    for (broker, reply) in names.into_iter().zip(read_all(client, asked).await) {
+        match reply {
+            Ok(ReadReply::Job(d)) => {
+                if is_moved(&d.summary) && d.summary.client_label == client_label {
+                    moves.push((d.summary.finished_at, broker));
+                }
+            }
+            Ok(ReadReply::NotFound { .. }) => {}
+            Ok(other) => problems.push(problem(&broker, &other)),
+            Err(e) => problems.push(e),
+        }
+    }
+    moves.sort();
+    Ok((moves.into_iter().map(|(_, b)| b).collect(), problems))
 }
 
 /// `history show <job>`.
@@ -605,15 +765,30 @@ pub async fn show(layout: &Layout, a: ShowArgs) -> Result<i32, String> {
         }
         _ => None,
     };
+    let (mut moved_from, problems) = match &found {
+        Ok((_, d)) => moves_of(&client, &d.summary.job, &d.summary.client_label)
+            .await
+            .unwrap_or_default(),
+        Err(_) => Default::default(),
+    };
     client.close().await;
     let (broker, mut detail) = found?;
+    moved_from.retain(|b| *b != broker);
+    if is_moved(&detail.summary) {
+        problems.iter().for_each(|p| eprintln!("{p}"));
+    }
     if let Some(needs) = detail.needs.as_mut() {
         mask_needs(needs, &super::log_cmd::cli_redactor(layout));
     }
     if a.json {
-        print_json(
-            &json!({ "broker": broker, "runner_os": os, "stopped": stopped, "job": detail }),
-        )?;
+        print_json(&json!({
+            "broker": broker,
+            "runner_os": os,
+            "stopped": stopped,
+            "outcome": ending_words(&detail),
+            "moved_from": moved_from,
+            "job": detail,
+        }))?;
     } else {
         for line in show_lines_full(
             &broker,
@@ -621,6 +796,7 @@ pub async fn show(layout: &Layout, a: ShowArgs) -> Result<i32, String> {
             &Out::detect(),
             os.as_deref(),
             stopped.as_deref(),
+            &moved_from,
         ) {
             println!("{line}");
         }

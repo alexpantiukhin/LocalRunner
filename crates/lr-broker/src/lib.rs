@@ -3,6 +3,7 @@
 pub mod api;
 pub mod engine;
 pub mod load;
+pub mod own_address;
 pub mod policy;
 
 pub use engine::{

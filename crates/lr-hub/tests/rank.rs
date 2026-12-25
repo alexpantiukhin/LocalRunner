@@ -197,11 +197,11 @@ order = ["lan-a"]
 }
 
 #[tokio::test]
-async fn a_rule_strategy_replaces_the_default_one() {
+async fn the_stages_of_a_rule_replace_the_default_ones() {
     let policy = r#"
 [[brokers.rule]]
 when = { profile = "remote" }
-strategy = "least_loaded"
+stage = [{ by = "resources", prefer = "largest", measure = "runners" }]
 "#;
     let mut two = Script::linux(Zone::Lan);
     let mut second = two.runners[0].clone();
@@ -216,11 +216,9 @@ strategy = "least_loaded"
 }
 
 #[tokio::test]
-async fn zone_order_any_lets_the_broker_order_beat_the_zone() {
+async fn without_a_zone_stage_the_broker_order_beats_the_zone() {
     let mut rig = Rig::new();
-    rig.policy =
-        parse_hub_policy("[brokers]\norder = [\"far\", \"lan-a\"]\nbroker_zone_order = \"any\"")
-            .unwrap();
+    rig.policy = parse_hub_policy("[brokers]\norder = [\"far\", \"lan-a\"]\nstage = []").unwrap();
     rig.join("lan-a").await;
     rig.join("far").await;
     let lan_a = rig.broker("lan-a", Zone::Lan, Script::linux(Zone::Lan));
@@ -246,7 +244,7 @@ async fn a_zone_rule_sends_one_profile_remote_first() {
         r#"
 [[brokers.rule]]
 when = { profile = "remote" }
-broker_zone_order = ["remote", "lan", "local"]
+stage = [{ by = "zone", order = ["remote", "lan", "local"] }]
 "#,
     )
     .unwrap();

@@ -3,6 +3,7 @@ use crate::identity::{Identity, Source};
 use crate::matching::Capabilities;
 use crate::model::{JobId, Timestamp, Zone};
 use crate::requirements::Requirements;
+use crate::stage::RunnerStage;
 use crate::zone::Endpoint;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +69,9 @@ pub struct Order {
     /// Names of the runners of this broker that must not get the order: they ran out of disk for
     /// it before. Empty for an order that was not tried yet, a slot or a reservation.
     pub avoid: BTreeSet<String>,
+    /// The stages of the hub that order the suitable runners. Empty when the hub sent none: the
+    /// policy of the broker alone orders them.
+    pub runner_stages: Vec<RunnerStage>,
 }
 
 /// Trusted attributes of the client, from its key record, and its connection.

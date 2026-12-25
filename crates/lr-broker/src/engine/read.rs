@@ -1,4 +1,5 @@
 use super::conn::ConnId;
+use super::wire::log_read_pieces;
 use super::{Client, Engine};
 use crate::api::{
     access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, stats_view,
@@ -8,10 +9,10 @@ use crate::MAX_SUBSCRIPTIONS;
 use lr_abstractions::{Frame, JobFilter, JobKey, JobRecord, JobRow, StatsQuery};
 use lr_core::{JobId, JobState};
 use lr_proto::{
-    split_text, BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad,
-    QueueItem, ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
-    RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WireSource,
-    CHUNK_TEXT_LIMIT,
+    BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad, QueueItem,
+    ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
+    RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WaitParts,
+    WireSource,
 };
 
 const CAPACITY_WAITS: [&str; 4] = ["runner_busy", "memory", "cpu", "tag"];
@@ -151,8 +152,18 @@ impl Engine {
                 tail,
                 client,
                 follow: true,
+                small_frames,
             } => match self
-                .follow_log(conn, &viewer, call.req, &job, client.as_deref(), step, tail)
+                .follow_log(
+                    conn,
+                    &viewer,
+                    call.req,
+                    &job,
+                    client.as_deref(),
+                    step,
+                    tail,
+                    small_frames,
+                )
                 .await
             {
                 Ok(()) => return,
@@ -163,9 +174,10 @@ impl Engine {
                 step,
                 tail,
                 client,
+                small_frames,
                 ..
             } => match self.log(&viewer, &job, client.as_deref(), step, tail).await {
-                Ok(text) => return self.send_log(conn, call.req, &text),
+                Ok(text) => return self.send_log(conn, call.req, &text, small_frames),
                 Err(reply) => reply,
             },
             ReadRequest::Stats(f) => self.stats(&viewer, f).await,
@@ -190,7 +202,7 @@ impl Engine {
             }
             ReadRequest::Unknown => ReadReply::Unknown,
         };
-        self.send(
+        self.answer(
             conn,
             &BrokerToHub::ReadReply(ReadAnswer {
                 req: call.req,
@@ -213,8 +225,8 @@ impl Engine {
         ReadReply::Subscribed { sub }
     }
 
-    pub(crate) fn send_log(&mut self, conn: ConnId, req: u64, text: &str) {
-        let parts = split_text(text, CHUNK_TEXT_LIMIT);
+    pub(crate) fn send_log(&mut self, conn: ConnId, req: u64, text: &str, small_frames: bool) {
+        let parts = log_read_pieces(text, small_frames);
         let last = parts.len().saturating_sub(1);
         let mut frames: Vec<_> = parts
             .into_iter()
@@ -434,6 +446,7 @@ impl Engine {
             Err(reply) => return reply,
         };
         let key = &rec.job.key;
+        let mut parts = None;
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() => match (a.sees_fields(), self.waits.get(key)) {
                 (true, Some(w)) => {
@@ -448,7 +461,15 @@ impl Engine {
                         .as_ref()
                         .map(|d| format!("; {}", d.bound()))
                         .unwrap_or_default();
-                    match detail.as_ref().and_then(|d| d.slot_wait()) {
+                    let slot_wait = detail.as_ref().and_then(|d| d.slot_wait());
+                    parts = Some(Box::new(WaitParts {
+                        reason: match &slot_wait {
+                            Some(slot) => format!("{slot}: {w}"),
+                            None => w.to_string(),
+                        },
+                        ..WaitParts::default()
+                    }));
+                    match slot_wait {
                         Some(slot) => format!("{slot}: {w}{holders}{bound}"),
                         None => format!("waits: {w}{holders}{bound}"),
                     }
@@ -476,6 +497,9 @@ impl Engine {
         let text = match self.find(key) {
             Some(j) if j.runner.is_none() && a.sees_fields() => {
                 let refused = self.refused(&j.entry);
+                if let Some(p) = parts.as_mut() {
+                    p.unsuited = refused.clone();
+                }
                 if refused.is_empty() {
                     text
                 } else {
@@ -489,14 +513,20 @@ impl Engine {
         };
         let text = match self.find(key) {
             Some(j) if a.sees_fields() && !j.spec.labels.is_empty() => {
+                if let Some(p) = parts.as_mut() {
+                    p.labels = j.spec.labels.clone();
+                }
                 format!("{text}; profile labels: {}", j.spec.labels.join(", "))
             }
             _ => text,
         };
         let text = match self.find(key) {
             Some(j) if a.sees_fields() && j.started_at.is_none() => {
-                let origin = self.policy.policy().priority_origin(&j.entry);
-                format!("{text}; priority: {}", origin.describe())
+                let origin = self.policy.policy().priority_origin(&j.entry).describe();
+                if let Some(p) = parts.as_mut() {
+                    p.priority = Some(origin.clone());
+                }
+                format!("{text}; priority: {origin}")
             }
             _ => text,
         };
@@ -504,6 +534,9 @@ impl Engine {
             .find(key)
             .filter(|_| a.sees_fields())
             .and_then(|j| self.policy.policy().runner_order_reason(&j.entry));
+        if let Some(p) = parts.as_mut() {
+            p.runner_order = preferred.as_ref().map(|r| r.to_string());
+        }
         let text = match preferred {
             Some(reason) => format!("{text}\nrunner order: {reason}"),
             None => text,
@@ -521,8 +554,9 @@ impl Engine {
         ReadReply::Explain {
             job,
             text,
-            detail,
+            detail: detail.map(Box::new),
             fits,
+            wait: parts,
         }
     }
 
@@ -700,56 +734,21 @@ fn state_name(s: JobState) -> String {
         .unwrap_or_default()
 }
 
-fn reason_words(code: &ReasonCode) -> &'static str {
-    match code {
-        ReasonCode::RunnerStopped => "runner stopped",
-        ReasonCode::RunnerRemoved => "runner removed",
-        ReasonCode::BrokerUnavailable => "the broker was unavailable, the job was aborted",
-        ReasonCode::RunnerLost => "runner lost",
-        ReasonCode::ClientRemoved => "client key revoked",
-        ReasonCode::SenderGone => "the sender is gone, the order was withdrawn",
-        ReasonCode::HubAbsent => "the hub was absent too long",
-        ReasonCode::ServiceFailed => "the runner service did not start",
-        ReasonCode::SecretMissing => "secret unavailable",
-        ReasonCode::RunnerRestarted => "runner restarted while the job was alive",
-        ReasonCode::CancelledByUser => "cancelled by the user",
-        ReasonCode::DiskInsufficient => "the runner ran out of disk",
-        ReasonCode::ResourceExceeded => "declared resources exceeded",
-        ReasonCode::RunnerDraining => "the runner was draining",
-        ReasonCode::Moved => "returned to the hub to run at another broker",
-        ReasonCode::Rejected(RejectReason::NoMatchingRunner) => "no runner matches",
-        ReasonCode::Rejected(RejectReason::NoRunnerOnMachine) => "no runner on the client machine",
-        ReasonCode::Rejected(RejectReason::PoolMemory) => "asks for more memory than the pool has",
-        ReasonCode::Rejected(RejectReason::PoolCpu) => "asks for more CPU than the pool has",
-        ReasonCode::Rejected(RejectReason::Timeout) => "timeout above the broker ceiling",
-        ReasonCode::Rejected(RejectReason::RunnerOffline) => {
-            "the runners that suit it stayed offline or had not reported their secrets for an hour"
-        }
-        ReasonCode::Rejected(_) => "refused by the broker policy",
-        ReasonCode::Other(_) => "code of a newer version",
-    }
-}
-
 fn finished_text(row: &JobRow, full: bool) -> String {
     let reason = crate::api::reason_of(row.cancel_reason.as_deref());
     let mut text = match (&reason, row.state) {
         (Some(code @ ReasonCode::Rejected(RejectReason::RunnerOffline)), JobState::Cancelled) => {
-            format!(
-                "rejected after waiting an hour: {} ({code})",
-                reason_words(code)
-            )
+            format!("rejected after waiting an hour: {} ({code})", code.words())
         }
         (Some(code), JobState::Cancelled) if code.is_rejection() => {
-            format!("rejected at intake: {} ({code})", reason_words(code))
+            format!("rejected at intake: {} ({code})", code.words())
         }
         (Some(code), JobState::Cancelled) => {
-            format!("cancelled: {} ({code})", reason_words(code))
+            format!("cancelled: {} ({code})", code.words())
         }
-        (Some(code), state) => format!(
-            "finished: {}, {} ({code})",
-            state_name(state),
-            reason_words(code)
-        ),
+        (Some(code), state) => {
+            format!("finished: {}, {} ({code})", state_name(state), code.words())
+        }
         (None, state) => format!("finished: {}", state_name(state)),
     };
     if !full {

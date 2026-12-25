@@ -130,6 +130,40 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         .expect("j2 in history");
     assert_eq!(j2.state, lr_core::JobState::Cancelled);
     assert_eq!(j2.cancelled_by.as_deref(), Some("broker"));
+    let filter = |moved| HistoryFilter {
+        state: Some(lr_core::JobState::Cancelled),
+        moved,
+        ..HistoryFilter::default()
+    };
+    r.send(&started("j1", 1)).await;
+    hub.send(&cancel("j1", 2)).await;
+    r.send(&result("j1", 2, lr_core::JobState::Cancelled, 1))
+        .await;
+    while !matches!(hub.hub().await, BrokerToHub::JobResult(_)) {}
+    for (only, left) in [(None, 2), (Some(true), 1), (Some(false), 1)] {
+        let summaries = hub.read(ReadRequest::History(filter(only))).await;
+        let ReadReply::History {
+            jobs, total, moved, ..
+        } = summaries
+        else {
+            panic!("history")
+        };
+        assert_eq!(
+            (jobs.len() as u64, total, moved),
+            (left, Some(left), Some(u64::from(only != Some(false))))
+        );
+        let details = hub.read(ReadRequest::HistoryDetails(filter(only))).await;
+        let ReadReply::Details {
+            jobs, total, moved, ..
+        } = details
+        else {
+            panic!("details")
+        };
+        assert_eq!(
+            (jobs.len() as u64, total, moved),
+            (left, Some(left), Some(u64::from(only != Some(false))))
+        );
+    }
 }
 
 #[tokio::test]

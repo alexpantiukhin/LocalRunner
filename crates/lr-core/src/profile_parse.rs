@@ -1,4 +1,5 @@
 use crate::error::ProfileError;
+use crate::key_order::KeyOrder;
 use crate::model::Zone;
 use crate::profile::{
     single_step, PlatformOverride, Profile, ProfileVariant, Program, StepSpec, VariantWhen,
@@ -230,6 +231,7 @@ pub fn parse_profiles(text: &str) -> Result<Vec<Profile>, ProfileError> {
 /// (invalid TOML) fails the call.
 pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let file: RawFile = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
+    let order: KeyOrder = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let mut sets: BTreeMap<String, Result<RawNeeds, ProfileError>> = BTreeMap::new();
     for (name, value) in file.needs {
         let raw: Result<RawNeeds, ProfileError> = value.try_into().map_err(|e: toml::de::Error| {
@@ -245,7 +247,12 @@ pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
             put_prelude(&mut value, p);
         }
         match build_one(&name, value, &sets) {
-            Ok(p) => profiles.push(p),
+            Ok(mut p) => {
+                let declared = order.at(&["profile", &name, "args"]);
+                p.args
+                    .sort_by_key(|a| declared.iter().position(|d| *d == a.name));
+                profiles.push(p);
+            }
             Err(error) => broken.push(BrokenProfile { name, error }),
         }
     }

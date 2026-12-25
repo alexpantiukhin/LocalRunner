@@ -35,15 +35,20 @@ impl SqliteBrokerStore {
         })
     }
 
-    /// The names of the unmanaged runners stored in the `broker.db` at `path`, read through a
+    /// The unmanaged runners stored in the `broker.db` at `path`, read through a
     /// read-only connection: nothing is created, migrated or written, and a file of a schema
     /// version other than this build's is refused with the versions named.
-    pub fn unmanaged_names_read_only(path: &Path) -> Result<Vec<String>, StoreError> {
+    pub fn unmanaged_read_only(path: &Path) -> Result<Vec<UnmanagedRow>, StoreError> {
         let conn = schema::open_read_only(path, &schema::BROKER)?;
-        let rows = registry::unmanaged(&conn).map_err(|e| match e {
+        registry::unmanaged(&conn).map_err(|e| match e {
             crate::db::Fail::Store(e) => e,
             crate::db::Fail::Sql(e) => StoreError::Io(format!("{}: {e}", path.display())),
-        })?;
+        })
+    }
+
+    /// The names of [`SqliteBrokerStore::unmanaged_read_only`].
+    pub fn unmanaged_names_read_only(path: &Path) -> Result<Vec<String>, StoreError> {
+        let rows = SqliteBrokerStore::unmanaged_read_only(path)?;
         Ok(rows.into_iter().map(|r| r.name).collect())
     }
 

@@ -199,6 +199,56 @@ fn key_value_pairs_in_text_are_masked() {
 }
 
 #[test]
+fn a_path_separator_is_not_a_key_value_separator() {
+    let r = plain();
+    for text in [
+        "test env_clean::the_environment_is_cleared ... ok",
+        "test token::refresh ... FAILED",
+        "lr_exec::env::tests::passes_through",
+        "panicked at auth::session: boom",
+    ] {
+        assert_eq!(r.redact_text(text), text);
+        assert_eq!(r.redact_job_text(text), text);
+    }
+    assert_eq!(r.redact_text("env: value"), format!("env: {MASK}"));
+    assert_eq!(r.redact_text("token: value"), format!("token: {MASK}"));
+    assert_eq!(
+        r.redact_text("a::token: value"),
+        format!("a::token: {MASK}")
+    );
+}
+
+#[test]
+fn a_source_position_is_not_a_key_value_pair() {
+    let r = plain();
+    for text in [
+        "panicked at src/env.rs:12:5:",
+        "panicked at crates\\lr-hub\\src\\token.rs:7:9:\nassertion failed",
+        "tests/auth.rs:10: expected 1",
+        "  --> src/secret.rs:3:1",
+        "(web/src/auth.test.ts:41:7)",
+        "at secrets.py:8",
+    ] {
+        assert_eq!(r.redact_text(text), text);
+        assert_eq!(r.redact_job_text(text), text);
+    }
+    assert_eq!(
+        r.redact_text("src/env.rs:12: token: value"),
+        format!("src/env.rs:12: token: {MASK}")
+    );
+    for (text, masked) in [
+        ("env: 12", "env: "),
+        ("env.rs: 12", "env.rs: "),
+        ("env.rs:hunter2", "env.rs:"),
+        ("env.rs:12abc", "env.rs:"),
+        ("token:12:5", "token:"),
+        ("db.password:12", "db.password:"),
+    ] {
+        assert_eq!(r.redact_text(text), format!("{masked}{MASK}"));
+    }
+}
+
+#[test]
 fn nested_values_of_sensitive_keys_are_masked_whole() {
     let r = plain();
     assert_eq!(

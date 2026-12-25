@@ -1,6 +1,6 @@
 use crate::hooks_config::DEFAULT_HEADROOM_PCT;
 use crate::settings::RunnerSettings;
-use lr_abstractions::{Enforce, Exceeded, LimitedResource, ResourceLimits};
+use lr_abstractions::{ceiling_rule, Enforce, Exceeded, LimitedResource, ResourceLimits};
 use lr_core::Requirements;
 use lr_proto::{WireEnforce, WireLimits};
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 const MIN_PROCS: u32 = 512;
 const PROCS_PER_CPU: u32 = 256;
 
-fn mode(broker: Option<&WireLimits>, settings: &RunnerSettings) -> Enforce {
+pub(crate) fn mode(broker: Option<&WireLimits>, settings: &RunnerSettings) -> Enforce {
     settings.enforce.unwrap_or(match broker.map(|l| l.mode) {
         Some(WireEnforce::Limit) => Enforce::Limit,
         Some(WireEnforce::Kill) => Enforce::Kill,
@@ -68,13 +68,21 @@ pub(crate) fn job_limits(
 }
 
 /// The reason text of a job killed for exceeding a declared resource.
-pub(crate) fn exceeded_detail(e: &Exceeded) -> String {
+pub(crate) fn exceeded_detail(e: &Exceeded, mode: Enforce) -> String {
+    let ended = match mode {
+        Enforce::Limit => "held at the ceiling",
+        _ => "stopped there",
+    };
     let (key, declared) = match e.resource {
         LimitedResource::Memory => ("mem_mb", e.declared_mb.unwrap_or(e.limit_mb)),
         LimitedResource::Disk => ("disk_mb", e.declared_mb.unwrap_or(e.limit_mb)),
     };
+    let rule = e
+        .declared_mb
+        .map(|d| format!("; {}", ceiling_rule(key, d, e.limit_mb)))
+        .unwrap_or_default();
     format!(
-        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB; raise {key} in the profile",
+        "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB{rule}; the peak is a lower bound: the job was {ended}; raise {key} in the profile",
         e.limit_mb, e.peak_mb
     )
 }
@@ -231,14 +239,26 @@ mod tests {
             peak_mb: 5200,
         };
         assert_eq!(
-            exceeded_detail(&e),
-            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; raise mem_mb in the profile"
+            exceeded_detail(&e, Enforce::Limit),
+            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was held at the ceiling; raise mem_mb in the profile"
+        );
+        let rounded = Exceeded {
+            limit_mb: 1001,
+            declared_mb: Some(1000),
+            ..e
+        };
+        assert!(exceeded_detail(&rounded, Enforce::Kill)
+            .contains("; ceiling ≈ mem_mb × 1.00 (rounded); "));
+        assert_eq!(
+            exceeded_detail(&e, Enforce::Kill),
+            "declared mem_mb exceeded: declared 4000 MB, ceiling 5000 MB, peak 5200 MB; ceiling = mem_mb × 1.25; the peak is a lower bound: the job was stopped there; raise mem_mb in the profile"
         );
         let d = Exceeded {
             resource: LimitedResource::Disk,
             declared_mb: None,
             ..e
         };
-        assert!(exceeded_detail(&d).starts_with("declared disk_mb exceeded: declared 5000"));
+        assert!(exceeded_detail(&d, Enforce::Kill)
+            .starts_with("declared disk_mb exceeded: declared 5000"));
     }
 }

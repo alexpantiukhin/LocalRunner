@@ -185,7 +185,7 @@ fn runner_sources(layout: &Layout) -> Vec<(String, BTreeMap<String, SecretFrom>)
     names
         .into_iter()
         .filter_map(|name| {
-            let path = crate::build::runner_config_path(layout, &name, None)?;
+            let path = crate::runner_file::in_use(layout, &name).ok().flatten()?;
             let text = std::fs::read_to_string(path).ok()?;
             let host_name = crate::facts::host_name();
             let cfg = crate::runner_config::RunnerConfig::parse(

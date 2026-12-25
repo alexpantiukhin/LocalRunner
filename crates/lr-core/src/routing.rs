@@ -2,7 +2,8 @@ use crate::matching::{satisfies, Mismatch, MismatchReason};
 use crate::model::Zone;
 use crate::queue::{ClientView, QueueEntry, RunnerView, SLOT_PREFIX};
 use crate::requirements::Requirements;
-use crate::scheduler::Reject;
+use crate::scheduler::{Free, PoolLimits, Reject};
+use crate::stage::{Leftover, RunnerStage};
 use crate::zone::Site;
 use std::cmp::Reverse;
 
@@ -88,6 +89,35 @@ pub fn sort_by_preference(candidates: &mut [(&RunnerView, Zone)], zone_order: &[
             .then_with(|| Reverse(a.caps.mem_mb).cmp(&Reverse(b.caps.mem_mb)))
             .then_with(|| Reverse(a.caps.cpu).cmp(&Reverse(b.caps.cpu)))
             .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+/// Sorts suitable runners by `stages`, what one finds equal by the next; runners equal on every
+/// stage are compared by the same stages over their whole capacity, and then keep their order.
+/// The leftover of a runner is [`Leftover::on`] of `pool` and `free` after an order of `cpu`
+/// cores and the memory `mem_on` gives for that runner.
+pub fn sort_by_stages(
+    candidates: &mut [(&RunnerView, Zone)],
+    stages: &[RunnerStage],
+    pool: &PoolLimits,
+    free: Free,
+    mem_on: &dyn Fn(&RunnerView) -> u64,
+    cpu: u32,
+) {
+    candidates.sort_by_cached_key(|(runner, zone)| {
+        let whole = (runner.caps.mem_mb, runner.caps.cpu);
+        let mem_mb = mem_on(runner);
+        let now = Leftover::on(&runner.caps, pool, free, mem_mb, cpu);
+        let idle = Leftover::after(whole, whole, mem_mb, cpu);
+        [now, idle].map(|left| {
+            stages
+                .iter()
+                .map(|stage| match stage {
+                    RunnerStage::Zone { order } => (false, order.rank(*zone) as u64),
+                    RunnerStage::Resources(r) => r.key(r.of(&left)),
+                })
+                .collect::<Vec<_>>()
+        })
     });
 }
 

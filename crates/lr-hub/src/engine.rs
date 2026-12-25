@@ -2,12 +2,14 @@ use crate::client::{self, Pending, Target};
 use crate::deps::HubDeps;
 use crate::ledger::Ledger;
 use crate::limits::{Overflow, Overflows};
+use crate::moves::Moves;
 use crate::orders::JobIds;
 use crate::policy::HubPolicy;
 use crate::rank::{BrokerRanker, PolicyRanker};
 use crate::reaper::{Reaper, Timing, Watched};
-use crate::select::Decision;
+use crate::select::Attempt;
 use crate::track::{Finished, Link, Stage, Track};
+use crate::turns::{Turn, Turns};
 use lr_abstractions::{
     Clock, Dialer, Files, Frame, HubStore, Level, LogSink, Meter, OutboxKind, ProcessInspector,
     Record, Role,
@@ -114,20 +116,33 @@ pub(crate) enum BrokerEvent {
     Message(Box<BrokerToHub>),
 }
 
+/// What an order does when its turn to ask the brokers comes.
+pub(crate) enum Due {
+    Choice { job: JobId, gen: u64, attempt: u32 },
+    Move { job: JobId },
+}
+
 pub(crate) enum Event {
     Cli(Box<CliEvent>),
     CliClosed(ConnId),
     Broker(String, BrokerEvent),
+    Turn {
+        due: Due,
+        turn: Turn,
+    },
     Selected {
         job: JobId,
         gen: u64,
-        decision: Decision,
+        attempt: u32,
+        outcome: Option<Attempt>,
+        turn: Turn,
     },
     MoveTarget {
         job: JobId,
         gen: u64,
         from: String,
         target: Option<String>,
+        turn: Turn,
     },
     OrderElsewhere {
         job: JobId,
@@ -153,6 +168,10 @@ pub(crate) struct Engine {
     pub(crate) clients: Vec<(String, tokio::task::JoinHandle<()>)>,
     pub(crate) next_outbox_sample: Timestamp,
     pub(crate) next_move_check: Timestamp,
+    pub(crate) turns: Turns,
+    pub(crate) moves: Moves,
+    /// The order whose turn it is to ask the brokers; dropping the sender stops its questions.
+    pub(crate) asking: Option<(JobId, oneshot::Sender<()>)>,
 }
 
 /// The hub role.
@@ -222,7 +241,7 @@ impl Hub {
             log: d.log,
             meter: d.meter,
             name: d.name,
-            pending: Pending::default(),
+            pending: Pending::new(d.log_read_bytes),
             ledger: Mutex::default(),
             bus: crate::bus::new_bus(),
             next_req: AtomicU64::new(0),
@@ -244,6 +263,9 @@ impl Hub {
             clients: Vec::new(),
             next_outbox_sample: d.clock.now(),
             next_move_check: d.clock.now(),
+            turns: Turns::default(),
+            moves: Moves::default(),
+            asking: None,
         };
         let targets = engine.targets(d.local_broker).await;
         engine.restore().await;
@@ -494,13 +516,27 @@ impl Engine {
                 }
             }
             Event::Broker(name, ev) => self.on_broker(&name, ev).await,
-            Event::Selected { job, gen, decision } => self.on_decision(&job, gen, decision).await,
+            Event::Turn { due, turn } => self.on_turn(due, turn).await,
+            Event::Selected {
+                job,
+                gen,
+                attempt,
+                outcome,
+                turn,
+            } => {
+                self.on_selected(&job, gen, attempt, outcome).await;
+                drop(turn);
+            }
             Event::MoveTarget {
                 job,
                 gen,
                 from,
                 target,
-            } => self.on_move_target(&job, gen, &from, target).await,
+                turn,
+            } => {
+                self.on_move_target(&job, gen, &from, target);
+                drop(turn);
+            }
             Event::OrderElsewhere {
                 job,
                 gen,
@@ -661,6 +697,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::orders::order_payload;
+    use crate::select::Decision;
     use lr_abstractions::fakes::{
         FakeNetwork, FakeProcessInspector, ManualClock, MemoryFiles, MemoryHubStore, MemoryLogSink,
         MemoryMeter,
@@ -716,6 +753,7 @@ mod tests {
             labels: Vec::new(),
             zones_default: true,
             disk_retry: None,
+            runner_stages: Vec::new(),
         }
     }
 
@@ -738,6 +776,7 @@ mod tests {
                 accept_min_free_disk_mb: None,
                 cache_max_mb: None,
                 cache_used_mb: None,
+                cache_free_mb: None,
                 service_mem_mb: Default::default(),
                 commands: Default::default(),
                 enforcement: None,
@@ -781,7 +820,7 @@ mod tests {
                 reload_logging: None,
                 reload_policy: None,
                 ranker: Arc::new(PolicyRanker),
-                pending: Pending::default(),
+                pending: Pending::new(client::LOG_READ_BYTES),
                 ledger: Mutex::default(),
                 bus: crate::bus::new_bus(),
                 next_req: AtomicU64::new(0),
@@ -803,6 +842,9 @@ mod tests {
                 clients: Vec::new(),
                 next_outbox_sample: clock.now(),
                 next_move_check: clock.now(),
+                turns: Turns::default(),
+                moves: Moves::default(),
+                asking: None,
             };
             let mut brokers = Vec::new();
             for name in BROKERS {
@@ -834,8 +876,10 @@ mod tests {
             }
         }
 
-        async fn select(&mut self) -> Vec<u64> {
-            self.engine.start_selection(&self.job);
+        async fn asked(&mut self) -> Vec<u64> {
+            let event = self.events.recv().await.unwrap();
+            assert!(matches!(event, Event::Turn { .. }), "expected a turn");
+            self.engine.handle(event).await;
             let mut asked = Vec::new();
             for sent in &mut self.brokers {
                 let frame = sent.recv().await.unwrap();
@@ -847,7 +891,7 @@ mod tests {
             asked
         }
 
-        async fn choose(&mut self, asked: &[u64], broker: &str) -> (u64, Decision) {
+        async fn choose(&mut self, asked: &[u64], broker: &str) -> Event {
             for (name, req) in BROKERS.into_iter().zip(asked) {
                 let reply = CapabilitiesReply {
                     req: *req,
@@ -856,17 +900,19 @@ mod tests {
                     start_now: Some(name == broker),
                     refusal: None,
                     load: None,
+                    more_loads: Vec::new(),
+                    leftover: None,
                 };
                 let pending = &self.engine.s.pending;
                 pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));
             }
-            match self.events.recv().await.unwrap() {
-                Event::Selected { gen, decision, .. } => {
-                    assert_eq!(decision, Decision::Chosen(broker.into()));
-                    (gen, decision)
-                }
-                _ => panic!("expected a decision"),
-            }
+            let event = self.events.recv().await.unwrap();
+            let Event::Selected { outcome, .. } = &event else {
+                panic!("expected a decision");
+            };
+            let chosen = Attempt::Decided(Decision::Chosen(broker.into()));
+            assert_eq!(*outcome, Some(chosen));
+            event
         }
 
         fn counted(&self) -> [u32; 2] {
@@ -876,39 +922,36 @@ mod tests {
 
     #[tokio::test]
     async fn a_late_choice_of_an_old_generation_does_not_touch_the_claim_of_the_new_one() {
-        for stale_first in [false, true] {
-            let mut bench = Bench::new().await;
-            let old = bench.select().await;
-            let new = bench.select().await;
-            let current = bench.choose(&new, "lan-b").await;
-            assert_eq!(bench.counted(), [0, 1]);
-            let stale = bench.choose(&old, "lan-a").await;
-            assert_eq!(bench.counted(), [0, 1], "the late choice claims nothing");
-            let decisions = if stale_first {
-                [stale, current]
-            } else {
-                [current, stale]
-            };
-            let job = bench.job.clone();
-            for (gen, decision) in decisions {
-                bench.engine.on_decision(&job, gen, decision).await;
-                assert_eq!(bench.counted(), [0, 1], "stale first: {stale_first}");
-            }
-            let placed = bench.engine.tracks[&job].order.broker.as_deref();
-            assert_eq!(placed, Some("lan-b"));
-        }
+        let mut bench = Bench::new().await;
+        let job = bench.job.clone();
+        bench.engine.start_selection(&job);
+        let old = bench.asked().await;
+        bench.engine.start_selection(&job);
+        let stale = bench.choose(&old, "lan-a").await;
+        assert_eq!(bench.counted(), [0, 0], "the late choice claims nothing");
+        bench.engine.handle(stale).await;
+        assert_eq!(bench.engine.tracks[&job].order.broker, None);
+        let new = bench.asked().await;
+        let current = bench.choose(&new, "lan-b").await;
+        assert_eq!(bench.counted(), [0, 1]);
+        bench.engine.handle(current).await;
+        assert_eq!(bench.counted(), [0, 1]);
+        let placed = bench.engine.tracks[&job].order.broker.as_deref();
+        assert_eq!(placed, Some("lan-b"));
     }
 
     #[tokio::test]
-    async fn a_choice_that_ends_after_its_order_did_claims_nothing() {
+    async fn a_choice_is_stopped_when_its_order_ends_and_claims_nothing() {
         let mut bench = Bench::new().await;
-        let asked = bench.select().await;
         let job = bench.job.clone();
+        bench.engine.start_selection(&job);
+        bench.asked().await;
         bench
             .engine
             .final_reject(&job, ReasonCode::CancelledByUser, String::new())
             .await;
-        bench.choose(&asked, "lan-a").await;
+        let event = bench.events.recv().await.unwrap();
+        assert!(matches!(event, Event::Selected { outcome: None, .. }));
         assert_eq!(bench.counted(), [0, 0]);
     }
 }
