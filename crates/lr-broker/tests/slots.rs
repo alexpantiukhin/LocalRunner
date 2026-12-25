@@ -195,7 +195,10 @@ async fn a_slot_connection_reads_the_runners_and_the_status() {
     let (runners, _) = listing(&mut hook).await;
     let r1 = runners.iter().find(|r| r.name == "r1").expect("listed");
     assert_eq!(r1.busy, Some(true));
-    let status = status_of(hook.read(ReadRequest::Status(StatusFilter::default())).await);
+    let status = status_of(
+        hook.read(ReadRequest::Status(StatusFilter::default()))
+            .await,
+    );
     assert_eq!(status.running.len(), 1);
     assert_eq!(status.running[0].summary.job, JobId("j1".into()));
     assert_eq!(status.running[0].summary.runner.as_deref(), Some("r1"));

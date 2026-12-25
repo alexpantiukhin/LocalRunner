@@ -1041,7 +1041,11 @@ async fn status_of_local_broker(
     if let Some(r) = &filter.recent {
         clip_recent(&mut view, r);
     }
-    let runners = link.read(ReadRequest::Runners).await.ok().and_then(runners_of);
+    let runners = link
+        .read(ReadRequest::Runners)
+        .await
+        .ok()
+        .and_then(runners_of);
     link.close().await;
     Ok(StatusRead {
         views: vec![("local".to_string(), view)],

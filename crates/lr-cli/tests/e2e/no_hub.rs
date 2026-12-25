@@ -117,13 +117,20 @@ async fn a_broker_machine_without_a_hub_lists_its_runners_and_status() {
     let listed = json(&layout, &["runners", "--json"]).await;
     assert_eq!(listed["brokers"][0]["broker"], "local", "{listed}");
     let r1 = &listed["brokers"][0]["runners"][0];
-    assert!(r1["name"].as_str().is_some_and(|n| n.ends_with("r1")), "{listed}");
+    assert!(
+        r1["name"].as_str().is_some_and(|n| n.ends_with("r1")),
+        "{listed}"
+    );
     assert_eq!(r1["busy"], false, "{listed}");
 
     ok(&layout, &["status"]).await;
     let status = json(&layout, &["status", "--json"]).await;
     assert_eq!(status["brokers"][0]["broker"], "local", "{status}");
-    assert_eq!(status["brokers"][0]["running"], serde_json::json!([]), "{status}");
+    assert_eq!(
+        status["brokers"][0]["running"],
+        serde_json::json!([]),
+        "{status}"
+    );
 
     let (success, _, err) = cli(&layout, &["status", "--broker", "elsewhere"]).await;
     assert!(!success && err.contains("the hub is not running"), "{err}");
@@ -138,7 +145,10 @@ async fn with_the_hub_stopped_the_local_broker_is_read_only_when_asked_for() {
     let gate = Gate::new().await;
     let _release = Release::new(&[&gate]);
     let (layout, mut roles) = machine(&dir, "machine", "", &["r1"], &runner_toml()).await;
-    let repo = repo(&dir, &held_profile("held", &gate, 120, "mem_mb = 256\ncpu = 1\n"));
+    let repo = repo(
+        &dir,
+        &held_profile("held", &gate, 120, "mem_mb = 256\ncpu = 1\n"),
+    );
     let identity = common::session(LABEL, None, &repo).expect("identity");
     let (client, job) = submit_as(&layout, identity, "held", None, true).await;
     gate.started("held", "child").await;
@@ -158,7 +168,9 @@ async fn with_the_hub_stopped_the_local_broker_is_read_only_when_asked_for() {
     let running = &status["brokers"][0]["running"][0];
     assert_eq!(running["job"], job.0.as_str(), "{status}");
     assert!(
-        running["runner"].as_str().is_some_and(|r| r.ends_with("r1")),
+        running["runner"]
+            .as_str()
+            .is_some_and(|r| r.ends_with("r1")),
         "{status}"
     );
     let listed = json(&layout, &["runners", "--broker", "local", "--json"]).await;

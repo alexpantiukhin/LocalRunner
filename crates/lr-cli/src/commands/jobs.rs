@@ -45,14 +45,14 @@ fn reads_local_broker(layout: &Layout, broker: Option<&str>) -> bool {
 pub async fn read_source(layout: &Layout, broker: Option<&str>) -> Result<ReadSource, String> {
     match hub(layout).await {
         Ok(client) => Ok(ReadSource::Hub(client)),
-        Err(e) if e == HUB_NOT_RUNNING && reads_local_broker(layout, broker) => {
-            broker_local::open(layout)
-                .await
-                .map(ReadSource::Broker)
-                .map_err(|why| {
-                    format!("the hub is not running and the broker of this machine cannot be asked: {why}")
-                })
-        }
+        Err(e) if e == HUB_NOT_RUNNING && reads_local_broker(layout, broker) => broker_local::open(
+            layout,
+        )
+        .await
+        .map(ReadSource::Broker)
+        .map_err(|why| {
+            format!("the hub is not running and the broker of this machine cannot be asked: {why}")
+        }),
         Err(e) => Err(e),
     }
 }
