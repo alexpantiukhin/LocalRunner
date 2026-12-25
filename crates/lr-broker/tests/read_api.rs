@@ -1843,7 +1843,10 @@ async fn the_record_of_a_cancelled_order_carries_the_text_of_the_user() {
     let j2 = jobs.iter().find(|d| d.summary.job.0 == "j2").unwrap();
     assert_eq!(j2.cancel_text.as_deref(), Some("stop"));
     let mut bob = h.local_hub("bob").await;
-    if let ReadReply::Job(theirs) = bob.read(show("j2")).await {
-        assert_eq!(theirs.cancel_text, None, "hidden with the canceller");
-    }
+    let ReadReply::Job(theirs) = bob.read(show("j2")).await else {
+        panic!("the record at summary visibility")
+    };
+    assert_eq!(theirs.summary.state, JobState::Cancelled);
+    assert_eq!(theirs.cancelled_by, None);
+    assert_eq!(theirs.cancel_text, None, "hidden with the canceller");
 }

@@ -59,7 +59,7 @@ impl Engine {
                     .profile
                     .as_ref()
                     .is_none_or(|p| s.profile.as_ref() == Some(p));
-                let wanted = !(f.skip_moved && gave_back(&s));
+                let wanted = !(f.moved == Some(false) && gave_back(&s));
                 (wanted && profile_ok && passes(&f.project, &f.source, &f.label, &s, source))
                     .then_some((rec, a, s))
             })

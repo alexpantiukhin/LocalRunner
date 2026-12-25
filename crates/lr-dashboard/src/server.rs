@@ -453,6 +453,8 @@ struct MovesQuery {
 #[derive(Serialize)]
 struct Moves {
     moved_from: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 async fn moves<D>(
@@ -464,7 +466,11 @@ where
     D: DataSource + 'static,
 {
     match state.source.moves(&JobId(job), &query.client).await {
-        Ok(moved_from) => Json(Moves { moved_from }).into_response(),
+        Ok(moves) => Json(Moves {
+            moved_from: moves.from,
+            partial: false,
+        })
+        .into_response(),
         Err(e) => data_error(&e),
     }
 }

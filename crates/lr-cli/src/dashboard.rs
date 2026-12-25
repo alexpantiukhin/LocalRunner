@@ -4,6 +4,7 @@
 //! dashboard runs in a background process of its own; a repeated `dashboard` asks it for a link
 //! with a new token on its local channel ([`crate::dashboard_channel`]).
 
+use crate::commands::history_cmd::moves_of;
 use crate::commands::jobs::hub;
 use crate::commands::log_cmd::cli_redactor;
 use crate::commands::view::{known_brokers, read};
@@ -16,7 +17,7 @@ use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::{
-    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery,
+    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
 };
 use lr_core::JobId;
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
@@ -242,6 +243,21 @@ fn clean_absolute(path: &std::path::Path) -> bool {
         })
 }
 
+/// The way of an order of the client `client_label` as the brokers of the hub tell it.
+pub async fn order_moves(
+    client: &IpcClient,
+    job: &JobId,
+    client_label: &str,
+) -> Result<OrderMoves, DataError> {
+    let (from, _) = moves_of(client, job, client_label)
+        .await
+        .map_err(unavailable)?;
+    Ok(OrderMoves {
+        from,
+        partial: false,
+    })
+}
+
 #[async_trait]
 impl DataSource for HubSource {
     type Snapshot = DashboardSnapshot;
@@ -289,11 +305,11 @@ impl DataSource for HubSource {
         fits
     }
 
-    async fn moves(&self, job: &JobId, client_label: &str) -> Result<Vec<String>, DataError> {
+    async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {
         let client = hub(&self.layout).await.map_err(unavailable)?;
-        let moves = crate::commands::history_cmd::moves_of(&client, job, client_label).await;
+        let moves = order_moves(&client, job, client_label).await;
         client.close().await;
-        moves.map(|(from, _)| from).map_err(unavailable)
+        moves
     }
 
     async fn load(&self, query: LoadQuery) -> Result<serde_json::Value, DataError> {

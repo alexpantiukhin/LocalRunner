@@ -130,13 +130,19 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
         .expect("j2 in history");
     assert_eq!(j2.state, lr_core::JobState::Cancelled);
     assert_eq!(j2.cancelled_by.as_deref(), Some("broker"));
-    let filter = |skip_moved| HistoryFilter {
+    let filter = |moved| HistoryFilter {
         state: Some(lr_core::JobState::Cancelled),
-        skip_moved,
+        moved,
         ..HistoryFilter::default()
     };
-    for (skip, left) in [(false, 1), (true, 0)] {
-        let summaries = hub.read(ReadRequest::History(filter(skip))).await;
+    hub.send(&cancel("j1", 2)).await;
+    r.send(&started("j1", 1)).await;
+    r.send(&result("j1", 2, lr_core::JobState::Cancelled, 1))
+        .await;
+    h.until_state(ALEX, "j1", lr_core::JobState::Cancelled)
+        .await;
+    for (only, left) in [(None, 1), (Some(true), 1), (Some(false), 0)] {
+        let summaries = hub.read(ReadRequest::History(filter(only))).await;
         let ReadReply::History {
             jobs, total, moved, ..
         } = summaries
@@ -147,7 +153,7 @@ async fn a_returned_order_is_closed_as_moved_in_the_history_of_this_broker() {
             (jobs.len() as u64, total, moved),
             (left, Some(left), Some(left))
         );
-        let details = hub.read(ReadRequest::HistoryDetails(filter(skip))).await;
+        let details = hub.read(ReadRequest::HistoryDetails(filter(only))).await;
         let ReadReply::Details {
             jobs, total, moved, ..
         } = details

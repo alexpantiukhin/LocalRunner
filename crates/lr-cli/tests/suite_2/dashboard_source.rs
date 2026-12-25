@@ -1683,6 +1683,11 @@ async fn the_moves_of_an_order_are_the_brokers_that_gave_it_back_in_order_of_tim
     let (from, problems) = moves_of(&client, &job, "laptop").await.unwrap();
     assert_eq!(from, ["b", "a"]);
     assert_eq!(problems.len(), 1, "the unreachable broker: {problems:?}");
+    let way = lr_cli::dashboard::order_moves(&client, &job, "laptop")
+        .await
+        .unwrap();
+    assert_eq!(way.from, ["b", "a"]);
+    assert!(way.partial, "a broker did not answer");
     let (none, _) = moves_of(&client, &job, "someone-else").await.unwrap();
     assert!(none.is_empty(), "{none:?}");
     let detail = detail_of(done_at("j1", 30), Vec::new(), None);
@@ -1727,7 +1732,7 @@ async fn the_history_command_never_lists_a_moved_order_as_cancelled_or_failed() 
     assert!(
         seen.lock().unwrap().iter().all(|r| match r {
             CliRequest::Read(r) => match &r.request {
-                ReadRequest::History(f) => f.skip_moved,
+                ReadRequest::History(f) => f.moved == Some(false),
                 _ => true,
             },
             _ => true,
@@ -1735,7 +1740,7 @@ async fn the_history_command_never_lists_a_moved_order_as_cancelled_or_failed() 
         "the broker is asked to leave them out"
     );
     let all = asked_history(&[]);
-    assert!(!all.skip_moved);
+    assert_eq!(all.moved, None);
     let (per, _, total) = fetch_history_counted(&client, None, &all).await.unwrap();
     assert_eq!(per.iter().map(|(_, jobs)| jobs.len()).sum::<usize>(), 3);
     assert_eq!(total, Some(3));
@@ -1820,4 +1825,81 @@ async fn a_total_that_may_count_moves_twice_is_marked_approximate() {
         (65, false),
         "the broker says that nothing was moved"
     );
+}
+
+fn moved_among_many(broker: &str) -> Vec<JobSummary> {
+    match broker {
+        "a" => (0..250)
+            .map(|i| moved_at(&format!("m-{i}"), 9_000 - i))
+            .chain([moved_at("j1", 10)])
+            .collect(),
+        "b" => vec![moved_at("j1", 20)],
+        "c" => vec![
+            ended_as("j1", 30, JobState::Cancelled, None, "agent"),
+            done_at("j2", 25),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn narrowed(inner: Answer, runs: Runs) -> Answer {
+    Box::new(move |req| {
+        let CliRequest::Read(r) = req else {
+            return inner(req);
+        };
+        let ReadRequest::History(f) = &r.request else {
+            return inner(req);
+        };
+        let name = r.broker.clone().unwrap();
+        let all: Vec<JobSummary> = runs(&name)
+            .into_iter()
+            .filter(|s| f.state.is_none_or(|w| w == s.state))
+            .filter(|s| f.moved.is_none_or(|w| w == is_moved(s)))
+            .collect();
+        let (total, moved) = (all.len(), all.iter().filter(|s| is_moved(s)).count());
+        CliReply::Read {
+            broker: name,
+            reply: ReadReply::History {
+                jobs: all
+                    .into_iter()
+                    .skip(f.offset.unwrap_or(0) as usize)
+                    .take(f.effective_limit() as usize)
+                    .collect(),
+                next: None,
+                total: Some(total as u64),
+                moved: Some(moved as u64),
+            },
+        }
+    })
+}
+
+#[tokio::test]
+async fn the_json_of_a_result_keeps_where_the_order_came_from() {
+    use clap::Parser;
+    use lr_cli::commands::{history_cmd::history_json, Cli, Command};
+    let answer = narrowed(hub(&["a", "b", "c"], &[], Vec::new()), moved_among_many);
+    let (client, seen) = fake_hub(answer).await;
+    let args = ["localrunner", "history", "--json", "--result", "cancelled"];
+    let Command::History(asked) = Cli::try_parse_from(args).unwrap().command else {
+        panic!("history")
+    };
+    let answer = history_json(&client, &asked.filters, Timestamp(0))
+        .await
+        .unwrap();
+    let jobs = answer["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{answer}");
+    assert_eq!(jobs[0]["job"], "j1");
+    assert_eq!(jobs[0]["broker"], "c");
+    assert_eq!(jobs[0]["outcome"], "cancelled");
+    assert_eq!(jobs[0]["moved_from"], "b", "the last move: {answer}");
+    assert_eq!(answer["total"], 1, "{answer}");
+    assert_eq!(answer["truncated"], false, "{answer}");
+    let own = seen.lock().unwrap().iter().all(|r| match r {
+        CliRequest::Read(r) => match &r.request {
+            ReadRequest::History(f) => f.mine,
+            _ => true,
+        },
+        _ => true,
+    });
+    assert!(own, "the moves are asked for the same client");
 }

@@ -1,5 +1,5 @@
 use crate::datasource::{
-    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery,
+    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
 };
 use crate::logsink::{LogSink, Record};
 use crate::meter::Meter;
@@ -309,6 +309,7 @@ struct Feed<S, E, F> {
     pages: Vec<HistoryWindow>,
     load: Option<serde_json::Value>,
     loads: Vec<LoadQuery>,
+    moves: OrderMoves,
     unavailable: Option<String>,
 }
 
@@ -334,6 +335,7 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 pages: Vec::new(),
                 load: None,
                 loads: Vec::new(),
+                moves: OrderMoves::default(),
                 unavailable: None,
             })),
         }
@@ -343,6 +345,11 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     pub fn with_load(self, report: serde_json::Value) -> FakeDataSource<S, E, F> {
         self.feed.lock().unwrap().load = Some(report);
         self
+    }
+
+    /// Sets the way that `moves` answers for every job.
+    pub fn set_moves(&self, moves: OrderMoves) {
+        self.feed.lock().unwrap().moves = moves;
     }
 
     /// The load queries asked for so far, in order.
@@ -457,6 +464,11 @@ where
         let mut feed = self.feed.lock().unwrap();
         feed.explained.push(job.clone());
         feed.fits.get(job).cloned().ok_or(DataError::NotFound)
+    }
+
+    async fn moves(&self, _job: &JobId, _client_label: &str) -> Result<OrderMoves, DataError> {
+        self.check()?;
+        Ok(self.feed.lock().unwrap().moves.clone())
     }
 
     async fn load(&self, query: LoadQuery) -> Result<serde_json::Value, DataError> {

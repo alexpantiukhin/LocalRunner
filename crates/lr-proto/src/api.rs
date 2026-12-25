@@ -131,10 +131,11 @@ pub struct HistoryFilter {
     /// Absent from older senders, and an older broker ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<RunKind>,
-    /// Leaves out the records of orders the broker gave back (`moved`): they did not end here.
-    /// Absent from older senders, and an older broker ignores it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub skip_moved: bool,
+    /// Only the records of orders the broker gave back (`moved`), or only the others: a moved
+    /// order did not end here. Absent shows both; absent from older senders, and an older broker
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<bool>,
 }
 
 /// What a history record is: an order that ran, or the hold of a slot of an unmanaged runner.

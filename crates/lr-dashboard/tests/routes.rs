@@ -447,21 +447,34 @@ async fn a_source_that_cannot_serve_load_answers_503_with_its_text() {
 
 #[tokio::test]
 async fn the_moves_of_an_order_are_a_guarded_read() {
-    let dash = dashboard(common::source());
+    let source = common::source();
+    let dash = dashboard(source.clone());
     let token = dash.launch_token().to_string();
     let router = dash.router(PORT);
     let (cookie, _) = login(&router, &token).await;
-    let ask = Request::get("/api/moves/j-run?client=alex%40laptop")
-        .header(header::HOST, host())
-        .header(header::COOKIE, &cookie)
-        .body(Body::empty())
-        .unwrap();
-    let (status, _, body) = send(&router, ask).await;
+    let ask = || {
+        Request::get("/api/moves/j-run?client=alex%40laptop")
+            .header(header::HOST, host())
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, body) = send(&router, ask()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap(),
         serde_json::json!({"moved_from": []}),
         "a source that keeps no moves gives none"
+    );
+    source.set_moves(lr_abstractions::OrderMoves {
+        from: vec!["home".into()],
+        partial: true,
+    });
+    let (_, _, body) = send(&router, ask()).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"moved_from": ["home"], "partial": true}),
+        "the page is told that a broker did not answer"
     );
     let (status, _, _) = send(&router, get("/api/moves/j-run", &host())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

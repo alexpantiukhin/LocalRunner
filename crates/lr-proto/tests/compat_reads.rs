@@ -189,9 +189,9 @@ fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
 #[test]
 fn the_fields_about_moves_and_the_cancel_text_are_optional_on_the_wire() {
     let older: HistoryFilter = serde_json::from_value(json!({"active_only": false})).unwrap();
-    assert!(!older.skip_moved);
+    assert_eq!(older.moved, None);
     let v = serde_json::to_value(HistoryFilter::default()).unwrap();
-    assert!(v.get("skip_moved").is_none(), "{v}");
+    assert!(v.get("moved").is_none(), "{v}");
     let old_reply = json!({"type": "history_page", "offset": 0, "limit": 20, "total": 7});
     let page: HistoryPage = serde_json::from_value(old_reply).unwrap();
     assert!(!page.approximate);

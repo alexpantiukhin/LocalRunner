@@ -44,7 +44,7 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Order => lr_proto::RunKind::Order,
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
-        skip_moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)),
+        moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)).then_some(false),
     }
 }
 
@@ -441,7 +441,7 @@ pub async fn fetch_history(
 
 /// [`fetch_history`] and how many records the brokers match in all (their `total` summed with
 /// the refused orders of the hub); `None` when a broker did not say. A broker that is too old to
-/// know `skip_moved` answers with the moved records too, and they are left out here.
+/// know the filter `moved` answers with the moved records too, and they are left out here.
 pub async fn fetch_history_counted(
     client: &IpcClient,
     broker: Option<&str>,
@@ -456,7 +456,7 @@ pub async fn fetch_history_counted(
                 mut jobs, total: t, ..
             }) => {
                 let answered = jobs.len();
-                jobs.retain(|s| !(filter.skip_moved && is_moved(s)));
+                jobs.retain(|s| !(filter.moved == Some(false) && is_moved(s)));
                 let left_out = (answered - jobs.len()) as u64;
                 let t = t.map(|t| t.saturating_sub(left_out));
                 total = total.zip(t).map(|(a, b)| a + b);
@@ -507,13 +507,17 @@ pub fn json_entries(rows: &[(String, JobSummary)]) -> Vec<Value> {
     out
 }
 
-/// `history [filters]`.
-pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> {
-    let client = hub(layout).await?;
-    let filter = history_filter(&f, now());
+struct Found {
+    rows: Vec<(String, JobSummary)>,
+    problems: Vec<String>,
+    limit: usize,
+    total: u64,
+}
+
+async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result<Found, String> {
+    let filter = history_filter(f, now);
     let (per, problems, total) =
-        fetch_history_counted(&client, f.broker.as_deref(), &filter).await?;
-    client.close().await;
+        fetch_history_counted(client, f.broker.as_deref(), &filter).await?;
     let per = if f.result == Some(ResultArg::Rejected) {
         per.into_iter()
             .map(|(b, jobs)| (b, jobs.into_iter().filter(is_rejected).collect()))
@@ -537,23 +541,54 @@ pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> 
     let matched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
     let limit = filter.effective_limit() as usize;
     let rows = newest_first(per, limit);
+    let narrowed_here = f.result == Some(ResultArg::Rejected)
+        || filter.ran_since.is_some()
+        || filter.ran_until.is_some();
+    let total = match (narrowed_here, total) {
+        (false, Some(t)) => t.max(matched),
+        _ => matched,
+    };
+    Ok(Found {
+        rows,
+        problems,
+        limit,
+        total,
+    })
+}
+
+/// The answer of `history --json`.
+pub async fn history_json(
+    client: &IpcClient,
+    f: &HistoryFilters,
+    now: Timestamp,
+) -> Result<Value, String> {
+    let Found {
+        rows,
+        problems,
+        limit,
+        total,
+    } = found(client, f, now).await?;
+    let shown = rows.len() as u64;
+    Ok(json!({
+        "jobs": json_entries(&rows),
+        "problems": problems,
+        "limit": limit,
+        "total": total,
+        "truncated": total > shown,
+    }))
+}
+
+/// `history [filters]`.
+pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> {
+    let client = hub(layout).await?;
     if f.json {
-        let narrowed_here = f.result == Some(ResultArg::Rejected)
-            || filter.ran_since.is_some()
-            || filter.ran_until.is_some();
-        let total = match (narrowed_here, total) {
-            (false, Some(t)) => t.max(matched),
-            _ => matched,
-        };
-        let shown = rows.len() as u64;
-        print_json(&json!({
-            "jobs": json_entries(&rows),
-            "problems": problems,
-            "limit": limit,
-            "total": total,
-            "truncated": total > shown,
-        }))?;
+        let answer = history_json(&client, &f, now()).await;
+        client.close().await;
+        print_json(&answer?)?;
     } else {
+        let answer = found(&client, &f, now()).await;
+        client.close().await;
+        let Found { rows, problems, .. } = answer?;
         let out = match f.wide {
             true => Out::detect().unshortened(),
             false => Out::detect(),

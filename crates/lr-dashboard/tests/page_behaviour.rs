@@ -3508,3 +3508,48 @@ fn an_approximate_total_is_shown_as_an_upper_bound() {
         "{out}"
     );
 }
+
+#[test]
+fn a_partial_way_of_an_order_is_shown_and_asked_again() {
+    let mut first = moved_snapshot();
+    first["jobs"][1]["moved_from"] = Value::Null;
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &first.to_string(),
+        &format!(
+            r#"{NAV}{FIELDS}
+  var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["home"], partial: true }} }};
+  sources[0].onopen(); await tick();
+  toHistory();
+  $("history-body").children[0].fire("click"); await tick(); await tick();
+  out.partial = [asked(), fields().Moved];
+  routes["/api/moves/"] = {{ body: {{ moved_from: [], partial: true }} }};
+  sources[0].onopen(); await tick();
+  out.worse = [asked(), fields().Moved];
+  routes["/api/moves/"] = {{ body: {{ moved_from: ["office", "home"] }} }};
+  sources[0].onopen(); await tick();
+  out.whole = [asked(), fields().Moved];
+  sources[0].onopen(); await tick();
+  out.settled = asked();
+"#
+        ),
+        "moves_partial",
+    );
+    assert_eq!(
+        out["partial"],
+        serde_json::json!([1, "home → vps"]),
+        "asked once per refresh: {out}"
+    );
+    assert_eq!(
+        out["worse"],
+        serde_json::json!([2, "home → vps"]),
+        "a known move is not lost: {out}"
+    );
+    assert_eq!(
+        out["whole"],
+        serde_json::json!([3, "office → home → vps"]),
+        "{out}"
+    );
+    assert_eq!(out["settled"], 3, "{out}");
+}

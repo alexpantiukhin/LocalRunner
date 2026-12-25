@@ -19,6 +19,15 @@ pub struct CancelRequest {
     pub reason: Option<String>,
 }
 
+/// The way of an order that changed brokers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrderMoves {
+    /// The brokers that gave the order back, the earliest first.
+    pub from: Vec<String>,
+    /// Whether some broker did not answer, so that a move may be missing.
+    pub partial: bool,
+}
+
 /// Which finished runs the history shows; an unset field does not narrow it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistorySearch {
@@ -133,9 +142,9 @@ pub trait DataSource: Send + Sync {
 
     /// The brokers that gave `job` of the client `client_label` back to be placed at another one,
     /// the earliest first. A source that keeps no moves gives none, which this default does.
-    async fn moves(&self, job: &JobId, client_label: &str) -> Result<Vec<String>, DataError> {
+    async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {
         let _ = (job, client_label);
-        Ok(Vec::new())
+        Ok(OrderMoves::default())
     }
 
     /// The load of the last `query.period_s` seconds as the JSON the load tab shows. A source

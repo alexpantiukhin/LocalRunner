@@ -223,7 +223,7 @@ fn history_flags_become_the_brokers_filter() {
             offset: None,
             mine: false,
             kind: None,
-            skip_moved: true,
+            moved: Some(false),
         }
     );
     let Command::History(own) = parse(&["history"]) else {
