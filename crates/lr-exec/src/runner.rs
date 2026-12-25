@@ -58,7 +58,7 @@ struct Service {
 /// process hosting the runner (the daemon, the Windows service host) must allocate a hidden
 /// console. Without one, steps get a hidden console of their own, the soft signal cannot be
 /// delivered, and the step output says so with a line starting with
-/// [`crate::SOFT_STOP_NOT_DELIVERED`]; the tree is then killed after the grace.
+/// [`crate::SOFT_STOP_NOT_DELIVERED`]; a tree still alive is killed after the grace.
 ///
 /// A step ends only when its tree is empty, or 10 s after the kill when a process refuses to
 /// die (for example in uninterruptible sleep); leftover descendants of a step that exited by

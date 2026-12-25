@@ -32,8 +32,8 @@ pub fn cancel_line(step: &str, at: Timestamp, reason: Option<&str>) -> String {
 }
 
 /// Start of the output line that tells a cancel could not deliver the soft signal (on
-/// Windows: the runner has no console, so Ctrl+Break cannot reach the step); the tree is then
-/// killed after the grace.
+/// Windows: the runner has no console, so Ctrl+Break cannot reach the step, the resend
+/// included). The line ends with `; killed after the grace` when the tree was then killed.
 pub const SOFT_STOP_NOT_DELIVERED: &str = "localrunner: soft stop not delivered";
 
 fn one_line(text: &str) -> String {

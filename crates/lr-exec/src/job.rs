@@ -93,7 +93,12 @@ impl<'a> Job<'a> {
         };
         let finished = supervise(spawned, limits, index, stop, &mut self.emitter).await;
         if finished.soft_failed {
-            let text = format!("{SOFT_STOP_NOT_DELIVERED}; killed after the grace\n");
+            let killed = if finished.grace_killed {
+                "; killed after the grace"
+            } else {
+                ""
+            };
+            let text = format!("{SOFT_STOP_NOT_DELIVERED}{killed}\n");
             self.line(index, &text, stop).await;
         }
         self.usage.peak_mem_mb = self.usage.peak_mem_mb.max(finished.usage.peak_mem_mb);

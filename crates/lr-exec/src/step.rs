@@ -67,6 +67,7 @@ impl<'a> Emitter<'a> {
 pub(crate) struct Finished {
     pub(crate) ended: Ended,
     pub(crate) soft_failed: bool,
+    pub(crate) grace_killed: bool,
     pub(crate) usage: Usage,
     pub(crate) exceeded: Option<Exceeded>,
 }
@@ -84,6 +85,7 @@ struct Run {
     killed: bool,
     killed_at: Option<Instant>,
     soft_failed: bool,
+    grace_killed: bool,
     deadline_done: bool,
     watching: Option<Stop>,
     grace: Option<Sleep>,
@@ -155,6 +157,7 @@ pub(crate) async fn supervise<'a>(
         killed: false,
         killed_at: None,
         soft_failed: false,
+        grace_killed: false,
         deadline_done: false,
         watching: Some(Stop::Cancel),
         grace: None,
@@ -217,13 +220,14 @@ pub(crate) async fn supervise<'a>(
                 }
             }
             () = async { run.grace.as_mut().unwrap().await }, if run.grace.is_some() && !run.killed => {
+                run.grace_killed = !run.tree_empty && !tree.is_empty();
                 tree.kill();
                 run.mark_killed();
             }
             () = async { run.resend.as_mut().unwrap().await }, if run.resend.is_some() && !run.killed => {
                 run.resend = None;
-                if !tree.is_empty() {
-                    tree.soft_stop();
+                if !tree.is_empty() && tree.soft_stop() {
+                    run.soft_failed = false;
                 }
             }
             status = child.wait(), if !run.exited => {
@@ -336,6 +340,7 @@ pub(crate) async fn supervise<'a>(
     Finished {
         ended: run.decided.unwrap_or(Ended::Cancelled),
         soft_failed: run.soft_failed,
+        grace_killed: run.grace_killed,
         usage: watch.usage(),
         exceeded,
     }
