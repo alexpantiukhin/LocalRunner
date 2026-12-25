@@ -3257,7 +3257,7 @@ async fn a_policy_edited_while_the_upgrade_waited_is_left_alone_and_nothing_is_r
         "{why}"
     );
     assert!(o.copies.is_empty(), "{:?}", o.copies);
-    assert_eq!(seen_at(&o, "start hub"), [edited.clone()]);
+    assert_eq!(seen_at(&o, "start hub"), std::slice::from_ref(&edited));
     assert_eq!(o.left, [("hub-policy.toml".to_string(), edited)]);
 }
 
