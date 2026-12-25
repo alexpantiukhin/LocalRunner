@@ -1,14 +1,19 @@
+use crate::common::hub_events::HANG;
 use crate::common::TempDir;
+use async_trait::async_trait;
 use lr_abstractions::{Peer, PeerAccess};
-use lr_cli::admin::AdminApi;
+use lr_cli::admin::{serve, AdminApi};
 use lr_cli::broker_admin::SERVICE_STAYS;
 use lr_cli::commands::admin_cmd::simple;
+use lr_cli::ipc_client::IpcClient;
 use lr_cli::paths::Layout;
 use lr_cli::roles::start_broker;
 use lr_core::Endpoint;
+use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{AdminReply, AdminRequest};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 fn layout(dir: &TempDir) -> Layout {
     let root = dir.path().join("state");
@@ -83,4 +88,100 @@ async fn logging_reload_through_the_cli_applies_a_valid_file_and_refuses_a_broke
     std::fs::remove_dir(&file).unwrap();
     assert_eq!(simple(&layout, AdminRequest::LoggingReload).await, Ok(0));
     broker.stop();
+}
+
+async fn admin_client(layout: &Layout) -> IpcClient {
+    let client = IpcClient::connect_broker_admin(&layout.admin_ipc())
+        .await
+        .expect("admin channel");
+    assert!(ask(&client).await.is_ok(), "the connection is served");
+    client
+}
+
+async fn ask(client: &IpcClient) -> Result<AdminReply, String> {
+    client.call(&AdminRequest::ClientList).await
+}
+
+struct HeldReload {
+    asked: Notify,
+    go: Notify,
+}
+
+#[async_trait]
+impl AdminApi for HeldReload {
+    async fn handle(&self, _peer: &Peer, req: AdminRequest) -> AdminReply {
+        if req == AdminRequest::PolicyReload {
+            self.asked.notify_one();
+            self.go.notified().await;
+        }
+        AdminReply::Ok {
+            warnings: Vec::new(),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_admin_channel_sends_the_reply_in_flight_and_closes_its_connections() {
+    let dir = TempDir::new("admin-close");
+    let layout = layout(&dir);
+    std::fs::create_dir_all(&layout.root).unwrap();
+    layout.prepare_ipc().unwrap();
+    let listener = Arc::new(
+        IpcListener::bind(&layout.admin_ipc(), IpcAccess::OwnerOnly)
+            .await
+            .unwrap(),
+    );
+    let api = Arc::new(HeldReload {
+        asked: Notify::new(),
+        go: Notify::new(),
+    });
+    let server = tokio::spawn(serve(listener.clone(), api.clone()));
+    let idle = admin_client(&layout).await;
+    let busy = admin_client(&layout).await;
+    let in_flight = tokio::spawn(async move {
+        busy.call::<_, AdminReply>(&AdminRequest::PolicyReload)
+            .await
+    });
+    api.asked.notified().await;
+    listener.closed().await;
+    api.go.notify_one();
+    assert_eq!(
+        in_flight.await.unwrap(),
+        Ok(AdminReply::Ok {
+            warnings: Vec::new()
+        })
+    );
+    tokio::time::timeout(HANG, server)
+        .await
+        .expect("serve ends")
+        .unwrap();
+    assert!(ask(&idle).await.is_err(), "the idle connection is closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broker_stops_while_an_admin_client_stays_connected() {
+    let dir = TempDir::new("stop-connected");
+    let layout = layout(&dir);
+    let broker = start_broker(&layout, false).await.expect("broker starts");
+    let idle = admin_client(&layout).await;
+    tokio::time::timeout(HANG, broker.stopped())
+        .await
+        .expect("the connected client does not hold the broker");
+    assert!(!layout.root.join("broker.db-wal").exists());
+    assert!(ask(&idle).await.is_err(), "the connection is closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_shutdown_answers_and_closes_the_other_admin_connections() {
+    let dir = TempDir::new("shutdown-connected");
+    let layout = layout(&dir);
+    let broker = start_broker(&layout, false).await.expect("broker starts");
+    let idle = admin_client(&layout).await;
+    let waiting = tokio::spawn(broker.wait());
+    assert_eq!(simple(&layout, AdminRequest::Shutdown).await, Ok(0));
+    tokio::time::timeout(HANG, waiting)
+        .await
+        .expect("the broker stops after shutdown")
+        .unwrap();
+    assert!(ask(&idle).await.is_err(), "the connection is closed");
 }
