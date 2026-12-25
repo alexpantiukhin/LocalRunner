@@ -147,11 +147,15 @@ impl Layout {
     }
 
     /// Whether the broker service this layout reaches (`service`) belongs to another
-    /// installation: the recorded roles of this one do not include the broker. Without a
-    /// record the service counts as its own.
-    pub fn broker_service_is_foreign(&self, service: bool) -> bool {
-        let roles = crate::init::roles(self);
-        service && !roles.is_empty() && !roles.contains(&crate::init::NodeRole::Broker)
+    /// installation, as its `definition` tells.
+    pub fn broker_service_is_foreign(&self, service: bool, definition: Option<&str>) -> bool {
+        let state = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        service
+            && crate::os_service::plans::owned_by_another(
+                crate::os_service::Os::current(),
+                definition,
+                &state,
+            )
     }
 
     /// The layout from flags, then [`STATE_DIR_ENV`] and [`CONFIG_DIR_ENV`], then the default.

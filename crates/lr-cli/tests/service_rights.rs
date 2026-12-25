@@ -43,9 +43,9 @@ fn the_service_names_only_an_initialised_installation() {
         let plan = install_service_plan(&layout).unwrap();
         plan.iter().find_map(|a| match a {
             Action::WriteFile { contents, .. } => definition_owner(Os::current(), contents),
-            Action::Run { args, .. } => args
-                .iter()
-                .find_map(|w| definition_owner(Os::current(), w)),
+            Action::Run { args, .. } => {
+                args.iter().find_map(|w| definition_owner(Os::current(), w))
+            }
             _ => None,
         })
     };

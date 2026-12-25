@@ -218,38 +218,6 @@ pub fn roles(layout: &Layout) -> Vec<NodeRole> {
     out
 }
 
-/// Adds `role` to the recorded roles of `layout`; nothing is written when the state directory
-/// does not exist or the role is recorded already. The file keeps the owner of the state
-/// directory, also when an administrator writes it.
-pub fn record_role(layout: &Layout, role: NodeRole) -> Result<(), String> {
-    use std::io::Write;
-    let mut all = roles(layout);
-    if !layout.root.is_dir() || all.contains(&role) {
-        return Ok(());
-    }
-    all.push(role);
-    all.sort();
-    let text: String = all.iter().map(|r| format!("{}\n", r.name())).collect();
-    let path = layout.root.join(ROLES_FILE);
-    let new = layout.root.join(format!("{ROLES_FILE}.new"));
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&new)
-        .map_err(failed)?;
-    file.write_all(text.as_bytes()).map_err(failed)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let dir = std::fs::metadata(&layout.root).map_err(failed)?;
-        std::os::unix::fs::fchown(&file, Some(dir.uid()), Some(dir.gid())).map_err(failed)?;
-    }
-    drop(file);
-    std::fs::rename(&new, &path).map_err(failed)
-}
-
 fn write_new(path: PathBuf, contents: &str) -> Result<Created, String> {
     if path.exists() {
         return Ok(Created {

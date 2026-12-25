@@ -516,10 +516,7 @@ impl Job<'_> {
         let protocol_changed = match verdict(self.old, self.new) {
             Verdict::UpToDate => {
                 println!("already up to date");
-                if self
-                    .layout
-                    .broker_service_is_foreign(roles.broker_is_service())
-                {
+                if self.foreign_broker_service(roles) {
                     roles.say(FOREIGN_BROKER_SERVICE);
                 }
                 if !self.dry_run && self.service_update_agreed(roles, console) {
@@ -558,7 +555,7 @@ impl Job<'_> {
         if self.running.runners.iter().all(|r| services.contains(r)) {
             again.retain(|r| *r != RoleArg::Runner);
         }
-        if self.layout.broker_service_is_foreign(service) {
+        if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
         } else if self.running.broker && service {
             roles.say(BROKER_SERVICE_PLAN);
@@ -791,8 +788,14 @@ impl Job<'_> {
     }
 
     fn own_broker_service(&self, roles: &dyn Roles) -> bool {
-        let service = roles.broker_is_service();
-        service && !self.layout.broker_service_is_foreign(service)
+        roles.broker_is_service() && !self.foreign_broker_service(roles)
+    }
+
+    fn foreign_broker_service(&self, roles: &dyn Roles) -> bool {
+        self.layout.broker_service_is_foreign(
+            roles.broker_is_service(),
+            roles.broker_service_definition().as_deref(),
+        )
     }
 
     /// Waits up to [`RECONNECT_WITHIN`] for the runners started again (all but `services`, the

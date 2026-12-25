@@ -183,15 +183,16 @@ fn service_definition(owner: Owner, layout: &lr_cli::paths::Layout) -> Option<St
         Owner::Another => layout.root.join("another"),
     };
     let os = Os::current();
-    let plan = lr_cli::os_service::plans::install_service(&lr_cli::os_service::plans::ServiceInputs {
-        os,
-        exe: "localrunner".into(),
-        binary: "service/localrunner".into(),
-        root: "service".into(),
-        configs: state.clone(),
-        user: "alex".into(),
-        owner: Some(state),
-    });
+    let plan =
+        lr_cli::os_service::plans::install_service(&lr_cli::os_service::plans::ServiceInputs {
+            os,
+            exe: "localrunner".into(),
+            binary: "service/localrunner".into(),
+            root: "service".into(),
+            configs: state.clone(),
+            user: "alex".into(),
+            owner: Some(state),
+        });
     plan.into_iter().find_map(|a| match a {
         Action::WriteFile { contents, .. } => Some(contents),
         Action::Run { args, .. } if args.first().is_some_and(|w| w == "create") => {

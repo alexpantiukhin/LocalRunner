@@ -1,6 +1,7 @@
 use lr_cli::os_service::plans::{
-    autostart_off, autostart_on, install_service, install_service_no_start, install_service_undo,
-    start_service, task_name, uninstall_service, AutostartInputs, Entry, ServiceInputs, definition_owner, owned_by_another,
+    autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
+    install_service_undo, owned_by_another, start_service, task_name, uninstall_service,
+    AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::{
@@ -2455,7 +2456,10 @@ fn only_a_definition_that_names_another_state_directory_is_foreign() {
         Some("Al.LocalRunner broker"),
         mine
     ));
-    let windows = broker_definition(Os::Windows, Some(r"C:\Users\Alex\AppData\Local\Al.LocalRunner"));
+    let windows = broker_definition(
+        Os::Windows,
+        Some(r"C:\Users\Alex\AppData\Local\Al.LocalRunner"),
+    );
     let same = Path::new(r"c:\users\alex\appdata\local\al.localrunner\");
     assert!(!owned_by_another(Os::Windows, Some(&windows), same));
 }

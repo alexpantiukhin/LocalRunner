@@ -1303,7 +1303,9 @@ pub async fn run(cli: Cli) -> i32 {
                 }
             }
             let service = layout.broker_is_service();
-            let own = service && !layout.broker_service_is_foreign(service);
+            let definition =
+                crate::os_service::broker_service_definition(crate::os_service::Os::current());
+            let own = service && !layout.broker_service_is_foreign(service, definition.as_deref());
             let checked = upgrade_cmd::offers_service_update(relay, dry_run, own)
                 && upgrade_cmd::offers_service_update_after(&code);
             if !checked {

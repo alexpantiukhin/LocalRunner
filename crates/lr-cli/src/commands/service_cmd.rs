@@ -93,7 +93,8 @@ pub fn install_service_plan_with(layout: &Layout, no_start: bool) -> Result<Vec<
         root: service_root(),
         configs: layout.config.clone(),
         user: original_user()?,
-        owner: None,
+        owner: (!init::roles(layout).is_empty())
+            .then(|| std::path::absolute(&layout.root).unwrap_or_else(|_| layout.root.clone())),
     };
     Ok(if no_start {
         plans::install_service_no_start(&inputs)
@@ -157,7 +158,7 @@ pub fn install_service_started(
     } else {
         let os = Os::current();
         let undo = plans::install_service_undo(os, service_installed(os));
-        install_service_on(&OsSystem, layout, &plan, &undo)?;
+        apply_or_undo(&OsSystem, &plan, &undo)?;
     }
     if !dry_run {
         if no_start {
@@ -183,21 +184,6 @@ pub fn install_service_started(
         }
     }
     Ok(0)
-}
-
-/// Carries out the plan of `broker install-service` through `system` and records the broker
-/// among the roles of `layout`, which is how `upgrade` tells its own service.
-pub fn install_service_on(
-    system: &dyn System,
-    layout: &Layout,
-    plan: &[Action],
-    undo: &[Action],
-) -> Result<(), String> {
-    apply_or_undo(system, plan, undo)?;
-    if let Err(e) = init::record_role(layout, NodeRole::Broker) {
-        eprintln!("warning: the broker role was not recorded: {e}");
-    }
-    Ok(())
 }
 
 /// The stop window of the `upgrade` that runs this step, as the step sees it.

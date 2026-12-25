@@ -720,6 +720,10 @@ impl Roles for IpcRoles<'_> {
         self.layout.broker_is_service()
     }
 
+    fn broker_service_definition(&self) -> Option<String> {
+        crate::os_service::broker_service_definition(crate::os_service::Os::current())
+    }
+
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         super::upgrade_pool::all_runners(self.layout).await
     }
