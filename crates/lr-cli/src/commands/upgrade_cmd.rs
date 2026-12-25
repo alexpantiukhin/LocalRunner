@@ -757,7 +757,7 @@ impl Job<'_> {
             summary.line(
                 Level::Fail,
                 format!(
-                    "upgraded to {}, but the hub policy was not rewritten: the hub needs the command printed above",
+                    "upgraded to {}, but the hub policy was not rewritten: see the lines about it above",
                     self.new.text
                 ),
             );
@@ -1152,7 +1152,8 @@ fn tell_refusals(roles: &dyn Roles, settings: &Settings) -> bool {
 /// Writes the hub policy for the new hub; `false` when that failed, with the way out printed.
 fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
     match rewrite(change) {
-        Ok(backup) => {
+        Ok(None) => true,
+        Ok(Some(backup)) => {
             roles.say(&format!(
                 "hub policy: {} rewritten; the old file is kept as {}",
                 change.path.display(),

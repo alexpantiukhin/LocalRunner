@@ -150,28 +150,37 @@ pub fn config_refusals(
 }
 
 /// Writes `change` and returns the path of the backup. A file that is no longer the one the user
-/// was shown stays as it is and is an error.
-pub fn rewrite(change: &Change) -> Result<PathBuf, String> {
+/// was shown stays as it is: `None` when the new hub accepts it, else an error.
+pub fn rewrite(change: &Change) -> Result<Option<PathBuf>, String> {
     let path = change.path.display();
     let now = std::fs::read_to_string(&change.path).map_err(|e| format!("{path}: {e}"))?;
     if now != change.before {
+        if hub_policy(&now).is_ok() {
+            return Ok(None);
+        }
         return Err(format!(
             "{path} was changed after `upgrade` showed what it writes there, so it was left alone"
         ));
     }
-    write(change, &lr_exec::SystemClock)
+    write(change, &lr_exec::SystemClock).map(Some)
 }
 
 /// What to do about `change` that was not written for the reason `why`, after the binary was
-/// replaced: the file, where a backup is, and the command that writes the same stages.
+/// replaced: the file, where a backup is, and the command that writes the stages of the file as it
+/// is now; a file that cannot be read or parsed gets no ready command.
 pub fn not_rewritten(change: &Change, why: &str) -> String {
     let path = change.path.display();
-    let command = match lr_hub::removed_key_stages(&change.before) {
-        Ok(Some(found)) => found.command,
-        _ => "localrunner policy set-broker-stages".into(),
+    let now = std::fs::read_to_string(&change.path).ok();
+    let found = now.and_then(|text| lr_hub::removed_key_stages(&text).ok().flatten());
+    let fix = match found {
+        Some(found) => format!(
+            "The new hub does not start with the removed keys. Write the stages, then start the hub with `localrunner up hub`:\n  {}",
+            found.command
+        ),
+        None => "Look at the file and correct it (`localrunner policy set-broker-stages` writes stages), then start the hub with `localrunner up hub`".into(),
     };
     format!(
-        "hub policy: {path} was not rewritten: {why}\nThe new hub does not start with the removed keys. A backup, when one was made, is {path}.bak-<time>. Write the stages, then start the hub with `localrunner up hub`:\n  {command}"
+        "hub policy: {path} was not rewritten: {why}\nA backup, when one was made, is {path}.bak-<time>. {fix}"
     )
 }
 
