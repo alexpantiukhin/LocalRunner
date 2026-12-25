@@ -719,12 +719,6 @@ impl Job<'_> {
                 roles.say_err(&warning);
             }
         }
-        let names: Vec<String> = services.iter().cloned().collect();
-        if replaced.is_err() && !names.is_empty() {
-            let _step = roles.step(Ticker::new("starting the runner services"));
-            roles.start_runner_services(&names, &installed).await;
-        }
-        replaced?;
         let starting =
             dashboard_was_running.then(|| roles.step(Ticker::new("starting the dashboard")));
         let dashboard_line = match dashboard_was_running && !self.dry_run {
@@ -744,6 +738,7 @@ impl Job<'_> {
             }),
         };
         drop(starting);
+        let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() {
             true => Vec::new(),
             false => {
@@ -751,6 +746,12 @@ impl Job<'_> {
                 roles.start_runner_services(&names, &installed).await
             }
         };
+        if let Err(why) = replaced {
+            if let Some((_, line)) = dashboard_line {
+                roles.say(&line);
+            }
+            return Err(why);
+        }
         let left: std::collections::BTreeSet<String> = names
             .iter()
             .filter(|n| !started.contains(*n))
