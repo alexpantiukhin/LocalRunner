@@ -24,7 +24,7 @@ pub struct ServiceInputs {
     /// The OS user who installs: listed in `[[local_user]]`, a member of the socket group.
     pub user: String,
     /// State directory of the installing installation, written into the service definition;
-    /// `None` when it is no initialised installation.
+    /// `None` names none.
     pub owner: Option<PathBuf>,
 }
 

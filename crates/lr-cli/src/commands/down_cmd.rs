@@ -492,9 +492,7 @@ pub trait Roles: Send + Sync {
     /// Whether the broker runs under the OS service manager.
     fn broker_is_service(&self) -> bool;
     /// The definition of the installed broker service, when it can be read.
-    fn broker_service_definition(&self) -> Option<String> {
-        None
-    }
+    fn broker_service_definition(&self) -> Option<String>;
     /// Prints an error line of the report of `down`.
     fn say_err(&self, line: &str) {
         eprintln!("{line}");
@@ -514,9 +512,7 @@ pub trait Roles: Send + Sync {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
     /// The environment variable `name` of the shell this command runs in.
-    fn env(&self, _name: &str) -> Option<String> {
-        None
-    }
+    fn env(&self, name: &str) -> Option<String>;
     /// What the control channel of runner `name` says of its link to the broker.
     async fn runner_link(&self, _name: &str) -> LinkAnswer {
         LinkAnswer::Silent
@@ -609,6 +605,10 @@ pub struct IpcRoles<'a> {
 
 #[async_trait]
 impl Roles for IpcRoles<'_> {
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
     fn is_live(&self) -> bool {
         std::io::stdout().is_terminal()
     }

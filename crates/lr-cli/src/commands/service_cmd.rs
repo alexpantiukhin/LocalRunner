@@ -93,8 +93,7 @@ pub fn install_service_plan_with(layout: &Layout, no_start: bool) -> Result<Vec<
         root: service_root(),
         configs: layout.config.clone(),
         user: original_user()?,
-        owner: (!init::roles(layout).is_empty())
-            .then(|| std::path::absolute(&layout.root).unwrap_or_else(|_| layout.root.clone())),
+        owner: Some(std::path::absolute(&layout.root).unwrap_or_else(|_| layout.root.clone())),
     };
     Ok(if no_start {
         plans::install_service_no_start(&inputs)
