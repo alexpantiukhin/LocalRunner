@@ -466,11 +466,45 @@ pub fn parse_linger(output: &str) -> Option<bool> {
     })
 }
 
+fn unit_autostart(
+    name: &str,
+    unit: &crate::os_service::launch::SystemUnit,
+    login: bool,
+) -> (Status, String) {
+    let who = format!("system unit {} (not installed by localrunner)", unit.name);
+    if login {
+        (
+            Status::Warn,
+            format!(
+                "the {who} and a login autostart both start it: remove the login one with \
+                 `localrunner autostart off runner {name}`"
+            ),
+        )
+    } else if unit.running == Some(false) {
+        (
+            Status::Warn,
+            format!(
+                "the {who} is enabled but not running; its state: {}",
+                crate::os_service::state::named_status_command(
+                    crate::os_service::Os::Linux,
+                    &unit.name
+                )
+            ),
+        )
+    } else {
+        (Status::Ok, format!("{who}: starts after a reboot"))
+    }
+}
+
 /// The `autostart` check of runner `name`: `ok` when it survives logout and starts after a
 /// reboot (an OS service, or a Linux user unit with lingering), `warn` for a login autostart
 /// only, a stopped service, or a service and a login entry at once; `None` without autostart.
 pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
     let label = format!("runner {name} autostart");
+    if let Some(unit) = &found.unit {
+        let (status, detail) = unit_autostart(name, unit, found.login);
+        return Some(check(label, status, detail));
+    }
     let detail = match (found.service, found.login) {
         (Some(_), true) => (
             Status::Warn,
@@ -572,6 +606,8 @@ fn linger(os: crate::os_service::Os) -> Option<bool> {
 }
 
 fn autostart(layout: &Layout, out: &mut Vec<Check>) {
+    use crate::os_service::autostart::Entry;
+    use crate::os_service::launch::{unmanaged_unit, SystemProbe};
     use crate::os_service::{runner_service, Os};
     let os = Os::current();
     for name in layout.runner_names() {
@@ -583,7 +619,11 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
             local_channel: runner_service::local_runner_refusal(os, &name, joined).is_some(),
             service,
             login,
-            unit: None,
+            unit: unmanaged_unit(
+                &Entry::Runner(Some(name.clone())),
+                service.is_some(),
+                &SystemProbe,
+            ),
             linger: if login { linger(os) } else { None },
         };
         out.extend(autostart_check(&name, &found));

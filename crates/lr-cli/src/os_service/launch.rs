@@ -30,11 +30,18 @@ pub struct SystemUnit {
 /// The system unit of `entry` that localrunner did not install: `None` when the entry's runner
 /// has its `managed` OS service, or no such unit is enabled.
 pub fn unmanaged_unit(
-    _entry: &Entry,
-    _managed: bool,
-    _probe: &dyn ServiceProbe,
+    entry: &Entry,
+    managed: bool,
+    probe: &dyn ServiceProbe,
 ) -> Option<SystemUnit> {
-    None
+    if managed {
+        return None;
+    }
+    let name = entry.unit();
+    probe.system_unit_enabled(&name).then(|| SystemUnit {
+        running: probe.system_unit_running(&name),
+        name,
+    })
 }
 
 /// Questions about the service managers of this machine.
