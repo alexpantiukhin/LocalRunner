@@ -6,13 +6,13 @@ use crate::moves::Moves;
 use crate::orders::JobIds;
 use crate::policy::HubPolicy;
 use crate::rank::{BrokerRanker, PolicyRanker};
-use crate::reaper::{submitter_liveness, Reaper, Timing, Watched};
+use crate::reaper::{Reaper, Timing, Watched};
 use crate::select::Attempt;
 use crate::track::{Finished, Link, Stage, Track};
 use crate::turns::{Turn, Turns};
 use lr_abstractions::{
-    Clock, Dialer, Files, Frame, HubStore, Level, Liveness, LogSink, Meter, OutboxKind,
-    ProcessInspector, Record, Role,
+    Clock, Dialer, Files, Frame, HubStore, Level, LogSink, Meter, OutboxKind, ProcessInspector,
+    Record, Role,
 };
 use lr_core::{JobId, Timestamp, Zone};
 use lr_proto::{
@@ -270,7 +270,7 @@ impl Hub {
         let targets = engine.targets(d.local_broker).await;
         engine.restore().await;
         if d.upgrade_live.is_some_and(|live| live()) {
-            engine.keep_orders_of_dead_submitters().await;
+            engine.detach_restored().await;
         }
         engine.sample_outbox().await;
         let started = d.clock.now();
@@ -493,20 +493,14 @@ impl Engine {
         }
     }
 
-    /// Detaches the restored orders whose submitter is dead, before the first round of the
-    /// reaper: an upgrade stopped the hub, which ended the `run` or `submit --wait` that waited
-    /// on it, and its job is not to be cancelled for that.
-    async fn keep_orders_of_dead_submitters(&mut self) {
-        let inspector = self.s.inspector.clone();
+    /// Detaches every restored order that is not cancelled, before the first round of the
+    /// reaper: an upgrade stopped the hub, which ended each `run` and `submit --wait`, so their
+    /// submitters are gone or about to go, and no job is to be cancelled for that.
+    async fn detach_restored(&mut self) {
         let kept: Vec<JobId> = self
             .tracks
             .iter_mut()
             .filter(|(_, t)| !t.order.detached && !t.cancelled)
-            .filter(|(_, t)| {
-                let o = &t.order;
-                submitter_liveness(inspector.as_ref(), o.submitter_pid, o.submitter_start)
-                    == Liveness::Dead
-            })
             .map(|(job, t)| {
                 t.order.detached = true;
                 job.clone()
@@ -515,7 +509,7 @@ impl Engine {
         for job in kept {
             self.s.diag(
                 Level::Info,
-                "submitter ended while an upgrade restarted the hub: its job is kept as detached",
+                "an upgrade restarted the hub: the job is kept as detached",
                 &[("job", &job.0)],
             );
             if let Err(e) = self.s.store.detach(&job).await {

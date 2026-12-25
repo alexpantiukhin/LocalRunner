@@ -32,8 +32,8 @@ pub struct HubDeps {
     pub name: String,
     /// Bytes of one log read held for a slow reader ([`crate::LOG_READ_BYTES`]).
     pub log_read_bytes: usize,
-    /// Whether an upgrade runs, asked once when the hub starts: under one, the orders whose
-    /// sender process ended while the hub was away are kept as detached instead of being
-    /// cancelled. `None`: they are cancelled.
+    /// Whether an upgrade runs, asked once when the hub starts: under one, every restored
+    /// order becomes detached, because the restart ended the commands that waited on it.
+    /// `None`: the orders stay tied to their senders.
     pub upgrade_live: Option<UpgradeLive>,
 }

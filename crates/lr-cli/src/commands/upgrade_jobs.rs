@@ -185,11 +185,11 @@ impl Activity {
 }
 
 /// What stopping the hub does to the running job `job` that the upgrade does not stop: nothing
-/// is cancelled and the job keeps running, detached when the process that sent it ended with
-/// the hub; only the command that waits on it ends (exit 3).
+/// is cancelled and the job keeps running, detached by the restarted hub; only the command that
+/// waits on it ends (exit 3).
 pub fn hub_stop_effect(job: &str) -> String {
     format!(
-        "  {job}: stopping the hub does not cancel it, the job keeps running at its broker; a `run` or `submit --wait` on it ends with exit 3 (a `wait` when the hub is away for more than {} s), and `localrunner wait {job}` reads its result once the hub is back; a sending process that outlives the restart still cancels it when it ends (a hub absent longer than `[orphans] absent_after_min` leaves the waiting orders to the policy)",
+        "  {job}: stopping the hub does not cancel it, the job keeps running at its broker; a `run` or `submit --wait` on it ends with exit 3 (a `wait` when the hub is away for more than {} s), and `localrunner wait {job}` reads its result once the hub is back; the upgrade detaches it, so the end of the process that sent it no longer cancels it (a hub absent longer than `[orphans] absent_after_min` leaves the waiting orders to the policy)",
         super::jobs::RECONNECT_WITHIN.as_secs()
     )
 }
