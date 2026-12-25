@@ -324,6 +324,68 @@ async fn the_probe_and_the_assignment_order_the_runners_by_what_is_free_now() {
     }
 }
 
+fn serving(mem_mb: u64, service_mb: u64) -> WireCapabilities {
+    let mut caps = sized(mem_mb, 8);
+    caps.services
+        .insert("daemon".into(), WireServiceStatus::Available);
+    caps.service_mem_mb.insert("daemon".into(), service_mb);
+    caps
+}
+
+fn with_daemon(job: &str, mem_mb: u64, stages: Vec<RunnerStage>) -> HubToBroker {
+    let mut needs = req(mem_mb, 1, 60);
+    needs.services = vec!["daemon".into()];
+    let HubToBroker::Order(mut o) = order(job, needs) else {
+        panic!("an order")
+    };
+    o.spec.runner_stages = stages;
+    HubToBroker::Order(o)
+}
+
+#[tokio::test]
+async fn the_runners_are_ordered_with_the_services_each_would_have_to_start() {
+    for (prefer, on_light, leftover) in [
+        (Prefer::Largest, true, left(4_096, 7, 6_666)),
+        (Prefer::Smallest, false, left(3_072, 7, 3_750)),
+    ] {
+        let h = Harness::start("");
+        let mut light = h.local_runner("alex", "light", serving(6_144, 1_024)).await;
+        let mut heavy = h.local_runner("alex", "heavy", serving(8_192, 4_096)).await;
+        let mut hub = h.local_hub("alex").await;
+        hub.until_runner("local:light", true).await;
+        hub.until_runner("local:heavy", true).await;
+        let stages = vec![RunnerStage::Resources(ResourceStage {
+            prefer,
+            measure: Measure::Memory,
+            step: None,
+        })];
+        let asked = || with_daemon("j1", 1_024, stages.clone());
+        let reply = reply_to(&mut hub, 28, Some(spec_of(asked()))).await;
+        assert_eq!(reply.start_now, Some(true));
+        assert_eq!(reply.leftover, leftover, "{prefer:?}");
+        hub.send(&asked()).await;
+        hub.accepted().await;
+        let chosen = if on_light { &mut light } else { &mut heavy };
+        assert_eq!(chosen.assign().await.job.0, "j1");
+    }
+}
+
+#[tokio::test]
+async fn the_leftover_counts_the_services_a_running_order_has_not_started_yet() {
+    let h = Harness::start("");
+    let mut a = h.local_runner("alex", "a", serving(16_384, 4_096)).await;
+    let _b = h.local_runner("alex", "b", sized(16_384, 8)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.until_runner("local:a", true).await;
+    hub.until_runner("local:b", true).await;
+    hub.send(&with_daemon("j1", 8_192, Vec::new())).await;
+    hub.accepted().await;
+    assert_eq!(a.assign().await.job.0, "j1");
+    let reply = reply_to(&mut hub, 29, Some(spec_of(order("p", req(1_024, 1, 60))))).await;
+    assert_eq!(reply.start_now, Some(true));
+    assert_eq!(reply.leftover, left(3_072, 6, 1_875));
+}
+
 #[tokio::test]
 async fn an_order_no_runner_suits_has_no_leftover() {
     let h = Harness::start("");
