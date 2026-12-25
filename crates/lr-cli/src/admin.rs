@@ -11,6 +11,8 @@ use lr_proto::{
 };
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
 
@@ -21,16 +23,22 @@ pub trait AdminApi: Send + Sync {
     async fn handle(&self, peer: &Peer, req: AdminRequest) -> AdminReply;
 }
 
-/// Serves the admin channel on `listener` until it closes.
+/// Serves the admin channel on `listener` until it closes, then lets every connection send the
+/// reply it is working on, closes them and returns. Dropping the future cuts them at once.
 pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>)
 where
     L: Listener + ?Sized + 'static,
     A: AdminApi + ?Sized + 'static,
 {
+    let (stop, stopping) = watch::channel(());
+    let mut connections = JoinSet::new();
     while let Ok(t) = listener.accept().await {
-        let api = api.clone();
-        tokio::spawn(async move { connection(Arc::from(t), api).await });
+        while connections.try_join_next().is_some() {}
+        let (api, stopping) = (api.clone(), stopping.clone());
+        connections.spawn(async move { connection(Arc::from(t), api, stopping).await });
     }
+    let _ = stop.send(());
+    while connections.join_next().await.is_some() {}
 }
 
 async fn send<M: serde::Serialize>(t: &dyn Transport, msg: &M) -> bool {
@@ -99,12 +107,28 @@ pub(crate) async fn open(t: &dyn Transport, channel: IpcChannel) -> bool {
     }
 }
 
-async fn connection<A: AdminApi + ?Sized>(t: Arc<dyn Transport>, api: Arc<A>) {
-    if !open(t.as_ref(), IpcChannel::Admin).await {
+async fn connection<A: AdminApi + ?Sized>(
+    t: Arc<dyn Transport>,
+    api: Arc<A>,
+    mut stopping: watch::Receiver<()>,
+) {
+    let opened = tokio::select! {
+        biased;
+        _ = stopping.changed() => false,
+        opened = open(t.as_ref(), IpcChannel::Admin) => opened,
+    };
+    if !opened {
+        t.close().await;
         return;
     }
     let peer = t.peer().clone();
-    while let Ok(frame) = t.recv().await {
+    loop {
+        let frame = tokio::select! {
+            biased;
+            _ = stopping.changed() => break,
+            frame = t.recv() => frame,
+        };
+        let Ok(frame) = frame else { break };
         let reply = match receive::<AdminRequest>(frame.as_bytes(), PeerKind::Ipc) {
             Ok(Received::Message(req)) => api.handle(&peer, req).await,
             Ok(Received::Ignored(kind)) => AdminReply::Failed {

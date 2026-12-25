@@ -20,6 +20,9 @@ use tokio::task::JoinHandle;
 /// A role running in this process.
 pub struct Running {
     tasks: Vec<JoinHandle<()>>,
+    /// The broker's admin channel: never aborted, it ends once its listener closes and its
+    /// replies in flight are sent.
+    admin: Option<JoinHandle<()>>,
     loggers: Vec<Arc<Logger>>,
     tls: Option<Arc<TlsListening>>,
     /// Names of the started runners (empty for hub and broker).
@@ -65,9 +68,9 @@ impl Running {
             }
         }
         if out.is_empty() {
-            let tasks = &mut self.tasks;
+            let tasks = self.tasks.iter_mut().chain(self.admin.iter_mut());
             let all = async {
-                for t in tasks.iter_mut() {
+                for t in tasks {
                     let _ = t.await;
                 }
             };
@@ -79,7 +82,11 @@ impl Running {
                 None => all.await,
             }
         }
+        let admin = self.admin.take();
         self.stop();
+        if let Some(admin) = admin.filter(|a| !a.is_finished()) {
+            let _ = admin.await;
+        }
         out
     }
 
@@ -111,11 +118,12 @@ impl Running {
         for l in &listeners {
             l.closed().await;
         }
-        if let Some(tls) = self.tls.take() {
-            tls.closed().await;
-        }
-        for t in tasks {
+        for t in tasks.into_iter().chain(self.admin.take()) {
             let _ = t.await;
+        }
+        if let Some(tls) = self.tls.take() {
+            tls.close();
+            tls.closed().await;
         }
         for e in exits {
             let _ = e.await;
@@ -167,7 +175,8 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
     let stop = parts.admin.stop.clone();
     let admin_task = tokio::spawn(admin::serve(admin_ipc, parts.admin));
     Ok(Running {
-        tasks: vec![broker_task, admin_task],
+        tasks: vec![broker_task],
+        admin: Some(admin_task),
         loggers: vec![parts.logger],
         tls: Some(parts.tls),
         runners: Vec::new(),
@@ -196,6 +205,7 @@ pub async fn start_hub_timed(
     let task = tokio::spawn(parts.hub.with_reaper_timing(timing).run());
     Ok(Running {
         tasks: vec![task],
+        admin: None,
         loggers: vec![parts.logger],
         tls: None,
         runners: Vec::new(),
@@ -253,6 +263,7 @@ pub async fn start_runners(
     let base = runner_base_name(layout, name, config);
     let mut running = Running {
         tasks: Vec::new(),
+        admin: None,
         loggers: Vec::new(),
         tls: None,
         runners: Vec::new(),
