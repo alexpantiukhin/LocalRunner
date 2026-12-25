@@ -413,8 +413,8 @@ async fn read_held(
 
 /// Adds to `held` what the brokers tell of `orders`, each named with the broker whose record is
 /// known: the others are asked for their records of it, with `asked_only` only those the view asks
-/// and that are not slow. A broker that was read to its end is not asked again, and one that did not answer
-/// is named unless `asked_only`. `false` when there was nobody to ask.
+/// and that are not slow. A broker that was read to its end is not asked again, and one that did
+/// not answer is named unless `asked_only`. `false` when there was nobody to ask.
 async fn look_up(
     reads: &dyn HistoryReads,
     held: &mut [Held],
