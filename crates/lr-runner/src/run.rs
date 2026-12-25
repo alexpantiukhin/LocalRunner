@@ -88,7 +88,7 @@ fn final_of(
         detail,
         peak_mem_mb: peaks.peak_mem_mb,
         peak_disk_mb: peaks.peak_disk_mb,
-        cpu_held: peaks.cpu_held,
+        cpu_held: peaks.cpu_held.map(Box::new),
     }
 }
 

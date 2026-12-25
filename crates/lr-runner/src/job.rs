@@ -19,7 +19,7 @@ pub(crate) struct Final {
     pub(crate) detail: Option<String>,
     pub(crate) peak_mem_mb: Option<u64>,
     pub(crate) peak_disk_mb: Option<u64>,
-    pub(crate) cpu_held: Option<lr_core::CpuHeld>,
+    pub(crate) cpu_held: Option<Box<lr_core::CpuHeld>>,
 }
 
 impl Final {
@@ -90,7 +90,7 @@ fn result_msg(job: &JobId, f: Final) -> RunnerToBroker {
         reason: f.reason,
         detail: f.detail,
         peak_disk_mb: f.peak_disk_mb,
-        cpu_held: f.cpu_held,
+        cpu_held: f.cpu_held.map(|held| *held),
         peak_mem_mb: f.peak_mem_mb,
         finished_at: None,
     })
