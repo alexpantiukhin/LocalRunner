@@ -44,6 +44,7 @@ fn diff_names_the_path_and_the_changed_line() {
 #[test]
 fn noop_when_value_equal() {
     let c = change(PathBuf::from("x"), "a = 1\n", "a = 1\n");
+    assert!(c.is_noop());
     assert!(!change(PathBuf::from("x"), "a = 1\n", "a = 2\n").is_noop());
 }
 
