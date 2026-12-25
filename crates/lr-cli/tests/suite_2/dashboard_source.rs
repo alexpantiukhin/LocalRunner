@@ -795,7 +795,7 @@ async fn moved_records_of_a_search_neither_shift_a_page_nor_hide_that_the_total_
         match broker {
             "a" => (0..60)
                 .map(|i| done_at(&format!("x-{i:02}"), 9_000 - i))
-                .chain((0..5).map(|i| moved_at(&format!("m-{i}"), 8_995 - i)))
+                .chain((0..5).map(|i| moved_at(&format!("m-{i}"), 8_969 - i)))
                 .chain((0..5).map(|i| moved_at(&format!("n-{i}"), 100 - i)))
                 .collect(),
             _ => (0..5)
@@ -823,7 +823,7 @@ async fn moved_records_of_a_search_neither_shift_a_page_nor_hide_that_the_total_
     }
     let want: Vec<String> = (0..60).map(|i| format!("x-{i:02}")).collect();
     assert_eq!(listed, want);
-    assert_eq!(totals, [(65, true), (60, false), (60, false), (60, false)]);
+    assert_eq!(totals, [(70, true), (65, true), (65, true), (60, false)]);
 }
 
 #[tokio::test]

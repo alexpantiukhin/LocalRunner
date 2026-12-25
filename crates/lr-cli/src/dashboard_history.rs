@@ -119,6 +119,11 @@ pub(crate) struct Depth {
 pub(crate) trait HistoryReads: Sync {
     /// Continues each of `held` to `depth`.
     async fn read(&self, held: Vec<BrokerHistory>, depth: Depth) -> Vec<Got<BrokerHistory>>;
+
+    /// Whether `broker` is known to answer late, so that it is asked only what a page needs.
+    fn is_slow(&self, _broker: &str) -> bool {
+        false
+    }
 }
 
 /// The reads of a command over its one connection, a broker at a time.
@@ -407,8 +412,8 @@ async fn read_held(
 }
 
 /// Adds to `held` what the brokers tell of `orders`, each named with the broker whose record is
-/// known: the others are asked for their records of it, only those the view asks with
-/// `asked_only`. A broker that was read to its end is not asked again, and one that did not answer
+/// known: the others are asked for their records of it, with `asked_only` only those the view asks
+/// and that are not slow. A broker that was read to its end is not asked again, and one that did not answer
 /// is named unless `asked_only`. `false` when there was nobody to ask.
 async fn look_up(
     reads: &dyn HistoryReads,
@@ -421,7 +426,8 @@ async fn look_up(
     for (b, h) in held.iter_mut().enumerate() {
         let elsewhere = orders.iter().filter(|(b, _)| *b != h.history.name);
         let ids: BTreeSet<&JobId> = elsewhere.map(|(_, job)| job).collect();
-        if ids.is_empty() || h.silent.is_some() || (asked_only && !h.asked) {
+        let spared = asked_only && (!h.asked || reads.is_slow(&h.history.name));
+        if ids.is_empty() || h.silent.is_some() || spared {
             continue;
         }
         found = true;
@@ -557,7 +563,7 @@ fn older_between(
 /// search is then read to its end. A window with no size and no offset keeps the first page of each
 /// broker whole. For an order of the page that only says `moved` every broker is read down to the
 /// time it was given back; with a search every other broker is asked for the order instead, and the
-/// brokers that gave back the orders of the page are asked for the same way.
+/// brokers that gave back the orders of the page are asked for the same way, except slow ones.
 /// Only the brokers with a current answer are counted and paged; the runs of an older answer are
 /// added to the page they fall on, at most a page of them.
 pub(crate) async fn history_slice(

@@ -472,6 +472,10 @@ pub(crate) struct DeskHistory<'a> {
 
 #[async_trait]
 impl HistoryReads for DeskHistory<'_> {
+    fn is_slow(&self, broker: &str) -> bool {
+        self.desk.is_slow(broker)
+    }
+
     async fn read(&self, held: Vec<BrokerHistory>, depth: Depth) -> Vec<Got<BrokerHistory>> {
         join_all(held.into_iter().map(|mut history| async move {
             let broker = history.name().to_string();
