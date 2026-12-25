@@ -366,6 +366,13 @@ fn a_value_set_to_itself_keeps_its_spelling() {
     assert!(c.is_noop());
 }
 
+#[test]
+fn a_changed_value_keeps_the_comment_above_its_key() {
+    let text = RUNNER.replace("max_job", "# seconds\nmax_job");
+    let c = planned("keycomment", &text, &[("limits.max_job_timeout_s", "60")]);
+    assert_eq!(c.after, text.replace("3600", "60"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_own_copy_takes_the_permissions_of_the_template() {
