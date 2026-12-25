@@ -3,7 +3,7 @@ name: run
 description: >-
   Use whenever a heavy task (tests, builds, lint, deploy, migration) must run on a machine shared by
   parallel sessions: submit it to the queue instead of starting it directly. Triggers: "run tests via runner", "прогони через
-  раннер", and any test-run step of a consumer project that declares profiles.
+  раннер", "tests time out only under the runner", "тесты падают по времени на раннере", and any test-run step of a consumer project that declares profiles.
 ---
 
 # run

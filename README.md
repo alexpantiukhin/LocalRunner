@@ -750,7 +750,7 @@ The `otlp` sink (`endpoint`, `ca_file`, `enabled`) is off by default: it is the 
 
 ## Changing settings
 
-Every setting of `policy.toml`, `hub-policy.toml`, `runner.toml` and `logging.toml` can be changed with a command on the machine whose file it is. The command finds the file the role really reads (the broker service copy when the broker is an OS service, the file a runner was started with or its own copy), keeps comments and order, checks the result with the role's own parser, prints the diff, writes a backup `<name>.bak-<UTC time>` and the new file atomically, and reloads the running role.
+Every setting of `policy.toml`, `hub-policy.toml`, `runner.toml` and `logging.toml` can be changed with a command on the machine whose file it is. The command finds the file the role really reads (the broker service copy when the broker is an OS service, the file a runner was started with or its own copy), keeps comments, order and line endings, checks the result with the role's own parser, prints the diff, writes a backup `<name>.bak-<UTC time>` and the new file atomically, and reloads the running role. A command that changes nothing leaves the file as it is, byte for byte.
 
 ```
 localrunner config show runner:box                      # the path and the text of the file runner box reads

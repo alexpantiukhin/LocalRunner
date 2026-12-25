@@ -4,7 +4,7 @@ description: >-
   Use to see the queue: running and waiting jobs with steps, waiting time and reason, runners and
   free resources, why a broker or a runner was chosen, a full runner disk, as text, JSON, an HTML
   snapshot or a live page. Triggers: "runner status", "why this runner", "why was my job cancelled", "runner disk is full", "почему этот раннер", "почему отменилось задание",
-  "на раннере кончился диск", "what is reserved", "unmanaged runner", "slot", "что зарезервировано", "неуправляемый раннер", "слот", "что в очереди", "статус раннера", "покажи очередь в html".
+  "на раннере кончился диск", "what is reserved", "unmanaged runner", "slot", "что зарезервировано", "неуправляемый раннер", "слот", "is the runner busy", "раннер занят", "CPU quota", "квота процессора", "что в очереди", "статус раннера", "покажи очередь в html".
 ---
 
 # status-runner
