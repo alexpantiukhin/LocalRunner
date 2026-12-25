@@ -3453,3 +3453,45 @@ async fn removed_keys_that_appear_while_the_upgrade_waited_replace_nothing() {
     assert!(o.copies.is_empty(), "{:?}", o.copies);
     assert_eq!(policy_left(&o), OLD_POLICY);
 }
+
+async fn changed_at_replace(text: &str) -> Outcome {
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_replace = Some(text.into());
+    let o = run(c).await;
+    assert_eq!(policy_left(&o), text);
+    o
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_command_for_an_unwritten_policy_comes_from_the_file_as_it_is_now() {
+    let o = changed_at_replace(&OLD_POLICY.replace("\"busy\"", "\"runs\"")).await;
+    assert_eq!(o.result, Ok(1));
+    let told = o.said_err.join("\n");
+    assert!(
+        told.contains("set-broker-stages \"[") && told.contains("metric = 'runs'"),
+        "{told}"
+    );
+    assert!(!told.contains("busy"), "{told}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_exact_command_is_given_for_an_unwritten_policy_that_cannot_be_parsed() {
+    for text in ["strategy = \n", "nonsense = 1\n"] {
+        let o = changed_at_replace(text).await;
+        assert_eq!(o.result, Ok(1));
+        let told = o.said_err.join("\n");
+        assert!(
+            told.contains("hub-policy.toml")
+                && told.contains("localrunner policy set-broker-stages"),
+            "{told}"
+        );
+        assert!(!told.contains("set-broker-stages \"["), "{told}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_moved_to_stages_during_the_replacement_is_kept_and_is_no_failure() {
+    let o = changed_at_replace("[brokers]\nstage = []\n").await;
+    assert_eq!(o.result, Ok(0));
+    assert!(o.said_err.is_empty(), "{:?}", o.said_err);
+}
