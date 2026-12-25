@@ -41,14 +41,8 @@ fn a_terminal_gets_a_line_every_second_and_a_pipe_after_one_second_and_then_ever
     let seconds = |list: &[u64]| -> Vec<String> {
         list.iter().map(|n| still_working("a", secs(*n))).collect()
     };
-    assert_eq!(
-        lines_of(Ticker::new("a"), true, 4),
-        seconds(&[1, 2, 3, 4])
-    );
-    assert_eq!(
-        lines_of(Ticker::new("a"), false, 12),
-        seconds(&[1, 6, 11])
-    );
+    assert_eq!(lines_of(Ticker::new("a"), true, 4), seconds(&[1, 2, 3, 4]));
+    assert_eq!(lines_of(Ticker::new("a"), false, 12), seconds(&[1, 6, 11]));
     assert_eq!(
         lines_of(Ticker::of_jobs("a"), false, 125),
         seconds(&[1, 61, 121])
@@ -135,7 +129,9 @@ impl Hand {
     }
 
     fn at(&self, elapsed: Duration) {
-        self.waits.recv_timeout(HANG).expect("the thread of the steps looks");
+        self.waits
+            .recv_timeout(HANG)
+            .expect("the thread of the steps looks");
         *self.now.lock().unwrap() = elapsed;
         self.go.send(()).unwrap();
     }

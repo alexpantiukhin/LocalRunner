@@ -896,11 +896,8 @@ mod windows {
     pub(super) fn run_elevated(exe: &Path, args: &[String]) -> Result<i32, String> {
         let line = elevated_command_line(Os::Windows, exe, args);
         let channel = new_channel()?;
-        let output = OutputChannel::open(
-            &channel,
-            Box::new(slow::stdout()),
-            Box::new(slow::stderr()),
-        )?;
+        let output =
+            OutputChannel::open(&channel, Box::new(slow::stdout()), Box::new(slow::stderr()))?;
         let parameters = windows_command_line(&child_args(args, Some(&channel)));
         match run_as_admin(exe, &parameters) {
             Ok(process) => output.serve(process.0 as RawHandle),

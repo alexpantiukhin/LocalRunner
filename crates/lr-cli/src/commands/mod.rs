@@ -915,9 +915,7 @@ pub async fn run(cli: Cli) -> i32 {
         } => match html.html.clone() {
             Some(path) => snapshot_cmd::write(&layout, project, source, label, path, &html).await,
             None => match job {
-                Some(job) => {
-                    view::status_job(&layout, job, broker, client, json).await
-                }
+                Some(job) => view::status_job(&layout, job, broker, client, json).await,
                 None => {
                     let filter = view::StatusArgs {
                         project,
