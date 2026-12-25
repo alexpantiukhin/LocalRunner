@@ -122,6 +122,9 @@ struct Recorder {
 impl System for Recorder {
     fn apply(&self, action: &Action) -> Result<(), String> {
         self.watch.look("replace");
+        if let Some(text) = &self.watch.changed_at_replace {
+            std::fs::write(&self.watch.file, text).unwrap();
+        }
         self.applied.lock().unwrap().push(action.to_string());
         self.events.lock().unwrap().push("replace".into());
         match self.fail {
@@ -173,7 +176,8 @@ struct Case {
     files: Vec<(&'static str, String)>,
     recorded_roles: &'static str,
     service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
-    changed_at_stop: Option<String>,
+    changed_at_stop: Option<(String, String)>,
+    changed_at_replace: Option<String>,
     #[cfg(unix)]
     closed_config: bool,
     dir: PathBuf,
@@ -270,6 +274,7 @@ async fn run(case: Case) -> Outcome {
         file: layout.config_file("hub-policy.toml"),
         texts: Arc::default(),
         changed_at_stop: case.changed_at_stop.clone(),
+        changed_at_replace: case.changed_at_replace.clone(),
     };
     roles.definition = service_definition(case.owner, &layout);
     roles.events = case.events.clone();
@@ -448,6 +453,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         recorded_roles: "",
         service_files: Vec::new(),
         changed_at_stop: None,
+        changed_at_replace: None,
         #[cfg(unix)]
         closed_config: false,
         dir: "bin".into(),
@@ -3146,10 +3152,16 @@ async fn the_policy_of_a_hub_that_does_not_run_now_is_rewritten_too() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn yes_rewrites_the_removed_keys_after_the_hub_stopped_and_before_it_starts() {
+async fn yes_rewrites_the_removed_keys_after_the_replacement_and_before_the_hub_starts() {
     let o = run(policy_case(crlf(OLD_POLICY))).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(seen_at(&o, "stop hub"), [crlf(OLD_POLICY)]);
+    let replacing = seen_at(&o, "replace");
+    assert!(!replacing.is_empty());
+    assert!(
+        replacing.iter().all(|text| *text == crlf(OLD_POLICY)),
+        "the old binary never sees the new file: {replacing:?}"
+    );
     assert_eq!(seen_at(&o, "start hub"), [crlf(NEW_POLICY)]);
     assert_eq!(policy_left(&o), crlf(NEW_POLICY));
     let kept = backups(&o);
@@ -3212,26 +3224,28 @@ async fn a_dry_run_shows_the_rewrite_and_writes_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_replacement_puts_the_old_policy_back_before_the_old_hub_starts() {
+async fn a_failed_replacement_leaves_the_old_policy_to_the_old_hub() {
     let mut c = policy_case(crlf(OLD_POLICY));
     c.copy_fails = true;
     let o = run(c).await;
     assert!(o.result.is_err());
-    assert_eq!(
-        seen_at(&o, "replace").first(),
-        Some(&crlf(NEW_POLICY)),
-        "the file was rewritten before the replacement"
+    assert!(
+        o.policy_at
+            .iter()
+            .all(|(_, text)| *text == crlf(OLD_POLICY)),
+        "{:?}",
+        o.policy_at
     );
-    assert_eq!(seen_at(&o, "start hub"), [crlf(OLD_POLICY)]);
+    assert_eq!(seen_at(&o, "start hub").len(), 1);
     assert_eq!(
         o.left,
         [("hub-policy.toml".to_string(), crlf(OLD_POLICY))],
-        "no backup is left behind"
+        "nothing was written"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_new_policy_stays_when_the_binary_the_hub_starts_from_was_already_replaced() {
+async fn a_failed_replacement_that_left_the_new_binary_still_rewrites_the_policy() {
     let mut c = policy_case(OLD_POLICY);
     c.new = concat!(env!("CARGO_PKG_VERSION"), " (protocol 2.0)");
     c.copy_fails = true;
@@ -3249,7 +3263,7 @@ async fn the_new_policy_stays_when_the_binary_the_hub_starts_from_was_already_re
 async fn a_policy_edited_while_the_upgrade_waited_is_left_alone_and_nothing_is_replaced() {
     let edited = OLD_POLICY.replace("office", "home");
     let mut c = policy_case(OLD_POLICY);
-    c.changed_at_stop = Some(edited.clone());
+    c.changed_at_stop = Some(("hub-policy.toml".into(), edited.clone()));
     let o = run(c).await;
     let why = o.result.clone().unwrap_err();
     assert!(
@@ -3311,4 +3325,108 @@ async fn a_policy_this_user_cannot_rewrite_refuses_before_anything_stops() {
     );
     nothing_stopped(&o);
     assert_eq!(policy_left(&o), OLD_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_broken_while_the_upgrade_waited_replaces_nothing() {
+    for (file, text) in [
+        ("policy.toml", "nonsense = 1\n"),
+        ("logging.toml", "nonsense = 1\n"),
+        ("runner.toml", "[limits]\n"),
+        ("hub-policy.toml", "nonsense = 1\n"),
+    ] {
+        let mut c = policy_case(OLD_POLICY);
+        c.changed_at_stop = Some((file.into(), text.into()));
+        let o = run(c).await;
+        let why = o.result.clone().expect_err(file);
+        assert!(why.contains("nothing replaced"), "{file}: {why}");
+        assert!(
+            o.said
+                .iter()
+                .any(|l| l.starts_with("error: ") && l.contains(file)),
+            "{file}: {:?}",
+            o.said
+        );
+        assert!(o.copies.is_empty(), "{file}: {:?}", o.copies);
+        assert_eq!(seen_at(&o, "start hub").len(), 1, "the old roles start");
+        assert!(backups(&o).is_empty(), "{:?}", o.left);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_harmless_change_while_the_upgrade_waited_does_not_stop_it() {
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(("logging.toml".into(), "# mine\n".into()));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(policy_left(&o), NEW_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_given_up_after_the_wait_starts_the_runner_services_again() {
+    let mut c = policy_case(OLD_POLICY);
+    c.service_runner = Some(Some(true));
+    c.changed_at_stop = Some(("policy.toml".into(), "nonsense = 1\n".into()));
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_could_not_be_written_after_the_replacement_fails_the_upgrade() {
+    let edited = OLD_POLICY.replace("office", "home");
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_replace = Some(edited.clone());
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(!o.copies.is_empty());
+    assert_eq!(seen_at(&o, "start hub"), std::slice::from_ref(&edited));
+    assert_eq!(policy_left(&o), edited);
+    let told = o.said_err.join("\n");
+    for part in [
+        "hub-policy.toml",
+        "localrunner policy set-broker-stages \"[{ by = 'zone'",
+        "--rule heavy",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(
+        report_of(&o).contains("upgraded to 0.1.1, but the hub policy was not rewritten"),
+        "{:?}",
+        o.said
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_of_the_broker_service_alone_checks_its_files_first() {
+    for name in ["policy.toml", "logging.toml"] {
+        let mut c = installed_service_case(Owner::This);
+        c.old = Some("0.1.1 (protocol 1.0)");
+        c.service_files = vec![(name.into(), Ok("nonsense = 1\n".into()))];
+        let o = run(c).await;
+        let why = o.result.clone().expect_err(name);
+        assert!(why.contains("nothing stopped"), "{why}");
+        assert!(
+            o.said
+                .iter()
+                .any(|l| l.starts_with("error: ") && l.contains(name)),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            !o.events.contains(&"update service".to_string()),
+            "{:?}",
+            o.events
+        );
+    }
+    let mut c = installed_service_case(Owner::This);
+    c.old = Some("0.1.1 (protocol 1.0)");
+    c.service_files = vec![(
+        "policy.toml".into(),
+        Err(std::io::ErrorKind::PermissionDenied),
+    )];
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(not_checked(&o).len(), 1, "{:?}", o.said);
+    assert!(o.events.contains(&"update service".to_string()));
 }
