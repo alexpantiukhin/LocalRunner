@@ -1078,8 +1078,23 @@ fn report_lines_mark_container_and_offline_runners_manual_step() {
 }
 
 #[test]
+fn plan_lines_list_only_the_runners_that_are_not_on_the_new_version() {
+    let pool = [
+        peer("done", "ci-1", Some("0.1.1"), true),
+        peer("away", "ci-2", Some("0.1.0"), false),
+        peer("late", "ci-3", Some("0.1.0"), true),
+        peer("parked", "ci-4", Some("0.1.1"), false),
+    ];
+    let all = plan_lines(&pool, "0.1.1").join("\n");
+    assert!(all.contains("away") && all.contains("offline"), "{all}");
+    assert!(all.contains("late"), "{all}");
+    assert!(!all.contains("done") && !all.contains("parked"), "{all}");
+}
+
+#[test]
 fn no_lines_when_every_runner_is_on_the_new_version() {
     let pool = [peer("a", "m1", Some("0.1.1"), true)];
+    assert!(plan_lines(&pool, "0.1.1").is_empty());
     assert!(report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
     assert!(report_lines(&[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
 }
@@ -1335,56 +1350,58 @@ fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
     );
 }
 
+fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::RunnerInfo {
+    let caps = lr_proto::WireCapabilities {
+        environment: None,
+        os: None,
+        secrets: Default::default(),
+        job_env: Default::default(),
+        platforms: Default::default(),
+        mem_mb: 0,
+        cpu: 0,
+        disk_mb: 0,
+        programs: Default::default(),
+        tags: Default::default(),
+        max_job_timeout_s: None,
+        services: Default::default(),
+        machine: Some(lr_core::MachineRef(machine.into())),
+        accept_min_mem_mb: None,
+        accept_min_free_disk_mb: None,
+        cache_max_mb: None,
+        cache_used_mb: None,
+        cache_free_mb: None,
+        service_mem_mb: Default::default(),
+        commands: Default::default(),
+        enforcement: None,
+        version: version.map(String::from),
+        enforce_limit: false,
+        programs_missing: Default::default(),
+    };
+    lr_proto::RunnerInfo {
+        zone: None,
+        name: name.into(),
+        online: true,
+        caps,
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind: None,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        unmanaged: None,
+    }
+}
+
 #[test]
 fn the_runners_of_this_installation_are_not_part_of_the_pool() {
     use lr_cli::commands::upgrade_pool::rows;
-    let info = |name: &str, machine: &str, version: &str| {
-        let caps = lr_proto::WireCapabilities {
-            environment: None,
-            os: None,
-            secrets: Default::default(),
-            job_env: Default::default(),
-            platforms: Default::default(),
-            mem_mb: 0,
-            cpu: 0,
-            disk_mb: 0,
-            programs: Default::default(),
-            tags: Default::default(),
-            max_job_timeout_s: None,
-            services: Default::default(),
-            machine: Some(lr_core::MachineRef(machine.into())),
-            accept_min_mem_mb: None,
-            accept_min_free_disk_mb: None,
-            cache_max_mb: None,
-            cache_used_mb: None,
-            cache_free_mb: None,
-            service_mem_mb: Default::default(),
-            commands: Default::default(),
-            enforcement: None,
-            version: Some(version.into()),
-            enforce_limit: false,
-            programs_missing: Default::default(),
-        };
-        lr_proto::RunnerInfo {
-            zone: None,
-            name: name.into(),
-            online: true,
-            caps,
-            last_seen: None,
-            free_mem_mb: 0,
-            free_cpu: 0,
-            held_tags: Vec::new(),
-            services: Vec::new(),
-            unmet: Vec::new(),
-            liveness: None,
-            silent_for_s: None,
-            kind: None,
-            pool: None,
-            can_start_now: None,
-            busy: None,
-            unmanaged: None,
-        }
-    };
+    let info = |name, machine, version| runner_info(name, machine, Some(version));
     let got = rows(
         vec![
             info("r1", "local:alex", "0.1.0"),
@@ -1555,6 +1572,22 @@ async fn every_page_of_the_queue_is_read_and_listed() {
         2,
         "a token that comes back unchanged ends the reading"
     );
+}
+
+#[test]
+fn unmanaged_runners_are_not_part_of_the_pool() {
+    use lr_cli::commands::upgrade_pool::rows;
+    let mut actions = runner_info("gh-actions", "local:ci", None);
+    actions.kind = Some(lr_proto::RunnerKind::Unmanaged);
+    let mut joined = runner_info("dock", "ci-9", Some("0.1.0"));
+    joined.kind = Some(lr_proto::RunnerKind::Joined);
+    let got = rows(vec![actions, joined], &[]);
+    let names: Vec<&str> = got.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["dock"]);
+    let planned = plan_lines(&got, "0.22.0").join("\n");
+    assert!(!planned.contains("gh-actions"), "{planned}");
+    let reported = report_lines(&got, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    assert!(!reported.contains("gh-actions"), "{reported}");
 }
 
 #[test]
