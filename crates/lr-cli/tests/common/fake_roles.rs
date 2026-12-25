@@ -72,6 +72,8 @@ pub struct FakeRoles {
     pub unmanaged: Registrations,
     /// Whether the registrations were asked for with a running hub.
     pub unmanaged_asked: Mutex<Vec<bool>>,
+    /// The environment of the shell.
+    pub env: Vec<(String, String)>,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -121,6 +123,7 @@ impl FakeRoles {
             link_asked: AtomicUsize::new(0),
             unmanaged: Registrations::Known(Vec::new()),
             unmanaged_asked: Mutex::default(),
+            env: Vec::new(),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
@@ -178,6 +181,13 @@ impl Roles for FakeRoles {
 
     async fn dashboard_running(&self) -> bool {
         self.dashboard
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        self.env
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
     }
 
     async fn runner_link(&self, name: &str) -> LinkAnswer {

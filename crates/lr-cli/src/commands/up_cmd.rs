@@ -452,7 +452,18 @@ pub async fn up_with(
     within: Duration,
     start: Spawn<'_>,
 ) -> Result<i32, String> {
-    up_with_services(layout, role, within, start, true, || running_roles(layout)).await
+    up_with_services(layout, role, within, start, true, || running_roles(layout))
+        .await
+        .map(|up| up.code)
+}
+
+/// What one start of roles did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpOutcome {
+    /// The exit code.
+    pub code: i32,
+    /// Whether a role was started as a process.
+    pub started: bool,
 }
 
 /// [`up_with`]; a runner whose OS service is installed but does not run makes the exit code 1
@@ -465,7 +476,7 @@ pub async fn up_with_services<P, Fut>(
     start: Spawn<'_>,
     stopped_service_fails: bool,
     probe: P,
-) -> Result<i32, String>
+) -> Result<UpOutcome, String>
 where
     P: Fn() -> Fut,
     Fut: std::future::Future<Output = RunningRoles>,
@@ -492,6 +503,7 @@ pub async fn up_selected(
         running_roles(layout)
     })
     .await
+    .map(|up| up.code)
 }
 
 async fn up_probed<P, Fut>(
@@ -501,7 +513,7 @@ async fn up_probed<P, Fut>(
     start: Spawn<'_>,
     stopped_service_fails: bool,
     probe: P,
-) -> Result<i32, String>
+) -> Result<UpOutcome, String>
 where
     P: Fn() -> Fut,
     Fut: std::future::Future<Output = RunningRoles>,
@@ -511,7 +523,10 @@ where
             "{}: nothing is started; wait for it to finish (`localrunner status`) instead of running `up` again",
             crate::upgrade_lock::describe(&lock)
         );
-        return Ok(1);
+        return Ok(UpOutcome {
+            code: 1,
+            started: false,
+        });
     }
     if let Ok(me) = std::env::current_exe() {
         crate::os_service::remove_leftover(&me);
@@ -566,7 +581,10 @@ where
     }
     let mut plan = up_plan(layout, &roles, &planned);
     if plan.is_empty() {
-        return Ok(code);
+        return Ok(UpOutcome {
+            code,
+            started: false,
+        });
     }
     let mut warned = false;
     plan.retain(|argv| {
@@ -651,7 +669,10 @@ where
             eprintln!("{warning}");
         }
     }
-    Ok(code)
+    Ok(UpOutcome {
+        code,
+        started: !started.is_empty(),
+    })
 }
 
 /// The warning for a start under `proot` (`proot-distro` on a phone sets `PD_CONTAINER` and

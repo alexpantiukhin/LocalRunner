@@ -156,7 +156,7 @@ pub fn install_service_started(
     } else {
         let os = Os::current();
         let undo = plans::install_service_undo(os, service_installed(os));
-        apply_or_undo(&OsSystem, &plan, &undo)?;
+        install_service_on(&OsSystem, layout, &plan, &undo)?;
     }
     if !dry_run {
         if no_start {
@@ -182,6 +182,16 @@ pub fn install_service_started(
         }
     }
     Ok(0)
+}
+
+/// Carries out the plan of `broker install-service` through `system`.
+pub fn install_service_on(
+    system: &dyn System,
+    _layout: &Layout,
+    plan: &[Action],
+    undo: &[Action],
+) -> Result<(), String> {
+    apply_or_undo(system, plan, undo)
 }
 
 /// The stop window of the `upgrade` that runs this step, as the step sees it.

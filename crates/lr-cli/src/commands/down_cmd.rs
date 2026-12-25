@@ -509,6 +509,10 @@ pub trait Roles: Send + Sync {
     async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
+    /// The environment variable `name` of the shell this command runs in.
+    fn env(&self, _name: &str) -> Option<String> {
+        None
+    }
     /// What the control channel of runner `name` says of its link to the broker.
     async fn runner_link(&self, _name: &str) -> LinkAnswer {
         LinkAnswer::Silent

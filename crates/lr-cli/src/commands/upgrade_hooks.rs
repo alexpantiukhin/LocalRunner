@@ -117,6 +117,7 @@ pub fn refresh(
     installed: &Path,
     found: &Registrations,
     given: &HookFlags,
+    _hub: bool,
 ) -> Vec<(Level, String)> {
     let known = match found {
         Registrations::Known(known) => known,

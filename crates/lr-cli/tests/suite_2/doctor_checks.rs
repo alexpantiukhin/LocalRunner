@@ -1000,6 +1000,41 @@ mod unmanaged_doctor {
         );
     }
 
+    #[tokio::test]
+    async fn doctor_without_a_hub_reads_the_registrations_from_the_database() {
+        use lr_abstractions::{BrokerStore, UnmanagedRow};
+        let dir = crate::common::TempDir::new("doctor-hubless-hooks");
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let layout = lr_cli::paths::Layout::new(state.clone(), dir.path().join("config"));
+        let store = lr_store::SqliteBrokerStore::open(&state.join("broker.db")).unwrap();
+        let row = UnmanagedRow {
+            name: "gh".into(),
+            kind: "actions".into(),
+            dir: Some(dir.path().join("actions").display().to_string()),
+            ttl_s: 60,
+            registered_at: lr_core::Timestamp(1),
+            last_hook_at: None,
+            last_hook: None,
+            label: None,
+        };
+        store.put_unmanaged(row).await.unwrap();
+        drop(store);
+        let found = lr_cli::doctor::checks(&layout).await;
+        let gh: Vec<_> = found
+            .iter()
+            .filter(|c| c.name == "unmanaged runner gh")
+            .collect();
+        assert_eq!(gh.len(), 1, "{found:?}");
+        assert_eq!(gh[0].status, Status::Warn);
+        assert!(
+            gh[0].detail.contains("missing")
+                && gh[0].detail.contains("run: localrunner unmanaged add gh"),
+            "{}",
+            gh[0].detail
+        );
+    }
+
     #[test]
     fn doctor_warns_when_hook_files_are_missing() {
         let mut facts = Facts::complete();

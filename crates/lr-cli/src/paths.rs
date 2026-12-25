@@ -146,6 +146,12 @@ impl Layout {
         self.suffix.is_empty() && service_installed
     }
 
+    /// Whether the broker service this layout reaches (`service`) belongs to another
+    /// installation.
+    pub fn broker_service_is_foreign(&self, _service: bool) -> bool {
+        false
+    }
+
     /// The layout from flags, then [`STATE_DIR_ENV`] and [`CONFIG_DIR_ENV`], then the default.
     pub fn resolve(state: Option<PathBuf>, config: Option<PathBuf>) -> Result<Layout, String> {
         let env = |name: &str| {

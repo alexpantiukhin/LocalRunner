@@ -327,6 +327,10 @@ pub fn is_relay(args: &UpgradeArgs) -> bool {
 /// and the start of the roles, and what agrees to it.
 pub const BROKER_SERVICE_PLAN: &str = "the broker runs as an OS service with its own copy of the binary: while the roles are stopped this command updates it with `localrunner broker update-service` (administrator rights: a UAC prompt or sudo; `--yes` agrees to it, `--no-elevate` leaves it to you); the service restarts for a moment and the jobs on other machines go on";
 
+/// The line in place of everything about a broker service that is another installation's.
+pub const FOREIGN_BROKER_SERVICE: &str =
+    "a broker service of another installation exists; update it there";
+
 /// Whether `upgrade` ends with a look at the version of the broker service: only the process
 /// that replaced the binaries, after a real run, on a machine whose broker is a service.
 pub fn offers_service_update(relay: bool, dry_run: bool, broker_is_service: bool) -> bool {
@@ -547,7 +551,7 @@ impl Job<'_> {
             again.retain(|r| *r != RoleArg::Runner);
         }
         if self.running.broker && service {
-            println!("{BROKER_SERVICE_PLAN}");
+            roles.say(BROKER_SERVICE_PLAN);
         }
         for name in &services {
             roles.say(&crate::os_service::runner_service::upgrade_line(
@@ -665,7 +669,7 @@ impl Job<'_> {
                     || roles.answering_roles(self.layout),
                 )
                 .await
-                .unwrap_or(1),
+                .map_or(1, |up| up.code),
             );
         }
         replaced?;
@@ -736,6 +740,7 @@ impl Job<'_> {
             &installed,
             &roles.unmanaged_runners(self.running.hub).await,
             &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+            self.running.hub,
         );
         for (level, line) in hooks {
             summary.line(level, line);

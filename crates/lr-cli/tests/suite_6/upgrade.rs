@@ -165,6 +165,8 @@ struct Case {
     starts_answer: bool,
     update: Option<Update>,
     events: Arc<Mutex<Vec<String>>>,
+    roles_file: &'static str,
+    env: Vec<(String, String)>,
 }
 
 struct Outcome {
@@ -191,11 +193,15 @@ struct Outcome {
 async fn run(case: Case) -> Outcome {
     let dir = TempDir::new("upgrade");
     let layout = with_runner(&dir);
+    if !case.roles_file.is_empty() {
+        std::fs::write(layout.root.join("roles"), case.roles_file).unwrap();
+    }
     for name in &case.running.runners {
         std::fs::create_dir_all(layout.runner_dir(name)).unwrap();
     }
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.env = case.env.clone();
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
@@ -354,6 +360,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         starts_answer: false,
         update: None,
         events: Arc::default(),
+        roles_file: "",
+        env: Vec::new(),
     }
 }
 
@@ -2746,4 +2754,87 @@ async fn a_shell_that_reads_the_old_hook_keeps_reading_it_after_the_rewrite() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+}
+
+fn whole_node_case() -> Case {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.running = running(true, true, &["r1"]);
+    c.starts_answer = true;
+    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
+    c
+}
+
+fn proot_warnings(o: &Outcome) -> usize {
+    o.said_err
+        .iter()
+        .filter(|l| l.contains("runs under proot"))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn upgrade_under_proot_warns_once_for_all_the_roles_it_starts() {
+    let mut c = whole_node_case();
+    c.env = vec![("PD_CONTAINER".to_string(), "proot-distro".to_string())];
+    let o = run(c).await;
+    assert!(o.started.len() >= 3, "{:?}", o.started);
+    assert_eq!(proot_warnings(&o), 1, "{:?}", o.said_err);
+    let plain = run(whole_node_case()).await;
+    assert_eq!(proot_warnings(&plain), 0, "{:?}", plain.said_err);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_without_a_hub_is_told_to_run_doctor_as_an_administrator() {
+    let mut c = hubless();
+    c.unmanaged = Registrations::Unknown("broker.db: access denied".into());
+    let said = report_of(&run(c).await);
+    assert!(
+        said.contains("as an administrator") && said.contains("localrunner doctor --elevate"),
+        "{said}"
+    );
+    assert!(!said.contains("while the hub runs"), "{said}");
+    let mut c = hub_case();
+    c.unmanaged = Registrations::Unknown("broker.db: access denied".into());
+    let said = report_of(&run(c).await);
+    assert!(said.contains("while the hub runs"), "{said}");
+}
+
+fn service_case(roles_file: &'static str) -> Case {
+    let mut c = whole_node_case();
+    c.broker_service = true;
+    c.roles_file = roles_file;
+    c
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_service_of_another_installation_is_only_named() {
+    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    for (old, new) in [
+        ("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
+        ("0.1.0 (protocol 1.0)", "0.2.0 (protocol 2.0)"),
+        ("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
+    ] {
+        let mut c = service_case("hub\nrunner\n");
+        (c.old, c.new) = (Some(old), new);
+        let o = run(c).await;
+        assert!(o.result.is_ok(), "{:?}", o.result);
+        let named = o.said.iter().filter(|l| *l == FOREIGN_BROKER_SERVICE).count();
+        assert_eq!(named, 1, "{:?}", o.said);
+        assert!(!o.said.iter().any(|l| l == BROKER_SERVICE_PLAN), "{:?}", o.said);
+        assert!(
+            !o.events.iter().any(|e| e.contains("service")),
+            "{:?}",
+            o.events
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_service_of_this_installation_is_offered_an_update() {
+    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    for roles_file in ["broker\nhub\nrunner\n", ""] {
+        let o = run(service_case(roles_file)).await;
+        assert!(o.said.iter().any(|l| l == BROKER_SERVICE_PLAN), "{:?}", o.said);
+        assert!(!o.said.iter().any(|l| l == FOREIGN_BROKER_SERVICE), "{:?}", o.said);
+        assert!(o.events.iter().any(|e| e == "update service"), "{:?}", o.events);
+    }
 }
