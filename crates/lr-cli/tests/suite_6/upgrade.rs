@@ -3,6 +3,7 @@ use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 #[cfg(unix)]
 use lr_cli::commands::down_cmd::{IpcRoles, Roles};
+use lr_cli::commands::slow::Ticker;
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_cmd::RECONNECT_WITHIN;
 use lr_cli::commands::upgrade_cmd::{
@@ -241,6 +242,7 @@ struct Outcome {
     started_from: Vec<std::path::PathBuf>,
     lived: Vec<String>,
     steps: Vec<String>,
+    tickers: Vec<Ticker>,
     events: Vec<String>,
     unmanaged_asked: Vec<bool>,
     policy_at: Vec<(String, String)>,
@@ -365,13 +367,8 @@ async fn run(case: Case) -> Outcome {
     let out = String::from_utf8_lossy(&out).into_owned();
     let service_starts = roles.service_starts.lock().unwrap().clone();
     let lived = roles.lived.lock().unwrap().clone();
-    let steps = roles
-        .steps
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|t| t.name().to_string())
-        .collect();
+    let tickers = roles.steps.lock().unwrap().clone();
+    let steps = tickers.iter().map(|t| t.name().to_string()).collect();
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
@@ -402,6 +399,7 @@ async fn run(case: Case) -> Outcome {
         said: roles.said(),
         lived,
         steps,
+        tickers,
         events,
         said_err: roles.said_err(),
         service_starts,
@@ -613,6 +611,22 @@ async fn the_steps_on_services_and_on_the_jobs_name_themselves() {
     ] {
         assert!(o.steps.iter().any(|s| s == name), "{name}: {:?}", o.steps);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_running_jobs_speaks_every_five_seconds_without_a_terminal() {
+    let mut c = busy_case();
+    c.answers = 3;
+    let mut wait = run(c)
+        .await
+        .tickers
+        .into_iter()
+        .find(|t| t.name() == "waiting for the running jobs")
+        .unwrap();
+    let seconds: Vec<u64> = (0..=12)
+        .filter(|s| wait.at(std::time::Duration::from_secs(*s), false).is_some())
+        .collect();
+    assert_eq!(seconds, [1, 6, 11]);
 }
 
 #[tokio::test(start_paused = true)]
