@@ -1062,7 +1062,7 @@ async fn stopped_broker_marks_its_data_stale_and_keeps_outbox_orders_and_log_cop
     );
 }
 
-fn needs_of_a_job() -> lr_proto::JobNeeds {
+pub fn needs_of_a_job() -> lr_proto::JobNeeds {
     lr_proto::JobNeeds {
         requirements: lr_core::Requirements {
             platform: None,

@@ -478,6 +478,10 @@ where
 #[derive(Serialize)]
 struct Fits<T> {
     fits: Option<Vec<T>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered: Vec<String>,
 }
 
 async fn explain<D>(State(state): State<Arc<AppState<D>>>, Path(job): Path<String>) -> Response
@@ -486,7 +490,12 @@ where
     D::Verdict: Serialize,
 {
     match state.source.explain(&JobId(job)).await {
-        Ok(fits) => Json(Fits { fits }).into_response(),
+        Ok(told) => Json(Fits {
+            fits: told.fits,
+            pending: told.pending,
+            unanswered: told.unanswered,
+        })
+        .into_response(),
         Err(e) => data_error(&e),
     }
 }

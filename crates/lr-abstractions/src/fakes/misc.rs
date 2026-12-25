@@ -1,5 +1,6 @@
 use crate::datasource::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
+    Verdicts,
 };
 use crate::logsink::{LogSink, Record};
 use crate::meter::Meter;
@@ -303,7 +304,7 @@ struct Feed<S, E, F> {
     snapshot: S,
     subscribers: Vec<mpsc::UnboundedSender<E>>,
     logs: HashMap<JobId, Vec<u8>>,
-    fits: HashMap<JobId, Option<Vec<F>>>,
+    fits: HashMap<JobId, Verdicts<F>>,
     explained: Vec<JobId>,
     cancels: Vec<(JobId, CancelRequest)>,
     pages: Vec<HistoryWindow>,
@@ -378,7 +379,12 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
 
     /// Sets the runner verdicts of a job; `None` stands for a broker that gives none.
     pub fn set_fits(&self, job: JobId, fits: Option<Vec<F>>) {
-        self.feed.lock().unwrap().fits.insert(job, fits);
+        self.set_verdicts(job, fits.into());
+    }
+
+    /// Sets the whole answer about the runners of a job.
+    pub fn set_verdicts(&self, job: JobId, verdicts: Verdicts<F>) {
+        self.feed.lock().unwrap().fits.insert(job, verdicts);
     }
 
     /// The jobs whose verdicts were asked for so far, in order.
@@ -459,7 +465,7 @@ where
             .ok_or(DataError::NotFound)
     }
 
-    async fn explain(&self, job: &JobId) -> Result<Option<Vec<F>>, DataError> {
+    async fn explain(&self, job: &JobId) -> Result<Verdicts<F>, DataError> {
         self.check()?;
         let mut feed = self.feed.lock().unwrap();
         feed.explained.push(job.clone());

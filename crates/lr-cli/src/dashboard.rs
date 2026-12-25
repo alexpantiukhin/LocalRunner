@@ -21,6 +21,7 @@ use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
+    Verdicts,
 };
 use lr_core::JobId;
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
@@ -372,14 +373,14 @@ impl DataSource for HubSource {
         copy
     }
 
-    async fn explain(&self, job: &JobId) -> Result<Option<Vec<FitRow>>, DataError> {
+    async fn explain(&self, job: &JobId) -> Result<Verdicts<FitRow>, DataError> {
         let client = self.hub.open().await.map_err(unavailable)?;
         let fits = match self.brokers_by_speed(&client).await {
             Ok(brokers) => fits_from(&client, &available(&brokers), job).await,
             Err(e) => Err(e),
         };
         client.close().await;
-        fits
+        fits.map(Verdicts::from)
     }
 
     async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {

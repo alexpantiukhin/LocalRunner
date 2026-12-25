@@ -28,6 +28,27 @@ pub struct OrderMoves {
     pub partial: bool,
 }
 
+/// The verdicts on a job as far as the brokers gave them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdicts<V> {
+    /// The verdict of every runner of the brokers that answered; `None` when none was given.
+    pub fits: Option<Vec<V>>,
+    /// The brokers whose answer is still awaited; a live event of the broker announces it.
+    pub pending: Vec<String>,
+    /// The brokers that gave no answer.
+    pub unanswered: Vec<String>,
+}
+
+impl<V> From<Option<Vec<V>>> for Verdicts<V> {
+    fn from(fits: Option<Vec<V>>) -> Verdicts<V> {
+        Verdicts {
+            fits,
+            pending: Vec::new(),
+            unanswered: Vec::new(),
+        }
+    }
+}
+
 /// Which finished runs the history shows; an unset field does not narrow it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistorySearch {
@@ -135,10 +156,11 @@ pub trait DataSource: Send + Sync {
     /// The saved log of a job (from the broker, else the hub's copy).
     async fn log(&self, job: &JobId) -> Result<Vec<u8>, DataError>;
 
-    /// The verdict of every runner on `job`, from the broker that has it, as the runners are
-    /// now; `None` when that broker gives none (an older broker, or a reader who may not see
-    /// the fields of the order), [`DataError::NotFound`] when no reachable broker has the job.
-    async fn explain(&self, job: &JobId) -> Result<Option<Vec<Self::Verdict>>, DataError>;
+    /// The verdict of every runner on `job`, as the runners are now; without verdicts when the
+    /// broker that has the job gives none (an older broker, or a reader who may not see the
+    /// fields of the order) or is still awaited, [`DataError::NotFound`] when no reachable
+    /// broker has the job.
+    async fn explain(&self, job: &JobId) -> Result<Verdicts<Self::Verdict>, DataError>;
 
     /// The brokers that gave `job` of the client `client_label` back to be placed at another one,
     /// the earliest first. A source that keeps no moves gives none, which this default does.

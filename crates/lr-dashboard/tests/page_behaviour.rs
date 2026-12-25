@@ -3781,6 +3781,112 @@ fn reset_clears_the_filters_of_queue_and_history_together_and_keeps_the_sorting(
 }
 
 #[test]
+fn a_result_filter_of_the_history_can_be_reset_from_the_queue() {
+    let scenario = r##"
+  location.hash = "#tab=queue&result=failed"; handlers.hashchange();
+  out.filtered = [$("f-reset").disabled, $("menu-toggle").textContent];
+  $("f-reset").fire("click");
+  out.reset = [$("f-reset").disabled, $("menu-toggle").textContent, $("f-result").value];
+"##;
+    let out = nav(scenario, "a_result_filter_reset_from_the_queue");
+    assert_eq!(out["filtered"], serde_json::json!([false, "Filters (1)"]));
+    assert_eq!(out["reset"], serde_json::json!([true, "Filters", ""]));
+}
+
+#[test]
+fn older_rows_of_a_silent_broker_are_told_apart_from_the_counted_ones() {
+    let mut v = searched_history(&[("a1", "alpha"), ("b1", "beta"), ("c1", "beta")], 2);
+    v["jobs"][2]["stale"] = true.into();
+    v["history_page"]["partial"] = true.into();
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &format!("{FIELDS}\n  toHistory();\n  out.pager = $(\"hp-text\").textContent;"),
+        "older_rows_are_told_apart",
+    );
+    assert_eq!(
+        out["pager"],
+        "shown 2 of 2 runs, page 1 of 1, and 1 from an older answer (incomplete: not every broker answered)",
+        "{out}"
+    );
+}
+
+const VERDICTS_LATER: &str = r##"
+  var update = function (broker) { sources[0].listeners.update({ data: JSON.stringify({ broker: broker, event: { type: "unknown" } }) }); };
+  var home = { broker: "home", runner: "box-1", fits: true, state: "online" }, office = { broker: "office", runner: "mac-1", fits: false, reasons: ["busy"], state: "online" };
+  var told = function (body) { routes["/api/explain/"] = { body: body }; };
+  var shown = function () { return { text: $("card-runners").text(), rows: verdicts().length, asks: explains().length }; };
+  var open = async function (i) { $("queue-body").children[i].fire("click"); await tick(); $("card-tab-runners").fire("click"); await tick(); };
+"##;
+
+#[test]
+fn the_verdicts_of_an_awaited_broker_are_added_when_it_answers() {
+    let scenario = format!(
+        r##"{ONLY_ASKED_REFRESHES}{VERDICTS_LATER}
+  told({{ fits: [home], pending: ["office"] }});
+  await open(0);
+  out.waiting = shown();
+  update("home"); await tick();
+  out.other = shown();
+  told({{ fits: null }}); routes["/api/explain/"].ok = false;
+  update("office"); await tick();
+  out.failed = shown();
+  told({{ fits: [home, office] }});
+  update("office"); await tick();
+  out.full = shown();
+  update("office"); await tick();
+  out.settled = shown();
+"##
+    );
+    let out = nav(&scenario, "the_verdicts_of_an_awaited_broker");
+    let waits = "still waiting for the answer of office";
+    for (step, rows, asks, awaited) in [
+        ("waiting", 1, 1, true),
+        ("other", 1, 1, true),
+        ("failed", 1, 2, true),
+        ("full", 2, 3, false),
+        ("settled", 2, 3, false),
+    ] {
+        let got = &out[step];
+        assert_eq!(got["rows"], rows, "{step}: {out}");
+        assert_eq!(got["asks"], asks, "{step}: {out}");
+        let text = got["text"].as_str().unwrap();
+        assert_eq!(text.contains(waits), awaited, "{step}: {text}");
+    }
+}
+
+#[test]
+fn verdicts_that_come_while_they_are_asked_for_or_another_card_is_open_are_not_missed() {
+    let scenario = format!(
+        r##"{ONLY_ASKED_REFRESHES}{VERDICTS_LATER}
+  told({{ fits: null, pending: ["office"] }});
+  $("queue-body").children[0].fire("click"); await tick();
+  $("card-tab-runners").fire("click"); update("office"); await tick(); await tick();
+  out.during = shown();
+  $("card-tab-details").fire("click");
+  told({{ fits: [home, office], unanswered: ["vps"] }});
+  update("office"); await tick();
+  out.hidden = explains().length;
+  $("card-tab-runners").fire("click"); await tick();
+  out.back = shown();
+"##
+    );
+    let out = nav(&scenario, "verdicts_that_come_while_asked");
+    assert_eq!(out["during"]["asks"], 2, "{out}");
+    let during = out["during"]["text"].as_str().unwrap();
+    assert!(
+        during.contains("still waiting for the answer of office"),
+        "{during}"
+    );
+    assert!(!during.contains("gives no runner verdicts"), "{during}");
+    assert_eq!(out["hidden"], 2, "a hidden tab asks nothing: {out}");
+    assert_eq!(out["back"]["asks"], 3, "{out}");
+    assert_eq!(out["back"]["rows"], 2, "{out}");
+    let back = out["back"]["text"].as_str().unwrap();
+    assert!(back.contains("no answer from: vps"), "{back}");
+}
+
+#[test]
 fn reset_clears_the_filters_and_the_search_of_the_nodes_tab_also_in_the_menu() {
     let scenario = r##"
   var reset = function () { return find(document.body.className.indexOf("menu-open") >= 0 ? $("menu-nodes") : $("tab-nodes"), function (n) { return n.id === "node-reset" || n.attrs && n.attrs.id === "node-reset"; })[0]; };

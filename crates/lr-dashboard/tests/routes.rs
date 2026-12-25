@@ -276,6 +276,14 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
         ]),
     );
     source.set_fits(JobId("j-run".into()), None);
+    source.set_verdicts(
+        JobId("j-late".into()),
+        lr_abstractions::Verdicts {
+            fits: None,
+            pending: vec!["office".into()],
+            unanswered: vec!["vps".into()],
+        },
+    );
     let dash = dashboard(source.clone());
     let token = dash.launch_token().to_string();
     let router = dash.router(PORT);
@@ -304,6 +312,12 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
             {"runner": "mac-1", "fits": false, "reasons": ["tag gradle is not declared"], "state": "offline"}
         ]})
     );
+    let (status, _, body) = send(&router, ask("/api/explain/j-late")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"fits": null, "pending": ["office"], "unanswered": ["vps"]})
+    );
     let (status, _, body) = send(&router, ask("/api/explain/j-run")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -319,6 +333,7 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
         source.explained(),
         [
             JobId("j-queued".into()),
+            JobId("j-late".into()),
             JobId("j-run".into()),
             JobId("nope".into())
         ]

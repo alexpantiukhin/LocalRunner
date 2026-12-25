@@ -1,18 +1,19 @@
 use crate::common::TempDir;
+use crate::dashboard_source::needs_of_a_job;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{
-    DataSource, EventStream, Frame, HistorySearch, HistoryWindow, LoadQuery, Peer, PeerAccess,
-    Transport,
+    DataError, DataSource, EventStream, Frame, HistorySearch, HistoryWindow, LoadQuery, Peer,
+    PeerAccess, Transport, Verdicts,
 };
-use lr_cli::dashboard::{detail_of, HubDial, HubSource, ANSWER_WITHIN};
+use lr_cli::dashboard::{detail_of, FitRow, HubDial, HubSource, ANSWER_WITHIN};
 use lr_cli::ipc_client::IpcClient;
 use lr_cli::paths::Layout;
 use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, DashboardEvent, DashboardList, DashboardSnapshot,
-    IpcChannel, IpcOpenReply, JobSummary, LoadReport, LoadView, PoolLoad, ProtocolError,
-    ProtocolErrorCode, QueueEvent, ReadReply, ReadRequest, RunLoad, RunnerFit, RunnerLiveness,
-    RunnerLoad, RunningView, StatusView, PROTOCOL_VERSION,
+    HistoryFilter, IpcChannel, IpcOpenReply, JobSummary, LoadReport, LoadView, PoolLoad,
+    ProtocolError, ProtocolErrorCode, QueueEvent, ReadReply, ReadRequest, RunLoad, RunnerFit,
+    RunnerLiveness, RunnerLoad, RunningView, StatusView, PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -26,6 +27,8 @@ struct FakeHub {
     held: Mutex<BTreeMap<String, watch::Receiver<bool>>>,
     refusing: Mutex<BTreeSet<String>>,
     asked: Mutex<Vec<(String, ReadRequest)>>,
+    runs: Mutex<BTreeMap<String, u64>>,
+    open: watch::Sender<usize>,
     events: broadcast::Sender<DashboardEvent>,
 }
 
@@ -36,6 +39,8 @@ impl FakeHub {
             held: Mutex::default(),
             refusing: Mutex::default(),
             asked: Mutex::default(),
+            runs: Mutex::default(),
+            open: watch::channel(0).0,
             events: broadcast::channel(16).0,
         })
     }
@@ -84,7 +89,11 @@ impl FakeHub {
                 supported: None,
             });
         }
-        let reply = answer(&name, &read.request);
+        let runs = self.runs.lock().unwrap().get(&name).copied();
+        let reply = match (&read.request, runs) {
+            (ReadRequest::HistoryDetails(filter), Some(runs)) => long_history(&name, runs, filter),
+            _ => answer(&name, &read.request),
+        };
         CliReply::Read {
             broker: name,
             reply,
@@ -107,6 +116,7 @@ impl HubDial for Dial {
         let clock = Arc::new(ManualClock::new(Timestamp(0)));
         let (cli, server) = channel_pair(clock, peer(), peer());
         let (hub, server) = (self.0.clone(), Arc::new(server));
+        hub.open.send_modify(|open| *open += 1);
         tokio::spawn(async move {
             let _hello = server.recv().await.expect("hello");
             let ready = IpcOpenReply::Ready {
@@ -131,6 +141,7 @@ impl HubDial for Dial {
                     }
                 });
             }
+            hub.open.send_modify(|open| *open -= 1);
         });
         IpcClient::open(Box::new(cli), IpcChannel::Cli).await
     }
@@ -174,6 +185,22 @@ fn summary(job: String, state: JobState) -> JobSummary {
         peak_disk_mb: None,
         labels: Vec::new(),
         cancelled_by: None,
+    }
+}
+
+fn long_history(name: &str, runs: u64, filter: &HistoryFilter) -> ReadReply {
+    let from = filter.offset.unwrap_or(0);
+    let to = runs.min(from + filter.limit.unwrap_or(runs));
+    let run = |i: u64| {
+        let mut run = summary(format!("done-{name}-{i:02}"), JobState::Passed);
+        run.finished_at = Some(Timestamp(1_700_000_900_000 - i * 1_000));
+        detail_of(run, Vec::new(), None)
+    };
+    ReadReply::Details {
+        jobs: (from..to).map(run).collect(),
+        next: None,
+        total: Some(runs),
+        moved: Some(0),
     }
 }
 
@@ -254,6 +281,19 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                 state: RunnerLiveness::Online,
             }]),
             wait: None,
+        },
+        ReadRequest::HistoryShow { job, .. } if job.0 == format!("run-{name}") => {
+            let mut detail = detail_of(summary(job.0.clone(), JobState::Running), Vec::new(), None);
+            detail.needs = Some(needs_of_a_job());
+            ReadReply::Job(Box::new(detail))
+        }
+        ReadRequest::Fits { .. } => ReadReply::Fits {
+            fits: vec![RunnerFit {
+                runner: format!("r-{name}"),
+                fits: true,
+                reasons: Vec::new(),
+                state: RunnerLiveness::Online,
+            }],
         },
         _ => ReadReply::NotFound {
             what: "nothing".into(),
@@ -422,6 +462,12 @@ async fn a_broker_that_falls_silent_keeps_its_last_rows_marked_until_it_answers(
     let now = |id: &str| (id.to_string(), false);
     assert_eq!(ids(&next, false), [now("run-home"), old("run-office")]);
     assert_eq!(ids(&next, true), [now("done-home"), old("done-office")]);
+    let paging = next.history_page.clone().unwrap();
+    assert_eq!(
+        (paging.total, paging.partial),
+        (1, true),
+        "only the broker that answered is counted"
+    );
     assert_eq!(awaited(&next.queue_silent), [("office", true)]);
     let office = next.runners.iter().find(|r| r.broker == "office").unwrap();
     assert!(office.stale && office.pending && !office.runners.is_empty());
@@ -492,17 +538,151 @@ async fn the_statistics_leave_out_and_name_a_broker_that_has_not_answered() {
     assert!(last.pending.is_empty());
 }
 
+async fn verdicts(source: &HubSource, job: &str) -> (Verdicts<FitRow>, Duration) {
+    let start = Instant::now();
+    let told = within("the verdicts", source.explain(&JobId(job.into())))
+        .await
+        .expect("the job is known");
+    (told, start.elapsed())
+}
+
+fn judges(told: &Verdicts<FitRow>) -> Option<Vec<(&str, &str)>> {
+    let rows = told.fits.as_ref()?.iter();
+    Some(
+        rows.map(|r| (r.broker.as_str(), r.fit.runner.as_str()))
+            .collect(),
+    )
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_runners_of_a_job_are_told_by_the_brokers_that_answer_first() {
+async fn the_verdicts_on_a_job_name_an_awaited_broker_and_take_its_late_answer() {
     let dir = TempDir::new("slow-broker-explain");
     let hub = FakeHub::new(&["office", "home"]);
     let source = source(&hub, &dir);
-    let _office = hub.hold("office");
-    snap(&source, HistorySearch::default()).await;
-    let fits = within("the verdicts", source.explain(&JobId("run-home".into())))
-        .await
-        .expect("the job is known")
-        .expect("verdicts");
-    assert_eq!(fits.len(), 1);
-    assert_eq!(fits[0].broker, "home");
+    let mut events = source.subscribe().await.expect("the event stream");
+    let office = hub.hold("office");
+    let (first, took) = verdicts(&source, "run-home").await;
+    assert_eq!(took, ANSWER_WITHIN);
+    assert_eq!(judges(&first), Some(vec![("home", "r-home")]));
+    assert_eq!(first.pending, ["office"]);
+
+    office.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "office");
+    let (last, took) = verdicts(&source, "run-home").await;
+    assert_eq!(took, Duration::ZERO);
+    assert_eq!(
+        judges(&last),
+        Some(vec![("office", "r-office"), ("home", "r-home")])
+    );
+    assert!(last.pending.is_empty() && last.unanswered.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_verdicts_wait_for_the_broker_that_has_the_job_without_holding_the_card() {
+    let dir = TempDir::new("slow-broker-holder");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let office = hub.hold("office");
+    let (first, took) = verdicts(&source, "run-office").await;
+    assert_eq!(took, ANSWER_WITHIN);
+    assert_eq!(judges(&first), None);
+    assert_eq!(first.pending, ["office"]);
+
+    office.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "office");
+    let (last, _) = verdicts(&source, "run-office").await;
+    assert_eq!(
+        judges(&last),
+        Some(vec![("office", "r-office"), ("home", "r-home")])
+    );
+    assert!(last.pending.is_empty());
+    let unknown = source.explain(&JobId("nowhere".into())).await;
+    assert_eq!(unknown, Err(DataError::NotFound));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_verdicts_name_a_broker_that_gave_no_answer() {
+    let dir = TempDir::new("slow-broker-verdict-fails");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    hub.refusing.lock().unwrap().insert("office".into());
+    let (told, _) = verdicts(&source, "run-home").await;
+    assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
+    assert_eq!(told.unanswered, ["office"]);
+    assert!(told.pending.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn older_rows_of_a_silent_broker_take_no_place_on_a_page() {
+    let dir = TempDir::new("slow-broker-paging");
+    let hub = FakeHub::new(&["office", "home"]);
+    for name in ["office", "home"] {
+        hub.runs.lock().unwrap().insert(name.into(), 30);
+    }
+    let source = source(&hub, &dir);
+    let mut pages = Vec::new();
+    for (held, offset) in [(false, 0), (true, 0), (true, 20)] {
+        let _gate = held.then(|| hub.hold("office"));
+        let window = HistoryWindow {
+            offset,
+            ..page(HistorySearch::default())
+        };
+        let snap = within("the page", source.snapshot_page(window))
+            .await
+            .expect("a snapshot");
+        let paging = snap.history_page.clone().unwrap();
+        let rows = ids(&snap, true);
+        let of = |stale: bool| rows.iter().filter(|(_, s)| *s == stale).count();
+        pages.push((paging.total, paging.partial, of(false), of(true)));
+        if held {
+            assert!(
+                rows.iter()
+                    .all(|(id, stale)| *stale == id.contains("office")),
+                "{rows:?}"
+            );
+        }
+    }
+    assert_eq!(
+        pages,
+        [(60, false, 20, 0), (30, true, 20, 20), (30, true, 10, 0),]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn questions_a_silent_broker_leaves_open_are_bounded_and_the_newest_is_kept() {
+    let dir = TempDir::new("slow-broker-questions");
+    let hub = FakeHub::new(&["office"]);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let kept_open = *hub.open.borrow();
+    let office = hub.hold("office");
+    let ask = |hours: u64| LoadQuery {
+        period_s: hours * 3600,
+        ..LoadQuery::default()
+    };
+    for hours in 1..=20 {
+        let report = within("the statistics", source.load(ask(hours)))
+            .await
+            .expect("a report");
+        assert_eq!(report["pending"][0], "office");
+    }
+    let mut open = hub.open.subscribe();
+    within(
+        "a superseded question",
+        open.wait_for(|open| *open <= kept_open + 8),
+    )
+    .await
+    .expect("the hub");
+
+    office.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "office");
+    let asked = hub.asked_of("office");
+    let newest = source.load(ask(20)).await.expect("a report");
+    assert_eq!(newest["brokers"][0]["name"], "office", "{newest}");
+    assert_eq!(
+        hub.asked_of("office"),
+        asked,
+        "the newest question was kept"
+    );
 }
