@@ -39,6 +39,7 @@
   <select id="f-broker" aria-label="Broker"><option value="">any broker</option></select>
   <select id="f-period" aria-label="Period"><option value="">any time</option><option value="3600">1 hour</option><option value="86400">1 day</option><option value="604800">7 days</option></select>
   <select id="f-result" aria-label="Result" hidden><option value="">any result</option><option>passed</option><option>failed</option><option>timeout</option><option>cancelled</option><option>rejected</option><option>moved</option><option>lost</option></select>
+  <button type="button" id="f-reset" disabled>Reset filters</button>
 </section>
 <div id="sort-bar" class="bar menu-item">
   <label>Sort by <select id="sort-col"></select></label>
@@ -56,6 +57,7 @@
     <label>Broker <select id="ld-broker"><option value="">all</option></select></label>
     <label>Runner <select id="ld-runner"><option value="">all</option></select></label>
     <label>Client <select id="ld-client"><option value="">all</option></select></label>
+    <button type="button" id="ld-reset" disabled>Reset filters</button>
   </div>
   <div class="bar">
     <span>Show</span>

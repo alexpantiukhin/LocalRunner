@@ -6,8 +6,8 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
-    load: { report: null, error: "", asking: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, view: null, full: false, graph: null, log: "", logGen: 0, stick: false, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    load: { report: null, error: "", asking: false, again: false, n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
   var FINAL = ["passed", "failed", "timeout", "cancelled", "lost"];
@@ -102,7 +102,7 @@
   function visible() {
     var lists = S.tab === "history" ? ["history"] : ["running", "queued", "outbox"];
     var rows = S.data.jobs.filter(function (j) { return lists.indexOf(j.list) >= 0; }).map(row);
-    if (!(S.tab === "history" && config.live)) rows = rows.filter(matches);
+    if (S.tab !== "history" || !config.live || S.shownFilters !== historyQuery()) rows = rows.filter(matches);
     if (S.tab === "queue" && !S.sort.col) {
       var place = function (r) { return r.j.waiting_slot ? 1e9 : r.position || 0; };
       rows.sort(function (a, b) { return lists.indexOf(a.list) - lists.indexOf(b.list) || place(a) - place(b); });
@@ -159,10 +159,31 @@
     cwd: "Directory", runner: "Runner", zone: "Zone", broker: "Broker", wait: "Waiting / elapsed", queued: "Queued", finished: "Finished", duration: "Duration" };
   function colLabel(c) { return S.tab === "history" && c === "state" ? "Result" : COL_LABELS[c]; }
   function filtersOn() {
-    var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState]
-      : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; })
+    var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState, S.nodeQuery]
+      : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; }).concat(S.load.period !== LD_DEFAULT.period)
       : FILTERS.filter(function (k) { return k !== "result" || S.tab === "history"; }).map(function (k) { return S.filters[k]; });
     return chosen.filter(Boolean).length;
+  }
+  function resetFilters() {
+    if (S.tab === "nodes") {
+      S.nodeBrokers = []; S.nodeZone = ""; S.nodeState = ""; S.nodeQuery = ""; S.closedInSearch = {};
+      nodeSearch().value = "";
+      saveState();
+      renderNodes();
+      return;
+    }
+    if (S.tab === "stats") {
+      ["period", "hours"].concat(LD_FILTERS).forEach(function (k) { S.load[k] = LD_DEFAULT[k]; });
+      saveState();
+      askLoad();
+      return;
+    }
+    FILTERS.forEach(function (k) { S.filters[k] = ""; $("f-" + k).value = ""; });
+    S.hp.offset = 0;
+    setSel(-1);
+    saveState();
+    render();
+    refresh();
   }
   function sortChoice() {
     if (S.tab === "nodes") return S.nodeSort || { col: "name", dir: 1 };
@@ -177,6 +198,8 @@
     if (S.tab !== "nodes") $("menu-nodes").replaceChildren();
     toggle.hidden = S.tab === "stats" && !config.live;
     toggle.textContent = n ? "Filters (" + n + ")" : "Filters";
+    $("f-reset").disabled = !n;
+    $("ld-reset").disabled = !n;
     toggle.setAttribute("aria-expanded", String(menuOpen()));
     var sortable = S.tab === "nodes" ? nodeViewName() === "table" : S.tab !== "stats";
     $("sort-bar").hidden = !sortable;
@@ -255,7 +278,13 @@
       if (n !== S.load.n) return;
       S.load.asking = false;
       renderLoad();
+      if (S.load.again) { S.load.again = false; askAwaited(null); }
     });
+  }
+  function askAwaited(broker) {
+    var waited = S.load.report && S.load.report.pending || [];
+    if (S.tab !== "stats" || !waited.length || (broker && broker !== "hub" && waited.indexOf(broker) < 0)) return;
+    if (S.load.asking) S.load.again = true; else askLoad();
   }
   function loadOptions(id, seen, chosen, any) {
     var box = $(id), known = seen.some(function (s) { return s.v === chosen; });
@@ -281,7 +310,9 @@
     $("ld-metric-fill").disabled = L.group !== "broker";
     LD_FILTERS.forEach(function (k) { loadOptions("ld-" + k, L.seen[k], L[k]); });
     LD_SHOW.forEach(function (k) { $("ld-show-" + k).checked = L.show[k]; });
-    var text = L.error ? "Could not get the statistics: " + L.error : L.asking && !L.report ? "Asking the hub…" : "";
+    var waited = L.report && L.report.pending || [];
+    var text = L.error ? "Could not get the statistics: " + L.error : L.asking && !L.report ? "Asking the hub…"
+      : waited.length ? "Not all statistics are here: still waiting for the answer of " + waited.join(", ") + "; its figures are added when it comes." : "";
     note.textContent = text;
     note.hidden = !text;
     $("ld-stamp").textContent = L.report ? "as of " + clockOf(L.report.taken_at) : "";
@@ -375,7 +406,7 @@
         el("strong", { text: m.broker }),
         el("span", { cls: "chips" }, m.roles.map(function (r) { return el("span", { cls: "chip", text: r }); }))
       ]),
-      el("div", { cls: "node-line", text: down ? (m.note ? m.note + " · " + ((m.host.length || m.container.length) ? "last known values" : "nothing known yet") : "no connection · last known values") : (m.os || "OS unknown") + (m.version ? " · localrunner " + m.version : "") }),
+      el("div", { cls: "node-line", text: down ? (m.note ? m.note + " · " + ((m.host.length || m.container.length) ? "last known values" : "nothing known yet") : "no connection · last known values") : (m.note ? m.note + " · " : "") + (m.os || "OS unknown") + (m.version ? " · localrunner " + m.version : "") }),
       el("div", { cls: "node-line", text: "disk free " + gb(m.diskFreeMb) }),
       el("div", { cls: "node-line", text: poolText(m.pool) }),
       el("div", { cls: "node-line", text: "queue " + m.queue + (m.queue === 1 ? " order" : " orders") })
@@ -490,6 +521,7 @@
   }
   function staleNote(broker) {
     var b = ((S.data && S.data.brokers) || []).filter(function (x) { return x.name === broker; })[0];
+    if (b && b.available) return "stale: the broker " + broker + " has not answered yet; this is its last known state";
     return "stale: the broker " + (broker || "") + " is unreachable" + (b && b.since ? " since " + when(b.since) : "") + "; this is its last known state";
   }
   function noVerdicts(broker) {
@@ -656,10 +688,13 @@
   function nodeFilters(all) {
     var names = (S.data.brokers || []).map(function (b) { return b.name; });
     var zones = {}, states = {};
+    var reset = el("button", { type: "button", id: "node-reset", text: "Reset filters" });
+    reset.disabled = !filtersOn();
+    reset.addEventListener("click", resetFilters);
     nodeRows(all).forEach(function (r) { if (r.zone) zones[r.zone] = 1; states[r.state] = 1; });
     return el("div", { cls: "bar node-filters menu-item" }, [el("span", { text: "Broker" })].concat(
       names.map(function (name) { return brokerCheck(names, name); }),
-      [nodeSelect("Zone", "nodeZone", Object.keys(zones).sort()), nodeSelect("State", "nodeState", Object.keys(states).sort())]));
+      [nodeSelect("Zone", "nodeZone", Object.keys(zones).sort()), nodeSelect("State", "nodeState", Object.keys(states).sort()), reset]));
   }
   function nodeTable(model) {
     var sort = S.nodeSort || { col: "name", dir: 1 };
@@ -874,23 +909,32 @@
   function renderPager() {
     var hp = S.data.history_page, text = $("hp-text");
     var shown = S.data.jobs.filter(function (j) { return j.list === "history"; }).length;
-    $("hp-prev").disabled = !hp || hp.offset <= 0;
-    $("hp-next").disabled = !hp || hp.offset + hp.limit >= hp.total;
+    var query = snapshotQuery(), asking = config.live && S.shownQuery !== query, searching = asking && S.shownFilters !== historyQuery();
+    $("hp-prev").disabled = searching || !hp || hp.offset <= 0;
+    $("hp-next").disabled = searching || !hp || hp.offset + hp.limit >= hp.total;
+    if (asking && S.failedQuery === query) { text.textContent = "The search failed: the hub gave no answer; it is made again with the next update."; return; }
+    if (searching) { text.textContent = "searching… " + S.rows.length + " of the " + shown + " runs loaded before match"; return; }
+    if (asking) { text.textContent = "loading the page…"; return; }
     if (!hp) { text.textContent = shown + " runs"; return; }
     var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
     var most = hp.approximate ? "at most " : "";
-    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages;
+    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (hp.partial ? " (incomplete: not every broker answered)" : "");
   }
-  function renderHistoryNote() {
-    var silent = S.data.history_silent || [], note = $("history-note");
-    note.hidden = !silent.length;
-    note.textContent = silent.length ? "Runs may be missing or out of date, no answer from: " + silent.map(function (b) { return b.broker + " (" + b.note + ")"; }).join(", ") : "";
+  function silentText(silent, what) {
+    var waited = (silent || []).filter(function (b) { return b.pending; }), lost = (silent || []).filter(function (b) { return !b.pending; });
+    var parts = [];
+    if (waited.length) parts.push("still waiting for the answer of " + waited.map(function (b) { return b.broker; }).join(", ") + "; its " + what + " are added when it comes");
+    if (lost.length) parts.push(what + " may be missing or out of date, no answer from: " + lost.map(function (b) { return b.broker + " (" + b.note + ")"; }).join(", "));
+    return parts;
   }
+  function showNote(id, parts) {
+    $(id).hidden = !parts.length;
+    $(id).textContent = parts.join(" · ");
+  }
+  function renderHistoryNote() { showNote("history-note", silentText(S.data.history_silent, "runs")); }
   function renderQueueNote() {
-    var qc = S.data.queue_count, note = $("queue-note");
-    var cut = !!qc && qc.total > qc.shown;
-    note.hidden = !cut;
-    note.textContent = cut ? "shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest" : "";
+    var qc = S.data.queue_count, cut = !!qc && qc.total > qc.shown;
+    showNote("queue-note", (cut ? ["shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest"] : []).concat(silentText(S.data.queue_silent, "orders")));
   }
   function brokerOptions() {
     var names = (S.data.brokers || []).map(function (b) { return b.name; }), chosen = S.filters.broker;
@@ -904,6 +948,7 @@
   function pageTo(offset, limit) {
     S.hp = { offset: Math.max(0, offset), limit: limit };
     setSel(-1);
+    if (S.tab === "history") renderPager();
     refresh();
   }
 
@@ -1151,18 +1196,32 @@
   function refresh() {
     if (!config.live) return;
     var n = ++S.snapN, query = snapshotQuery();
+    if (S.failedQuery) { S.failedQuery = ""; if (S.tab === "history") renderPager(); }
     fetch("/api/snapshot?" + query, { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && n > S.shownN && query === snapshotQuery()) { S.shownN = n; S.data = d; render(); stepBack(d.history_page); } }).catch(function () { return; });
+      .then(function (d) {
+        if (n <= S.shownN || query !== snapshotQuery()) return;
+        if (!d) throw new Error("no snapshot");
+        S.shownN = n;
+        S.data = d;
+        showsQuery();
+        render();
+        stepBack(d.history_page);
+      }).catch(function () {
+        if (n !== S.snapN || query === S.shownQuery) return;
+        S.failedQuery = query;
+        if (S.tab === "history") renderPager();
+      });
     if (S.open && $("log-follow").checked) loadLog();
   }
+  function showsQuery() { S.shownQuery = snapshotQuery(); S.shownFilters = historyQuery(); S.failedQuery = ""; }
   function stepBack(hp) {
-    if (hp && S.hp.offset > 0 && S.hp.offset >= hp.total) pageTo(Math.floor(Math.max(0, hp.total - 1) / S.hp.limit) * S.hp.limit, S.hp.limit);
+    if (hp && !hp.partial && S.hp.offset > 0 && S.hp.offset >= hp.total) pageTo(Math.floor(Math.max(0, hp.total - 1) / S.hp.limit) * S.hp.limit, S.hp.limit);
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
   function connect() {
     var conn = $("conn"), hint = $("conn-hint"), downSince = null;
     var es = new EventSource("/api/events");
-    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); };
+    es.onopen = function () { downSince = null; hint.hidden = true; conn.textContent = "live"; conn.className = "conn live"; refresh(); askAwaited(null); };
     es.onerror = function () {
       conn.textContent = "reconnecting…"; conn.className = "conn down";
       if (downSince === null) downSince = Date.now();
@@ -1171,7 +1230,12 @@
         hint.hidden = false;
       }
     };
-    es.addEventListener("update", schedule);
+    es.addEventListener("update", function (e) {
+      schedule();
+      var broker = null;
+      try { broker = JSON.parse(e.data).broker; } catch (x) { return; }
+      askAwaited(broker);
+    });
   }
 
   function move(delta) {
@@ -1216,6 +1280,7 @@
     $("ld-show-" + k).addEventListener("change", function (e) { S.load.show[k] = !!e.target.checked; saveState(); renderLoad(); });
   });
   $("ld-refresh").addEventListener("click", askLoad);
+  ["f-reset", "ld-reset"].forEach(function (id) { $(id).addEventListener("click", resetFilters); });
   $("menu-toggle").addEventListener("click", function () { setMenu(!menuOpen()); });
   $("menu-close").addEventListener("click", function () { setMenu(false); });
   $("menu").addEventListener("click", function (e) { if (e.target === $("menu")) setMenu(false); });
@@ -1258,6 +1323,8 @@
     if (S.tab === "stats") askLoad();
   });
   if (!config.live) document.querySelectorAll(".live-only").forEach(function (n) { n.classList.add("hidden-mode"); });
+  S.filters = {};
+  showsQuery();
   restoreState();
   render();
   if (S.tab === "stats") askLoad();
