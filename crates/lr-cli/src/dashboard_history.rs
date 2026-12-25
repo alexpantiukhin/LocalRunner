@@ -110,10 +110,12 @@ pub struct HistoryRun {
 pub struct HistorySlice {
     /// The orders of the page, newest first.
     pub runs: Vec<HistoryRun>,
-    /// How many orders the search matches in all; without a search the records that a deeper
-    /// page would fold into their order are still counted. `None` when a broker does not report
-    /// its total, which leaves the history without paging.
+    /// How many orders the search matches in all. `None` when a broker does not report its
+    /// total, which leaves the history without paging.
     pub total: Option<u64>,
+    /// Whether `total` is an upper bound: it counts moved records whose final record may lie in
+    /// the part of the history that was not read.
+    pub approximate: bool,
     /// The brokers whose history could not be read.
     pub silent: Vec<SilentBroker>,
 }
@@ -131,6 +133,7 @@ struct BrokerHistory {
     first: usize,
     pos: u64,
     total: Option<u64>,
+    moved: Option<u64>,
     unpaged: bool,
     more: bool,
     failed: Option<String>,
@@ -145,6 +148,7 @@ impl BrokerHistory {
             first: 0,
             pos: 0,
             total: None,
+            moved: None,
             unpaged: false,
             more: true,
             failed: None,
@@ -166,7 +170,7 @@ impl BrokerHistory {
             offset: (self.pos > 0).then_some(self.pos),
             ..HistoryFilter::default()
         };
-        let (cards, held) = match try_read_history(client, &self.name, asked).await {
+        let page = match try_read_history(client, &self.name, asked).await {
             Ok(page) => page,
             Err(why) => {
                 self.more = false;
@@ -174,6 +178,8 @@ impl BrokerHistory {
                 return;
             }
         };
+        let (cards, held) = (page.cards, page.total);
+        self.moved = page.moved;
         let got = cards.len() as u64;
         self.pos += got;
         self.total = held;
@@ -194,7 +200,15 @@ impl BrokerHistory {
     }
 
     fn ended(&self) -> u64 {
-        self.cards.iter().filter(|d| !is_moved(&d.summary)).count() as u64
+        self.cards.len() as u64 - self.moved_read()
+    }
+
+    fn moved_read(&self) -> u64 {
+        self.cards.iter().filter(|d| is_moved(&d.summary)).count() as u64
+    }
+
+    fn unread(&self) -> bool {
+        self.total.is_some_and(|t| self.pos < t)
     }
 
     fn reaches(&self, at: Timestamp) -> bool {
@@ -338,6 +352,13 @@ pub async fn history_slice(
             (false, true) => Some(held.saturating_sub(merged.folded)),
             (false, false) => Some(matched),
         };
+        let unread = || asked().filter(|b| b.unread());
+        let moved: u64 = asked()
+            .map(|b| b.moved.unwrap_or_else(|| b.moved_read()))
+            .sum();
+        let approximate = plain
+            && unread().next().is_some()
+            && (moved > merged.folded || unread().any(|b| b.moved.is_none()));
         let silent = read
             .iter()
             .filter_map(|b| {
@@ -350,6 +371,7 @@ pub async fn history_slice(
         return HistorySlice {
             runs,
             total,
+            approximate,
             silent,
         };
     }

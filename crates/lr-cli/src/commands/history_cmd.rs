@@ -17,7 +17,8 @@ use lr_proto::{
 };
 use serde_json::{json, Value};
 
-/// The broker's filter from the flags: without `--client` and `--all` only this client's runs.
+/// The broker's filter from the flags: without `--client` and `--all` only this client's runs;
+/// an order that was given back is neither `cancelled` nor `failed`.
 pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
     HistoryFilter {
         client: f.client.clone(),
@@ -43,7 +44,7 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Order => lr_proto::RunKind::Order,
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
-        skip_moved: false,
+        skip_moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)),
     }
 }
 
@@ -439,7 +440,8 @@ pub async fn fetch_history(
 }
 
 /// [`fetch_history`] and how many records the brokers match in all (their `total` summed with
-/// the refused orders of the hub); `None` when a broker did not say.
+/// the refused orders of the hub); `None` when a broker did not say. A broker that is too old to
+/// know `skip_moved` answers with the moved records too, and they are left out here.
 pub async fn fetch_history_counted(
     client: &IpcClient,
     broker: Option<&str>,
@@ -450,7 +452,13 @@ pub async fn fetch_history_counted(
     let mut total = Some(0u64);
     for b in names {
         match read(client, &b, ReadRequest::History(filter.clone())).await {
-            Ok(ReadReply::History { jobs, total: t, .. }) => {
+            Ok(ReadReply::History {
+                mut jobs, total: t, ..
+            }) => {
+                let answered = jobs.len();
+                jobs.retain(|s| !(filter.skip_moved && is_moved(s)));
+                let left_out = (answered - jobs.len()) as u64;
+                let t = t.map(|t| t.saturating_sub(left_out));
                 total = total.zip(t).map(|(a, b)| a + b);
                 per.push((b, jobs));
             }

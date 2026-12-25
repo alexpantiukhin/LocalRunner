@@ -878,7 +878,8 @@
     $("hp-next").disabled = !hp || hp.offset + hp.limit >= hp.total;
     if (!hp) { text.textContent = shown + " runs"; return; }
     var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
-    text.textContent = "shown " + shown + " of " + hp.total + " runs, page " + page + " of " + pages;
+    var most = hp.approximate ? "at most " : "";
+    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages;
   }
   function renderHistoryNote() {
     var silent = S.data.history_silent || [], note = $("history-note");
@@ -975,15 +976,19 @@
     return way.join(" → ");
   }
   function askMoves(j) {
-    var c = S.cur, s = j.detail.summary, key = (j.broker || "") + "/" + isOver(j);
+    var c = S.cur, s = j.detail.summary;
+    var gave = recordsOf(j).filter(function (o) { return isMoved(o.detail.summary); }).map(function (o) { return [o.broker, o.moved_from]; });
+    var silent = (S.data.history_silent || []).map(function (b) { return b.broker; });
+    var key = JSON.stringify([j.broker, isOver(j), j.moved_from, gave, silent]);
     if (!config.live || !c || c.type !== "job" || c.movesKey === key) return;
     c.movesKey = key;
     fetch("/api/moves/" + encodeURIComponent(s.job) + "?client=" + encodeURIComponent(s.client_label || ""), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (!d || !Array.isArray(d.moved_from) || c.movesKey !== key) return;
+        if (c.movesKey !== key) return;
+        if (!d || !Array.isArray(d.moved_from)) { c.movesKey = null; return; }
         c.moves = d.moved_from;
         if (S.cur === c && S.open) fillCard(S.open);
-      }).catch(function () { return; });
+      }).catch(function () { if (c.movesKey === key) c.movesKey = null; });
   }
   function fillCard(j) {
     S.open = j;

@@ -155,7 +155,7 @@ pub async fn finished_page(
     broker: &str,
     filter: HistoryFilter,
 ) -> (Vec<JobDetail>, Option<u64>) {
-    let (cards, total) = try_read_history(client, broker, filter)
+    let BrokerPage { cards, total, .. } = try_read_history(client, broker, filter)
         .await
         .unwrap_or_default();
     let cards = cards
@@ -165,21 +165,38 @@ pub async fn finished_page(
     (cards, total)
 }
 
+#[derive(Default)]
+pub(crate) struct BrokerPage {
+    pub(crate) cards: Vec<JobDetail>,
+    pub(crate) total: Option<u64>,
+    pub(crate) moved: Option<u64>,
+}
+
 pub(crate) async fn try_read_history(
     client: &IpcClient,
     broker: &str,
     filter: HistoryFilter,
-) -> Result<(Vec<JobDetail>, Option<u64>), String> {
+) -> Result<BrokerPage, String> {
     let details = read(client, broker, ReadRequest::HistoryDetails(filter.clone())).await;
     match details {
-        Ok(ReadReply::Details { jobs, total, .. }) => Ok((jobs, total)),
+        Ok(ReadReply::Details {
+            jobs, total, moved, ..
+        }) => Ok(BrokerPage {
+            cards: jobs,
+            total,
+            moved,
+        }),
         _ => match read(client, broker, ReadRequest::History(filter)).await? {
-            ReadReply::History { jobs, total, .. } => Ok((
-                jobs.into_iter()
+            ReadReply::History {
+                jobs, total, moved, ..
+            } => Ok(BrokerPage {
+                cards: jobs
+                    .into_iter()
                     .map(|s| detail_of(s, Vec::new(), None))
                     .collect(),
                 total,
-            )),
+                moved,
+            }),
             other => Err(problem(broker, &other)),
         },
     }
@@ -306,6 +323,7 @@ pub async fn build_snapshot_page(
         let HistorySlice {
             runs,
             total,
+            approximate,
             silent,
         } = history_slice(client, &read_from, filter, window, snap.taken_at).await;
         for mut run in runs {
@@ -321,7 +339,7 @@ pub async fn build_snapshot_page(
             offset: window.offset,
             limit,
             total,
-            approximate: false,
+            approximate,
         });
     }
     let mut recent = match window {
@@ -433,6 +451,13 @@ type Answered<'a> = (
     &'a str,
     Result<(PoolLoad, Option<Result<ReadReply, String>>), String>,
 );
+
+/// Whether two rows are of one order: a job id is unique only within a client, and a row of the
+/// hub may carry no client.
+fn same_order(a: &JobSummary, b: &JobSummary) -> bool {
+    let (x, y) = (&a.client_label, &b.client_label);
+    a.job == b.job && (x == y || x.is_empty() || y.is_empty())
+}
 
 fn gave_back(j: &DashboardJob) -> bool {
     j.list == DashboardList::History && is_moved(&j.detail.summary)
@@ -594,7 +619,7 @@ pub fn add_hub_orders(snap: &mut DashboardSnapshot, orders: Vec<HubOrder>, filte
         if snap
             .jobs
             .iter()
-            .any(|j| j.detail.summary.job == o.summary.job && !gave_back(j))
+            .any(|j| same_order(&j.detail.summary, &o.summary) && !gave_back(j))
         {
             continue;
         }
@@ -642,7 +667,7 @@ pub fn keep_last_known(snap: &mut DashboardSnapshot, last: Option<&DashboardSnap
         .filter(|j| of_down(&j.broker) || of_mute(&j.broker))
         .filter(|j| j.list != DashboardList::Outbox)
     {
-        let same = |j: &DashboardJob| j.detail.summary.job == old.detail.summary.job;
+        let same = |j: &DashboardJob| same_order(&j.detail.summary, &old.detail.summary);
         let ended = old.list == DashboardList::History && !gave_back(old);
         let known = snap.jobs.iter().position(|j| same(j) && !gave_back(j));
         let moved = snap.jobs.iter().position(|j| same(j) && gave_back(j));

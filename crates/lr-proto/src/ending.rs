@@ -34,10 +34,16 @@ pub fn ending_words(detail: &JobDetail) -> Option<String> {
         (JobState::Lost, _) => return reason.map(|code| ended("lost", code)),
         (JobState::Queued | JobState::Running, _) => return None,
     };
+    let text = detail
+        .cancel_text
+        .as_deref()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty());
     match (reason, canceller(reason, by)) {
-        (Some(code @ ReasonCode::CancelledByUser), Some(who)) => {
-            Some(format!("{verb} by {who} ({code})"))
-        }
+        (Some(code @ ReasonCode::CancelledByUser), Some(who)) => Some(match text {
+            Some(text) => format!("{verb} by {who}: {text} ({code})"),
+            None => format!("{verb} by {who} ({code})"),
+        }),
         (Some(code), Some(who)) => Some(format!("{verb} by {who}: {} ({code})", code.words())),
         (Some(code), None) => Some(ended(verb, code)),
         (None, Some(who)) => Some(format!("{verb} by {who}")),
