@@ -173,7 +173,8 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
     let listeners = vec![parts.admin_ipc.clone(), parts.admin.ipc.clone()];
     let admin_ipc: Arc<dyn Listener> = parts.admin_ipc;
     let stop = parts.admin.stop.clone();
-    let admin_task = tokio::spawn(admin::serve(admin_ipc, parts.admin));
+    let clock = parts.admin.clock.clone();
+    let admin_task = tokio::spawn(admin::serve(admin_ipc, parts.admin, clock));
     Ok(Running {
         tasks: vec![broker_task],
         admin: Some(admin_task),

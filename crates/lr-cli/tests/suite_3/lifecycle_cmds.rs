@@ -1,3 +1,5 @@
+use lr_abstractions::fakes::ManualClock;
+use lr_core::Timestamp;
 use crate::common::TempDir;
 use async_trait::async_trait;
 use lr_abstractions::{Listener, Peer};
@@ -51,7 +53,8 @@ async fn a_broker_that_stops_before_answering_counts_as_stopped() {
     let api = Arc::new(ExitsBeforeAnswering {
         asked: asked.clone(),
     });
-    let server = tokio::spawn(serve(listener, api));
+    let clock = Arc::new(ManualClock::new(Timestamp(1)));
+    let server = tokio::spawn(serve(listener, api, clock));
     let exit = tokio::spawn(async move {
         asked.notified().await;
         server.abort();

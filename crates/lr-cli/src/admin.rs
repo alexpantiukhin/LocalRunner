@@ -3,7 +3,7 @@
 //! local IPC from a kernel-identified OS user is refused before any command is read.
 
 use async_trait::async_trait;
-use lr_abstractions::{Frame, Listener, Peer, PeerAccess, Transport};
+use lr_abstractions::{Clock, Frame, Listener, Peer, PeerAccess, Transport};
 use lr_core::Endpoint;
 use lr_proto::{
     decode, receive, AdminReply, AdminRequest, IpcChannel, IpcOpen, IpcOpenReply, PeerKind,
@@ -25,7 +25,7 @@ pub trait AdminApi: Send + Sync {
 
 /// Serves the admin channel on `listener` until it closes, then lets every connection send the
 /// reply it is working on, closes them and returns. Dropping the future cuts them at once.
-pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>)
+pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>, _clock: Arc<dyn Clock>)
 where
     L: Listener + ?Sized + 'static,
     A: AdminApi + ?Sized + 'static,

@@ -471,7 +471,7 @@ async fn admin_call(net: &FakeNetwork, peer: Peer) -> Option<AdminReply> {
 #[tokio::test]
 async fn admin_command_over_network_not_accepted() {
     let clock = Arc::new(ManualClock::new(Timestamp(1)));
-    let net = FakeNetwork::new(clock);
+    let net = FakeNetwork::new(clock.clone());
     let server_peer = Peer {
         endpoint: Endpoint::Ipc {
             os_user: "owner".into(),
@@ -481,7 +481,7 @@ async fn admin_command_over_network_not_accepted() {
     };
     let listener = Arc::new(net.listen("admin", server_peer));
     let api = Arc::new(Recorder::default());
-    tokio::spawn(serve(listener, api.clone()));
+    tokio::spawn(serve(listener, api.clone(), clock));
 
     let remote = Peer {
         endpoint: Endpoint::Addr("10.0.0.9".parse().unwrap()),
