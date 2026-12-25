@@ -1,6 +1,6 @@
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, install_service, install_service_no_start, install_service_undo,
-    start_service, task_name, uninstall_service, AutostartInputs, Entry, ServiceInputs,
+    start_service, task_name, uninstall_service, AutostartInputs, Entry, ServiceInputs, definition_owner, owned_by_another,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::{
@@ -19,6 +19,7 @@ fn inputs(os: Os) -> ServiceInputs {
         root: PathBuf::from("/var/lib/al-localrunner"),
         configs: PathBuf::from("/home/alex/.local/share/al-localrunner"),
         user: "alex".into(),
+        owner: Some(PathBuf::from("/home/alex/.local/share/al-localrunner")),
     }
 }
 
@@ -2397,4 +2398,64 @@ fn start_service_starts_only_the_broker_service() {
         mac[0].starts_with("launchctl bootstrap system /Library/LaunchDaemons/"),
         "{mac:?}"
     );
+}
+
+fn broker_definition(os: Os, owner: Option<&str>) -> String {
+    let plan = install_service(&ServiceInputs {
+        owner: owner.map(PathBuf::from),
+        ..inputs(os)
+    });
+    match os {
+        Os::Windows => plan
+            .iter()
+            .find_map(|a| match a {
+                Action::Run { args, .. } if args.first().is_some_and(|w| w == "create") => {
+                    let at = args.iter().position(|w| w == "DisplayName=")?;
+                    args.get(at + 1).cloned()
+                }
+                _ => None,
+            })
+            .unwrap(),
+        _ => written(&plan).pop().unwrap().1,
+    }
+}
+
+#[test]
+fn the_broker_service_definition_names_the_installation_that_installed_it() {
+    let dir = "/home/al ex/state & <more>";
+    for os in ALL {
+        let named = broker_definition(os, Some(dir));
+        assert_eq!(
+            definition_owner(os, &named).as_deref(),
+            Some(dir),
+            "{os:?}: {named}"
+        );
+        let plain = broker_definition(os, None);
+        assert_eq!(definition_owner(os, &plain), None, "{os:?}: {plain}");
+    }
+}
+
+#[test]
+fn only_a_definition_that_names_another_state_directory_is_foreign() {
+    let mine = Path::new("/home/alex/.local/share/al-localrunner");
+    let other = "/home/bob/.local/share/al-localrunner";
+    for os in ALL {
+        let theirs = broker_definition(os, Some(other));
+        assert!(owned_by_another(os, Some(&theirs), mine), "{os:?}");
+        let own = broker_definition(os, mine.to_str());
+        assert!(!owned_by_another(os, Some(&own), mine), "{os:?}");
+        let old = broker_definition(os, None);
+        assert!(!owned_by_another(os, Some(&old), mine), "{os:?}");
+        assert!(!owned_by_another(os, None, mine), "{os:?}");
+    }
+    let unit = "[Service]\nExecStart=\"/usr/local/libexec/al-localrunner/localrunner\" \"broker\" \"run\" \"--service\" \"--state-dir\" \"/var/lib/al-localrunner\"\n";
+    assert!(!owned_by_another(Os::Linux, Some(unit), mine));
+    assert!(!owned_by_another(
+        Os::Windows,
+        Some("Al.LocalRunner broker"),
+        mine
+    ));
+    let windows = broker_definition(Os::Windows, Some(r"C:\Users\Alex\AppData\Local\Al.LocalRunner"));
+    let same = Path::new(r"c:\users\alex\appdata\local\al.localrunner\");
+    assert!(!owned_by_another(Os::Windows, Some(&windows), same));
 }

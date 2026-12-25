@@ -23,6 +23,21 @@ pub struct ServiceInputs {
     pub configs: PathBuf,
     /// The OS user who installs: listed in `[[local_user]]`, a member of the socket group.
     pub user: String,
+    /// State directory of the installing installation, written into the service definition;
+    /// `None` when it is no initialised installation.
+    pub owner: Option<PathBuf>,
+}
+
+/// The state directory the broker service definition names: the systemd unit, the launchd plist
+/// or the display name of the Windows service. `None` when it names none.
+pub fn definition_owner(_os: Os, _definition: &str) -> Option<String> {
+    None
+}
+
+/// Whether the broker service of `definition` belongs to another installation than the one in
+/// `state`; never when the definition cannot be read or names no installation.
+pub fn owned_by_another(_os: Os, _definition: Option<&str>, _state: &Path) -> bool {
+    false
 }
 
 fn s(p: &Path) -> String {

@@ -165,8 +165,41 @@ struct Case {
     starts_answer: bool,
     update: Option<Update>,
     events: Arc<Mutex<Vec<String>>>,
-    roles_file: &'static str,
+    owner: Owner,
     env: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Unknown,
+    This,
+    Another,
+}
+
+fn service_definition(owner: Owner, layout: &lr_cli::paths::Layout) -> Option<String> {
+    let state = match owner {
+        Owner::Unknown => return None,
+        Owner::This => layout.root.clone(),
+        Owner::Another => layout.root.join("another"),
+    };
+    let os = Os::current();
+    let plan = lr_cli::os_service::plans::install_service(&lr_cli::os_service::plans::ServiceInputs {
+        os,
+        exe: "localrunner".into(),
+        binary: "service/localrunner".into(),
+        root: "service".into(),
+        configs: state.clone(),
+        user: "alex".into(),
+        owner: Some(state),
+    });
+    plan.into_iter().find_map(|a| match a {
+        Action::WriteFile { contents, .. } => Some(contents),
+        Action::Run { args, .. } if args.first().is_some_and(|w| w == "create") => {
+            let at = args.iter().position(|w| w == "DisplayName=")?;
+            args.get(at + 1).cloned()
+        }
+        _ => None,
+    })
 }
 
 struct Outcome {
@@ -193,15 +226,13 @@ struct Outcome {
 async fn run(case: Case) -> Outcome {
     let dir = TempDir::new("upgrade");
     let layout = with_runner(&dir);
-    if !case.roles_file.is_empty() {
-        std::fs::write(layout.root.join("roles"), case.roles_file).unwrap();
-    }
     for name in &case.running.runners {
         std::fs::create_dir_all(layout.runner_dir(name)).unwrap();
     }
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.env = case.env.clone();
+    roles.definition = service_definition(case.owner, &layout);
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
@@ -360,7 +391,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         starts_answer: false,
         update: None,
         events: Arc::default(),
-        roles_file: "",
+        owner: Owner::Unknown,
         env: Vec::new(),
     }
 }
@@ -2798,10 +2829,10 @@ async fn a_node_without_a_hub_is_told_to_run_doctor_as_an_administrator() {
     assert!(said.contains("while the hub runs"), "{said}");
 }
 
-fn installed_service_case(roles_file: &'static str) -> Case {
+fn installed_service_case(owner: Owner) -> Case {
     let mut c = whole_node_case();
     c.broker_service = true;
-    c.roles_file = roles_file;
+    c.owner = owner;
     c
 }
 
@@ -2813,7 +2844,7 @@ async fn the_broker_service_of_another_installation_is_only_named() {
         ("0.1.0 (protocol 1.0)", "0.2.0 (protocol 2.0)"),
         ("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
     ] {
-        let mut c = installed_service_case("hub\nrunner\n");
+        let mut c = installed_service_case(Owner::Another);
         (c.old, c.new) = (Some(old), new);
         let o = run(c).await;
         assert!(o.result.is_ok(), "{:?}", o.result);
@@ -2839,8 +2870,8 @@ async fn the_broker_service_of_another_installation_is_only_named() {
 #[tokio::test(start_paused = true)]
 async fn the_broker_service_of_this_installation_is_offered_an_update() {
     use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
-    for roles_file in ["broker\nhub\nrunner\n", ""] {
-        let o = run(installed_service_case(roles_file)).await;
+    for owner in [Owner::This, Owner::Unknown] {
+        let o = run(installed_service_case(owner)).await;
         assert!(
             o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
             "{:?}",

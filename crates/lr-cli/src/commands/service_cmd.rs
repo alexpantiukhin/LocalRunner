@@ -93,6 +93,7 @@ pub fn install_service_plan_with(layout: &Layout, no_start: bool) -> Result<Vec<
         root: service_root(),
         configs: layout.config.clone(),
         user: original_user()?,
+        owner: None,
     };
     Ok(if no_start {
         plans::install_service_no_start(&inputs)

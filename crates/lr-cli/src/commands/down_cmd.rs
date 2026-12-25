@@ -491,6 +491,10 @@ pub trait Roles: Send + Sync {
     async fn stop_broker(&self) -> Result<Option<Vec<String>>, String>;
     /// Whether the broker runs under the OS service manager.
     fn broker_is_service(&self) -> bool;
+    /// The definition of the installed broker service, when it can be read.
+    fn broker_service_definition(&self) -> Option<String> {
+        None
+    }
     /// Prints an error line of the report of `down`.
     fn say_err(&self, line: &str) {
         eprintln!("{line}");

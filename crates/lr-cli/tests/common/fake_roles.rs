@@ -72,6 +72,8 @@ pub struct FakeRoles {
     pub unmanaged: Registrations,
     /// Whether the registrations were asked for with a running hub.
     pub unmanaged_asked: Mutex<Vec<bool>>,
+    /// The definition of the installed broker service.
+    pub definition: Option<String>,
     /// The environment of the shell.
     pub env: Vec<(String, String)>,
     /// What the roles were told, in order; shared with the other fakes of a test.
@@ -123,6 +125,7 @@ impl FakeRoles {
             link_asked: AtomicUsize::new(0),
             unmanaged: Registrations::Known(Vec::new()),
             unmanaged_asked: Mutex::default(),
+            definition: None,
             env: Vec::new(),
             events: Arc::default(),
             agrees: true,
@@ -181,6 +184,10 @@ impl Roles for FakeRoles {
 
     async fn dashboard_running(&self) -> bool {
         self.dashboard
+    }
+
+    fn broker_service_definition(&self) -> Option<String> {
+        self.definition.clone()
     }
 
     fn env(&self, name: &str) -> Option<String> {

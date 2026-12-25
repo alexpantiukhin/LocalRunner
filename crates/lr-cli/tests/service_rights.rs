@@ -32,30 +32,26 @@ const INSTALL: &str =
     "broker install-service needs administrator rights (run it elevated or with sudo)";
 const OFF: &str = "autostart off broker needs administrator rights (run it elevated or with sudo)";
 
-struct Applies(bool);
-
-impl System for Applies {
-    fn apply(&self, _action: &Action) -> Result<(), String> {
-        match self.0 {
-            true => Ok(()),
-            false => Err("refused".into()),
-        }
-    }
-}
-
 #[test]
-fn installing_the_broker_service_records_the_broker_role() {
-    use lr_cli::commands::service_cmd::{install_service_on, install_service_plan};
-    use lr_cli::init::{roles, NodeRole};
-    let dir = TempDir::new("record-broker");
+fn the_service_names_only_an_initialised_installation() {
+    use lr_cli::commands::service_cmd::install_service_plan;
+    use lr_cli::os_service::plans::definition_owner;
+    let dir = TempDir::new("service-owner");
     let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
     std::fs::create_dir_all(&layout.root).unwrap();
+    let owner = || {
+        let plan = install_service_plan(&layout).unwrap();
+        plan.iter().find_map(|a| match a {
+            Action::WriteFile { contents, .. } => definition_owner(Os::current(), contents),
+            Action::Run { args, .. } => args
+                .iter()
+                .find_map(|w| definition_owner(Os::current(), w)),
+            _ => None,
+        })
+    };
+    assert_eq!(owner(), None);
     std::fs::write(layout.root.join("roles"), "hub\n").unwrap();
-    let plan = install_service_plan(&layout).unwrap();
-    assert!(install_service_on(&Applies(false), &layout, &plan, &[]).is_err());
-    assert_eq!(roles(&layout), [NodeRole::Hub]);
-    install_service_on(&Applies(true), &layout, &plan, &[]).unwrap();
-    assert_eq!(roles(&layout), [NodeRole::Hub, NodeRole::Broker]);
+    assert_eq!(owner(), Some(layout.root.display().to_string()));
 }
 
 #[test]
