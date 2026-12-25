@@ -61,6 +61,33 @@ pub(crate) fn descendants(roots: &[(u32, u64)]) -> Vec<(u32, u64)> {
     found
 }
 
+/// Kills the running descendants of the process `pid`, found by parent links, and not `pid` itself:
+/// the caller ends it afterwards and reaps it only then, so that its pid cannot be reused
+/// meanwhile. The walk is repeated until it finds nothing new. A descendant whose parent had
+/// already ended is not found.
+pub fn kill_descendants(pid: u32) {
+    let Some(start) = process_start(pid) else {
+        return;
+    };
+    let mut known = vec![(pid, start)];
+    loop {
+        let found: Vec<(u32, u64)> = descendants(&known)
+            .into_iter()
+            .filter(|found| !known.contains(found))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        for &(pid, start) in &found {
+            #[cfg(unix)]
+            os::signal(pid, start, libc::SIGKILL);
+            #[cfg(windows)]
+            os::terminate(pid, start);
+        }
+        known.extend(found);
+    }
+}
+
 /// [`ProcessInspector`] of this machine, by pid and start fingerprint ([`process_start`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OsProcessInspector;

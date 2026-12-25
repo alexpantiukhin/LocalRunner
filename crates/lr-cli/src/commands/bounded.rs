@@ -99,15 +99,7 @@ impl Reading {
 }
 
 fn kill(child: &mut Child) {
-    #[cfg(windows)]
-    if let Ok(taskkill) = crate::os_service::programs::program_path("taskkill") {
-        let _ = Command::new(taskkill)
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    lr_exec::kill_descendants(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
