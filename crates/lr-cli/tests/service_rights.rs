@@ -887,11 +887,16 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
 struct Managers {
     enabled: Vec<&'static str>,
     stopped: bool,
+    state: Option<&'static str>,
 }
 
 impl ServiceProbe for Managers {
     fn system_unit_enabled(&self, unit: &str) -> bool {
         self.enabled.contains(&unit)
+    }
+    fn system_unit_state(&self, unit: &str) -> Option<String> {
+        let state = self.state.unwrap_or("enabled");
+        self.enabled.contains(&unit).then(|| state.to_string())
     }
     fn system_unit_running(&self, _unit: &str) -> Option<bool> {
         Some(!self.stopped)
@@ -962,6 +967,7 @@ fn autostart_status_line_and_json_name_the_system_unit() {
         let units = Managers {
             enabled: vec![HUB_UNIT],
             stopped,
+            state: None,
         };
         autostart_row("hub", "hub", &Entry::Hub, None, false, &units)
     };
@@ -1049,4 +1055,57 @@ fn autostart_on_refuses_while_a_system_unit_is_enabled_and_off_names_the_one_it_
              starts it"
         )]
     );
+}
+
+#[test]
+fn only_an_enabled_system_unit_counts_as_autostart() {
+    let states = [
+        ("enabled", true),
+        ("enabled-runtime", true),
+        ("static", false),
+        ("alias", false),
+        ("indirect", false),
+        ("generated", false),
+        ("disabled", false),
+        ("", false),
+    ];
+    let dir = TempDir::new("system-unit-state");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    for (state, counts) in states {
+        let probe = Managers {
+            enabled: vec![HUB_UNIT],
+            state: Some(state),
+            ..Managers::default()
+        };
+        let row = autostart_row("hub", "hub", &Entry::Hub, None, false, &probe);
+        assert_eq!(row.kind == "unit", counts, "status of {state:?}");
+        for switch in [Switch::On, Switch::Off] {
+            let said = Mutex::new(Vec::new());
+            let say = |line: &str| said.lock().unwrap().push(line.to_string());
+            let units = Units {
+                probe: &probe,
+                say: &say,
+            };
+            let on = matches!(switch, Switch::On);
+            if on && !counts && cfg!(windows) {
+                continue;
+            }
+            let result = autostart_units(
+                &layout,
+                switch,
+                Some(RoleArg::Hub),
+                None,
+                true,
+                false,
+                &units,
+            );
+            assert_eq!(
+                result.is_err(),
+                on && counts,
+                "{state:?} on={on}: {result:?}"
+            );
+            let named = said.into_inner().unwrap().len();
+            assert_eq!(named, usize::from(!on && counts), "{state:?} on={on}");
+        }
+    }
 }

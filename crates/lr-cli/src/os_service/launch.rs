@@ -48,6 +48,9 @@ pub fn unmanaged_unit(
 pub trait ServiceProbe {
     /// Whether the system manager has `unit` enabled.
     fn system_unit_enabled(&self, unit: &str) -> bool;
+    /// The enablement state the system manager gives `unit` (`enabled`, `static`, ...); `None`
+    /// when it does not say.
+    fn system_unit_state(&self, unit: &str) -> Option<String>;
     /// Whether the system unit runs; `None` when the manager does not say.
     fn system_unit_running(&self, unit: &str) -> Option<bool>;
     /// Whether the unit file of the user manager exists.
@@ -172,6 +175,14 @@ fn succeeded(program: &str, args: &[&str]) -> bool {
 impl ServiceProbe for SystemProbe {
     fn system_unit_enabled(&self, unit: &str) -> bool {
         cfg!(target_os = "linux") && succeeded("systemctl", &["is-enabled", "--quiet", unit])
+    }
+
+    fn system_unit_state(&self, unit: &str) -> Option<String> {
+        let out = std::process::Command::new("systemctl")
+            .args(["is-enabled", unit])
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
     fn system_unit_running(&self, unit: &str) -> Option<bool> {
