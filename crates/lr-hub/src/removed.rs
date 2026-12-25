@@ -129,6 +129,28 @@ pub struct Replacement {
     pub brokers: Option<Vec<Stage>>,
     /// The rules with a removed key by their place in the file, from 1, and their stages.
     pub rules: Vec<(usize, Vec<Stage>)>,
+    /// The command that writes these stages.
+    pub command: String,
+}
+
+fn command(
+    brokers: Option<&[Stage]>,
+    rules: &[(usize, Vec<Stage>)],
+    names: &[(Option<String>, OldKeys)],
+) -> String {
+    let mut command = "localrunner policy set-broker-stages".to_string();
+    let typed = |stages: &[Stage]| format!("\"{}\"", stages_toml(stages).replace('"', "'"));
+    if let Some(stages) = brokers {
+        command.push_str(&format!(" {}", typed(stages)));
+    }
+    for (number, stages) in rules {
+        let rule = match names[number - 1].0.as_deref().filter(|n| types_as_is(n)) {
+            Some(name) => format!("--rule {name}"),
+            None => format!("--rule-number {number}"),
+        };
+        command.push_str(&format!(" {rule} {}", typed(stages)));
+    }
+    command
 }
 
 /// What replaces the removed keys of a file; `None` when it has none. `stages` is the list
@@ -139,16 +161,18 @@ pub(crate) fn replacement(
     stages: Option<&[Stage]>,
 ) -> Option<Replacement> {
     let top = Equivalent::of(stages).with(brokers);
-    let found = Replacement {
-        brokers: (!brokers.names().is_empty()).then(|| top.stages()),
-        rules: rules
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, old))| !old.names().is_empty())
-            .map(|(index, (_, old))| (index + 1, top.clone().with(old).stages()))
-            .collect(),
-    };
-    (found.brokers.is_some() || !found.rules.is_empty()).then_some(found)
+    let of_brokers = (!brokers.names().is_empty()).then(|| top.stages());
+    let of_rules: Vec<(usize, Vec<Stage>)> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, old))| !old.names().is_empty())
+        .map(|(index, (_, old))| (index + 1, top.clone().with(old).stages()))
+        .collect();
+    (of_brokers.is_some() || !of_rules.is_empty()).then(|| Replacement {
+        command: command(of_brokers.as_deref(), &of_rules, rules),
+        brokers: of_brokers,
+        rules: of_rules,
+    })
 }
 
 /// Why a file with removed keys is refused, with the stages of `replacement` that do the same.
@@ -159,13 +183,10 @@ pub(crate) fn refusal(
 ) -> String {
     let mut found = Vec::new();
     let mut instead = String::new();
-    let mut command = "localrunner policy set-broker-stages".to_string();
-    let typed = |list: &str| format!("\"{}\"", list.replace('"', "'"));
     if let Some(stages) = &replacement.brokers {
         let list = stages_toml(stages);
         found.push(format!("[brokers] {}", brokers.names().join(", ")));
         instead.push_str(&format!("  [brokers] stage = {list}\n"));
-        command.push_str(&format!(" {}", typed(&list)));
     }
     for (number, stages) in &replacement.rules {
         let (name, old) = &rules[number - 1];
@@ -176,14 +197,10 @@ pub(crate) fn refusal(
             old.names().join(", ")
         ));
         instead.push_str(&format!("  [[brokers.rule]] {shown}: stage = {list}\n"));
-        let rule = match name.as_deref().filter(|n| types_as_is(n)) {
-            Some(name) => format!("--rule {name}"),
-            None => format!("--rule-number {number}"),
-        };
-        command.push_str(&format!(" {rule} {}", typed(&list)));
     }
     format!(
-        "{}: removed, brokers are compared by stages. The same choice as stages:\n{instead}Edit the file or run:\n  {command}",
-        found.join("; ")
+        "{}: removed, brokers are compared by stages. The same choice as stages:\n{instead}Edit the file or run:\n  {}",
+        found.join("; "),
+        replacement.command
     )
 }

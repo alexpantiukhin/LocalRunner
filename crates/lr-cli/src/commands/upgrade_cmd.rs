@@ -19,7 +19,8 @@ use super::upgrade_pool::{
     Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use super::upgrade_settings::{
-    config_refusals, restore, rewrite, BrokerSettings, CheckedRoles, Settings,
+    config_refusals, not_rewritten, rewrite, service_refusals, BrokerSettings, CheckedRoles,
+    Settings,
 };
 use crate::config_edit::{needs_rights, Change};
 use crate::init::NodeRole;
@@ -525,6 +526,10 @@ impl Job<'_> {
                     roles.say(FOREIGN_BROKER_SERVICE);
                 }
                 if !self.dry_run && self.service_update_agreed(roles, console) {
+                    let settings = service_refusals(roles, &self.new.text);
+                    if tell_refusals(roles, &settings) {
+                        return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
+                    }
                     update_service(roles, &installed).await;
                 }
                 return Ok(0);
@@ -599,14 +604,8 @@ impl Job<'_> {
             println!("dashboard: stops with the hub and starts again with a new link (the old link stops working)");
         }
         let settings = self.check_settings(roles);
-        if let Some(line) = &settings.unchecked {
-            roles.say(line);
-        }
-        if !settings.refusals.is_empty() {
-            for line in &settings.refusals {
-                roles.say(&format!("error: {line}"));
-            }
-            return Err("a role would not start on the new version; fix its configuration first: nothing replaced".into());
+        if tell_refusals(roles, &settings) {
+            return Err(WOULD_NOT_START.into());
         }
         if let Some(change) = &settings.rewrite {
             roles.say(&format!(
@@ -668,19 +667,20 @@ impl Job<'_> {
             }
             return Ok(1);
         }
-        let replaced = self
-            .replace(
-                roles,
-                system,
-                &copies,
-                settings.rewrite.as_ref(),
-                &installed,
-            )
-            .await;
+        let replaced = match self.unchanged_settings(roles, &settings) {
+            Ok(()) => replace_binary(system, &copies).await,
+            Err(why) => Err(why),
+        };
+        let new_starts = replaced.is_ok()
+            || installed_version(&installed).is_some_and(|v| v.text == self.new.text);
+        let policy_written = match &settings.rewrite {
+            Some(change) if new_starts => write_policy(roles, change),
+            _ => true,
+        };
         if agreed && replaced.is_ok() {
             update_service(roles, &installed).await;
         }
-        let mut code = 0;
+        let mut code = i32::from(!policy_written);
         let mut started_any = false;
         for role in again {
             let up = up_with_services(
@@ -700,6 +700,10 @@ impl Job<'_> {
                 roles.say_err(&warning);
             }
         }
+        let names: Vec<String> = services.iter().cloned().collect();
+        if replaced.is_err() && !names.is_empty() {
+            roles.start_runner_services(&names, &installed).await;
+        }
         replaced?;
         let dashboard_line = match dashboard_was_running && !self.dry_run {
             false => None,
@@ -717,7 +721,6 @@ impl Job<'_> {
                 ),
             }),
         };
-        let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() {
             true => Vec::new(),
             false => roles.start_runner_services(&names, &installed).await,
@@ -749,6 +752,15 @@ impl Job<'_> {
                     left.iter().cloned().collect::<Vec<_>>().join(", ")
                 ),
             ),
+        }
+        if !policy_written {
+            summary.line(
+                Level::Fail,
+                format!(
+                    "upgraded to {}, but the hub policy was not rewritten: the hub needs the command printed above",
+                    self.new.text
+                ),
+            );
         }
         for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
@@ -840,34 +852,23 @@ impl Job<'_> {
         )
     }
 
-    /// Writes the new hub policy when there is one, then replaces the binaries. After a failed
-    /// replacement the old policy is back, unless the hub would start from the new binary.
-    async fn replace(
-        &self,
-        roles: &dyn Roles,
-        system: &dyn System,
-        copies: &[Action],
-        policy: Option<&Change>,
-        installed: &Path,
-    ) -> Result<(), String> {
-        let Some(change) = policy else {
-            return replace_binary(system, copies).await;
-        };
-        let backup = rewrite(change).map_err(|e| format!("{e}: nothing replaced"))?;
-        let replaced = replace_binary(system, copies).await;
-        let old_starts = || installed_version(installed).is_none_or(|v| v.text != self.new.text);
-        if replaced.is_err() && old_starts() {
-            if let Err(e) = restore(change, &backup) {
-                roles.say_err(&format!("warn  {e}"));
+    /// Checks every settings file again after the wait for the jobs, against `shown`, what the
+    /// user agreed to.
+    fn unchanged_settings(&self, roles: &dyn Roles, shown: &Settings) -> Result<(), String> {
+        let now = self.check_settings(roles);
+        if !now.refusals.is_empty() {
+            for line in &now.refusals {
+                roles.say(&format!("error: {line}"));
             }
-            return replaced;
+            return Err(WOULD_NOT_START.into());
         }
-        roles.say(&format!(
-            "hub policy: {} rewritten; the old file is kept as {}",
-            change.path.display(),
-            backup.display()
-        ));
-        replaced
+        if now.rewrite != shown.rewrite {
+            return Err(format!(
+                "{} was changed after `upgrade` showed what it writes there: nothing replaced; run `upgrade` again",
+                self.layout.config_file("hub-policy.toml").display()
+            ));
+        }
+        Ok(())
     }
 
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
@@ -1127,6 +1128,37 @@ impl Job<'_> {
             return Err("the hub or the broker did not stop: nothing replaced; start them with `localrunner up`".into());
         }
         Ok(true)
+    }
+}
+
+const WOULD_NOT_START: &str =
+    "a role would not start on the new version; fix its configuration first: nothing replaced";
+
+fn tell_refusals(roles: &dyn Roles, settings: &Settings) -> bool {
+    if let Some(line) = &settings.unchecked {
+        roles.say(line);
+    }
+    for line in &settings.refusals {
+        roles.say(&format!("error: {line}"));
+    }
+    !settings.refusals.is_empty()
+}
+
+/// Writes the hub policy for the new hub; `false` when that failed, with the way out printed.
+fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
+    match rewrite(change) {
+        Ok(backup) => {
+            roles.say(&format!(
+                "hub policy: {} rewritten; the old file is kept as {}",
+                change.path.display(),
+                backup.display()
+            ));
+            true
+        }
+        Err(why) => {
+            roles.say_err(&not_rewritten(change, &why));
+            false
+        }
     }
 }
 

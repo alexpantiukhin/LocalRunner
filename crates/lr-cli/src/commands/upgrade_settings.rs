@@ -156,24 +156,28 @@ pub fn rewrite(change: &Change) -> Result<PathBuf, String> {
     let now = std::fs::read_to_string(&change.path).map_err(|e| format!("{path}: {e}"))?;
     if now != change.before {
         return Err(format!(
-            "{path} was changed after the upgrade showed what it writes there, so it was left alone; run `upgrade` again"
+            "{path} was changed after `upgrade` showed what it writes there, so it was left alone"
         ));
     }
     write(change, &lr_exec::SystemClock)
 }
 
-/// Puts the file `backup` keeps back in place of what [`rewrite`] wrote.
-pub fn restore(change: &Change, backup: &Path) -> Result<(), String> {
+/// What to do about `change` that was not written for the reason `why`, after the binary was
+/// replaced: the file, where a backup is, and the command that writes the same stages.
+pub fn not_rewritten(change: &Change, why: &str) -> String {
     let path = change.path.display();
-    let fail = |why: String| {
-        format!(
-            "{path} was not put back ({why}): the old version needs the file kept as {}",
-            backup.display()
-        )
+    let command = match lr_hub::removed_key_stages(&change.before) {
+        Ok(Some(found)) => found.command,
+        _ => "localrunner policy set-broker-stages".into(),
     };
-    let now = std::fs::read_to_string(&change.path).map_err(|e| fail(e.to_string()))?;
-    if now != change.after {
-        return Err(fail("it was changed meanwhile".into()));
-    }
-    std::fs::rename(backup, &change.path).map_err(|e| fail(e.to_string()))
+    format!(
+        "hub policy: {path} was not rewritten: {why}\nThe new hub does not start with the removed keys. A backup, when one was made, is {path}.bak-<time>. Write the stages, then start the hub with `localrunner up hub`:\n  {command}"
+    )
+}
+
+/// The files of the broker service alone, for an update of nothing but that service.
+pub fn service_refusals(roles: &dyn Roles, new: &str) -> Settings {
+    let mut out = Settings::default();
+    out.check_service(roles, new);
+    out
 }
