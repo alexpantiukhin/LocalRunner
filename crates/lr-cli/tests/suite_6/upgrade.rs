@@ -3563,3 +3563,37 @@ async fn a_policy_moved_to_stages_during_the_replacement_is_kept_and_is_no_failu
     assert_eq!(o.result, Ok(0));
     assert!(o.said_err.is_empty(), "{:?}", o.said_err);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_that_replaced_nothing_starts_the_dashboard_again() {
+    for (copy_fails, dashboard_fails, line) in [
+        (false, false, "dashboard: started again"),
+        (true, false, "dashboard: started again"),
+        (
+            true,
+            true,
+            "dashboard: not started again (the port is busy)",
+        ),
+    ] {
+        let mut c = policy_case(OLD_POLICY);
+        c.dashboard = true;
+        c.dashboard_fails = dashboard_fails;
+        c.copy_fails = copy_fails;
+        if !copy_fails {
+            c.changed_at_stop = Some(("policy.toml".into(), "nonsense = 1\n".into()));
+        }
+        let o = run(c).await;
+        assert!(o.result.is_err(), "{:?}", o.result);
+        assert_eq!(o.dashboard_starts, 1, "the copy fails: {copy_fails}");
+        assert!(o.said.iter().any(|l| l.contains(line)), "{:?}", o.said);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_that_replaced_nothing_starts_no_dashboard_when_none_ran() {
+    let mut c = policy_case(OLD_POLICY);
+    c.copy_fails = true;
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(o.dashboard_starts, 0);
+}
