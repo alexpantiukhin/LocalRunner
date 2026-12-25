@@ -22,6 +22,18 @@ impl CpuHeld {
         self.held_ms >= 1_000 && self.held_ms.saturating_mul(20) >= self.run_ms
     }
 
+    /// The times of two parts of one job together; a part that was not measured adds nothing.
+    pub fn add(a: Option<CpuHeld>, b: Option<CpuHeld>) -> Option<CpuHeld> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(CpuHeld {
+                held_ms: a.held_ms.saturating_add(b.held_ms),
+                run_ms: a.run_ms.saturating_add(b.run_ms),
+                cores: b.cores,
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// The quota and the times, as `(6 cores) for 4.6 s of 12 s`.
     pub fn span(&self) -> String {
         let unit = if self.cores == 1.0 { "core" } else { "cores" };
@@ -66,6 +78,18 @@ mod tests {
         assert!(!held(999, 1_000, 6.0).noticeable());
         assert!(!held(1_000, 20_001, 6.0).noticeable());
         assert!(!held(0, 0, 6.0).noticeable());
+    }
+
+    #[test]
+    fn the_parts_of_a_job_add_up() {
+        let part = |held_ms, run_ms| Some(held(held_ms, run_ms, 2.0));
+        assert_eq!(CpuHeld::add(None, part(600, 5_000)), part(600, 5_000));
+        assert_eq!(CpuHeld::add(part(600, 5_000), None), part(600, 5_000));
+        assert_eq!(
+            CpuHeld::add(part(600, 5_000), part(500, 6_000)),
+            part(1_100, 11_000)
+        );
+        assert_eq!(CpuHeld::add(None, None), None);
     }
 
     #[test]

@@ -1,5 +1,4 @@
 use lr_abstractions::{ceiling_rule, Enforce, Exceeded, LimitedResource, ResourceLimits};
-use lr_core::CpuHeld;
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 
@@ -277,18 +276,6 @@ pub(crate) fn kill_line(ex: &Exceeded) -> String {
         ex.peak_mb,
         rule_clause(ex, key)
     )
-}
-
-/// The line at the end of the log of a job that was at its CPU quota for a noticeable time;
-/// `estimate` when the time comes from the CPU time used, not from the kernel's count.
-pub(crate) fn cpu_line(held: &CpuHeld, estimate: bool) -> String {
-    let span = held.span();
-    let what = if estimate {
-        format!("ran at its CPU quota {span} (an estimate)")
-    } else {
-        format!("held back by the CPU quota {span}")
-    };
-    format!("localrunner: {what}; raise cpu in the profile or lower the parallelism\n")
 }
 
 pub(crate) fn timeout_line(limit: std::time::Duration) -> String {
@@ -593,23 +580,6 @@ mod tests {
         );
         limits.mode = Enforce::Off;
         assert!(scope_properties(&limits, &all).is_empty());
-    }
-
-    #[test]
-    fn the_cpu_line_says_what_the_os_knows() {
-        let held = CpuHeld {
-            held_ms: 12_000,
-            run_ms: 80_000,
-            cores: 6.0,
-        };
-        assert_eq!(
-            cpu_line(&held, false),
-            "localrunner: held back by the CPU quota (6 cores) for 12 s of 80 s; raise cpu in the profile or lower the parallelism\n"
-        );
-        assert_eq!(
-            cpu_line(&held, true),
-            "localrunner: ran at its CPU quota (6 cores) for 12 s of 80 s (an estimate); raise cpu in the profile or lower the parallelism\n"
-        );
     }
 
     #[test]

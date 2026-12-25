@@ -159,8 +159,14 @@ impl Watch {
     pub(crate) fn sample(&mut self, tree: &Tree) -> Sampled {
         let mem = tree.memory_mb();
         let disk = self.probe.poll();
-        self.cpu.observe(self.started.elapsed(), tree.cpu_count());
+        self.sample_cpu(tree);
         self.feed(mem, disk)
+    }
+
+    /// Reads the CPU counter of `tree` outside the periodic sample: before the tree is killed
+    /// and once it is empty, so that the time since the last sample is not lost.
+    pub(crate) fn sample_cpu(&mut self, tree: &Tree) {
+        self.cpu.observe(self.started.elapsed(), tree.cpu_count());
     }
 }
 

@@ -200,6 +200,9 @@ pub(crate) async fn supervise<'a>(
                 run.deadline_done = true;
                 run.decide(Ended::Timeout);
                 run.bound_output();
+                if !run.tree_empty {
+                    watch.sample_cpu(&tree);
+                }
                 tree.kill();
                 run.mark_killed();
             }
@@ -215,12 +218,18 @@ pub(crate) async fn supervise<'a>(
                         run.resend = Some(limits.clock.sleep(RESEND_AFTER));
                     }
                 } else if !run.killed {
+                    if !run.tree_empty {
+                        watch.sample_cpu(&tree);
+                    }
                     tree.kill();
                     run.mark_killed();
                 }
             }
             () = async { run.grace.as_mut().unwrap().await }, if run.grace.is_some() && !run.killed => {
                 run.grace_killed = !run.tree_empty && !tree.is_empty();
+                if !run.tree_empty {
+                    watch.sample_cpu(&tree);
+                }
                 tree.kill();
                 run.mark_killed();
             }
@@ -320,6 +329,7 @@ pub(crate) async fn supervise<'a>(
                 if run.exited && !run.tree_empty {
                     run.tree_empty = tree.is_empty();
                     if run.tree_empty {
+                        watch.sample_cpu(&tree);
                         run.drain_until = Some(Instant::now() + DRAIN_LIMIT);
                     }
                 }

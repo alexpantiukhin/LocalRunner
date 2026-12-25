@@ -475,6 +475,7 @@ pub(crate) struct Scope {
     cpu_capped: bool,
     hold: MemoryHold,
     evidence: Arc<Mutex<MemoryEvidence>>,
+    throttled: Mutex<Option<u64>>,
     stop: Arc<AtomicBool>,
     cleanup: Option<Cleanup>,
 }
@@ -656,6 +657,7 @@ impl Scope {
             cpu_capped: false,
             hold: MemoryHold::Unheld,
             evidence: Arc::default(),
+            throttled: Mutex::default(),
             stop: Arc::default(),
             cleanup: None,
         }
@@ -691,17 +693,23 @@ impl Scope {
     }
 
     /// The quota periods in which the kernel held the scope back, when it has a quota and they
-    /// can be read.
+    /// can be read; what was read last when the scope is gone.
     pub(crate) fn throttled_periods(&self) -> Option<u64> {
         if !self.cpu_capped {
             return None;
         }
-        let text = std::fs::read_to_string(self.dir.join("cpu.stat")).ok()?;
-        text.lines()
-            .find_map(|l| l.strip_prefix("nr_throttled "))?
-            .trim()
-            .parse()
+        let now = std::fs::read_to_string(self.dir.join("cpu.stat"))
             .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix("nr_throttled "))?
+                    .trim()
+                    .parse()
+                    .ok()
+            });
+        let mut last = self.throttled.lock().unwrap_or_else(|e| e.into_inner());
+        *last = now.or(*last);
+        *last
     }
 
     pub(crate) fn memory_hold(&self) -> MemoryHold {
@@ -730,12 +738,14 @@ impl Scope {
 
     /// Whether the scope has no process left (a scope that is gone or never came up has
     /// none); `None` when its processes cannot be read. An empty job cgroup of a delegated
-    /// subtree is removed, after its memory evidence is read once more.
+    /// subtree is removed, after its memory evidence and its throttled periods are read once
+    /// more.
     pub(crate) fn is_empty(&self) -> Option<bool> {
         match procs(&self.dir) {
             Ok(p) if p.is_empty() => {
                 if let Some(cleanup) = self.cleanup {
                     self.refresh_memory();
+                    self.throttled_periods();
                     let _ = cleanup(&self.dir);
                 }
                 Some(true)
@@ -1173,7 +1183,7 @@ mod tests {
         };
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         if !has(&controllers, "cpu") || cores < 2 {
-            panic!("PROBE skipped: {:?} {controllers:?} {cores}", kind());
+            return;
         }
         let burn =
             "for i in 1 2 3 4; do (j=0; while [ $j -lt 400000 ]; do j=$((j+1)); done) & done; wait";
@@ -1200,7 +1210,6 @@ mod tests {
         let outcome = runner.run_job(spec, &Quiet, stop).await;
         let held = outcome.usage.cpu_held.expect("a quota is measured");
         assert!(held.held_ms > 0, "{held:?} {:?}", outcome.state);
-        panic!("PROBE {:?} {held:?} {:?}", kind(), outcome.state);
     }
 
     #[test]

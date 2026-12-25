@@ -23,7 +23,6 @@ pub(crate) enum CpuCount {
 /// of what the quota allows.
 pub(crate) struct CpuMeter {
     cores: Option<f64>,
-    seen: bool,
     run: Duration,
     held: Duration,
     window_start: Duration,
@@ -42,7 +41,6 @@ impl CpuMeter {
             .filter(|cores| *cores < logical as f64);
         CpuMeter {
             cores,
-            seen: false,
             run: Duration::ZERO,
             held: Duration::ZERO,
             window_start: Duration::ZERO,
@@ -52,7 +50,7 @@ impl CpuMeter {
     }
 
     /// Takes the counter read `elapsed` after the start of the step; `None` when it could not
-    /// be read.
+    /// be read: the time still counts into the run.
     pub(crate) fn observe(&mut self, elapsed: Duration, count: Option<CpuCount>) {
         let Some(cores) = self.cores else {
             return;
@@ -61,7 +59,6 @@ impl CpuMeter {
         let Some(count) = count else {
             return;
         };
-        self.seen = true;
         match count {
             CpuCount::Throttled(periods) => {
                 let new = periods.saturating_sub(self.throttled);
@@ -83,26 +80,15 @@ impl CpuMeter {
         }
     }
 
-    /// The time at the quota so far, `None` without a quota or a readable counter.
+    /// The time at the quota so far, `None` without a quota; the run includes the time in which
+    /// no counter could be read.
     pub(crate) fn total(&self) -> Option<CpuHeld> {
-        let cores = self.cores.filter(|_| self.seen)?;
+        let cores = self.cores?;
         Some(CpuHeld {
             held_ms: self.held.min(self.run).as_millis() as u64,
             run_ms: self.run.as_millis() as u64,
             cores: cores as f32,
         })
-    }
-}
-
-/// The times of two steps together.
-pub(crate) fn add(a: Option<CpuHeld>, b: Option<CpuHeld>) -> Option<CpuHeld> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(CpuHeld {
-            held_ms: a.held_ms + b.held_ms,
-            run_ms: a.run_ms + b.run_ms,
-            cores: b.cores,
-        }),
-        (a, b) => a.or(b),
     }
 }
 
@@ -222,23 +208,8 @@ mod tests {
         unread.observe(ms(30_000), None);
         let mut held = CpuMeter::new(&quota(2000), 4);
         held.observe(ms(1200), Some(CpuCount::Throttled(12)));
-        let job = add(unread.total(), held.total()).unwrap();
+        let job = CpuHeld::add(unread.total(), held.total()).unwrap();
         assert_eq!((job.held_ms, job.run_ms), (1200, 31_200));
         assert!(!job.noticeable());
-    }
-
-    #[test]
-    fn the_steps_of_a_job_add_up() {
-        let step = |held_ms, run_ms| {
-            Some(CpuHeld {
-                held_ms,
-                run_ms,
-                cores: 2.0,
-            })
-        };
-        assert_eq!(add(None, step(600, 5000)), step(600, 5000));
-        assert_eq!(add(step(600, 5000), None), step(600, 5000));
-        assert_eq!(add(step(600, 5000), step(500, 6000)), step(1100, 11_000));
-        assert_eq!(add(None, None), None);
     }
 }

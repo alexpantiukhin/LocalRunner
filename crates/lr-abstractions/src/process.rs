@@ -113,7 +113,8 @@ pub struct Usage {
     pub peak_mem_mb: Option<u64>,
     /// Peak size of the job directories, MB.
     pub peak_disk_mb: Option<u64>,
-    /// How long the job ran against its CPU quota, when that was noticeable.
+    /// How long the job ran against its CPU quota, as measured; whether it is worth reporting is
+    /// judged once over the whole job ([`lr_core::CpuHeld::noticeable`]).
     pub cpu_held: Option<lr_core::CpuHeld>,
 }
 
