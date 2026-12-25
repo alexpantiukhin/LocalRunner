@@ -33,6 +33,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
             offset: Some(40),
             mine: true,
             kind: Some(RunKind::Slot),
+            skip_moved: true,
         }),
         ReadRequest::HistoryShow {
             job: job(1),
