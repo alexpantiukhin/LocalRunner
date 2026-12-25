@@ -242,24 +242,22 @@ async fn a_restart_without_an_upgrade_cancels_the_orders_of_a_dead_sender() {
 }
 
 #[tokio::test]
-async fn an_order_of_a_sender_that_outlives_the_upgrade_restart_stays_tied_to_it() {
+async fn an_upgrade_restart_detaches_the_orders_of_a_living_sender_too() {
     let mut rig = Rig::new();
     let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
     rig.upgrade.store(true, Ordering::SeqCst);
     let _hub = rig.restart(hub).await;
+    rig.upgrade.store(false, Ordering::SeqCst);
     until(&local, "reconnected", || local.hellos() == 2).await;
     for job in [&queued, &running] {
-        assert!(!rig.active(job).await.unwrap().detached, "{job}");
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
     }
-    rig.step(10).await;
-    assert!(local.cancels().is_empty());
     rig.inspector.remove(SENDER_PID);
-    rig.step(7).await;
-    until(&local, "both cancelled", || local.cancels().len() == 2).await;
-    assert!(local
-        .cancels()
-        .iter()
-        .all(|c| c.code == ReasonCode::SenderGone));
+    rig.step(20).await;
+    assert!(
+        local.cancels().is_empty(),
+        "the shell that called `run` ends after the restart"
+    );
 }
 
 #[tokio::test]

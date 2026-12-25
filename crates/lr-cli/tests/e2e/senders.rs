@@ -85,7 +85,7 @@ async fn dead_sender_job_is_cancelled_and_detached_job_survives() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hub_started_under_an_upgrade_lock_detaches_the_job_of_a_dead_sender() {
+async fn a_job_survives_an_upgrade_restart_of_the_hub_and_the_later_end_of_its_sender() {
     let dir = TempDir::new("e2e-upgr");
     let gate = Gate::new().await;
     let release = Release::new(&[&gate]);
@@ -103,8 +103,6 @@ async fn a_hub_started_under_an_upgrade_lock_detaches_the_job_of_a_dead_sender()
 
     client.close().await;
     roles.take_hub().stopped().await;
-    sender.kill().unwrap();
-    sender.wait().unwrap();
     let lock = upgrade_lock::write(
         &main,
         &UpgradeLock::of_this_process("9.9.9", lr_core::Timestamp(0)),
@@ -120,6 +118,8 @@ async fn a_hub_started_under_an_upgrade_lock_detaches_the_job_of_a_dead_sender()
         .unwrap()
         .expect("the order is active");
     assert!(kept.detached, "{kept:?}");
+    sender.kill().unwrap();
+    sender.wait().unwrap();
 
     gate.open();
     let done = until_exit(watch, &job, HANG).await;
