@@ -215,6 +215,44 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
     assert_eq!(l.procs, Some(512));
 }
 
+async fn cpu_run(held_ms: u64) -> (lr_proto::JobResult, String) {
+    let rig = Rig::new();
+    rig.files.mkdir(Path::new("/w/tree"));
+    let done = StepScript::new(Duration::ZERO, 0).output(b"no newline");
+    rig.script(
+        "job-1",
+        JobScript::new(vec![done]).usage(Usage {
+            cpu_held: Some(lr_core::CpuHeld { held_ms, ..QUOTA }),
+            ..Usage::default()
+        }),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, job(4000, 1000)).await;
+    let msgs = b.until_result().await;
+    (result_of(&msgs), chunks_text(&msgs))
+}
+
+#[tokio::test]
+async fn a_noticeable_time_at_the_cpu_quota_ends_the_log_with_one_line() {
+    let (result, text) = cpu_run(4_600).await;
+    assert_eq!(result.cpu_held, Some(QUOTA));
+    let (_, line) = text.split_once("no newline\n").expect(&text);
+    assert!(line.starts_with("localrunner: "), "{text}");
+    assert!(
+        line.contains("CPU quota (2 cores) for 4.6 s of 12 s"),
+        "{text}"
+    );
+    assert!(line.ends_with('\n') && line.lines().count() == 1, "{text}");
+}
+
+#[tokio::test]
+async fn a_time_below_the_threshold_is_neither_printed_nor_reported() {
+    let (result, text) = cpu_run(900).await;
+    assert_eq!(result.cpu_held, None);
+    assert!(!text.contains("CPU quota"), "{text}");
+}
+
 #[tokio::test]
 async fn with_enforce_off_nothing_is_limited() {
     let mut rig = Rig::new();

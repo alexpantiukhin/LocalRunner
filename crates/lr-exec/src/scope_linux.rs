@@ -1143,6 +1143,67 @@ mod tests {
     }
 
     #[test]
+    fn the_throttled_periods_are_read_once_more_before_the_cgroup_is_removed() {
+        let fake = Fake::new("cpulast");
+        let dir = fake.group("lr-1-7", "cpu\n", "9\n");
+        let mut scope = Scope::bare(dir.clone());
+        scope.cpu_capped = true;
+        scope.cleanup = Some(remove_all);
+        std::fs::write(dir.join("cpu.stat"), "nr_throttled 3\n").unwrap();
+        assert_eq!(scope.throttled_periods(), Some(3));
+        std::fs::write(dir.join("cpu.stat"), "nr_throttled 5\n").unwrap();
+        std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+        assert_eq!(scope.is_empty(), Some(true));
+        assert!(!dir.exists());
+        assert_eq!(scope.throttled_periods(), Some(5));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_that_wants_more_than_its_quota_is_held_back() {
+        use lr_abstractions::{stop_signal, JobEvent, JobOutput, JobSpec, JobStep, ProcessRunner};
+        struct Quiet;
+        #[async_trait::async_trait]
+        impl JobOutput for Quiet {
+            async fn emit(&self, _event: JobEvent) {}
+        }
+        let controllers = match backend_blocking() {
+            Some(Backend::UserManager(s)) => s.controllers.clone(),
+            Some(Backend::Delegated(d)) => d.controllers.clone(),
+            None => Vec::new(),
+        };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if !has(&controllers, "cpu") || cores < 2 {
+            panic!("PROBE skipped: {:?} {controllers:?} {cores}", kind());
+        }
+        let burn =
+            "for i in 1 2 3 4; do (j=0; while [ $j -lt 400000 ]; do j=$((j+1)); done) & done; wait";
+        let step = lr_core::StepSpec {
+            name: "burn".into(),
+            command: burn.into(),
+            timeout_s: 60,
+            mem_mb: None,
+            cpu: None,
+            tags: None,
+            secrets: Vec::new(),
+            continue_on_failure: false,
+            requires_env: Vec::new(),
+        };
+        let mut spec = JobSpec::new(lr_core::JobId("burn".into()), 60, vec![JobStep::from(step)]);
+        spec.cwd = std::env::temp_dir();
+        spec.limits = ResourceLimits {
+            cpu_millis: Some(1000),
+            mode: Enforce::Warn,
+            ..ResourceLimits::default()
+        };
+        let (_handle, stop) = stop_signal();
+        let runner = crate::ExecRunner::new(Arc::new(crate::SystemClock));
+        let outcome = runner.run_job(spec, &Quiet, stop).await;
+        let held = outcome.usage.cpu_held.expect("a quota is measured");
+        assert!(held.held_ms > 0, "{held:?} {:?}", outcome.state);
+        panic!("PROBE {:?} {held:?} {:?}", kind(), outcome.state);
+    }
+
+    #[test]
     fn the_child_hook_writes_its_own_pid() {
         let fake = Fake::new("join");
         let file = fake.0.join("cgroup.procs");

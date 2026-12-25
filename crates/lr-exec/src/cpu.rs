@@ -210,10 +210,21 @@ mod tests {
     fn an_unreadable_counter_keeps_what_was_seen() {
         let mut m = CpuMeter::new(&quota(2000), 4);
         m.observe(ms(500), None);
-        assert_eq!(times(&m), None);
+        assert_eq!(times(&m), Some((0, 500)));
         m.observe(ms(1000), Some(CpuCount::Throttled(5)));
         m.observe(ms(1240), None);
         assert_eq!(times(&m), Some((500, 1240)));
+    }
+
+    #[test]
+    fn a_step_without_a_readable_counter_counts_into_the_run() {
+        let mut unread = CpuMeter::new(&quota(2000), 4);
+        unread.observe(ms(30_000), None);
+        let mut held = CpuMeter::new(&quota(2000), 4);
+        held.observe(ms(1200), Some(CpuCount::Throttled(12)));
+        let job = add(unread.total(), held.total()).unwrap();
+        assert_eq!((job.held_ms, job.run_ms), (1200, 31_200));
+        assert!(!job.noticeable());
     }
 
     #[test]

@@ -251,3 +251,32 @@ pub(crate) async fn run_phases(shared: &Shared, p: Prepared<'_>, stop: StopSigna
     let enforce = mode(spec.limits.as_ref(), &shared.job_settings());
     final_of(&out, &peaks, None, disk_full, enforce)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lr_core::CpuHeld;
+
+    fn usage(held_ms: u64, run_ms: u64) -> Usage {
+        Usage {
+            cpu_held: Some(CpuHeld {
+                held_ms,
+                run_ms,
+                cores: 2.0,
+            }),
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn the_phases_of_a_job_add_up_their_time_at_the_quota() {
+        let mut all = Usage::default();
+        merge_peaks(&mut all, &usage(600, 5_000));
+        merge_peaks(&mut all, &usage(700, 6_000));
+        merge_peaks(&mut all, &Usage::default());
+        assert_eq!(all.cpu_held, usage(1_300, 11_000).cpu_held);
+        assert!(all.cpu_held.unwrap().noticeable());
+        merge_peaks(&mut all, &usage(0, 60_000));
+        assert!(!all.cpu_held.unwrap().noticeable());
+    }
+}
