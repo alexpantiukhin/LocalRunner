@@ -883,6 +883,7 @@ fn a_snapshot_asks_logs_of_running_and_finished_jobs_on_their_broker() {
         ],
         runners: Vec::new(),
         history_silent: Vec::new(),
+        queue_silent: Vec::new(),
         runner_cards: Vec::new(),
         history_page: None,
         queue_count: None,

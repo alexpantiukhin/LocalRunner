@@ -180,6 +180,7 @@ pub fn load_report(
             .collect(),
         wait_ms: wait.summary(),
         without_load,
+        pending: Vec::new(),
         rejected: rejected.map(|mut rows| {
             rows.sort_by(|a, b| b.orders.cmp(&a.orders).then_with(|| a.code.cmp(&b.code)));
             rows

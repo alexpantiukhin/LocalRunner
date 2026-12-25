@@ -150,6 +150,7 @@ fn the_queue_of_all_brokers_is_one_sequence_by_priority_then_age() {
         ],
         runners: Vec::new(),
         history_silent: Vec::new(),
+        queue_silent: Vec::new(),
         runner_cards: Vec::new(),
         history_page: None,
         queue_count: None,

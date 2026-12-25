@@ -37,17 +37,45 @@ pub const REFRESH: Duration = Duration::from_secs(2);
 /// How long the dashboard waits for the hub to open its event stream.
 pub const EVENTS_WAIT: Duration = Duration::from_secs(5);
 
+/// Opens connections to the CLI channel of a hub.
+#[async_trait]
+pub trait HubDial: Send + Sync {
+    /// A new connection.
+    async fn open(&self) -> Result<IpcClient, String>;
+}
+
+struct LayoutHub(Layout);
+
+#[async_trait]
+impl HubDial for LayoutHub {
+    async fn open(&self) -> Result<IpcClient, String> {
+        hub(&self.0).await
+    }
+}
+
+/// How long a view of the dashboard waits for the brokers: what has not come by then is named in
+/// the view and added when it comes.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+
 /// The dashboard's data from the hub of this OS user.
 pub struct HubSource {
     layout: Layout,
+    hub: Arc<dyn HubDial>,
     last: std::sync::Mutex<Option<DashboardSnapshot>>,
 }
 
 impl HubSource {
     /// Data from the hub of `layout`.
     pub fn new(layout: Layout) -> HubSource {
+        let hub = Arc::new(LayoutHub(layout.clone()));
+        HubSource::with_dial(layout, hub)
+    }
+
+    /// As [`HubSource::new`], reaching the hub through `hub`.
+    pub fn with_dial(layout: Layout, hub: Arc<dyn HubDial>) -> HubSource {
         HubSource {
             layout,
+            hub,
             last: std::sync::Mutex::new(None),
         }
     }
@@ -109,7 +137,10 @@ impl EventStream<DashboardEvent> for HubEvents {
 pub async fn hub_events(
     layout: &Layout,
 ) -> Result<Box<dyn EventStream<DashboardEvent>>, DataError> {
-    let client = hub(layout).await.map_err(unavailable)?;
+    events_of(hub(layout).await.map_err(unavailable)?).await
+}
+
+async fn events_of(client: IpcClient) -> Result<Box<dyn EventStream<DashboardEvent>>, DataError> {
     let opened = tokio::time::timeout(EVENTS_WAIT, client.call::<_, CliReply>(&CliRequest::Events));
     match opened.await {
         Ok(Ok(CliReply::Watching)) => Ok(Box::new(HubEvents(client))),
@@ -269,7 +300,7 @@ impl DataSource for HubSource {
     }
 
     async fn snapshot_page(&self, history: HistoryWindow) -> Result<DashboardSnapshot, DataError> {
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let redactor = cli_redactor(&self.layout);
         let snap = build_snapshot_page(
             &client,
@@ -288,32 +319,32 @@ impl DataSource for HubSource {
     }
 
     async fn subscribe(&self) -> Result<Box<dyn EventStream<DashboardEvent>>, DataError> {
-        hub_events(&self.layout).await
+        events_of(self.hub.open().await.map_err(unavailable)?).await
     }
 
     async fn log(&self, job: &JobId) -> Result<Vec<u8>, DataError> {
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let copy = log_copy(&client, job, &cli_redactor(&self.layout)).await;
         client.close().await;
         copy
     }
 
     async fn explain(&self, job: &JobId) -> Result<Option<Vec<FitRow>>, DataError> {
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let fits = fits_of(&client, job).await;
         client.close().await;
         fits
     }
 
     async fn moves(&self, job: &JobId, client_label: &str) -> Result<OrderMoves, DataError> {
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let moves = order_moves(&client, job, client_label).await;
         client.close().await;
         moves
     }
 
     async fn load(&self, query: LoadQuery) -> Result<serde_json::Value, DataError> {
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let report = crate::load_model::build_load(&client, &query).await;
         client.close().await;
         serde_json::to_value(report.map_err(unavailable)?).map_err(unavailable)
@@ -323,7 +354,7 @@ impl DataSource for HubSource {
         let cwd = std::env::current_dir().map_err(unavailable)?;
         let actor =
             crate::facts::collect_session(&request.actor, None, &cwd).map_err(unavailable)?;
-        let client = hub(&self.layout).await.map_err(unavailable)?;
+        let client = self.hub.open().await.map_err(unavailable)?;
         let req = CliRequest::Cancel(lr_proto::CancelRequest {
             actor,
             target: CancelTarget::Job(job.clone()),

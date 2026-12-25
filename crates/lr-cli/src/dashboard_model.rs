@@ -241,6 +241,7 @@ pub async fn build_snapshot_page(
         history_page: None,
         queue_count: None,
         history_silent: Vec::new(),
+        queue_silent: Vec::new(),
     };
     let live: Vec<&BrokerStatus> = brokers.iter().filter(|b| b.available).collect();
     let mut asked = Vec::new();
@@ -340,6 +341,7 @@ pub async fn build_snapshot_page(
             limit,
             total,
             approximate,
+            partial: false,
         });
     }
     let mut recent = match window {
@@ -395,6 +397,7 @@ pub async fn build_snapshot_page(
                     runners,
                     stale: false,
                     note: None,
+                    pending: false,
                 });
             }
         }
@@ -571,6 +574,7 @@ fn unread_runners(broker: &str, why: &str) -> BrokerRunners {
         runners: Vec::new(),
         stale: true,
         note: Some(why.to_string()),
+        pending: false,
     }
 }
 
@@ -581,11 +585,13 @@ fn unread_histories(brokers: &[BrokerStatus], answered: &[Answered<'_>]) -> Vec<
         Some(SilentBroker {
             broker: name.to_string(),
             note,
+            pending: false,
         })
     });
     down.map(|b| SilentBroker {
         broker: b.name.clone(),
         note: "no connection".to_string(),
+        pending: false,
     })
     .chain(mute)
     .collect()

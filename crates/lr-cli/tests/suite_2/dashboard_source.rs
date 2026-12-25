@@ -428,7 +428,8 @@ async fn a_history_page_asks_every_broker_for_the_offset_and_adds_the_totals_up(
             offset: 100,
             limit: 50,
             total: 500,
-            approximate: false
+            approximate: false,
+            partial: false
         })
     );
     assert_eq!(
@@ -587,7 +588,8 @@ async fn a_history_page_is_merged_across_brokers() {
             offset: 2,
             limit: 2,
             total: 6,
-            approximate: false
+            approximate: false,
+            partial: false
         })
     );
     assert_eq!(history_requests(&seen), [(None, Some(4)), (None, Some(4))]);
@@ -751,7 +753,8 @@ async fn a_short_page_is_followed_while_the_broker_reports_more() {
             offset: 0,
             limit: 3,
             total: 3,
-            approximate: false
+            approximate: false,
+            partial: false
         })
     );
     assert_eq!(

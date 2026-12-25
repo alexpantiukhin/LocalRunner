@@ -133,6 +133,7 @@ pub fn snapshot() -> DashboardSnapshot {
         ],
         runners: vec![],
         history_silent: Vec::new(),
+        queue_silent: Vec::new(),
         runner_cards: vec![],
         history_page: None,
         queue_count: None,

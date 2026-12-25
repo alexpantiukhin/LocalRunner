@@ -365,6 +365,7 @@ pub async fn history_slice(
                 Some(SilentBroker {
                     broker: b.name.clone(),
                     note: b.failed.clone()?,
+                    pending: false,
                 })
             })
             .collect();

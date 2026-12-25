@@ -4,6 +4,7 @@ mod common;
 mod dashboard_details;
 mod dashboard_live;
 mod dashboard_open;
+mod dashboard_slow_broker;
 mod dashboard_source;
 mod doctor_checks;
 mod down_codes;
