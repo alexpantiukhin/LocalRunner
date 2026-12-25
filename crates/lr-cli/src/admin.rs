@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
+const FINISH_WITHIN: Duration = Duration::from_secs(5);
 
 /// What the admin channel does with a command of a local peer.
 #[async_trait]
@@ -24,8 +25,10 @@ pub trait AdminApi: Send + Sync {
 }
 
 /// Serves the admin channel on `listener` until it closes, then lets every connection send the
-/// reply it is working on, closes them and returns. Dropping the future cuts them at once.
-pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>, _clock: Arc<dyn Clock>)
+/// reply it is working on, closes them and returns. A connection that has not ended within 5
+/// seconds of `clock`, a client that does not read its replies say, is dropped. Dropping the
+/// future cuts them all at once.
+pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>, clock: Arc<dyn Clock>)
 where
     L: Listener + ?Sized + 'static,
     A: AdminApi + ?Sized + 'static,
@@ -38,7 +41,15 @@ where
         connections.spawn(async move { connection(Arc::from(t), api, stopping).await });
     }
     let _ = stop.send(());
-    while connections.join_next().await.is_some() {}
+    let finished = async { while connections.join_next().await.is_some() {} };
+    let in_time = tokio::select! {
+        biased;
+        _ = finished => true,
+        _ = clock.sleep(FINISH_WITHIN) => false,
+    };
+    if !in_time {
+        connections.shutdown().await;
+    }
 }
 
 async fn send<M: serde::Serialize>(t: &dyn Transport, msg: &M) -> bool {
