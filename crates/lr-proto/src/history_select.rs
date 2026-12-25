@@ -126,7 +126,6 @@ impl HistorySelect {
                 s.job.0.as_str(),
                 project,
                 label,
-                &s.labels.join(", "),
                 s.profile.as_deref().unwrap_or_default(),
                 run.cwd.unwrap_or_default(),
                 &runner,
