@@ -365,6 +365,7 @@ async fn run(case: Case) -> Outcome {
     let out = String::from_utf8_lossy(&out).into_owned();
     let service_starts = roles.service_starts.lock().unwrap().clone();
     let lived = roles.lived.lock().unwrap().clone();
+    let steps = roles.steps.lock().unwrap().clone();
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
@@ -394,7 +395,7 @@ async fn run(case: Case) -> Outcome {
         out,
         said: roles.said(),
         lived,
-        steps: roles.steps.lock().unwrap().clone(),
+        steps,
         events,
         said_err: roles.said_err(),
         service_starts,
