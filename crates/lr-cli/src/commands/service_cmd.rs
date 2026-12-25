@@ -184,14 +184,19 @@ pub fn install_service_started(
     Ok(0)
 }
 
-/// Carries out the plan of `broker install-service` through `system`.
+/// Carries out the plan of `broker install-service` through `system` and records the broker
+/// among the roles of `layout`, which is how `upgrade` tells its own service.
 pub fn install_service_on(
     system: &dyn System,
-    _layout: &Layout,
+    layout: &Layout,
     plan: &[Action],
     undo: &[Action],
 ) -> Result<(), String> {
-    apply_or_undo(system, plan, undo)
+    apply_or_undo(system, plan, undo)?;
+    if let Err(e) = init::record_role(layout, NodeRole::Broker) {
+        eprintln!("warning: the broker role was not recorded: {e}");
+    }
+    Ok(())
 }
 
 /// The stop window of the `upgrade` that runs this step, as the step sees it.

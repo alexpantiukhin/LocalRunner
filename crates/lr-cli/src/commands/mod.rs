@@ -1302,9 +1302,10 @@ pub async fn run(cli: Cli) -> i32 {
                     }
                 }
             }
-            let checked =
-                upgrade_cmd::offers_service_update(relay, dry_run, layout.broker_is_service())
-                    && upgrade_cmd::offers_service_update_after(&code);
+            let service = layout.broker_is_service();
+            let own = service && !layout.broker_service_is_foreign(service);
+            let checked = upgrade_cmd::offers_service_update(relay, dry_run, own)
+                && upgrade_cmd::offers_service_update_after(&code);
             if !checked {
                 code
             } else {

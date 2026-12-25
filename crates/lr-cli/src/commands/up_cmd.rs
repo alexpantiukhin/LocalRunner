@@ -454,7 +454,17 @@ pub async fn up_with(
 ) -> Result<i32, String> {
     up_with_services(layout, role, within, start, true, || running_roles(layout))
         .await
-        .map(|up| up.code)
+        .map(told)
+}
+
+/// The exit code of `up`, after the proot warning when it started a role.
+fn told(up: UpOutcome) -> i32 {
+    if up.started {
+        if let Some(warning) = proot_warning(|name| std::env::var(name).ok()) {
+            eprintln!("{warning}");
+        }
+    }
+    up.code
 }
 
 /// What one start of roles did.
@@ -468,7 +478,8 @@ pub struct UpOutcome {
 
 /// [`up_with`]; a runner whose OS service is installed but does not run makes the exit code 1
 /// only when `stopped_service_fails` (`upgrade` names it itself and does not fail for it).
-/// `probe` tells which roles answer.
+/// `probe` tells which roles answer. The proot warning is left to the caller, which may start
+/// the roles one by one and warns once.
 pub async fn up_with_services<P, Fut>(
     layout: &Layout,
     role: Option<RoleArg>,
@@ -503,7 +514,7 @@ pub async fn up_selected(
         running_roles(layout)
     })
     .await
-    .map(|up| up.code)
+    .map(told)
 }
 
 async fn up_probed<P, Fut>(
@@ -663,11 +674,6 @@ where
             layout.root.display()
         );
         code = 1;
-    }
-    if !started.is_empty() {
-        if let Some(warning) = proot_warning(|name| std::env::var(name).ok()) {
-            eprintln!("{warning}");
-        }
     }
     Ok(UpOutcome {
         code,

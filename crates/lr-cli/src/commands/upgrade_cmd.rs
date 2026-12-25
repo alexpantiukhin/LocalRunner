@@ -8,7 +8,9 @@ use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{Console, Stdio};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
-use super::up_cmd::{running_roles, starter, up_with, up_with_services, RunningRoles, Spawn};
+use super::up_cmd::{
+    proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
+};
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
@@ -514,6 +516,12 @@ impl Job<'_> {
         let protocol_changed = match verdict(self.old, self.new) {
             Verdict::UpToDate => {
                 println!("already up to date");
+                if self
+                    .layout
+                    .broker_service_is_foreign(roles.broker_is_service())
+                {
+                    roles.say(FOREIGN_BROKER_SERVICE);
+                }
                 if !self.dry_run && self.service_update_agreed(roles, console) {
                     update_service(roles, &installed).await;
                 }
@@ -528,7 +536,7 @@ impl Job<'_> {
             println!(
                 "warning: the major protocol version changes: upgrade the broker, the hubs and the runners of other machines in the same window"
             );
-            if roles.broker_is_service() {
+            if self.own_broker_service(roles) {
                 println!(
                     "the broker service keeps answering on the old protocol until it is updated: this command updates it while the roles are stopped with `localrunner broker update-service` (administrator rights), and the new hub and runners cannot use it before that"
                 );
@@ -550,7 +558,9 @@ impl Job<'_> {
         if self.running.runners.iter().all(|r| services.contains(r)) {
             again.retain(|r| *r != RoleArg::Runner);
         }
-        if self.running.broker && service {
+        if self.layout.broker_service_is_foreign(service) {
+            roles.say(FOREIGN_BROKER_SERVICE);
+        } else if self.running.broker && service {
             roles.say(BROKER_SERVICE_PLAN);
         }
         for name in &services {
@@ -658,19 +668,24 @@ impl Job<'_> {
             update_service(roles, &installed).await;
         }
         let mut code = 0;
+        let mut started_any = false;
         for role in again {
-            code = code.max(
-                up_with_services(
-                    self.layout,
-                    Some(role),
-                    STARTED_WITHIN,
-                    start,
-                    false,
-                    || roles.answering_roles(self.layout),
-                )
-                .await
-                .map_or(1, |up| up.code),
-            );
+            let up = up_with_services(
+                self.layout,
+                Some(role),
+                STARTED_WITHIN,
+                start,
+                false,
+                || roles.answering_roles(self.layout),
+            )
+            .await;
+            code = code.max(up.as_ref().map_or(1, |up| up.code));
+            started_any |= up.is_ok_and(|up| up.started);
+        }
+        if started_any {
+            if let Some(warning) = proot_warning(|name| roles.env(name)) {
+                roles.say_err(&warning);
+            }
         }
         replaced?;
         let dashboard_line = match dashboard_was_running && !self.dry_run {
@@ -772,7 +787,12 @@ impl Job<'_> {
     }
 
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
-        roles.broker_is_service() && roles.agree_service_update(self.yes, console)
+        self.own_broker_service(roles) && roles.agree_service_update(self.yes, console)
+    }
+
+    fn own_broker_service(&self, roles: &dyn Roles) -> bool {
+        let service = roles.broker_is_service();
+        service && !self.layout.broker_service_is_foreign(service)
     }
 
     /// Waits up to [`RECONNECT_WITHIN`] for the runners started again (all but `services`, the
