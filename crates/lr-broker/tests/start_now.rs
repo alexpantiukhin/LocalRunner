@@ -287,6 +287,44 @@ async fn the_leftover_counts_the_memory_that_running_orders_hold() {
 }
 
 #[tokio::test]
+async fn the_probe_and_the_assignment_order_the_runners_by_what_is_free_now() {
+    for (prefer, on_small, leftover) in [
+        (Prefer::Largest, true, left(3_072, 3, 7_500)),
+        (Prefer::Smallest, false, left(5_120, 6, 3_125)),
+    ] {
+        let h = Harness::start("");
+        let mut busy = h.local_runner("alex", "busy", sized(16_384, 8)).await;
+        let mut hub = h.local_hub("alex").await;
+        hub.until_runner("local:busy", true).await;
+        hub.send(&order("held", req(10_240, 1, 60))).await;
+        hub.accepted().await;
+        assert_eq!(busy.assign().await.job.0, "held");
+        let mut small = h.local_runner("alex", "small", sized(4_096, 4)).await;
+        let mut large = h.local_runner("alex", "large", sized(16_384, 8)).await;
+        hub.until_runner("local:small", true).await;
+        hub.until_runner("local:large", true).await;
+        let asked = || {
+            let HubToBroker::Order(mut o) = order("j1", req(1_024, 1, 60)) else {
+                panic!("an order")
+            };
+            o.spec.runner_stages = vec![RunnerStage::Resources(ResourceStage {
+                prefer,
+                measure: Measure::Fill,
+                step: None,
+            })];
+            HubToBroker::Order(o)
+        };
+        let reply = reply_to(&mut hub, 27, Some(spec_of(asked()))).await;
+        assert_eq!(reply.start_now, Some(true));
+        assert_eq!(reply.leftover, leftover, "{prefer:?}");
+        hub.send(&asked()).await;
+        hub.accepted().await;
+        let chosen = if on_small { &mut small } else { &mut large };
+        assert_eq!(chosen.assign().await.job.0, "j1");
+    }
+}
+
+#[tokio::test]
 async fn an_order_no_runner_suits_has_no_leftover() {
     let h = Harness::start("");
     let mut hub = h.local_hub("alex").await;

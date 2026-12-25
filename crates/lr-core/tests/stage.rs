@@ -1,6 +1,8 @@
 mod common;
 
-use common::{caps, entry, policy, runner};
+use common::{
+    caps, entry, entry_with, pair, plan, policy, req, runner, runner_at, running, started,
+};
 use lr_core::{
     Capabilities, Leftover, Measure, Policy, Prefer, QueueEntry, ResourceStage, RunnerStage,
     RunnerView, Zone, ZoneRanking,
@@ -197,4 +199,83 @@ fn a_stage_of_an_order_reads_back_from_its_wire_form() {
         serde_json::from_str::<Vec<RunnerStage>>(&json).unwrap(),
         stages
     );
+}
+
+fn chosen_while_part_of_the_pool_is_held(
+    stages: Vec<RunnerStage>,
+    idle: [RunnerView; 2],
+) -> Vec<(String, String)> {
+    let holding = running(
+        entry_with("held", "agent", 0, req(10_240, 1, 600)),
+        "busy",
+        0,
+    );
+    let [a, b] = idle;
+    started(&plan(
+        &policy(16_384, 8),
+        &[asking(1_024, 1, stages)],
+        &[sized("busy", 16_384, 8), a, b],
+        &[holding],
+        1_000,
+    ))
+}
+
+#[test]
+fn a_resources_stage_compares_what_is_free_now_and_not_the_capacity() {
+    for (prefer, expected) in [(Prefer::Largest, "small"), (Prefer::Smallest, "large")] {
+        let chosen = chosen_while_part_of_the_pool_is_held(
+            vec![resources(prefer, Measure::Fill, None)],
+            [sized("large", 16_384, 8), sized("small", 4_096, 4)],
+        );
+        assert_eq!(chosen, [pair("j", expected)], "{prefer:?}");
+    }
+}
+
+#[test]
+fn runners_with_equal_free_memory_go_to_the_next_stage() {
+    let far = RunnerView {
+        caps: sized("small", 8_192, 4).caps,
+        ..runner_at("small", "8.8.8.8")
+    };
+    let nearest = RunnerStage::Zone {
+        order: ZoneRanking::nearest_first(),
+    };
+    let chosen = chosen_while_part_of_the_pool_is_held(
+        vec![resources(Prefer::Smallest, Measure::Memory, None), nearest],
+        [sized("large", 16_384, 8), far],
+    );
+    assert_eq!(chosen, [pair("j", "large")]);
+}
+
+#[test]
+fn runners_equal_on_every_stage_are_compared_by_capacity() {
+    for (prefer, expected) in [(Prefer::Largest, "large"), (Prefer::Smallest, "small")] {
+        let chosen = chosen_while_part_of_the_pool_is_held(
+            vec![resources(prefer, Measure::Memory, None)],
+            [sized("large", 16_384, 8), sized("small", 8_192, 4)],
+        );
+        assert_eq!(chosen, [pair("j", expected)], "{prefer:?}");
+    }
+}
+
+#[test]
+fn a_busy_large_runner_is_passed_over_for_an_idle_smaller_one() {
+    for prefer in [Prefer::Largest, Prefer::Smallest] {
+        let out = plan(
+            &policy(32_768, 16),
+            &[asking(
+                1_024,
+                1,
+                vec![resources(prefer, Measure::Memory, None)],
+            )],
+            &[sized("large", 16_384, 8), sized("small", 8_192, 4)],
+            &[running(
+                entry_with("held", "agent", 0, req(2_048, 1, 600)),
+                "large",
+                0,
+            )],
+            1_000,
+        );
+        assert_eq!(started(&out), [pair("j", "small")], "{prefer:?}");
+    }
 }
