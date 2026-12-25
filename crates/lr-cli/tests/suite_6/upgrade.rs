@@ -2890,3 +2890,20 @@ async fn the_broker_service_of_this_installation_is_offered_an_update() {
         );
     }
 }
+
+#[test]
+fn the_real_roles_read_the_environment_of_this_shell() {
+    use lr_cli::commands::down_cmd::{IpcRoles, Roles};
+    let dir = TempDir::new("ipc-roles-env");
+    let layout = with_runner(&dir);
+    let roles = IpcRoles {
+        layout: &layout,
+        principal: lr_net::current_os_principal().unwrap(),
+        no_elevate: true,
+        elevated_child: false,
+        yes: false,
+    };
+    assert!(std::env::var("PATH").is_ok());
+    assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());
+    assert_eq!(roles.env("LOCALRUNNER_TEST_UNSET_VARIABLE"), None);
+}

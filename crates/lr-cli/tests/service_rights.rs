@@ -33,7 +33,7 @@ const INSTALL: &str =
 const OFF: &str = "autostart off broker needs administrator rights (run it elevated or with sudo)";
 
 #[test]
-fn the_service_names_only_an_initialised_installation() {
+fn the_service_names_the_installing_installation_without_recorded_roles() {
     use lr_cli::commands::service_cmd::install_service_plan;
     use lr_cli::os_service::plans::definition_owner;
     let dir = TempDir::new("service-owner");
@@ -49,8 +49,7 @@ fn the_service_names_only_an_initialised_installation() {
             _ => None,
         })
     };
-    assert_eq!(owner(), None);
-    std::fs::write(layout.root.join("roles"), "hub\n").unwrap();
+    assert!(!layout.root.join("roles").exists());
     assert_eq!(owner(), Some(layout.root.display().to_string()));
 }
 
