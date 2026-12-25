@@ -6,6 +6,58 @@ use lr_exec::{ExecRunner, SystemClock, SOFT_STOP_NOT_DELIVERED};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(windows)]
+pub fn run_resend() -> ! {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let cmd = helper_command(&Helper::new("obey"));
+        let mut spec = JobSpec::new(JobId("ncr".to_string()), 600, vec![step("s", &cmd, 300)]);
+        spec.cwd = workdir("job");
+        spec.env = base_env();
+        let (clock, shared) = super::clock();
+        let runner = ExecRunner::new(shared);
+        let out = Recorder::new();
+        let (handle, stop) = stop_signal();
+        let o = out.clone();
+        let task = tokio::spawn(async move { runner.run_job(spec, o.as_ref(), stop).await });
+        let child = out.pid_of("child").await;
+        handle.stop(Stop::Cancel);
+        clock.wait_for_sleepers(3).await;
+        attach_console_of(child);
+        clock.advance(Duration::from_millis(500));
+        let outcome = tokio::time::timeout(super::HANG, task)
+            .await
+            .unwrap()
+            .unwrap();
+        let reported = out.text().contains(SOFT_STOP_NOT_DELIVERED);
+        let got = out.text().contains("child-bye");
+        say(&format!(
+            "outcome={:?} soft-not-delivered={reported} got-soft={got} report-end\n",
+            outcome.state
+        ));
+    });
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+fn attach_console_of(pid: u32) {
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
+    };
+    let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+    let saved = std.map(|which| unsafe { GetStdHandle(which) });
+    assert_ne!(unsafe { AttachConsole(pid) }, 0, "no console of {pid}");
+    for (which, handle) in std.into_iter().zip(saved) {
+        unsafe {
+            SetStdHandle(which, handle);
+        }
+    }
+}
+
 pub fn run(hosted: bool) -> ! {
     if hosted {
         let created = lr_exec::ensure_console().unwrap();

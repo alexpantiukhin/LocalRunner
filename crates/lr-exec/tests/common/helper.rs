@@ -173,6 +173,8 @@ pub fn run_if_requested() {
         }
         "no-console-cancel" => super::no_console::run(false),
         "no-console-hosted" => super::no_console::run(true),
+        #[cfg(windows)]
+        "no-console-resend" => super::no_console::run_resend(),
         "big" => {
             let mut out = std::io::stdout().lock();
             out.write_all(&[0xff, 0xfe]).unwrap();
