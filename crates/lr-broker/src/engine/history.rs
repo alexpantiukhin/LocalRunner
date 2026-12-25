@@ -1,10 +1,13 @@
-use super::read::{page, passes, SCAN_LIMIT};
+use super::read::{page, passes};
 use super::Engine;
 use crate::api::{
-    detail_of, mask_detail, mask_summary, record_summary, wire_source, Access, Viewer,
+    detail_of, mask_detail, mask_summary, record_summary, rejection_text, summary_of, wire_source,
+    Access, Viewer,
 };
-use lr_abstractions::{JobFilter, JobRecord};
-use lr_proto::{HistoryFilter, JobDetail, JobSummary, ReadReply, ReasonCode, RunKind, WireSource};
+use lr_abstractions::{JobFilter, JobKey, JobRecord, JobRow};
+use lr_proto::{
+    HistoryFilter, JobDetail, JobSummary, ReadReply, ReasonCode, RunKind, SearchedRun, WireSource,
+};
 
 fn start_of(f: &HistoryFilter) -> Option<String> {
     f.offset.map(|o| o.to_string()).or_else(|| f.cursor.clone())
@@ -14,12 +17,54 @@ fn gave_back(s: &JobSummary) -> bool {
     s.state.is_final() && s.reason == Some(ReasonCode::Moved)
 }
 
+fn unavailable() -> ReadReply {
+    ReadReply::Failed {
+        message: "history is unavailable".into(),
+    }
+}
+
+struct Selection {
+    runs: Vec<(JobRecord, Access)>,
+    next: Option<String>,
+    total: u64,
+    moved: u64,
+    selected: bool,
+}
+
 impl Engine {
-    async fn visible_runs(
+    fn sees_run(&self, viewer: &Viewer, f: &HistoryFilter, row: &JobRow) -> Option<(Access, bool)> {
+        if f.kind.is_some_and(|k| RunKind::of(&row.key.job) != k) {
+            return None;
+        }
+        let access = self.access_to(viewer, &row.key.client);
+        let s = mask_summary(summary_of(row), access)?;
+        let shown = access.sees_fields();
+        let source = shown.then(|| wire_source(row.source));
+        let moved = gave_back(&s);
+        let searched = || {
+            f.search.as_ref().is_none_or(|search| {
+                let refusal = shown.then(|| rejection_text(row)).flatten();
+                search.matches(&SearchedRun {
+                    summary: &s,
+                    source,
+                    cwd: s.cwd.as_deref(),
+                    note: s.note.as_deref(),
+                    wait_reason: refusal.as_deref(),
+                })
+            })
+        };
+        let wanted = f.moved.is_none_or(|w| w == moved)
+            && (f.profile.is_none() || s.profile == f.profile)
+            && passes(&f.project, &f.source, &f.label, &s, source)
+            && searched();
+        wanted.then_some((access, moved))
+    }
+
+    async fn select_runs(
         &self,
         viewer: &Viewer,
         f: &HistoryFilter,
-    ) -> Result<Vec<(JobRecord, Access, JobSummary)>, ReadReply> {
+    ) -> Result<Selection, ReadReply> {
         let client = match f.mine {
             true => Some(viewer.key.clone()),
             false => f.client.clone(),
@@ -37,49 +82,52 @@ impl Engine {
             platform: f.platform.clone(),
             runner: f.runner.clone(),
             jobs: f.jobs.clone(),
-            since: f.since,
+            since: f.since.max(f.search.as_ref().and_then(|s| s.since)),
             ran_since: f.ran_since,
             ran_until: f.ran_until,
             active_only: f.active_only,
-            limit: Some(SCAN_LIMIT),
+            limit: None,
             by_finish: true,
         };
-        let Ok(rows) = self.store.jobs(&filter).await else {
-            return Err(ReadReply::Failed {
-                message: "history is unavailable".into(),
-            });
-        };
-        Ok(rows
+        let rows = self.store.job_rows(&filter).await;
+        let rows = rows.map_err(|_| unavailable())?;
+        let mut moved = 0;
+        let found: Vec<(JobKey, Access)> = rows
             .into_iter()
-            .filter(|rec| f.kind.is_none_or(|k| RunKind::of(&rec.job.key.job) == k))
-            .filter_map(|rec| {
-                let a = self.access_to(viewer, &rec.job.key.client);
-                let s = mask_summary(record_summary(&rec), a)?;
-                let source = a.sees_fields().then(|| wire_source(rec.job.source));
-                let profile_ok = f
-                    .profile
-                    .as_ref()
-                    .is_none_or(|p| s.profile.as_ref() == Some(p));
-                let wanted = f.moved.is_none_or(|w| w == gave_back(&s));
-                (wanted && profile_ok && passes(&f.project, &f.source, &f.label, &s, source))
-                    .then_some((rec, a, s))
+            .filter_map(|row| {
+                let (access, gave_back) = self.sees_run(viewer, f, &row)?;
+                moved += u64::from(gave_back);
+                Some((row.key, access))
             })
-            .collect())
+            .collect();
+        let total = found.len() as u64;
+        let (found, next) = page(found, &start_of(f), f.effective_limit());
+        let mut runs = Vec::new();
+        for (key, access) in found {
+            let record = self.store.job(&key).await.map_err(|_| unavailable())?;
+            runs.extend(record.map(|rec| (rec, access)));
+        }
+        Ok(Selection {
+            runs,
+            next,
+            total,
+            moved,
+            selected: f.search.is_some() || f.jobs.is_some(),
+        })
     }
 
     pub(super) async fn history(&self, viewer: &Viewer, f: HistoryFilter) -> ReadReply {
-        match self.visible_runs(viewer, &f).await {
-            Ok(runs) => {
-                let total = runs.len() as u64;
-                let moved = runs.iter().filter(|(_, _, s)| gave_back(s)).count() as u64;
-                let jobs = runs.into_iter().map(|(_, _, s)| s).collect();
-                let (jobs, next) = page(jobs, &start_of(&f), f.effective_limit());
+        match self.select_runs(viewer, &f).await {
+            Ok(found) => {
+                let runs = found.runs.iter();
                 ReadReply::History {
-                    jobs,
-                    next,
-                    total: Some(total),
-                    moved: Some(moved),
-                    selected: false,
+                    jobs: runs
+                        .filter_map(|(rec, a)| mask_summary(record_summary(rec), *a))
+                        .collect(),
+                    next: found.next,
+                    total: Some(found.total),
+                    moved: Some(found.moved),
+                    selected: found.selected,
                 }
             }
             Err(reply) => reply,
@@ -87,24 +135,21 @@ impl Engine {
     }
 
     pub(super) async fn history_details(&self, viewer: &Viewer, f: HistoryFilter) -> ReadReply {
-        match self.visible_runs(viewer, &f).await {
-            Ok(runs) => {
-                let total = runs.len() as u64;
-                let moved = runs.iter().filter(|(_, _, s)| gave_back(s)).count() as u64;
-                let (runs, next) = page(runs, &start_of(&f), f.effective_limit());
+        match self.select_runs(viewer, &f).await {
+            Ok(found) => {
+                let runs = found.runs.iter();
                 let jobs: Vec<JobDetail> = runs
-                    .into_iter()
-                    .filter_map(|(rec, a, _)| {
+                    .filter_map(|(rec, a)| {
                         let wait = self.waits.get(&rec.job.key).cloned();
-                        mask_detail(detail_of(&rec, wait), a)
+                        mask_detail(detail_of(rec, wait), *a)
                     })
                     .collect();
                 ReadReply::Details {
                     jobs,
-                    next,
-                    total: Some(total),
-                    moved: Some(moved),
-                    selected: false,
+                    next: found.next,
+                    total: Some(found.total),
+                    moved: Some(found.moved),
+                    selected: found.selected,
                 }
             }
             Err(reply) => reply,

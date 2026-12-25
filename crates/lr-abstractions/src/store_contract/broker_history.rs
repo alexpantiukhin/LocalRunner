@@ -140,7 +140,13 @@ pub async fn rows_are_those_of_the_runs_in_the_same_order(store: &dyn BrokerStor
         .accept(intake("c1", "z", "lint", at(60)))
         .await
         .unwrap();
-    let ids = |ids: &[&str]| Some(ids.iter().map(|id| lr_core::JobId(id.to_string())).collect());
+    let ids = |ids: &[&str]| {
+        Some(
+            ids.iter()
+                .map(|id| lr_core::JobId(id.to_string()))
+                .collect(),
+        )
+    };
     for (jobs, want) in [
         (None, vec!["c1/a", "c2/a", "c2/b", "c1/z"]),
         (ids(&["a", "z", "unknown"]), vec!["c1/a", "c2/a", "c1/z"]),

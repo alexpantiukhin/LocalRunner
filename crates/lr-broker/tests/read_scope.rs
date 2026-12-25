@@ -414,7 +414,11 @@ async fn the_history_gives_the_runs_of_a_list_of_jobs() {
         ended(&h, job, i as u64, |_| {}).await;
     }
     let listed = HistoryFilter {
-        jobs: Some(vec![JobId("c".into()), JobId("a".into()), JobId("q".into())]),
+        jobs: Some(vec![
+            JobId("c".into()),
+            JobId("a".into()),
+            JobId("q".into()),
+        ]),
         ..HistoryFilter::default()
     };
     assert_eq!(

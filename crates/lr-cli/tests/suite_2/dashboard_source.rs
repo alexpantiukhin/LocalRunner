@@ -644,7 +644,9 @@ fn searching(inner: Answer, runs: Runs, old: &'static [&'static str]) -> Answer 
             all.retain(|d| {
                 let search = f.search.as_ref();
                 search.is_none_or(|s| s.broker == name && s.matches(&d.into()))
-                    && f.jobs.as_ref().is_none_or(|ids| ids.contains(&d.summary.job))
+                    && f.jobs
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&d.summary.job))
             });
         }
         all.sort_by_key(|d| std::cmp::Reverse(d.summary.finished_at));
@@ -821,7 +823,7 @@ async fn moved_records_of_a_search_neither_shift_a_page_nor_hide_that_the_total_
     }
     let want: Vec<String> = (0..60).map(|i| format!("x-{i:02}")).collect();
     assert_eq!(listed, want);
-    assert_eq!(totals, [(65, true), (65, true), (65, true), (60, false)]);
+    assert_eq!(totals, [(65, true), (60, false), (60, false), (60, false)]);
 }
 
 #[tokio::test]

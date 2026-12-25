@@ -58,6 +58,16 @@ impl FakeHub {
         asked.iter().filter(|(b, _)| b == broker).count()
     }
 
+    fn asked_without_orders(&self, broker: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        let of_orders =
+            |r: &ReadRequest| matches!(r, ReadRequest::HistoryDetails(f) if f.jobs.is_some());
+        asked
+            .iter()
+            .filter(|(b, r)| b == broker && !of_orders(r))
+            .count()
+    }
+
     async fn reply(&self, req: CliRequest) -> CliReply {
         let read = match req {
             CliRequest::Brokers => {
@@ -98,11 +108,21 @@ impl FakeHub {
             (ReadRequest::HistoryDetails(filter), Some(runs)) => long_history(&name, runs, filter),
             _ => answer(&name, &read.request),
         };
-        if let (ReadRequest::HistoryDetails(filter), ReadReply::Details { jobs, total, selected, .. }) =
-            (&read.request, &mut reply)
+        if let (
+            ReadRequest::HistoryDetails(filter),
+            ReadReply::Details {
+                jobs,
+                total,
+                selected,
+                ..
+            },
+        ) = (&read.request, &mut reply)
         {
-            if let Some(search) = &filter.search {
-                jobs.retain(|d| search.matches(&(&*d).into()));
+            if filter.search.is_some() || filter.jobs.is_some() {
+                let search = filter.search.as_ref();
+                jobs.retain(|d| search.is_none_or(|s| s.matches(&d.into())));
+                let listed = filter.jobs.as_ref();
+                jobs.retain(|d| listed.is_none_or(|ids| ids.contains(&d.summary.job)));
                 *total = Some(jobs.len() as u64);
                 *selected = true;
             }
@@ -474,7 +494,7 @@ async fn a_late_answer_is_announced_once_and_the_next_view_carries_it() {
         "office",
         "its queue and its history"
     );
-    let asked = hub.asked_of("office");
+    let asked = hub.asked_without_orders("office");
     let (next, took) = snap(&source, text("done")).await;
     assert_eq!(took, Duration::ZERO);
     assert_eq!(ids(&next, false), fresh(&["run-home", "run-office"]));
@@ -483,7 +503,7 @@ async fn a_late_answer_is_announced_once_and_the_next_view_carries_it() {
     let paging = next.history_page.unwrap();
     assert_eq!((paging.total, paging.partial), (2, false));
     assert_eq!(
-        hub.asked_of("office"),
+        hub.asked_without_orders("office"),
         asked,
         "the answer that came late is shown, not asked for again"
     );

@@ -140,7 +140,7 @@ pub fn reason_of(cancel_reason: Option<&str>) -> Option<ReasonCode> {
 }
 
 /// The explanation stored with a rejected order (`rejected_*: text`).
-fn rejection_text(row: &JobRow) -> Option<String> {
+pub(crate) fn rejection_text(row: &JobRow) -> Option<String> {
     let text = row.cancel_reason.as_deref()?;
     let Some(ReasonCode::Rejected(_)) = reason_of(Some(text)) else {
         return None;
