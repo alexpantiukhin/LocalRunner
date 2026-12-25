@@ -493,6 +493,10 @@ pub trait Roles: Send + Sync {
     fn broker_is_service(&self) -> bool;
     /// The definition of the installed broker service, when it can be read.
     fn broker_service_definition(&self) -> Option<String>;
+    /// The text of configuration file `name` of the installed broker service.
+    fn broker_service_file(&self, name: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(crate::paths::service_root().join(name))
+    }
     /// Prints an error line of the report of `down`.
     fn say_err(&self, line: &str) {
         eprintln!("{line}");

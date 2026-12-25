@@ -1,4 +1,4 @@
-use crate::common::fake_roles::{with_runner, FakeRoles, Update, LIVE_END};
+use crate::common::fake_roles::{with_runner, FakeRoles, Update, Watch, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 #[cfg(unix)]
@@ -116,10 +116,12 @@ struct Recorder {
     applied: Mutex<Vec<String>>,
     fail: bool,
     events: Arc<Mutex<Vec<String>>>,
+    watch: Watch,
 }
 
 impl System for Recorder {
     fn apply(&self, action: &Action) -> Result<(), String> {
+        self.watch.look("replace");
         self.applied.lock().unwrap().push(action.to_string());
         self.events.lock().unwrap().push("replace".into());
         match self.fail {
@@ -167,6 +169,12 @@ struct Case {
     events: Arc<Mutex<Vec<String>>>,
     owner: Owner,
     env: Vec<(String, String)>,
+    /// Configuration files, by path under the configuration directory.
+    files: Vec<(&'static str, String)>,
+    recorded_roles: &'static str,
+    service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
+    changed_at_stop: Option<String>,
+    dir: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +236,9 @@ struct Outcome {
     lived: Vec<String>,
     events: Vec<String>,
     unmanaged_asked: Vec<bool>,
+    policy_at: Vec<(String, String)>,
+    /// The files of the configuration directory after the run.
+    left: Vec<(String, String)>,
 }
 
 async fn run(case: Case) -> Outcome {
@@ -236,9 +247,24 @@ async fn run(case: Case) -> Outcome {
     for name in &case.running.runners {
         std::fs::create_dir_all(layout.runner_dir(name)).unwrap();
     }
+    for (name, text) in &case.files {
+        put(&layout.config.join(name), text);
+    }
+    if !case.recorded_roles.is_empty() {
+        put(
+            &layout.root.join(lr_cli::init::ROLES_FILE),
+            case.recorded_roles,
+        );
+    }
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.env = case.env.clone();
+    roles.service_files = case.service_files.clone();
+    roles.watch = Watch {
+        file: layout.config_file("hub-policy.toml"),
+        texts: Arc::default(),
+        changed_at_stop: case.changed_at_stop.clone(),
+    };
     roles.definition = service_definition(case.owner, &layout);
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
@@ -267,11 +293,13 @@ async fn run(case: Case) -> Outcome {
     let system = Recorder {
         fail: case.copy_fails,
         events: roles.events.clone(),
+        watch: roles.watch.clone(),
         ..Recorder::default()
     };
     let started = Mutex::new(Vec::new());
     let start = |argv: &[String]| -> std::io::Result<u32> {
         started.lock().unwrap().push(argv.to_vec());
+        roles.watch.look(&format!("start {}", argv[0]));
         let mut events = roles.events.lock().unwrap();
         events.push(format!("start {}", argv[0]));
         if case.starts_answer {
@@ -287,7 +315,7 @@ async fn run(case: Case) -> Outcome {
     let (old, new) = (case.old.map(v), v(case.new));
     let job = Job {
         layout: &layout,
-        dir: Path::new("bin"),
+        dir: &case.dir,
         exe: Path::new("new/localrunner"),
         old: old.as_ref(),
         new: &new,
@@ -329,7 +357,17 @@ async fn run(case: Case) -> Outcome {
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
     let unmanaged_asked = roles.unmanaged_asked.lock().unwrap().clone();
+    let policy_at = roles.watch.texts.lock().unwrap().clone();
+    let left = names_in(&layout.config)
+        .into_iter()
+        .map(|name| {
+            let text = std::fs::read_to_string(layout.config.join(&name)).unwrap_or_default();
+            (name, text)
+        })
+        .collect();
     Outcome {
+        policy_at,
+        left,
         unmanaged_asked,
         started_from,
         result,
@@ -400,6 +438,11 @@ fn case(old: &'static str, new: &'static str) -> Case {
         events: Arc::default(),
         owner: Owner::Unknown,
         env: Vec::new(),
+        files: Vec::new(),
+        recorded_roles: "",
+        service_files: Vec::new(),
+        changed_at_stop: None,
+        dir: "bin".into(),
     }
 }
 
@@ -2953,4 +2996,296 @@ fn a_service_installed_through_a_link_to_the_state_directory_is_this_installatio
         let theirs = definition_naming(other.clone());
         assert!(layout.broker_service_is_foreign(true, Some(&theirs)));
     }
+}
+
+const OLD_POLICY: &str = r#"# mine
+[brokers]
+order = ["office"] # first
+# spread the jobs
+strategy = "balanced"
+balance_metric = "busy" # time, not runs
+balance_window = "6h"
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+broker_zone_order = "any"
+
+[outbox]
+ttl_hours = 48 # two days
+"#;
+
+const NEW_POLICY: &str = r#"# mine
+[brokers]
+order = ["office"] # first
+# spread the jobs
+# time, not runs
+stage = [
+  { by = "zone", order = ["local", "lan", "remote"] },
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "busy", window = "6h" },
+]
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+stage = [
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "busy", window = "6h" },
+]
+
+[outbox]
+ttl_hours = 48 # two days
+"#;
+
+fn crlf(text: &str) -> String {
+    text.replace('\n', "\r\n")
+}
+
+fn policy_case(text: impl Into<String>) -> Case {
+    let mut c = whole_node_case();
+    c.files = vec![("hub-policy.toml", text.into())];
+    c
+}
+
+fn nothing_stopped(o: &Outcome) {
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert_eq!((o.hub_stops, o.broker_stops), (0, 0));
+    assert!(o.copies.is_empty() && o.started.is_empty());
+}
+
+fn seen_at(o: &Outcome, step: &str) -> Vec<String> {
+    o.policy_at
+        .iter()
+        .filter(|(s, _)| s == step)
+        .map(|(_, text)| text.clone())
+        .collect()
+}
+
+fn backups(o: &Outcome) -> Vec<&(String, String)> {
+    o.left
+        .iter()
+        .filter(|(name, _)| name.starts_with("hub-policy.toml."))
+        .collect()
+}
+
+fn policy_left(o: &Outcome) -> &str {
+    let file = o.left.iter().find(|(name, _)| name == "hub-policy.toml");
+    &file.unwrap().1
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_the_new_version_refuses_is_named_before_anything_stops() {
+    for (file, text, key) in [
+        ("hub-policy.toml", "[brokers]\nordr = []\n", "ordr"),
+        ("policy.toml", "nonsense = 1\n", "nonsense"),
+        ("logging.toml", "nonsense = 1\n", "nonsense"),
+        ("runner.toml", "[limits]\n", "max_job_timeout_s"),
+        (
+            "hub-policy.toml",
+            "[brokers]\nstrategy = \"balanced\"\n[outbox]\nttl_hours = 0\n",
+            "ttl_hours",
+        ),
+    ] {
+        for dry_run in [false, true] {
+            let mut c = whole_node_case();
+            c.files = vec![(file, text.into())];
+            c.dry_run = dry_run;
+            let o = run(c).await;
+            let why = o.result.clone().expect_err(file);
+            assert!(why.contains("nothing replaced"), "{file}: {why}");
+            nothing_stopped(&o);
+            let named = o.said.iter().any(|l| {
+                l.contains(&format!("config{}{file}", std::path::MAIN_SEPARATOR)) && l.contains(key)
+            });
+            assert!(named, "{file}: {:?}", o.said);
+            assert_eq!(o.left, [(file.to_string(), text.to_string())]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_refused_settings_file_is_named_at_once() {
+    let mut c = whole_node_case();
+    c.files = vec![
+        ("hub-policy.toml", "nonsense = 1\n".into()),
+        ("policy.toml", "nonsense = 1\n".into()),
+    ];
+    let o = run(c).await;
+    let errors: Vec<&String> = o.said.iter().filter(|l| l.starts_with("error: ")).collect();
+    assert_eq!(errors.len(), 2, "{:?}", o.said);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_of_a_role_this_installation_lacks_is_not_checked() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.files = vec![
+        ("hub-policy.toml", "nonsense = 1\n".into()),
+        ("policy.toml", "nonsense = 1\n".into()),
+    ];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_policy_of_a_hub_that_does_not_run_now_is_rewritten_too() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.files = vec![("hub-policy.toml", OLD_POLICY.into())];
+    c.recorded_roles = "hub\nrunner\n";
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(policy_left(&o), NEW_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn yes_rewrites_the_removed_keys_after_the_hub_stopped_and_before_it_starts() {
+    let o = run(policy_case(crlf(OLD_POLICY))).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(seen_at(&o, "stop hub"), [crlf(OLD_POLICY)]);
+    assert_eq!(seen_at(&o, "start hub"), [crlf(NEW_POLICY)]);
+    assert_eq!(policy_left(&o), crlf(NEW_POLICY));
+    let kept = backups(&o);
+    assert_eq!(kept.len(), 1, "{:?}", o.left);
+    assert_eq!(kept[0].1, crlf(OLD_POLICY));
+    assert!(
+        o.said.iter().any(|l| l.contains(&kept[0].0)),
+        "the backup is named: {:?}",
+        o.said
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_terminal_the_rewrite_is_shown_and_asked_about() {
+    for (typed, agreed) in [("y\ny\n", true), ("y\nn\n", false)] {
+        let mut c = policy_case(OLD_POLICY);
+        c.yes = false;
+        c.terminal = true;
+        c.typed = typed;
+        let o = run(c).await;
+        let said = o.said.join("\n");
+        for line in [
+            "-strategy = \"balanced\"",
+            "-broker_zone_order = \"any\"",
+            "+  { by = \"load\", metric = \"busy\", window = \"6h\" },",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        assert_eq!(o.out.matches("[y/N]").count(), 2, "{}", o.out);
+        assert!(o.out.contains("hub-policy.toml"), "{}", o.out);
+        if agreed {
+            assert_eq!(o.result, Ok(0));
+            assert_eq!(policy_left(&o), NEW_POLICY);
+        } else {
+            assert_eq!(o.result, Ok(1));
+            nothing_stopped(&o);
+            assert_eq!(policy_left(&o), OLD_POLICY);
+            assert!(backups(&o).is_empty(), "{:?}", o.left);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dry_run_shows_the_rewrite_and_writes_nothing() {
+    let mut c = policy_case(OLD_POLICY);
+    c.dry_run = true;
+    c.yes = false;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    nothing_stopped(&o);
+    assert!(
+        o.said.join("\n").contains("-strategy = \"balanced\""),
+        "{:?}",
+        o.said
+    );
+    assert_eq!(
+        o.left,
+        [("hub-policy.toml".to_string(), OLD_POLICY.to_string())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_replacement_puts_the_old_policy_back_before_the_old_hub_starts() {
+    let mut c = policy_case(crlf(OLD_POLICY));
+    c.copy_fails = true;
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(
+        seen_at(&o, "replace").first(),
+        Some(&crlf(NEW_POLICY)),
+        "the file was rewritten before the replacement"
+    );
+    assert_eq!(seen_at(&o, "start hub"), [crlf(OLD_POLICY)]);
+    assert_eq!(
+        o.left,
+        [("hub-policy.toml".to_string(), crlf(OLD_POLICY))],
+        "no backup is left behind"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_new_policy_stays_when_the_binary_the_hub_starts_from_was_already_replaced() {
+    let mut c = policy_case(OLD_POLICY);
+    c.new = concat!(env!("CARGO_PKG_VERSION"), " (protocol 2.0)");
+    c.copy_fails = true;
+    c.dir = Path::new(env!("CARGO_BIN_EXE_localrunner"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(seen_at(&o, "start hub"), [NEW_POLICY.to_string()]);
+    assert_eq!(backups(&o).len(), 1, "{:?}", o.left);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_edited_while_the_upgrade_waited_is_left_alone_and_nothing_is_replaced() {
+    let edited = OLD_POLICY.replace("office", "home");
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(edited.clone());
+    let o = run(c).await;
+    let why = o.result.clone().unwrap_err();
+    assert!(
+        why.contains("hub-policy.toml") && why.contains("nothing replaced"),
+        "{why}"
+    );
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert_eq!(seen_at(&o, "start hub"), [edited.clone()]);
+    assert_eq!(o.left, [("hub-policy.toml".to_string(), edited)]);
+}
+
+fn not_checked(o: &Outcome) -> Vec<&String> {
+    o.said
+        .iter()
+        .filter(|l| l.contains("not checked"))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_policy_of_the_broker_service_is_checked_when_it_can_be_read() {
+    let denied = || Err(std::io::ErrorKind::PermissionDenied);
+    let mut c = service_case();
+    c.service_files = vec![
+        ("policy.toml".into(), denied()),
+        ("logging.toml".into(), denied()),
+    ];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    let lines = not_checked(&o);
+    assert_eq!(lines.len(), 1, "{:?}", o.said);
+    assert!(lines[0].contains("policy.toml"), "{}", lines[0]);
+
+    let o = run(service_case()).await;
+    assert!(not_checked(&o).is_empty(), "{:?}", o.said);
+
+    let mut c = service_case();
+    c.service_files = vec![("policy.toml".into(), Ok("nonsense = 1\n".into()))];
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert!(!o.events.contains(&"update service".to_string()));
+
+    let mut c = installed_service_case(Owner::Another);
+    c.service_files = vec![("policy.toml".into(), denied())];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(not_checked(&o).is_empty(), "{:?}", o.said);
 }

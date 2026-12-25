@@ -25,6 +25,23 @@ pub fn with_runner(dir: &super::TempDir) -> Layout {
     Layout::new(root, config)
 }
 
+/// The texts a watched file had at each step of a command.
+#[derive(Clone, Default)]
+pub struct Watch {
+    pub file: PathBuf,
+    pub texts: Arc<Mutex<Vec<(String, String)>>>,
+    /// Written to the file when the hub is told to stop.
+    pub changed_at_stop: Option<String>,
+}
+
+impl Watch {
+    pub fn look(&self, step: &str) {
+        if let Ok(text) = std::fs::read_to_string(&self.file) {
+            self.texts.lock().unwrap().push((step.to_string(), text));
+        }
+    }
+}
+
 /// Running roles whose runners keep answering for `answers_left` probes (`usize::MAX`: they
 /// never exit); the broker is an OS service when `service`.
 pub struct FakeRoles {
@@ -76,6 +93,9 @@ pub struct FakeRoles {
     pub definition: Option<String>,
     /// The environment of the shell.
     pub env: Vec<(String, String)>,
+    /// The configuration files of the broker service; any other does not exist.
+    pub service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
+    pub watch: Watch,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -127,6 +147,8 @@ impl FakeRoles {
             unmanaged_asked: Mutex::default(),
             definition: None,
             env: Vec::new(),
+            service_files: Vec::new(),
+            watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
@@ -188,6 +210,14 @@ impl Roles for FakeRoles {
 
     fn broker_service_definition(&self) -> Option<String> {
         self.definition.clone()
+    }
+
+    fn broker_service_file(&self, name: &str) -> std::io::Result<String> {
+        match self.service_files.iter().find(|(n, _)| n == name) {
+            Some((_, Ok(text))) => Ok(text.clone()),
+            Some((_, Err(kind))) => Err((*kind).into()),
+            None => Err(std::io::ErrorKind::NotFound.into()),
+        }
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -288,6 +318,10 @@ impl Roles for FakeRoles {
 
     async fn stop_hub(&self) -> Result<bool, String> {
         self.event("stop hub");
+        self.watch.look("stop hub");
+        if let Some(text) = &self.watch.changed_at_stop {
+            std::fs::write(&self.watch.file, text).unwrap();
+        }
         self.hub_stops.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
