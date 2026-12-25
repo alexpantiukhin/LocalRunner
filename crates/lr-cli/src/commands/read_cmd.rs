@@ -2,10 +2,11 @@
 //! as text or `--json`.
 
 use super::explain_view::waiting_card;
-use super::jobs::hub;
+use super::jobs::{hub, read_source, ReadSource};
 use super::timefmt::{format_ms, now};
 use super::view::{is_plain_missing, missing_job_error, print_json, problem, reachable, read};
 use super::{ExplainArgs, RunnersArgs, StatsArgs};
+use crate::broker_local::BrokerLink;
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
@@ -922,6 +923,30 @@ pub async fn fetch_runner_view(
     Ok((per, problems))
 }
 
+async fn local_runner_view(
+    link: &mut BrokerLink,
+) -> Result<(Vec<RunnerView>, Vec<String>), String> {
+    match link.read(ReadRequest::Runners).await? {
+        ReadReply::Runners { runners, pools } => {
+            Ok((vec![("local".to_string(), runners, pools)], Vec::new()))
+        }
+        other => Err(problem("local", &other)),
+    }
+}
+
+async fn running_on_local_broker(link: &mut BrokerLink) -> Vec<(String, Vec<JobSummary>)> {
+    match link
+        .read(ReadRequest::Status(StatusFilter::default()))
+        .await
+    {
+        Ok(ReadReply::Status(s)) => vec![(
+            "local".to_string(),
+            s.running.into_iter().map(|r| r.summary).collect(),
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// Splits the runners that have been offline for [`lr_proto::LONG_OFFLINE_S`] or longer off `per`:
 /// what is left to list, and for each broker that lost some, how many.
 pub fn without_long_offline(per: Vec<RunnerView>) -> (Vec<RunnerView>, Vec<(String, usize)>) {
@@ -989,17 +1014,26 @@ pub fn starting_text(name: &str) -> String {
 
 /// `runners [--broker B] [--all]`.
 pub async fn runners(layout: &Layout, a: RunnersArgs) -> Result<i32, String> {
-    let client = hub(layout).await?;
-    let fetched = fetch_runner_view(&client, a.broker.as_deref()).await;
+    let mut source = read_source(layout, a.broker.as_deref()).await?;
+    let fetched = match &mut source {
+        ReadSource::Hub(client) => fetch_runner_view(client, a.broker.as_deref()).await,
+        ReadSource::Broker(link) => local_runner_view(link).await,
+    };
     let asked = match (&fetched, a.name.as_deref()) {
         (Ok((per, _)), Some(name)) => Some(listed_name(per, name)),
         _ => a.name.clone(),
     };
     let jobs = match (&fetched, asked.as_deref()) {
-        (Ok((per, _)), Some(name)) if !a.json => jobs_on_runner(&client, per, name).await,
+        (Ok((per, _)), Some(name)) if !a.json => match &mut source {
+            ReadSource::Hub(client) => jobs_on_runner(client, per, name).await,
+            ReadSource::Broker(link) => running_on_local_broker(link).await,
+        },
         _ => Vec::new(),
     };
-    client.close().await;
+    match source {
+        ReadSource::Hub(client) => client.close().await,
+        ReadSource::Broker(link) => link.close().await,
+    }
     let (per, problems) = fetched?;
     let alive = super::up_cmd::running_roles(layout).await.runners;
     let starting = starting_runners(&per, &alive);

@@ -5,6 +5,7 @@ use super::confirm::{proceed, Console, Stdio, Strength};
 use super::log_cmd::{cli_redactor, LogPrinter};
 use super::wait_events::Place;
 use super::OrderArgs;
+use crate::broker_local::{self, BrokerLink};
 use crate::facts::{collect_github, collect_session};
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
@@ -18,6 +19,44 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+const HUB_NOT_RUNNING: &str = "the hub is not running; start it: localrunner up";
+
+/// Where `status` and `runners` read from.
+pub enum ReadSource {
+    /// The hub of the current OS user, which asks all its brokers.
+    Hub(IpcClient),
+    /// The broker of this machine, asked directly because no hub runs.
+    Broker(BrokerLink),
+}
+
+fn reads_local_broker(layout: &Layout, broker: Option<&str>) -> bool {
+    let asked = match broker {
+        Some(name) => name == "local",
+        None => {
+            !crate::init::roles(layout).contains(&crate::init::NodeRole::Hub)
+                && !layout.root.join("hub.db").exists()
+        }
+    };
+    asked && crate::build::local_broker_configured(layout)
+}
+
+/// The hub, or the broker of this machine when the hub does not run and either `broker` is
+/// `local` or no broker is named and this machine has no hub.
+pub async fn read_source(layout: &Layout, broker: Option<&str>) -> Result<ReadSource, String> {
+    match hub(layout).await {
+        Ok(client) => Ok(ReadSource::Hub(client)),
+        Err(e) if e == HUB_NOT_RUNNING && reads_local_broker(layout, broker) => {
+            broker_local::open(layout)
+                .await
+                .map(ReadSource::Broker)
+                .map_err(|why| {
+                    format!("the hub is not running and the broker of this machine cannot be asked: {why}")
+                })
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens the CLI channel of the current OS user's hub.
 pub async fn hub(layout: &Layout) -> Result<IpcClient, String> {
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
@@ -25,7 +64,7 @@ pub async fn hub(layout: &Layout) -> Result<IpcClient, String> {
     IpcClient::connect(&address, IpcChannel::Cli)
         .await
         .map_err(|e| match e.starts_with(&format!("{address}: ")) {
-            true => "the hub is not running; start it: localrunner up".to_string(),
+            true => HUB_NOT_RUNNING.to_string(),
             false => format!("the hub did not open its channel: {e}"),
         })
 }

@@ -280,6 +280,17 @@ impl Engine {
         match msg {
             HubToBroker::Heartbeat | HubToBroker::Error(_) => {}
             HubToBroker::Bye(_) => self.close(conn),
+            HubToBroker::Read(call)
+                if matches!(
+                    call.request,
+                    ReadRequest::Status(_) | ReadRequest::Runners
+                ) =>
+            {
+                match self.rate_limited(&client.key) {
+                    Some(detail) => self.refuse_rate(conn, HubToBroker::Read(call), detail),
+                    None => self.read(conn, &client, call).await,
+                }
+            }
             m @ (HubToBroker::SlotAcquire(_)
             | HubToBroker::SlotRelease(_)
             | HubToBroker::UnmanagedAdd(_)
@@ -288,7 +299,7 @@ impl Engine {
             _ => self.error(
                 conn,
                 ProtocolErrorCode::Unauthorized,
-                "a slot-only connection serves only slots and unmanaged runners".into(),
+                "a slot-only connection serves only slots, unmanaged runners and the reads of status and runners".into(),
             ),
         }
     }

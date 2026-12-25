@@ -1,14 +1,25 @@
-//! The broker's local endpoint as a job hook uses it: dialed the way the hub dials it and opened
-//! with a slot-only `hello` without capabilities, so a hook needs no running hub and never takes
-//! over the routing of the user's hub. The OS user must be listed in `[[local_user]]` of the
-//! broker's policy, otherwise the broker refuses the `hello`.
+//! The broker's local endpoint as a job hook, `status` and `runners` use it: dialed the way the
+//! hub dials it and opened with a slot-only `hello` without capabilities, so it needs no running
+//! hub and never takes over the routing of the user's hub. The OS user must be the owner of the
+//! broker or listed in `[[local_user]]` of its policy, otherwise the broker refuses the `hello`.
 
 use crate::paths::Layout;
 use lr_abstractions::{Dialer, Frame, Transport};
 use lr_net::IpcDialer;
-use lr_proto::{receive, BrokerToHub, Hello, HubToBroker, PeerKind, Received, PROTOCOL_VERSION};
+use lr_proto::{
+    receive, BrokerToHub, Hello, HubToBroker, PeerKind, ProtocolError, ProtocolErrorCode, ReadCall,
+    ReadReply, ReadRequest, Received, PROTOCOL_VERSION,
+};
 
 const HOOK_NAME: &str = "hook";
+const SLOT_ONLY_REFUSAL: &str = "a slot-only connection serves only";
+
+fn refused_read(e: ProtocolError) -> String {
+    match e.code == ProtocolErrorCode::Unauthorized && e.message.starts_with(SLOT_ONLY_REFUSAL) {
+        true => "the running broker is older than this localrunner: restart the broker to apply the upgrade".into(),
+        false => e.message,
+    }
+}
 
 /// An open connection to the broker's local endpoint, past the broker's `welcome`.
 pub struct BrokerLink {
@@ -64,6 +75,24 @@ impl BrokerLink {
                 Err(e) => return Err(e.to_string()),
             }
         }
+    }
+
+    /// Asks the broker for `request`; it serves `Status` and `Runners` on this connection.
+    pub async fn read(&mut self, request: ReadRequest) -> Result<ReadReply, String> {
+        self.send(&HubToBroker::Read(ReadCall { req: 1, request }))
+            .await?;
+        let wait = async {
+            loop {
+                match self.recv().await? {
+                    BrokerToHub::ReadReply(a) => return Ok(a.reply),
+                    BrokerToHub::Error(e) => return Err(refused_read(e)),
+                    _ => continue,
+                }
+            }
+        };
+        tokio::time::timeout(crate::ipc_client::OPEN_TIMEOUT, wait)
+            .await
+            .unwrap_or_else(|_| Err("the broker did not answer in time".into()))
     }
 
     /// Closes the connection.
