@@ -22,7 +22,7 @@ pub const EVERY: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// The line for `name` that has worked for `elapsed`.
-pub fn still_working(name: &str, elapsed: Duration) -> String {
+pub fn progress_line(name: &str, elapsed: Duration) -> String {
     format!("{name}: still working ({} s)", elapsed.as_secs())
 }
 
@@ -63,14 +63,14 @@ impl Ticker {
         while self.next <= elapsed {
             self.next += period(terminal);
         }
-        let line = still_working(&self.name, elapsed);
+        let line = progress_line(&self.name, elapsed);
         let over = line.chars().count().saturating_sub(WIDTH);
         if !terminal || over == 0 {
             return Some(line);
         }
         let keep = self.name.chars().count().saturating_sub(over + 3);
         let cut: String = self.name.chars().take(keep).collect();
-        Some(still_working(&format!("{cut}..."), elapsed))
+        Some(progress_line(&format!("{cut}..."), elapsed))
     }
 
     fn defer(&mut self, elapsed: Duration, by: Duration) {

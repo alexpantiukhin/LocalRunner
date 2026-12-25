@@ -3,7 +3,7 @@ use clap::Parser;
 use lr_cli::commands::bounded::{output_within, within, Pace, RealPace, LIST_WITHIN};
 use lr_cli::commands::plugin_update::{parse_claude_list, run_updates, Agents, Step as Program};
 use lr_cli::commands::progress::{erase, rewrite};
-use lr_cli::commands::slow::{still_working, Steps, Ticker, Ticks};
+use lr_cli::commands::slow::{progress_line, Steps, Ticker, Ticks};
 use lr_cli::commands::{step_name, Cli};
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -31,17 +31,14 @@ fn nothing_is_due_in_the_first_second() {
     for terminal in [true, false] {
         let mut ticker = Ticker::new("a");
         assert_eq!(ticker.at(Duration::from_millis(999), terminal), None);
-        assert_eq!(
-            ticker.at(secs(1), terminal).as_deref(),
-            Some("a: still working (1 s)")
-        );
+        assert_eq!(ticker.at(secs(1), terminal).as_deref(), Some("a (1 s)"));
     }
 }
 
 #[test]
 fn a_terminal_gets_a_line_every_second_and_a_pipe_after_one_second_and_then_every_five() {
     let seconds = |list: &[u64]| -> Vec<String> {
-        list.iter().map(|n| still_working("a", secs(*n))).collect()
+        list.iter().map(|n| progress_line("a", secs(*n))).collect()
     };
     assert_eq!(lines_of(Ticker::new("a"), true, 4), seconds(&[1, 2, 3, 4]));
     assert_eq!(lines_of(Ticker::new("a"), false, 12), seconds(&[1, 6, 11]));
@@ -60,7 +57,7 @@ fn a_long_name_is_cut_on_a_terminal_so_that_the_seconds_stay_on_the_line() {
     let name = "x".repeat(120);
     let line = Ticker::new(&name).at(secs(12), true).unwrap();
     assert_eq!(line.chars().count(), 79, "{line}");
-    assert!(line.ends_with("x...: still working (12 s)"), "{line}");
+    assert!(line.ends_with("x... (12 s)"), "{line}");
     let whole = Ticker::new(&name).at(secs(12), false).unwrap();
     assert!(whole.starts_with(&name), "{whole}");
 }
@@ -148,7 +145,7 @@ impl Hand {
 }
 
 fn drawn(name: &str, seconds: u64) -> String {
-    rewrite(&still_working(name, secs(seconds)))
+    rewrite(&progress_line(name, secs(seconds)))
 }
 
 #[test]
@@ -175,12 +172,12 @@ fn a_short_step_leaves_no_trace() {
 fn without_a_terminal_whole_lines_are_printed_and_each_new_step_is_named() {
     let hand = Hand::new(false);
     let step = hand.steps.step(Ticker::new("copying"));
-    assert_eq!(hand.shown_at(secs(1)), ["copying: still working (1 s)\n"]);
+    assert_eq!(hand.shown_at(secs(1)), ["copying (1 s)\n"]);
     assert!(hand.shown_at(secs(4)).is_empty());
-    assert_eq!(hand.shown_at(secs(6)), ["copying: still working (6 s)\n"]);
+    assert_eq!(hand.shown_at(secs(6)), ["copying (6 s)\n"]);
     drop(step);
     let _next = hand.steps.step(Ticker::new("starting"));
-    assert_eq!(hand.shown_at(secs(7)), ["starting: still working (1 s)\n"]);
+    assert_eq!(hand.shown_at(secs(7)), ["starting (1 s)\n"]);
 }
 
 #[test]
@@ -201,15 +198,9 @@ fn a_quiet_inner_wait_keeps_the_outer_step_quiet() {
     let hand = Hand::new(false);
     let _outer = hand.steps.step(Ticker::new("down"));
     let _inner = hand.steps.step(Ticker::new("waiting for r1"));
-    assert_eq!(
-        hand.shown_at(secs(1)),
-        ["waiting for r1: still working (1 s)\n"]
-    );
+    assert_eq!(hand.shown_at(secs(1)), ["waiting for r1 (1 s)\n"]);
     assert!(hand.shown_at(secs(4)).is_empty());
-    assert_eq!(
-        hand.shown_at(secs(6)),
-        ["waiting for r1: still working (6 s)\n"]
-    );
+    assert_eq!(hand.shown_at(secs(6)), ["waiting for r1 (6 s)\n"]);
 }
 
 #[test]
@@ -250,10 +241,7 @@ fn a_status_line_of_the_step_itself_is_a_sign_of_life() {
     let _step = pipe.steps.step(Ticker::new("downloading"));
     pipe.steps.show("1 of 40 MB");
     assert!(pipe.shown_at(secs(4)).is_empty());
-    assert_eq!(
-        pipe.shown_at(secs(5)),
-        ["downloading: still working (5 s)\n"]
-    );
+    assert_eq!(pipe.shown_at(secs(5)), ["downloading (5 s)\n"]);
 }
 
 struct BlockingAgent(Hand);
@@ -281,7 +269,7 @@ fn a_call_that_blocks_its_thread_still_gets_the_line() {
     let mut lines = Vec::new();
     run_updates(&agent, &copies, &mut |l| lines.push(l.to_string()));
     assert!(
-        lines[0].contains("seen claude plugin marketplace update m: still working (1 s)"),
+        lines[0].contains("seen claude plugin marketplace update m (1 s)"),
         "{lines:?}"
     );
 }
@@ -469,26 +457,130 @@ fn the_line_of_a_plugin_copy_appears_before_the_next_copy_is_updated() {
 fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
     let named = |line: &str| {
         let words = std::iter::once("localrunner").chain(line.split_whitespace());
-        step_name(&Cli::try_parse_from(words).unwrap().command)
+        let cli = Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line}: {e}"));
+        step_name(&cli.command)
     };
     for (line, name) in [
-        ("status", "status"),
-        ("doctor --json", "doctor"),
-        ("runners", "runners"),
-        ("explain j1", "explain"),
-        ("history", "history"),
-        ("log j1", "log"),
-        ("up", "up"),
-        ("down --wait", "down"),
-        ("restart r1", "restart"),
-        ("upgrade", "upgrade"),
-        ("dashboard", "dashboard"),
-        ("submit p --as me", "submit"),
-        ("broker update-service", "broker update-service"),
-        ("runner restart-service r1", "runner restart-service"),
-        ("autostart status", "autostart"),
+        ("submit p --as me", "submit: sending the order to the hub"),
+        ("jobs --as me", "jobs: asking the brokers"),
+        ("cancel j1 --as me", "cancel: cancelling the order"),
+        ("status", "status: asking the brokers"),
+        ("status j1", "status: asking the brokers"),
+        ("explain j1", "explain: asking the brokers"),
+        ("history", "history: asking the brokers"),
+        ("log j1", "log: reading the log of the job"),
+        ("stats", "stats: asking the brokers"),
+        ("runners", "runners: asking the brokers"),
+        ("up", "up: starting the roles"),
+        ("restart r1", "restart: restarting the runners"),
+        (
+            "reload",
+            "reload: rereading the settings of the running roles",
+        ),
+        ("brokers", "brokers: asking the hub about its brokers"),
+        ("dashboard", "dashboard: starting the dashboard"),
+        ("down --wait", "down: stopping the roles"),
+        ("policy check", "policy check: checking the broker policy"),
+        ("policy reload", "policy reload: applying the broker policy"),
+        (
+            "policy remove-secret S --label l",
+            "policy: changing the policy",
+        ),
+        ("config set hub a 1", "config set: changing the settings"),
+        ("config unset hub a", "config unset: changing the settings"),
+        ("config get hub a", "config get: reading the settings"),
+        ("config show hub", "config show: reading the settings"),
+        ("secret set r1 S", "secret set: storing the secret"),
+        (
+            "secret list",
+            "secret list: asking the runners about their secrets",
+        ),
+        ("secret remove r1 S", "secret remove: removing the secret"),
+        (
+            "logging reload",
+            "logging reload: rereading the log settings of the running roles",
+        ),
+        ("hub join h:1 c", "hub join: joining the broker"),
+        (
+            "broker install-service",
+            "broker install-service: installing the broker service",
+        ),
+        (
+            "broker start-service",
+            "broker start-service: starting the broker service",
+        ),
+        (
+            "broker update-service",
+            "broker update-service: updating the broker service",
+        ),
+        (
+            "broker add --name n",
+            "broker add: asking the broker for a join code",
+        ),
+        ("runner join h:1 c", "runner join: joining the broker"),
+        (
+            "runner config r1",
+            "runner config: reading the settings of the runner",
+        ),
+        (
+            "runner outbox drop j1",
+            "runner outbox drop: closing the entries of the job",
+        ),
+        (
+            "runner cache clean",
+            "runner cache clean: removing the caches",
+        ),
+        (
+            "runner restart-service r1",
+            "runner restart-service: restarting the runner services",
+        ),
+        ("runner add r2", "runner add: adding the runner"),
+        ("runner delete r2", "runner delete: deleting the runner"),
+        (
+            "runner list",
+            "runner list: asking the broker about its runners",
+        ),
+        (
+            "runner remove r2",
+            "runner remove: removing the runner from the broker",
+        ),
+        ("unmanaged add n", "unmanaged add: registering the runner"),
+        (
+            "unmanaged label n",
+            "unmanaged label: changing the label of the runner",
+        ),
+        (
+            "unmanaged remove n",
+            "unmanaged remove: unregistering the runner",
+        ),
+        (
+            "client list",
+            "client list: asking the broker about its clients",
+        ),
+        (
+            "client remove c",
+            "client remove: removing the client from the broker",
+        ),
+        ("init", "init: preparing this node"),
+        ("install", "install: installing localrunner"),
+        ("upgrade", "upgrade: upgrading this node"),
+        ("uninstall", "uninstall: removing localrunner"),
+        ("autostart on", "autostart on: turning the autostart on"),
+        ("autostart off", "autostart off: turning the autostart off"),
+        (
+            "autostart status",
+            "autostart status: reading what starts with the system",
+        ),
+        (
+            "profile check",
+            "profile check: checking the profiles against the runners",
+        ),
+        ("profile show p", "profile show: reading the profile"),
+        ("doctor --json", "doctor: checking this node"),
     ] {
         assert_eq!(named(line), Some(name), "{line}");
+        let shown = progress_line(name, secs(1));
+        assert!(!shown.contains("still working"), "{shown}");
     }
     for line in [
         "run p --as me",
