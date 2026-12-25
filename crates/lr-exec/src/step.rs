@@ -15,6 +15,7 @@ const SAMPLE_EVERY: u32 = 12;
 const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 const KILL_LIMIT: Duration = Duration::from_secs(10);
+const RESEND_AFTER: Duration = Duration::from_millis(500);
 
 type Emit<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -86,6 +87,7 @@ struct Run {
     deadline_done: bool,
     watching: Option<Stop>,
     grace: Option<Sleep>,
+    resend: Option<Sleep>,
     flush_until: Option<Instant>,
     drain_until: Option<Instant>,
     tree_empty: bool,
@@ -156,6 +158,7 @@ pub(crate) async fn supervise<'a>(
         deadline_done: false,
         watching: Some(Stop::Cancel),
         grace: None,
+        resend: None,
         flush_until: None,
         drain_until: None,
         tree_empty: false,
@@ -205,6 +208,9 @@ pub(crate) async fn supervise<'a>(
                 if first && got == Stop::Cancel {
                     run.grace = Some(limits.clock.sleep(limits.grace));
                     run.soft_failed = !tree.soft_stop();
+                    if cfg!(windows) && !run.soft_failed {
+                        run.resend = Some(limits.clock.sleep(RESEND_AFTER));
+                    }
                 } else if !run.killed {
                     tree.kill();
                     run.mark_killed();
@@ -213,6 +219,12 @@ pub(crate) async fn supervise<'a>(
             () = async { run.grace.as_mut().unwrap().await }, if run.grace.is_some() && !run.killed => {
                 tree.kill();
                 run.mark_killed();
+            }
+            () = async { run.resend.as_mut().unwrap().await }, if run.resend.is_some() && !run.killed => {
+                run.resend = None;
+                if !tree.is_empty() {
+                    tree.soft_stop();
+                }
             }
             status = child.wait(), if !run.exited => {
                 run.exited = true;

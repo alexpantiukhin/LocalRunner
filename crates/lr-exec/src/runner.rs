@@ -50,8 +50,9 @@ struct Service {
 /// Stops: a step timeout kills the tree at once without a soft signal; a
 /// [`lr_abstractions::Stop::Cancel`] sends Ctrl+Break to the process group on Windows or
 /// SIGTERM to the group and the tracked descendants elsewhere, then kills the tree after
-/// `cancel_grace` on the runner clock. A cancelled step's output ends with a [`crate::cancel_line`]
-/// carrying the reason of the stop request.
+/// `cancel_grace` on the runner clock. On Windows Ctrl+Break is sent once more 500 ms later when
+/// the tree is still alive, since a process being created at the first one misses it. A cancelled
+/// step's output ends with a [`crate::cancel_line`] carrying the reason of the stop request.
 ///
 /// Ctrl+Break reaches a step only through the console the runner shares with it, so the
 /// process hosting the runner (the daemon, the Windows service host) must allocate a hidden
