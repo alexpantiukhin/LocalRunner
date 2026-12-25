@@ -2,6 +2,10 @@ use crate::policy::HubPolicy;
 use lr_abstractions::{Clock, Dialer, Files, HubStore, Listener, LogSink, Meter, ProcessInspector};
 use std::sync::Arc;
 
+/// Tells whether an `upgrade` of this installation runs now; the assembly passes a check of
+/// `upgrade.lock`.
+pub type UpgradeLive = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// What the hub is built from; only `lr-cli` knows the implementations behind them.
 pub struct HubDeps {
     /// Time source.
@@ -28,4 +32,8 @@ pub struct HubDeps {
     pub name: String,
     /// Bytes of one log read held for a slow reader ([`crate::LOG_READ_BYTES`]).
     pub log_read_bytes: usize,
+    /// Whether an upgrade runs, asked once when the hub starts: under one, the orders whose
+    /// sender process ended while the hub was away are kept as detached instead of being
+    /// cancelled. `None`: they are cancelled.
+    pub upgrade_live: Option<UpgradeLive>,
 }

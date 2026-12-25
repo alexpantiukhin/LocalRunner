@@ -2,7 +2,9 @@ use crate::common::{self, TempDir};
 use crate::helper::spawn_sender;
 use crate::kit::*;
 use crate::support::*;
+use lr_abstractions::HubStore;
 use lr_cli::roles::start_hub;
+use lr_cli::upgrade_lock::{self, UpgradeLock};
 use lr_core::JobState;
 use lr_exec::process_start;
 use lr_proto::{QueueEvent, ReasonCode};
@@ -77,6 +79,51 @@ async fn dead_sender_job_is_cancelled_and_detached_job_survives() {
     let u = until_exit(unknown_client, &unknown, HANG).await;
     assert_eq!(u.state, JobState::Passed, "{u:?}");
 
+    roles.stopped().await;
+    drop(release);
+    remove(dir).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_under_an_upgrade_lock_detaches_the_job_of_a_dead_sender() {
+    let dir = TempDir::new("e2e-upgr");
+    let gate = Gate::new().await;
+    let release = Release::new(&[&gate]);
+    let (main, mut roles) = machine(&dir, "main", "", &["r1"], &runner_toml()).await;
+    let repo = repo(
+        &dir,
+        &held_profile("kept", &gate, 120, "mem_mb = 256\ncpu = 1\n"),
+    );
+    let mut sender = spawn_sender();
+    let mut identity = common::session(LABEL, None, &repo).expect("identity");
+    identity.sender_pid = sender.id();
+    identity.sender_start = Some(process_start(sender.id()).expect("the sender runs"));
+    let (client, job) = submit_as(&main, identity, "kept", None, false).await;
+    gate.started("kept", "child").await;
+
+    client.close().await;
+    roles.take_hub().stopped().await;
+    sender.kill().unwrap();
+    sender.wait().unwrap();
+    let lock = upgrade_lock::write(
+        &main,
+        &UpgradeLock::of_this_process("9.9.9", lr_core::Timestamp(0)),
+    )
+    .expect("the lock of the upgrade");
+    roles.push(start_hub(&main, false).await.expect("the hub starts again"));
+    let watch = follow(&main, &job).await;
+    drop(lock);
+    let kept = lr_store::SqliteHubStore::open_existing(&main.root.join("hub.db"))
+        .unwrap()
+        .active(&job)
+        .await
+        .unwrap()
+        .expect("the order is active");
+    assert!(kept.detached, "{kept:?}");
+
+    gate.open();
+    let done = until_exit(watch, &job, HANG).await;
+    assert_eq!(done.state, JobState::Passed, "{done:?}");
     roles.stopped().await;
     drop(release);
     remove(dir).await;

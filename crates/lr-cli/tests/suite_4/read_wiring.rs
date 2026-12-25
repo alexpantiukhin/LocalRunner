@@ -75,9 +75,13 @@ async fn run_job(layout: &Layout, dir: &TempDir) -> JobId {
     let mut output = String::new();
     let code = tokio::time::timeout(
         HANG,
-        follow(&client, &job, &cli_redactor(layout), &mut |t| {
-            output.push_str(t)
-        }),
+        follow(
+            &client,
+            &job,
+            &cli_redactor(layout),
+            &mut |t| output.push_str(t),
+            &mut |_| {},
+        ),
     )
     .await
     .expect("the job finishes");

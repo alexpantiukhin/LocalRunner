@@ -100,6 +100,12 @@ pub trait HubStore: Send + Sync {
     /// Replaces the stored order (`spec_json`) of an active order; `NotFound` without one.
     async fn set_spec(&self, job: &JobId, spec_json: &str) -> Result<(), StoreError>;
 
+    /// Marks an active order as detached: the reaper leaves it alone from now on, also after a
+    /// restart; `NotFound` without one.
+    async fn detach(&self, job: &JobId) -> Result<(), StoreError> {
+        Err(StoreError::NotFound(format!("active order {job}")))
+    }
+
     /// Records message `seq` received from the broker: `true` for the next seq
     /// (`last_seq + 1`, which it becomes), `false` for a repeat (`seq <= last_seq`),
     /// [`StoreError::SeqGap`] beyond the next. After [`HubStore::finish`] the order is gone

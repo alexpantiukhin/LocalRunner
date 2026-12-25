@@ -331,6 +331,10 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
         policy,
         name: crate::facts::host_name(),
         log_read_bytes: lr_hub::LOG_READ_BYTES,
+        upgrade_live: Some({
+            let layout = layout.clone();
+            Arc::new(move || crate::upgrade_lock::live_here(&layout).is_some())
+        }),
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));

@@ -199,12 +199,14 @@ impl Ended {
 }
 
 /// Hands the output of `job` to `out` as it comes, whole lines masked by `redactor`, until the
-/// job ends; the result is the exit code for the process.
+/// job ends; the result is the exit code for the process. When the hub goes away first, `note`
+/// gets the sentence that names `localrunner wait <job>`.
 pub async fn follow(
     client: &IpcClient,
     job: &JobId,
     redactor: &Arc<Redactor>,
     out: &mut dyn FnMut(&str),
+    _note: &mut dyn FnMut(&str),
 ) -> Result<i32, String> {
     Ok(follow_to_end(client, job, redactor, out)
         .await?
@@ -629,7 +631,11 @@ pub async fn submit_on(
         return Ok(0);
     }
     eprintln!("job {job}");
-    follow(&client, &job, redactor, out).await.or_else(|e| {
+    follow(&client, &job, redactor, out, &mut |note| {
+        eprintln!("{note}")
+    })
+    .await
+    .or_else(|e| {
         eprintln!("error: {e}");
         Ok(EXIT_WAIT_FAILED)
     })

@@ -142,6 +142,7 @@ macro_rules! hub_store_contract {
             hub::finish_removes_active_order_and_its_outbox,
             hub::broker_of_active_order_set_and_cleared,
             hub::set_spec_replaces_the_stored_order,
+            hub::detach_marks_only_the_named_order,
             hub::rebroker_restarts_both_streams_at_one,
             hub::broker_list_upsert_zone_and_remove,
             hub::outbox_backlog_counts_pending_and_oldest,

@@ -34,7 +34,7 @@ mod track;
 mod turns;
 
 pub use client::LOG_READ_BYTES;
-pub use deps::HubDeps;
+pub use deps::{HubDeps, UpgradeLive};
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};
 pub use policy::{
     parse_hub_policy, removed_key_stages, BrokersPolicy, HubPolicy, HubPolicyError, HubRule,

@@ -18,6 +18,7 @@ use lr_proto::{
 };
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -254,6 +255,7 @@ pub struct Rig {
     pub local: bool,
     pub hub_clock: Option<ManualClock>,
     pub log_read_bytes: usize,
+    pub upgrade: Arc<AtomicBool>,
 }
 
 impl Rig {
@@ -285,6 +287,7 @@ impl Rig {
             local: false,
             hub_clock: None,
             log_read_bytes: lr_hub::LOG_READ_BYTES,
+            upgrade: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -331,6 +334,10 @@ impl Rig {
             policy: self.policy.clone(),
             name: "laptop".into(),
             log_read_bytes: self.log_read_bytes,
+            upgrade_live: Some({
+                let flag = self.upgrade.clone();
+                Arc::new(move || flag.load(Ordering::SeqCst))
+            }),
         }
     }
 

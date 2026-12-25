@@ -56,8 +56,13 @@ fn jobs_of_other_runners_are_named_as_not_waited_for() {
     assert!(
         lines[1].contains("j9")
             && lines[1].contains("does not cancel it")
-            && lines[1].contains("exit 3")
-            && lines[1].contains("localrunner wait j9"),
+            && lines[1].contains("the job keeps running at its broker")
+            && lines[1].contains("a `run` or `submit --wait` on it ends with exit 3")
+            && lines[1].contains("`localrunner wait j9` reads its result once the hub is back"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("a sending process that outlives the restart still cancels it when it ends"),
         "{lines:?}"
     );
     assert!(Activity::default().elsewhere_lines(&local()).is_empty());
