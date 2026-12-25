@@ -11,6 +11,7 @@ mod helper;
 mod kit;
 mod lifecycle;
 mod moved_broker;
+mod no_hub;
 mod platform_refusal;
 mod queue;
 mod secret_list;

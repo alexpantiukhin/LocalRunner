@@ -183,6 +183,43 @@ fn explain_of(job: &str) -> ReadRequest {
     }
 }
 
+async fn refused_read(c: &mut Conn, request: ReadRequest) -> ProtocolError {
+    refused(c, &HubToBroker::Read(ReadCall { req: 1, request })).await
+}
+
+#[tokio::test]
+async fn a_slot_connection_reads_the_runners_and_the_status() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let mut hook = h.local_slot("alex").await;
+    let (runners, _) = listing(&mut hook).await;
+    let r1 = runners.iter().find(|r| r.name == "r1").expect("listed");
+    assert_eq!(r1.busy, Some(true));
+    let status = status_of(hook.read(ReadRequest::Status(StatusFilter::default())).await);
+    assert_eq!(status.running.len(), 1);
+    assert_eq!(status.running[0].summary.job, JobId("j1".into()));
+    assert_eq!(status.running[0].summary.runner.as_deref(), Some("r1"));
+}
+
+#[tokio::test]
+async fn a_slot_connection_reads_nothing_but_runners_and_status() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let mut hook = h.local_slot("alex").await;
+    let log = ReadRequest::Log {
+        job: JobId("j1".into()),
+        step: None,
+        tail: None,
+        client: None,
+        follow: false,
+        small_frames: false,
+    };
+    for request in [log, ReadRequest::History(HistoryFilter::default())] {
+        let e = refused_read(&mut hook, request).await;
+        assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
+    }
+}
+
 #[tokio::test]
 async fn add_registers_and_the_runner_is_listed_as_unmanaged_unknown_until_a_hook_is_seen() {
     let h = Harness::start("");
@@ -1046,19 +1083,22 @@ async fn a_slot_only_connection_cannot_place_orders() {
     let mut hook = h.local_slot("alex").await;
     let e = refused(&mut hook, &order("j1", req(512, 1, 600))).await;
     assert_eq!(e.code, ProtocolErrorCode::Unauthorized);
-    let read = HubToBroker::Read(ReadCall {
-        req: 1,
-        request: ReadRequest::Runners,
-    });
-    assert_eq!(
-        refused(&mut hook, &read).await.code,
-        ProtocolErrorCode::Unauthorized
-    );
     assert!(h.job_row("local:alex", "j1").await.is_none());
     added(&mut hook, "ci", 3600).await;
     hook.send(&acquire("ci")).await;
     assert_eq!(granted(&mut hook).await.name, "ci");
     assert!(released(&mut hook, "ci").await);
+}
+
+#[tokio::test]
+async fn a_slot_only_hello_of_an_unlisted_user_is_refused() {
+    let h = Harness::start("");
+    let mut c = h.connect_local("mallory").await;
+    c.send(&slot_hello("mallory")).await;
+    match c.hub().await {
+        BrokerToHub::Error(e) => assert_eq!(e.code, ProtocolErrorCode::Unauthorized),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[tokio::test]
