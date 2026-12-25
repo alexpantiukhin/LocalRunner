@@ -1,6 +1,7 @@
 use super::document::ConfigDoc;
-use lr_hub::{Stage, REMOVED_BROKER_KEYS};
-use toml_edit::{Array, ArrayOfTables, InlineTable, Item, Table, TableLike, Value};
+use lr_hub::stage::stages_toml;
+use lr_hub::{removed_key_stages, Stage, REMOVED_BROKER_KEYS};
+use toml_edit::{Array, ArrayOfTables, InlineTable, Item, RawString, Table, TableLike, Value};
 
 const STAGE: &str = "stage";
 
@@ -429,8 +430,50 @@ pub fn stage_list(text: &str) -> Result<Value, String> {
     Ok(Value::Array(array_of(entries, None, false)))
 }
 
+fn comments_in(raw: Option<&RawString>, out: &mut Vec<String>) {
+    let lines = raw.and_then(RawString::as_str).into_iter();
+    let comments = lines.flat_map(str::lines).map(str::trim);
+    out.extend(comments.filter(|l| l.starts_with('#')).map(String::from));
+}
+
+fn comments_of(value: &Value, out: &mut Vec<String>) {
+    comments_in(value.decor().prefix(), out);
+    if let Value::Array(items) = value {
+        items.iter().for_each(|item| comments_of(item, out));
+        comments_in(Some(items.trailing()), out);
+    }
+    comments_in(value.decor().suffix(), out);
+}
+
+fn take_key(level: &mut dyn TableLike, key: &str) -> Vec<String> {
+    let mut comments = Vec::new();
+    if let Some(key) = level.key(key) {
+        comments_in(key.leaf_decor().prefix(), &mut comments);
+    }
+    if let Some(value) = level.remove(key).as_ref().and_then(Item::as_value) {
+        comments_of(value, &mut comments);
+    }
+    comments
+}
+
+/// Puts the stages that do the same in place of the keys they replaced, wherever the file has
+/// them; a file without such keys stays as it is.
+pub fn replace_removed_keys(doc: &mut ConfigDoc) -> Result<(), String> {
+    let found = removed_key_stages(&doc.render()).map_err(|e| e.to_string())?;
+    let Some(found) = found else {
+        return Ok(());
+    };
+    let top = found.brokers.as_deref().map(stages_toml);
+    let rules: Vec<(RuleRef, String)> = found
+        .rules
+        .iter()
+        .map(|(number, stages)| (RuleRef::Number(*number), stages_toml(stages)))
+        .collect();
+    set_stages(doc, top.as_deref(), &rules)
+}
+
 /// Replaces the whole list of `[brokers]` (when `top` is given) and of each given rule, and takes
-/// away the keys the stages replaced at the same places.
+/// away the keys the stages replaced at the same places; their comments stay above the list.
 pub fn set_stages(
     doc: &mut ConfigDoc,
     top: Option<&str>,
@@ -444,11 +487,18 @@ pub fn set_stages(
         let list = stage_list(list)?;
         let entries = inline_entries(list.as_array().ok_or_else(broken)?)?;
         let (level, lines) = level(doc, rule)?;
+        let mut comments = Vec::new();
         for key in REMOVED_BROKER_KEYS {
-            level.remove(key);
+            comments.extend(take_key(level, key));
         }
         level.remove(STAGE);
         store(level, entries, lines);
+        if let Some(mut key) = level.key_mut(STAGE).filter(|_| lines) {
+            if !comments.is_empty() {
+                let above: String = comments.iter().map(|c| format!("{c}\n")).collect();
+                key.leaf_decor_mut().set_prefix(above);
+            }
+        }
     }
     Ok(())
 }

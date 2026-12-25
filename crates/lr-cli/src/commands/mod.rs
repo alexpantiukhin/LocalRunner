@@ -43,6 +43,7 @@ pub mod upgrade_fetch;
 pub mod upgrade_hooks;
 pub mod upgrade_jobs;
 pub mod upgrade_pool;
+pub mod upgrade_settings;
 pub mod variant_check;
 pub mod view;
 pub mod wait_estimate;

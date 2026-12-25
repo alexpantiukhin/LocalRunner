@@ -174,6 +174,8 @@ struct Case {
     recorded_roles: &'static str,
     service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
     changed_at_stop: Option<String>,
+    #[cfg(unix)]
+    closed_config: bool,
     dir: PathBuf,
 }
 
@@ -256,6 +258,10 @@ async fn run(case: Case) -> Outcome {
             case.recorded_roles,
         );
     }
+    #[cfg(unix)]
+    let _closed = case
+        .closed_config
+        .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.env = case.env.clone();
@@ -442,6 +448,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         recorded_roles: "",
         service_files: Vec::new(),
         changed_at_stop: None,
+        #[cfg(unix)]
+        closed_config: false,
         dir: "bin".into(),
     }
 }
@@ -3288,4 +3296,19 @@ async fn the_policy_of_the_broker_service_is_checked_when_it_can_be_read() {
     let o = run(c).await;
     assert!(o.result.is_ok(), "{:?}", o.result);
     assert!(not_checked(&o).is_empty(), "{:?}", o.said);
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_policy_this_user_cannot_rewrite_refuses_before_anything_stops() {
+    let mut c = policy_case(OLD_POLICY);
+    c.closed_config = true;
+    let o = run(c).await;
+    let why = o.result.clone().unwrap_err();
+    assert!(
+        why.contains("hub-policy.toml") && why.contains("nothing replaced"),
+        "{why}"
+    );
+    nothing_stopped(&o);
+    assert_eq!(policy_left(&o), OLD_POLICY);
 }

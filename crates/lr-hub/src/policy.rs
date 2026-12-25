@@ -256,6 +256,35 @@ impl RawBrokers {
     }
 }
 
+type OldPlaces = (removed::OldKeys, Vec<(Option<String>, removed::OldKeys)>);
+
+fn old_places(brokers: &RawBrokers) -> OldPlaces {
+    let rules = brokers.rule.iter().flatten();
+    (
+        brokers.old_keys(),
+        rules.map(|r| (r.name.clone(), r.old_keys())).collect(),
+    )
+}
+
+fn read(text: &str) -> Result<RawFile, HubPolicyError> {
+    toml::from_str(text).map_err(|e| HubPolicyError(e.to_string()))
+}
+
+fn top_stages(raw: Option<Vec<RawStage>>) -> Result<Option<Vec<Stage>>, HubPolicyError> {
+    raw.map(parse_stages)
+        .transpose()
+        .map_err(|e| bad("[brokers]", e))
+}
+
+/// The stages that do the same as the keys that `[[brokers.stage]]` replaced, for each place of
+/// the file that has any; `None` when it has none. Only the shape of the rest is checked.
+pub fn removed_key_stages(text: &str) -> Result<Option<removed::Replacement>, HubPolicyError> {
+    let raw = read(text)?;
+    let (old, rules) = old_places(&raw.brokers);
+    let stages = top_stages(raw.brokers.stage)?;
+    Ok(removed::replacement(&old, &rules, stages.as_deref()))
+}
+
 impl RawHubRule {
     fn old_keys(&self) -> removed::OldKeys {
         removed::OldKeys {
@@ -328,25 +357,13 @@ fn hub_rules(raw: Vec<RawHubRule>) -> Result<Vec<HubRule>, HubPolicyError> {
 /// refused with the table, the key and the line, a key that `[[brokers.stage]]` replaced with
 /// the equivalent stages; missing keys take their defaults.
 pub fn parse_hub_policy(text: &str) -> Result<HubPolicy, HubPolicyError> {
-    let raw: RawFile = toml::from_str(text).map_err(|e| HubPolicyError(e.to_string()))?;
-    let old = raw.brokers.old_keys();
-    let old_rules: Vec<(Option<String>, removed::OldKeys)> = raw
-        .brokers
-        .rule
-        .iter()
-        .flatten()
-        .map(|r| (r.name.clone(), r.old_keys()))
-        .collect();
+    let raw = read(text)?;
+    let (old, old_rules) = old_places(&raw.brokers);
     let d = HubPolicy::default();
     let order = broker_order("[brokers] order", raw.brokers.order.unwrap_or_default())?;
-    let stages = raw
-        .brokers
-        .stage
-        .map(parse_stages)
-        .transpose()
-        .map_err(|e| bad("[brokers]", e))?;
-    if let Some(text) = removed::refusal(&old, &old_rules, stages.as_deref()) {
-        return Err(HubPolicyError(text));
+    let stages = top_stages(raw.brokers.stage)?;
+    if let Some(found) = removed::replacement(&old, &old_rules, stages.as_deref()) {
+        return Err(HubPolicyError(removed::refusal(&old, &old_rules, &found)));
     }
     let zone_query = match raw.brokers.zone_query.as_deref() {
         None | Some("sequential") => ZoneQuery::Sequential,

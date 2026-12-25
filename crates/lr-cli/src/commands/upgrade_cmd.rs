@@ -5,7 +5,7 @@
 //! binary) when the user agreed to it, and starts the same roles again.
 
 use super::args::{RoleArg, UpgradeArgs};
-use super::confirm::{Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::up_cmd::{
@@ -18,6 +18,11 @@ use super::upgrade_pool::{
     asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
     Kind, LinkAnswer, PoolRunner, Reconnected,
 };
+use super::upgrade_settings::{
+    config_refusals, restore, rewrite, BrokerSettings, CheckedRoles, Settings,
+};
+use crate::config_edit::Change;
+use crate::init::NodeRole;
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
@@ -593,25 +598,23 @@ impl Job<'_> {
         if dashboard_was_running {
             println!("dashboard: stops with the hub and starts again with a new link (the old link stops working)");
         }
-        let mut checked: std::collections::BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
-        checked.extend(self.running.runners.iter().cloned());
-        let broken: Vec<String> = checked
-            .iter()
-            .filter_map(|name| {
-                super::upgrade_pool::config_refusal(self.layout, name).map(|why| {
-                    format!(
-                        "runner {name}: version {} will not start it: {why}",
-                        self.new.text
-                    )
-                })
-            })
-            .collect();
-        if !broken.is_empty() {
-            for line in &broken {
-                println!("error: {line}");
+        let settings = self.check_settings(roles);
+        if let Some(line) = &settings.unchecked {
+            roles.say(line);
+        }
+        if !settings.refusals.is_empty() {
+            for line in &settings.refusals {
+                roles.say(&format!("error: {line}"));
             }
-            return Err("a runner would not start on the new version; fix its configuration first: nothing replaced".into());
+            return Err("a role would not start on the new version; fix its configuration first: nothing replaced".into());
+        }
+        if let Some(change) = &settings.rewrite {
+            roles.say(&format!(
+                "hub policy: {} has keys version {} removed; while the hub is stopped this command puts the stages that do the same in their place and keeps a backup beside the file:",
+                change.path.display(),
+                self.new.text
+            ));
+            roles.say(change.diff().trim_end());
         }
         match stop.is_empty() {
             true => println!("no role of this installation runs"),
@@ -641,6 +644,11 @@ impl Job<'_> {
         else {
             return Ok(1);
         };
+        if let Some(change) = &settings.rewrite {
+            if !self.rewrite_agreed(change, console)? {
+                return Ok(1);
+            }
+        }
         if mode == Mode::Cancel {
             for line in self.activity.cancel_lines(&self.running.runners) {
                 roles.say(&line);
@@ -660,7 +668,15 @@ impl Job<'_> {
             }
             return Ok(1);
         }
-        let replaced = replace_binary(system, &copies).await;
+        let replaced = self
+            .replace(
+                roles,
+                system,
+                &copies,
+                settings.rewrite.as_ref(),
+                &installed,
+            )
+            .await;
         if agreed && replaced.is_ok() {
             update_service(roles, &installed).await;
         }
@@ -781,6 +797,71 @@ impl Job<'_> {
             roles.say(&line);
         }
         Ok(code)
+    }
+
+    fn check_settings(&self, roles: &dyn Roles) -> Settings {
+        let recorded = crate::init::roles(self.layout);
+        let broker = match roles.broker_is_service() {
+            true if self.foreign_broker_service(roles) => BrokerSettings::None,
+            true => BrokerSettings::Service,
+            false if self.running.broker || recorded.contains(&NodeRole::Broker) => {
+                BrokerSettings::Installation
+            }
+            false => BrokerSettings::None,
+        };
+        let mut runners: std::collections::BTreeSet<String> =
+            self.layout.runner_names().into_iter().collect();
+        runners.extend(self.running.runners.iter().cloned());
+        let checked = CheckedRoles {
+            hub: self.running.hub || recorded.contains(&NodeRole::Hub),
+            broker,
+            runners,
+        };
+        config_refusals(self.layout, roles, &checked, &self.new.text)
+    }
+
+    fn rewrite_agreed(&self, change: &Change, console: &mut Console<'_>) -> Result<bool, String> {
+        let question = format!(
+            "rewrite {} as shown? The new hub does not start without it",
+            change.path.display()
+        );
+        proceed(
+            "upgrade rewrites the hub policy",
+            &question,
+            Strength::Normal,
+            self.yes,
+            console,
+        )
+    }
+
+    /// Writes the new hub policy when there is one, then replaces the binaries. After a failed
+    /// replacement the old policy is back, unless the hub would start from the new binary.
+    async fn replace(
+        &self,
+        roles: &dyn Roles,
+        system: &dyn System,
+        copies: &[Action],
+        policy: Option<&Change>,
+        installed: &Path,
+    ) -> Result<(), String> {
+        let Some(change) = policy else {
+            return replace_binary(system, copies).await;
+        };
+        let backup = rewrite(change).map_err(|e| format!("{e}: nothing replaced"))?;
+        let replaced = replace_binary(system, copies).await;
+        let old_starts = || installed_version(installed).is_none_or(|v| v.text != self.new.text);
+        if replaced.is_err() && old_starts() {
+            if let Err(e) = restore(change, &backup) {
+                roles.say_err(&format!("warn  {e}"));
+            }
+            return replaced;
+        }
+        roles.say(&format!(
+            "hub policy: {} rewritten; the old file is kept as {}",
+            change.path.display(),
+            backup.display()
+        ));
+        replaced
     }
 
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
