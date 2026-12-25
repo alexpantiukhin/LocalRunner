@@ -28,6 +28,10 @@ pub fn run_resend() -> ! {
         clock.wait_for_sleepers(3).await;
         attach_console_of(child);
         clock.advance(Duration::from_millis(500));
+        out.wait_for("child-bye").await;
+        unsafe {
+            windows_sys::Win32::System::Console::FreeConsole();
+        }
         let outcome = tokio::time::timeout(super::HANG, task)
             .await
             .unwrap()
