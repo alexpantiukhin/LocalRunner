@@ -1473,6 +1473,7 @@ fn doctor_knows_a_system_unit_localrunner_did_not_install() {
         unit: Some(SystemUnit {
             name: "al-localrunner-runner-box.service".into(),
             running,
+            runtime: false,
         }),
         linger: None,
         local_channel: false,
@@ -1495,4 +1496,29 @@ fn doctor_knows_a_system_unit_localrunner_did_not_install() {
     );
     assert!(c.detail.contains("autostart off runner box"), "{c:?}");
     assert!(!c.detail.contains("--service"), "{c:?}");
+}
+
+#[test]
+fn doctor_warns_that_a_runtime_enabled_system_unit_does_not_survive_a_reboot() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let found = AutostartFound {
+        service: None,
+        login: false,
+        unit: Some(SystemUnit {
+            name: "al-localrunner-runner-box.service".into(),
+            running: Some(true),
+            runtime: true,
+        }),
+        linger: None,
+        local_channel: false,
+    };
+    let c = autostart_check("box", &found).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert_eq!(
+        c.detail,
+        "system unit al-localrunner-runner-box.service (not installed by localrunner) is enabled \
+         until the next reboot only (enabled-runtime) and does not start after one; to keep it: \
+         sudo systemctl enable al-localrunner-runner-box.service"
+    );
 }

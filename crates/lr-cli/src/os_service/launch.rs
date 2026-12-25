@@ -25,6 +25,8 @@ pub struct SystemUnit {
     pub name: String,
     /// Whether it runs now, when the manager said.
     pub running: Option<bool>,
+    /// Whether it is enabled until the next reboot only (`enabled-runtime`).
+    pub runtime: bool,
 }
 
 /// The system unit of `entry` that localrunner did not install: `None` when the entry's runner
@@ -41,6 +43,7 @@ pub fn unmanaged_unit(
     let state = probe.system_unit_state(&name)?;
     matches!(state.as_str(), "enabled" | "enabled-runtime").then(|| SystemUnit {
         running: probe.system_unit_running(&name),
+        runtime: false,
         name,
     })
 }

@@ -13,7 +13,7 @@ use lr_cli::commands::stop_window::StopWindow;
 use lr_cli::commands::{RoleArg, Switch};
 use lr_cli::doctor::same_user_risk_for;
 use lr_cli::os_service::autostart::Entry;
-use lr_cli::os_service::launch::{LaunchMode, ServiceProbe};
+use lr_cli::os_service::launch::{unmanaged_unit, LaunchMode, ServiceProbe};
 use lr_cli::os_service::runner_service::{
     service_config_for, KeyAccess, KeyState, RunnerServiceInputs, ServiceConfig,
 };
@@ -1107,5 +1107,18 @@ fn only_an_enabled_system_unit_counts_as_autostart() {
             let named = said.into_inner().unwrap().len();
             assert_eq!(named, usize::from(!on && counts), "{state:?} on={on}");
         }
+    }
+}
+
+#[test]
+fn a_system_unit_keeps_whether_it_is_enabled_until_the_next_reboot_only() {
+    for (state, runtime) in [("enabled", false), ("enabled-runtime", true)] {
+        let probe = Managers {
+            enabled: vec![HUB_UNIT],
+            state: Some(state),
+            ..Managers::default()
+        };
+        let unit = unmanaged_unit(&Entry::Hub, false, &probe).unwrap();
+        assert_eq!(unit.runtime, runtime, "{state}");
     }
 }
