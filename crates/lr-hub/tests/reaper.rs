@@ -318,7 +318,9 @@ async fn an_order_that_ends_before_its_detaching_is_stored_is_forgotten() {
     rig.step(2).await;
     assert!(rig.active(&queued).await.unwrap().detached);
     let log = rig.log_text();
-    let stored = log.matches("detached order stored after a failed write").count();
+    let stored = log
+        .matches("detached order stored after a failed write")
+        .count();
     assert_eq!(stored, 1, "{log}");
     assert_eq!(log.matches("detached order not stored").count(), 2, "{log}");
 }

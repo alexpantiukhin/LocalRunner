@@ -172,6 +172,8 @@ pub(crate) struct Engine {
     pub(crate) moves: Moves,
     /// The order whose turn it is to ask the brokers; dropping the sender stops its questions.
     pub(crate) asking: Option<(JobId, oneshot::Sender<()>)>,
+    /// The orders detached in memory whose write to the store failed; repeated at every tick.
+    detach_unstored: BTreeSet<JobId>,
 }
 
 /// The hub role.
@@ -266,11 +268,12 @@ impl Hub {
             turns: Turns::default(),
             moves: Moves::default(),
             asking: None,
+            detach_unstored: BTreeSet::new(),
         };
         let targets = engine.targets(d.local_broker).await;
         engine.restore().await;
         if d.upgrade_live.is_some_and(|live| live()) {
-            engine.detach_restored(timing.tick).await;
+            engine.detach_restored().await;
         }
         engine.sample_outbox().await;
         let started = d.clock.now();
@@ -495,37 +498,51 @@ impl Engine {
 
     /// Detaches every restored order that is not cancelled, before the first round of the
     /// reaper: an upgrade stopped the hub, which ended each `run` and `submit --wait`, so their
-    /// submitters are gone or about to go, and no job is to be cancelled for that. A failed
-    /// write is repeated every `pause` until it is stored, and the start waits for it: a later
-    /// restart without the upgrade would cancel an order detached in memory only.
-    async fn detach_restored(&mut self, pause: Duration) {
+    /// submitters are gone or about to go, and no job is to be cancelled for that.
+    async fn detach_restored(&mut self) {
         let kept: Vec<JobId> = self
             .tracks
-            .iter()
+            .iter_mut()
             .filter(|(_, t)| !t.order.detached && !t.cancelled)
-            .map(|(job, _)| job.clone())
+            .map(|(job, t)| {
+                t.order.detached = true;
+                job.clone()
+            })
             .collect();
         for job in kept {
-            let mut told = false;
-            while let Err(e) = self.s.store.detach(&job).await {
-                if !told {
-                    self.store_failed(
-                        "storage failed: detached order not stored, the hub starts once it is",
-                        &job,
-                        &e,
-                    );
-                    told = true;
-                }
-                self.s.clock.sleep(pause).await;
-            }
-            if let Some(track) = self.tracks.get_mut(&job) {
-                track.order.detached = true;
-            }
             self.s.diag(
                 Level::Info,
                 "an upgrade restarted the hub: the job is kept as detached",
                 &[("job", &job.0)],
             );
+            if let Err(e) = self.s.store.detach(&job).await {
+                self.store_failed(
+                    "storage failed: detached order not stored, retrying",
+                    &job,
+                    &e,
+                );
+                self.detach_unstored.insert(job);
+            }
+        }
+    }
+
+    /// Repeats the failed writes of [`Engine::detach_restored`]; an order that ended meanwhile
+    /// needs none.
+    async fn store_detached(&mut self) {
+        for job in std::mem::take(&mut self.detach_unstored) {
+            if !self.tracks.contains_key(&job) {
+                continue;
+            }
+            match self.s.store.detach(&job).await {
+                Ok(()) => self.s.diag(
+                    Level::Info,
+                    "detached order stored after a failed write",
+                    &[("job", &job.0)],
+                ),
+                Err(_) => {
+                    self.detach_unstored.insert(job);
+                }
+            }
         }
     }
 
@@ -589,6 +606,7 @@ impl Engine {
     }
 
     async fn on_tick(&mut self) {
+        self.store_detached().await;
         self.reap().await;
         self.expire().await;
         self.sample_outbox().await;
@@ -884,6 +902,7 @@ mod tests {
                 turns: Turns::default(),
                 moves: Moves::default(),
                 asking: None,
+                detach_unstored: BTreeSet::new(),
             };
             let mut brokers = Vec::new();
             for name in BROKERS {
