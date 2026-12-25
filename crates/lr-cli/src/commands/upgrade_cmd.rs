@@ -667,13 +667,13 @@ impl Job<'_> {
             }
             return Ok(1);
         }
-        let replaced = match self.unchanged_settings(roles, &settings) {
-            Ok(()) => replace_binary(system, &copies).await,
-            Err(why) => Err(why),
+        let (replaced, rewrite) = match self.settings_after_wait(roles, &settings) {
+            Ok(rewrite) => (replace_binary(system, &copies).await, rewrite),
+            Err(why) => (Err(why), None),
         };
         let new_starts = replaced.is_ok()
             || installed_version(&installed).is_some_and(|v| v.text == self.new.text);
-        let policy_written = match &settings.rewrite {
+        let policy_written = match &rewrite {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
@@ -853,8 +853,13 @@ impl Job<'_> {
     }
 
     /// Checks every settings file again after the wait for the jobs, against `shown`, what the
-    /// user agreed to.
-    fn unchanged_settings(&self, roles: &dyn Roles, shown: &Settings) -> Result<(), String> {
+    /// user agreed to. The rewrite of the hub policy that is still needed; `None` also when the
+    /// user has moved the file to stages meanwhile.
+    fn settings_after_wait(
+        &self,
+        roles: &dyn Roles,
+        shown: &Settings,
+    ) -> Result<Option<Change>, String> {
         let now = self.check_settings(roles);
         if !now.refusals.is_empty() {
             for line in &now.refusals {
@@ -862,13 +867,13 @@ impl Job<'_> {
             }
             return Err(WOULD_NOT_START.into());
         }
-        if now.rewrite != shown.rewrite {
+        if now.rewrite.is_some() && now.rewrite != shown.rewrite {
             return Err(format!(
                 "{} was changed after `upgrade` showed what it writes there: nothing replaced; run `upgrade` again",
                 self.layout.config_file("hub-policy.toml").display()
             ));
         }
-        Ok(())
+        Ok(now.rewrite)
     }
 
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
