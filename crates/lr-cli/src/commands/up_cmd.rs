@@ -634,7 +634,10 @@ where
     for argv in &plan {
         if argv[0] == "hub" && planned_broker {
             let broker_started = started.iter().any(|a: &Vec<String>| a[0] == "broker");
-            let ready = broker_started && broker_ready(layout, within).await;
+            let ready = broker_started && {
+                let _step = super::slow::step("waiting for the broker to answer");
+                broker_ready(layout, within).await
+            };
             if !ready {
                 waited |= broker_started;
                 let why = match broker_started {
@@ -662,12 +665,14 @@ where
             }
         }
     }
+    let waiting = super::slow::step("waiting for the started roles to answer");
     let late = poll_until(
         || async { missing(&started, &probe().await) },
         |late: &Vec<String>| waited || late.is_empty(),
         within,
     )
     .await;
+    drop(waiting);
     for l in late {
         eprintln!(
             "{l}: does not answer yet; see logs/ in {} or run `localrunner {l}` in the foreground",

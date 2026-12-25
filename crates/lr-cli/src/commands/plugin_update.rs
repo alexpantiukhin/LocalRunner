@@ -2,6 +2,7 @@
 //! that are older than the binary it installs and offers to update them through the CLI of the
 //! agent (Claude Code, Codex).
 
+use super::bounded::{output_within, RealPace, LIST_WITHIN, UPDATE_WITHIN};
 use std::path::PathBuf;
 
 /// A coding agent that has a plugin CLI.
@@ -99,11 +100,16 @@ impl Agents for OsAgents {
         } else {
             std::process::Command::new(&step.program)
         };
-        cmd.args(&step.args).stdin(std::process::Stdio::null());
+        cmd.args(&step.args);
         if let Some(dir) = &step.cwd {
             cmd.current_dir(dir);
         }
-        let out = cmd.output().map_err(|e| e.to_string())?;
+        let limit = match step.args.iter().any(|a| a == "list") {
+            true => LIST_WITHIN,
+            false => UPDATE_WITHIN,
+        };
+        let _step = super::slow::step(format!("running `{}`", step.line()));
+        let out = output_within(&mut cmd, limit, &RealPace::new())?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -321,8 +327,9 @@ fn update(agents: &dyn Agents, p: &Installed) -> String {
 /// Updates every copy of `plugins` and hands `emit` one line per copy as soon as it is done:
 /// `ok ...`, or `warn ...` with the command to repeat when a step failed.
 pub fn run_updates(agents: &dyn Agents, plugins: &[Installed], emit: &mut dyn FnMut(&str)) {
-    let lines: Vec<String> = plugins.iter().map(|p| update(agents, p)).collect();
-    lines.iter().for_each(|l| emit(l));
+    for plugin in plugins {
+        emit(&update(agents, plugin));
+    }
 }
 
 /// Which copies `--plugins` names: `all`, `none`, or a list of `user`, `project` (every

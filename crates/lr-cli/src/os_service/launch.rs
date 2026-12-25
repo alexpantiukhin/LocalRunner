@@ -241,7 +241,10 @@ pub fn restart_system_unit(unit: &str, probe: &dyn ServiceProbe) -> std::io::Res
     );
     match plan {
         Restart::Run(argv) => {
+            let may_ask = argv[0] == "sudo" && argv.get(1).is_none_or(|a| a != "-n");
+            let pause = may_ask.then(crate::commands::slow::pause);
             let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status()?;
+            drop(pause);
             if !status.success() {
                 return Err(std::io::Error::other(format!(
                     "`{}` failed",

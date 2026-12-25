@@ -20,7 +20,6 @@ use lr_proto::{
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
-use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -383,6 +382,10 @@ fn still_running(name: &str, has_job: Option<bool>) -> String {
 /// this is not an error). A runner known to run no job is told apart: it is delivering its
 /// outbox or stopping its services and leaves on its own.
 async fn report_stopped(roles: &dyn Roles, names: &[String]) {
+    let _step = roles.step(Ticker::new(format!(
+        "waiting for {} to exit",
+        names.join(", ")
+    )));
     let start = tokio::time::Instant::now();
     let mut left: Vec<&String> = names.iter().collect();
     loop {
@@ -619,17 +622,15 @@ impl Roles for IpcRoles<'_> {
     }
 
     fn is_live(&self) -> bool {
-        std::io::stdout().is_terminal()
+        super::slow::is_live()
     }
 
     fn live(&self, line: &str) {
-        print!("{}", super::progress::rewrite(line));
-        let _ = std::io::stdout().flush();
+        super::slow::show(line);
     }
 
     fn live_end(&self) {
-        print!("{}", super::progress::erase());
-        let _ = std::io::stdout().flush();
+        super::slow::clear();
     }
 
     async fn stop_runner(
@@ -790,8 +791,10 @@ impl Roles for IpcRoles<'_> {
 
     fn agree_service_update(&self, yes: bool, console: &mut Console<'_>) -> bool {
         let os = Os::current();
+        let asking = super::slow::step("reading the version of the broker service");
         let current = super::upgrade_cmd::installed_version(&service_binary(os))
             .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
+        drop(asking);
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
     }
@@ -969,6 +972,7 @@ fn limited(within: Duration) -> bool {
 /// `down hub --drain --wait`: polls until the hub holds no order, at most `within`; the number
 /// of orders left (0 when none, or when they are not known).
 pub async fn wait_for_hub_orders(roles: &dyn Roles, within: Duration) -> usize {
+    let _step = roles.step(Ticker::of_jobs("waiting for the hub to finish its orders"));
     let start = tokio::time::Instant::now();
     loop {
         let left = roles.hub_orders().await.unwrap_or(0);
@@ -986,6 +990,13 @@ pub async fn runners_still_answering(
     names: &[String],
     within: Duration,
 ) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let _step = roles.step(Ticker::of_jobs(format!(
+        "waiting for {} to exit",
+        names.join(", ")
+    )));
     let start = tokio::time::Instant::now();
     loop {
         let mut left = Vec::new();
@@ -1144,6 +1155,11 @@ pub async fn stop_targets(
     let mut stopping = Vec::new();
     let mut waited_for_runners = false;
     for t in &targets {
+        let _step = roles.step(Ticker::new(match t {
+            Target::Runner(name) => format!("stopping {name}"),
+            Target::Hub => "stopping the hub".into(),
+            Target::Broker => "stopping the broker".into(),
+        }));
         match t {
             Target::Runner(name) => match roles.stop_runner(name, mode, reason).await {
                 Ok(true) => {
@@ -1193,6 +1209,13 @@ pub async fn stop_targets(
                         if cancel { "exit" } else { "finish" }
                     );
                     waited_for_runners = true;
+                    let _step = roles.step(match cancel {
+                        true => Ticker::new(format!("waiting for {} to exit", stopping.join(", "))),
+                        false => Ticker::of_jobs(format!(
+                            "waiting for {} to finish",
+                            stopping.join(", ")
+                        )),
+                    });
                     let names = &stopping;
                     let any_answers = move || async move {
                         for n in names {

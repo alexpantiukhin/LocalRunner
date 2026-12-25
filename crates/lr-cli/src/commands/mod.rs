@@ -826,8 +826,65 @@ fn broker_add_flags(
 /// The step `command` opens for its whole run. None for a command that serves in the foreground,
 /// that follows a log, that waits for a job (it reports by itself) or that a job hook runs.
 pub fn step_name(command: &Command) -> Option<&'static str> {
-    let _ = command;
-    None
+    Some(match command {
+        Command::Submit { wait: true, .. }
+        | Command::Run { .. }
+        | Command::Wait { .. }
+        | Command::Slot { .. }
+        | Command::Dashboard {
+            foreground: true, ..
+        }
+        | Command::Hub {
+            action: HubAction::Run { .. },
+        }
+        | Command::Broker {
+            action: BrokerAction::Run { .. },
+        }
+        | Command::Runner {
+            action: RunnerAction::Run { .. },
+        } => return None,
+        Command::Log(a) if a.follow => return None,
+        Command::Submit { .. } => "submit",
+        Command::Jobs { .. } => "jobs",
+        Command::Cancel { .. } => "cancel",
+        Command::Status { .. } => "status",
+        Command::Explain(_) => "explain",
+        Command::History(_) => "history",
+        Command::Log(_) => "log",
+        Command::Stats(_) => "stats",
+        Command::Runners(_) => "runners",
+        Command::Up { .. } => "up",
+        Command::Restart { .. } => "restart",
+        Command::Reload { .. } => "reload",
+        Command::Brokers { .. } => "brokers",
+        Command::Dashboard { .. } => "dashboard",
+        Command::Down { .. } => "down",
+        Command::Policy { .. } => "policy",
+        Command::Config { .. } => "config",
+        Command::Secret { .. } => "secret",
+        Command::Logging { .. } => "logging",
+        Command::Hub { .. } => "hub join",
+        Command::Broker { action } => match action {
+            BrokerAction::StartService { .. } => "broker start-service",
+            BrokerAction::InstallService { .. } => "broker install-service",
+            BrokerAction::UpdateService { .. } => "broker update-service",
+            _ => "broker",
+        },
+        Command::Runner { action } => match action {
+            RunnerAction::Join { .. } => "runner join",
+            RunnerAction::RestartService { .. } => "runner restart-service",
+            _ => "runner",
+        },
+        Command::Unmanaged { .. } => "unmanaged",
+        Command::Client { .. } => "client",
+        Command::Init { .. } => "init",
+        Command::Install { .. } => "install",
+        Command::Upgrade(_) => "upgrade",
+        Command::Uninstall { .. } => "uninstall",
+        Command::Autostart { .. } => "autostart",
+        Command::Profile { .. } => "profile",
+        Command::Doctor { .. } => "doctor",
+    })
 }
 
 /// Runs `cli`; the result is the process exit code.
@@ -840,6 +897,7 @@ pub async fn run(cli: Cli) -> i32 {
             eprintln!("error: {e}");
             return 2;
         }
+        std::mem::forget(slow::pause());
     }
     let state_flag = cli.state_dir.clone();
     let config_flag = cli.config_dir.clone();
@@ -866,6 +924,7 @@ pub async fn run(cli: Cli) -> i32 {
             eprintln!("{note}");
         }
     }
+    let _step = step_name(&cli.command).map(slow::step);
     let result = match cli.command {
         Command::Submit {
             order,
@@ -1278,6 +1337,7 @@ pub async fn run(cli: Cli) -> i32 {
                     }
                 }
                 if !compose.is_empty() {
+                    let reading = slow::step("reading the running jobs");
                     let busy: std::collections::BTreeSet<String> = upgrade_jobs::activity(&layout)
                         .await
                         .running_jobs
@@ -1288,22 +1348,26 @@ pub async fn run(cli: Cli) -> i32 {
                             [Some(r), bare].into_iter().flatten()
                         })
                         .collect();
+                    drop(reading);
                     let inputs = upgrade_compose::Inputs {
                         new: env!("CARGO_PKG_VERSION"),
                         yes,
                         dry_run,
                         busy: &busy,
                     };
-                    for line in upgrade_compose::offer(
-                        &compose,
-                        &inputs,
-                        &upgrade_compose::OsDocker,
-                        &mut console,
-                    ) {
-                        println!("{line}");
+                    for file in &compose {
+                        for line in upgrade_compose::offer(
+                            std::slice::from_ref(file),
+                            &inputs,
+                            &upgrade_compose::OsDocker,
+                            &mut console,
+                        ) {
+                            println!("{line}");
+                        }
                     }
                 }
             }
+            let looking = (!relay).then(|| slow::step("looking at the broker service"));
             let service = layout.broker_is_service();
             let definition =
                 crate::os_service::broker_service_definition(crate::os_service::Os::current());
@@ -1322,6 +1386,7 @@ pub async fn run(cli: Cli) -> i32 {
                     .map(|d| d.join(setup::binary_name()))
                     .or_else(|_| std::env::current_exe())
                     .unwrap_or_default();
+                drop(looking);
                 let command = service_cmd::elevated_command(os, &installed);
                 let warning = upgrade_cmd::service_warning(
                     read.as_deref(),

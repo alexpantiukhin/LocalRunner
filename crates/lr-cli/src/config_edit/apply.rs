@@ -203,6 +203,7 @@ fn run_shell_line(line: &str) -> Result<i32, String> {
         ("sh", vec!["-c", line])
     };
     let path = crate::os_service::programs::program_path(program)?;
+    let _pause = crate::commands::slow::pause();
     let status = std::process::Command::new(path)
         .args(args)
         .status()

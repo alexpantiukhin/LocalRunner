@@ -8,6 +8,7 @@ use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
+use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
 };
@@ -426,10 +427,18 @@ pub async fn upgrade(
                 .into(),
         );
     }
+    let looking = step("reading the installed version");
     let old = installed_version(&installed);
+    drop(looking);
+    let looking = step("looking which roles run");
     let running = running_roles(layout).await;
+    drop(looking);
+    let looking = step("reading the running jobs");
     let jobs = activity(layout).await;
+    drop(looking);
+    let looking = step("reading the runners of the pool");
     let others = pool(layout).await;
+    drop(looking);
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
         layout,
@@ -549,6 +558,7 @@ impl Job<'_> {
                 );
             }
         }
+        let looking = roles.step(Ticker::new("reading the services of this machine"));
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let stop = stop_names(self.running, service);
@@ -576,6 +586,7 @@ impl Job<'_> {
                 name,
             ));
         }
+        drop(looking);
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&self.running.runners);
         for line in blocking.lines() {
@@ -668,7 +679,10 @@ impl Job<'_> {
             return Ok(1);
         }
         let (replaced, rewrite) = match self.settings_after_wait(roles, &settings) {
-            Ok(rewrite) => (replace_binary(system, &copies).await, rewrite),
+            Ok(rewrite) => {
+                let _step = roles.step(Ticker::new("replacing the binary"));
+                (replace_binary(system, &copies).await, rewrite)
+            }
             Err(why) => (Err(why), None),
         };
         let new_starts = replaced.is_ok()
@@ -683,6 +697,11 @@ impl Job<'_> {
         let mut code = i32::from(!policy_written);
         let mut started_any = false;
         for role in again {
+            let _step = roles.step(Ticker::new(match role {
+                RoleArg::Broker => "starting the broker",
+                RoleArg::Hub => "starting the hub",
+                _ => "starting the runners",
+            }));
             let up = up_with_services(
                 self.layout,
                 Some(role),
@@ -702,9 +721,12 @@ impl Job<'_> {
         }
         let names: Vec<String> = services.iter().cloned().collect();
         if replaced.is_err() && !names.is_empty() {
+            let _step = roles.step(Ticker::new("starting the runner services"));
             roles.start_runner_services(&names, &installed).await;
         }
         replaced?;
+        let starting =
+            dashboard_was_running.then(|| roles.step(Ticker::new("starting the dashboard")));
         let dashboard_line = match dashboard_was_running && !self.dry_run {
             false => None,
             true => Some(match roles.start_dashboard(&installed).await {
@@ -721,9 +743,13 @@ impl Job<'_> {
                 ),
             }),
         };
+        drop(starting);
         let started = match names.is_empty() {
             true => Vec::new(),
-            false => roles.start_runner_services(&names, &installed).await,
+            false => {
+                let _step = roles.step(Ticker::new("starting the runner services"));
+                roles.start_runner_services(&names, &installed).await
+            }
         };
         let left: std::collections::BTreeSet<String> = names
             .iter()
@@ -775,6 +801,7 @@ impl Job<'_> {
         if let Some((level, line)) = dashboard_line {
             summary.line(level, line);
         }
+        let checking = roles.step(Ticker::new("checking the job hooks"));
         let hooks = super::upgrade_hooks::refresh(
             os,
             &installed,
@@ -782,6 +809,7 @@ impl Job<'_> {
             &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
             self.running.hub,
         );
+        drop(checking);
         for (level, line) in hooks {
             summary.line(level, line);
         }
@@ -812,6 +840,7 @@ impl Job<'_> {
     }
 
     fn check_settings(&self, roles: &dyn Roles) -> Settings {
+        let _step = roles.step(Ticker::new("checking the settings"));
         let recorded = crate::init::roles(self.layout);
         let broker = match roles.broker_is_service() {
             true if self.foreign_broker_service(roles) => BrokerSettings::None,
@@ -910,6 +939,7 @@ impl Job<'_> {
         if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
+        let _step = roles.step(Ticker::new("waiting for the runners to reconnect"));
         if !self.running.hub {
             return self.ask_runners(roles, &names).await;
         }
@@ -1040,6 +1070,10 @@ impl Job<'_> {
                 return Err("a runner could not be told to stop: nothing replaced".into());
             }
             let watching = mode == Mode::Wait && blocking.busy();
+            let waiting = roles.step(match watching {
+                true => Ticker::on_terminal("waiting for the running jobs"),
+                false => Ticker::new("waiting for the runners to stop"),
+            });
             let started = tokio::time::Instant::now();
             let (progress, first) = WaitProgress::start(blocking);
             if watching {
@@ -1085,6 +1119,7 @@ impl Job<'_> {
             if watching && roles.is_live() {
                 roles.live_end();
             }
+            drop(waiting);
             match waited {
                 Waited::Gone => {
                     if watching && !self.jobs_ended(roles, blocking).await {
@@ -1169,6 +1204,7 @@ fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
 }
 
 async fn update_service(roles: &dyn Roles, installed: &Path) {
+    let _step = roles.step(Ticker::new("updating the broker service"));
     if let Err(e) = roles.update_broker_service(installed).await {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
@@ -1189,6 +1225,7 @@ impl Job<'_> {
         roles: &dyn Roles,
         blocking: &super::upgrade_jobs::Activity,
     ) -> bool {
+        let _step = roles.step(Ticker::new("reading how the jobs ended"));
         let local = &self.running.runners;
         let deadline = tokio::time::Instant::now() + LISTED_AFTER_EXIT;
         let (left, readable) = loop {

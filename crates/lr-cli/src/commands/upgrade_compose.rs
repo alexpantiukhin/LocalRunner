@@ -4,6 +4,7 @@
 //! later. A file that is not named, Docker on other machines and runners outside Docker are never
 //! touched.
 
+use super::bounded::{output_within, RealPace, LIST_WITHIN, UPDATE_WITHIN};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -25,14 +26,16 @@ pub struct OsDocker;
 
 impl Docker for OsDocker {
     fn compose(&self, file: &Path, args: &[String]) -> Result<(), String> {
-        let out = std::process::Command::new("docker")
-            .arg("compose")
-            .arg("-f")
-            .arg(file)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
+        let _step = super::slow::step(format!("running `docker compose {}`", args.join(" ")));
+        let out = output_within(
+            std::process::Command::new("docker")
+                .arg("compose")
+                .arg("-f")
+                .arg(file)
+                .args(args),
+            UPDATE_WITHIN,
+            &RealPace::new(),
+        )?;
         if out.status.success() {
             return Ok(());
         }
@@ -54,16 +57,26 @@ pub trait Containers {
 
 impl Containers for OsDocker {
     fn compose_containers(&self) -> Vec<(String, String)> {
-        let Ok(out) = std::process::Command::new("docker")
-            .args([
+        let search = std::env::var("PATH").unwrap_or_default();
+        if crate::runner_config::find_in_path("docker", &search).is_none() {
+            return Vec::new();
+        }
+        let _step = super::slow::step("running `docker ps`");
+        let listed = output_within(
+            std::process::Command::new("docker").args([
                 "ps",
                 "--format",
                 "{{.Image}}\t{{.Label \"com.docker.compose.project.config_files\"}}",
-            ])
-            .stdin(std::process::Stdio::null())
-            .output()
-        else {
-            return Vec::new();
+            ]),
+            LIST_WITHIN,
+            &RealPace::new(),
+        );
+        let out = match listed {
+            Ok(out) => out,
+            Err(why) => {
+                eprintln!("warn  compose files: not looked for: `docker ps` failed: {why}");
+                return Vec::new();
+            }
         };
         if !out.status.success() {
             return Vec::new();

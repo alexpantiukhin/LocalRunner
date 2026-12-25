@@ -57,8 +57,16 @@ pub fn within<T>(
     pace: &dyn Pace,
     mut look: impl FnMut() -> Option<T>,
 ) -> Option<T> {
-    let _ = (limit, pace.now());
-    look()
+    let began = pace.now();
+    loop {
+        if let Some(answer) = look() {
+            return Some(answer);
+        }
+        if pace.now().saturating_sub(began) >= limit {
+            return None;
+        }
+        pace.rest(LOOK_EVERY);
+    }
 }
 
 struct Reading {

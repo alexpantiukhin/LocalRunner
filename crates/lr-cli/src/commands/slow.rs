@@ -78,8 +78,21 @@ impl Ticker {
     /// The line due `elapsed` after the step began, if any. On a terminal a long name is cut so
     /// that the seconds stay on the line.
     pub fn at(&mut self, elapsed: Duration, terminal: bool) -> Option<String> {
-        let _ = (elapsed, terminal);
-        None
+        let period = self.period(terminal)?;
+        if elapsed < self.next {
+            return None;
+        }
+        while self.next <= elapsed {
+            self.next += period;
+        }
+        let line = still_working(&self.name, elapsed);
+        let over = line.chars().count().saturating_sub(WIDTH);
+        if !terminal || over == 0 {
+            return Some(line);
+        }
+        let keep = self.name.chars().count().saturating_sub(over + 3);
+        let cut: String = self.name.chars().take(keep).collect();
+        Some(still_working(&format!("{cut}..."), elapsed))
     }
 
     fn defer(&mut self, elapsed: Duration, by: Duration) {

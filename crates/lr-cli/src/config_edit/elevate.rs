@@ -899,8 +899,14 @@ mod windows {
         let output =
             OutputChannel::open(&channel, Box::new(slow::stdout()), Box::new(slow::stderr()))?;
         let parameters = windows_command_line(&child_args(args, Some(&channel)));
-        match run_as_admin(exe, &parameters) {
-            Ok(process) => output.serve(process.0 as RawHandle),
+        let waiting = slow::step("waiting for the administrator prompt");
+        let started = run_as_admin(exe, &parameters);
+        drop(waiting);
+        match started {
+            Ok(process) => {
+                let _step = slow::step("working with administrator rights");
+                output.serve(process.0 as RawHandle)
+            }
             Err(Launch::Refused) => Err(format!(
                 "the administrator prompt was refused: run it by hand: {line}"
             )),
@@ -966,6 +972,7 @@ mod unix {
         if let Some(u) = user {
             sudo.args(["-u", u]);
         }
+        let _pause = crate::commands::slow::pause();
         match sudo.arg(exe).args(&marked).status() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(not_installed()),
             Err(e) => Err(format!("cannot start sudo ({e}): run it by hand: {line}")),
