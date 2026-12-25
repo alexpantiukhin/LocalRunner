@@ -1,4 +1,4 @@
-use crate::common::loopback::{place, until_state};
+use crate::common::loopback::{place, until_state, until_step_runs};
 use crate::common::{hub_events::until_online, TempDir};
 use lr_abstractions::{Dialer, Frame, HubStore, Transport, TransportError};
 use lr_cli::build::KEY_FILE;
@@ -328,7 +328,7 @@ async fn listen_swap_does_not_drop_a_running_job() {
     let repo = repo(&dir);
     let identity = crate::common::session(LABEL, None, &repo).expect("identity");
     let job = place(&layout, identity).await;
-    until_state(&layout, &job, JobState::Running).await;
+    until_step_runs(&layout, &job).await;
 
     reload_ok(&move_listen(&layout, &free_address().to_string()).await);
     let still = until_state(&layout, &job, JobState::Running).await;

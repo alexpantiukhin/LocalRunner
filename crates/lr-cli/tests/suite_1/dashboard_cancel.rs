@@ -1,4 +1,4 @@
-use crate::common::loopback::{layout, place, repo, until_ready, until_state};
+use crate::common::loopback::{layout, place, repo, until_ready, until_state, until_step_runs};
 use crate::common::TempDir;
 use lr_abstractions::{CancelRequest, DataSource};
 use lr_cli::dashboard::HubSource;
@@ -21,7 +21,7 @@ async fn a_cancel_from_the_dashboard_reaches_the_broker_forced_with_its_actor_an
     let other = crate::common::session("someone-else", None, &repo).unwrap();
     let running = place(&layout, other.clone()).await;
     let queued = place(&layout, other).await;
-    until_state(&layout, &running, JobState::Running).await;
+    until_step_runs(&layout, &running).await;
 
     let source = HubSource::new(layout.clone());
     for job in [&running, &queued] {
