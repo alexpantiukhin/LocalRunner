@@ -213,6 +213,22 @@ impl HubStore for SqliteHubStore {
             .await
     }
 
+    async fn detach(&self, job: &JobId) -> Result<(), StoreError> {
+        let job = job.clone();
+        self.db
+            .run(move |c| {
+                let n = c.execute(
+                    "UPDATE active_order SET detached = 1 WHERE job_id = ?1",
+                    [&job.0],
+                )?;
+                if n == 0 {
+                    return Err(not_found(format!("active order {job}")));
+                }
+                Ok(())
+            })
+            .await
+    }
+
     async fn accept_seq(&self, job: &JobId, seq: u64) -> Result<bool, StoreError> {
         let job = job.clone();
         self.db

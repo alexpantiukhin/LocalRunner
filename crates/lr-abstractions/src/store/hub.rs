@@ -102,9 +102,7 @@ pub trait HubStore: Send + Sync {
 
     /// Marks an active order as detached: the reaper leaves it alone from now on, also after a
     /// restart; `NotFound` without one.
-    async fn detach(&self, job: &JobId) -> Result<(), StoreError> {
-        Err(StoreError::NotFound(format!("active order {job}")))
-    }
+    async fn detach(&self, job: &JobId) -> Result<(), StoreError>;
 
     /// Records message `seq` received from the broker: `true` for the next seq
     /// (`last_seq + 1`, which it becomes), `false` for a repeat (`seq <= last_seq`),

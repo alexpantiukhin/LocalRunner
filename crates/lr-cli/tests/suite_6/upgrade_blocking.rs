@@ -62,7 +62,8 @@ fn jobs_of_other_runners_are_named_as_not_waited_for() {
         "{lines:?}"
     );
     assert!(
-        lines[1].contains("a sending process that outlives the restart still cancels it when it ends"),
+        lines[1]
+            .contains("a sending process that outlives the restart still cancels it when it ends"),
         "{lines:?}"
     );
     assert!(Activity::default().elsewhere_lines(&local()).is_empty());

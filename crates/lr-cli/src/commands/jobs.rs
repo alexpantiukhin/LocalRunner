@@ -206,11 +206,13 @@ pub async fn follow(
     job: &JobId,
     redactor: &Arc<Redactor>,
     out: &mut dyn FnMut(&str),
-    _note: &mut dyn FnMut(&str),
+    note: &mut dyn FnMut(&str),
 ) -> Result<i32, String> {
-    Ok(follow_to_end(client, job, redactor, out)
-        .await?
-        .process_code())
+    let ended = follow_to_end(client, job, redactor, out).await?;
+    if let Some(notice) = ended.stop_notice(job) {
+        note(&notice);
+    }
+    Ok(ended.process_code())
 }
 
 /// [`follow`], returning how the job ended.

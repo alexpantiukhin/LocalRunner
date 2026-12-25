@@ -56,7 +56,7 @@ impl MemoryHubStore {
     }
 
     /// The next `times` calls of the operation `op` (`enqueue`, `set_broker`, `set_spec`,
-    /// `rebroker`, `finish`) fail with [`StoreError::Io`] and change nothing.
+    /// `rebroker`, `detach`, `finish`) fail with [`StoreError::Io`] and change nothing.
     pub fn fail(&self, op: &'static str, times: usize) {
         self.state.lock().unwrap().failures.insert(op, times);
     }
@@ -139,6 +139,14 @@ impl HubStore for MemoryHubStore {
         s.injected("set_spec")?;
         let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
         order.spec_json = Some(spec_json.to_string());
+        Ok(())
+    }
+
+    async fn detach(&self, job: &JobId) -> Result<(), StoreError> {
+        let mut s = self.state.lock().unwrap();
+        s.injected("detach")?;
+        let order = s.active.get_mut(job).ok_or_else(|| missing(job))?;
+        order.detached = true;
         Ok(())
     }
 

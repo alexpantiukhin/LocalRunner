@@ -65,8 +65,18 @@ pub struct Reaper {
 }
 
 fn liveness(inspector: &dyn ProcessInspector, w: &Watched) -> Liveness {
-    match w.start {
-        Some(start) => inspector.liveness(w.pid, start),
+    submitter_liveness(inspector, w.pid, w.start)
+}
+
+/// Whether the submitter with `pid` and start fingerprint `start` lives; unknown without a
+/// fingerprint.
+pub(crate) fn submitter_liveness(
+    inspector: &dyn ProcessInspector,
+    pid: u32,
+    start: Option<u64>,
+) -> Liveness {
+    match start {
+        Some(start) => inspector.liveness(pid, start),
         None => Liveness::Unknown,
     }
 }
