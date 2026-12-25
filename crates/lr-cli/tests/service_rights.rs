@@ -910,6 +910,14 @@ impl ServiceProbe for Managers {
 const HUB_UNIT: &str = "al-localrunner-hub.service";
 const BOX_UNIT: &str = "al-localrunner-runner-box.service";
 
+type RowCase<'a> = (
+    &'a Entry,
+    Option<Option<bool>>,
+    bool,
+    &'a str,
+    Option<&'a str>,
+);
+
 #[test]
 fn autostart_status_row_counts_a_system_unit_unless_localrunner_installed_the_service() {
     let units = Managers {
@@ -917,7 +925,7 @@ fn autostart_status_row_counts_a_system_unit_unless_localrunner_installed_the_se
         ..Managers::default()
     };
     let boxed = Entry::Runner(Some("box".into()));
-    let cases: [(&Entry, Option<Option<bool>>, bool, &str, Option<&str>); 7] = [
+    let cases: [RowCase<'_>; 7] = [
         (&Entry::Hub, None, false, "unit", Some(HUB_UNIT)),
         (&Entry::Hub, None, true, "unit", Some(HUB_UNIT)),
         (&boxed, None, false, "unit", Some(BOX_UNIT)),
