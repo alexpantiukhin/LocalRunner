@@ -2798,7 +2798,7 @@ async fn a_node_without_a_hub_is_told_to_run_doctor_as_an_administrator() {
     assert!(said.contains("while the hub runs"), "{said}");
 }
 
-fn service_case(roles_file: &'static str) -> Case {
+fn installed_service_case(roles_file: &'static str) -> Case {
     let mut c = whole_node_case();
     c.broker_service = true;
     c.roles_file = roles_file;
@@ -2813,7 +2813,7 @@ async fn the_broker_service_of_another_installation_is_only_named() {
         ("0.1.0 (protocol 1.0)", "0.2.0 (protocol 2.0)"),
         ("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
     ] {
-        let mut c = service_case("hub\nrunner\n");
+        let mut c = installed_service_case("hub\nrunner\n");
         (c.old, c.new) = (Some(old), new);
         let o = run(c).await;
         assert!(o.result.is_ok(), "{:?}", o.result);
@@ -2832,7 +2832,7 @@ async fn the_broker_service_of_another_installation_is_only_named() {
 async fn the_broker_service_of_this_installation_is_offered_an_update() {
     use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
     for roles_file in ["broker\nhub\nrunner\n", ""] {
-        let o = run(service_case(roles_file)).await;
+        let o = run(installed_service_case(roles_file)).await;
         assert!(o.said.iter().any(|l| l == BROKER_SERVICE_PLAN), "{:?}", o.said);
         assert!(!o.said.iter().any(|l| l == FOREIGN_BROKER_SERVICE), "{:?}", o.said);
         assert!(o.events.iter().any(|e| e == "update service"), "{:?}", o.events);
