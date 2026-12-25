@@ -26,11 +26,17 @@ pub fn still_working(name: &str, elapsed: Duration) -> String {
     format!("{name}: still working ({} s)", elapsed.as_secs())
 }
 
+fn period(terminal: bool) -> Duration {
+    match terminal {
+        true => REWRITE_EVERY,
+        false => EVERY,
+    }
+}
+
 /// Decides when a step prints a line and which.
 #[derive(Debug, Clone)]
 pub struct Ticker {
     name: String,
-    every: Option<Duration>,
     next: Duration,
 }
 
@@ -39,16 +45,7 @@ impl Ticker {
     pub fn new(name: impl Into<String>) -> Ticker {
         Ticker {
             name: name.into(),
-            every: Some(EVERY),
             next: FIRST_AFTER,
-        }
-    }
-
-    /// The lines of a wait that reports by itself without a terminal: only on a terminal.
-    pub fn on_terminal(name: impl Into<String>) -> Ticker {
-        Ticker {
-            every: None,
-            ..Ticker::new(name)
         }
     }
 
@@ -57,22 +54,14 @@ impl Ticker {
         &self.name
     }
 
-    fn period(&self, terminal: bool) -> Option<Duration> {
-        match terminal {
-            true => Some(REWRITE_EVERY),
-            false => self.every,
-        }
-    }
-
     /// The line due `elapsed` after the step began, if any. On a terminal a long name is cut so
     /// that the seconds stay on the line.
     pub fn at(&mut self, elapsed: Duration, terminal: bool) -> Option<String> {
-        let period = self.period(terminal)?;
         if elapsed < self.next {
             return None;
         }
         while self.next <= elapsed {
-            self.next += period;
+            self.next += period(terminal);
         }
         let line = still_working(&self.name, elapsed);
         let over = line.chars().count().saturating_sub(WIDTH);
@@ -145,9 +134,8 @@ impl State {
         }
     }
 
-    fn defer(&mut self, now: Duration, by: impl Fn(&Ticker) -> Duration) {
+    fn defer(&mut self, now: Duration, by: Duration) {
         for step in &mut self.open {
-            let by = by(&step.ticker);
             step.ticker.defer(now.saturating_sub(step.began), by);
         }
     }
@@ -261,7 +249,7 @@ impl Steps {
             state.draw(line, true);
         }
         let terminal = self.0.terminal;
-        state.defer(now, |t| t.period(terminal).unwrap_or(EVERY));
+        state.defer(now, period(terminal));
     }
 
     /// Takes the line away.
@@ -295,7 +283,7 @@ impl Drop for Pause {
         let mut state = self.0 .0.state();
         state.paused -= 1;
         state.mid_line = false;
-        state.defer(now, |_| FIRST_AFTER);
+        state.defer(now, FIRST_AFTER);
     }
 }
 

@@ -8,6 +8,8 @@ pub mod confirm;
 pub mod down_cmd;
 pub mod dry_run;
 pub mod explain_view;
+#[cfg(unix)]
+mod group_signals;
 pub mod history_cmd;
 pub mod jobs;
 pub mod join_cmd;

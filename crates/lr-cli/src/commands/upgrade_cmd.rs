@@ -1071,7 +1071,7 @@ impl Job<'_> {
             }
             let watching = mode == Mode::Wait && blocking.busy();
             let waiting = roles.step(match watching {
-                true => Ticker::on_terminal("waiting for the running jobs"),
+                true => Ticker::new("waiting for the running jobs"),
                 false => Ticker::new("waiting for the runners to stop"),
             });
             let started = tokio::time::Instant::now();
