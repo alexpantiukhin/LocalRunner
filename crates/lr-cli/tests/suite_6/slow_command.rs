@@ -1,3 +1,4 @@
+use crate::common::hub_events::HANG;
 use clap::Parser;
 use lr_cli::commands::bounded::{output_within, within, Pace, RealPace, LIST_WITHIN};
 use lr_cli::commands::plugin_update::{parse_claude_list, run_updates, Agents, Step as Program};
@@ -10,7 +11,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const HANG: Duration = Duration::from_secs(30);
 const HANGING_CHILD: &str = "LR_TEST_HANGING_CHILD";
 
 fn secs(n: u64) -> Duration {
