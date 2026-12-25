@@ -1,7 +1,6 @@
-use lr_abstractions::fakes::ManualClock;
-use lr_core::Timestamp;
 use crate::common::TempDir;
 use async_trait::async_trait;
+use lr_abstractions::fakes::ManualClock;
 use lr_abstractions::{Listener, Peer};
 use lr_cli::admin::{serve, AdminApi};
 use lr_cli::commands::down_cmd::{drained, stop_broker};
@@ -10,6 +9,7 @@ use lr_cli::commands::snapshot_cmd::save;
 use lr_cli::commands::up_cmd::startable;
 use lr_cli::init::NodeRole;
 use lr_cli::paths::Layout;
+use lr_core::Timestamp;
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{AdminReply, AdminRequest};
 use std::sync::Arc;
