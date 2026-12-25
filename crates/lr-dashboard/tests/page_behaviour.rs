@@ -3412,6 +3412,11 @@ fn a_page_beyond_the_end_steps_back_to_the_last_one() {
     );
 }
 
+const ONLY_ASKED_REFRESHES: &str = r##"
+  var later = globalThis.setTimeout;
+  globalThis.setTimeout = function (f, ms) { return ms >= 300 ? 0 : later(f, ms); };
+"##;
+
 #[test]
 fn a_failed_request_for_the_way_of_an_order_is_made_again() {
     let mut first = moved_snapshot();
@@ -3420,7 +3425,7 @@ fn a_failed_request_for_the_way_of_an_order_is_made_again() {
         "{ live: true, logs: {} }",
         &first.to_string(),
         &format!(
-            r#"{NAV}{FIELDS}
+            r#"{NAV}{FIELDS}{ONLY_ASKED_REFRESHES}
   var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
   routes["/api/moves/"] = {{ ok: false, body: null }};
   sources[0].onopen(); await tick();
@@ -3461,7 +3466,7 @@ fn the_way_of_an_order_is_asked_again_when_its_moves_change() {
         "{ live: true, logs: {} }",
         &first.to_string(),
         &format!(
-            r#"{NAV}{FIELDS}
+            r#"{NAV}{FIELDS}{ONLY_ASKED_REFRESHES}
   var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
   routes["/api/moves/"] = {{ body: {{ moved_from: ["home"] }} }};
   sources[0].onopen(); await tick();
@@ -3517,7 +3522,7 @@ fn a_partial_way_of_an_order_is_shown_and_asked_again() {
         "{ live: true, logs: {} }",
         &first.to_string(),
         &format!(
-            r#"{NAV}{FIELDS}
+            r#"{NAV}{FIELDS}{ONLY_ASKED_REFRESHES}
   var asked = function () {{ return fetches.filter(function (u) {{ return u.indexOf("/api/moves/") === 0; }}).length; }};
   routes["/api/moves/"] = {{ body: {{ moved_from: ["home"], partial: true }} }};
   sources[0].onopen(); await tick();
