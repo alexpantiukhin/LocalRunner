@@ -1,9 +1,9 @@
 use crate::common::TempDir;
 use crate::dashboard_source::needs_of_a_job;
-use lr_abstractions::fakes::{channel_pair, ManualClock};
+use lr_abstractions::fakes::{channel_pair, ChannelTransport, ManualClock};
 use lr_abstractions::{
     DataError, DataSource, EventStream, Frame, HistorySearch, HistoryWindow, LoadQuery, Peer,
-    PeerAccess, Transport, Verdicts,
+    PeerAccess, Transport, TransportError, Verdicts,
 };
 use lr_cli::dashboard::{detail_of, FitRow, HubDial, HubSource, ANSWER_WITHIN};
 use lr_cli::ipc_client::IpcClient;
@@ -101,6 +101,34 @@ impl FakeHub {
     }
 }
 
+/// The CLI end of a channel, which breaks when it is dropped, as a real one does.
+struct HangsUp(ChannelTransport);
+
+#[async_trait::async_trait]
+impl Transport for HangsUp {
+    fn peer(&self) -> &Peer {
+        self.0.peer()
+    }
+
+    async fn send(&self, frame: Frame) -> Result<(), TransportError> {
+        self.0.send(frame).await
+    }
+
+    async fn recv(&self) -> Result<Frame, TransportError> {
+        self.0.recv().await
+    }
+
+    async fn close(&self) {
+        self.0.close().await;
+    }
+}
+
+impl Drop for HangsUp {
+    fn drop(&mut self) {
+        self.0.faults().disconnect();
+    }
+}
+
 struct Dial(Arc<FakeHub>);
 
 #[async_trait::async_trait]
@@ -143,7 +171,7 @@ impl HubDial for Dial {
             }
             hub.open.send_modify(|open| *open -= 1);
         });
-        IpcClient::open(Box::new(cli), IpcChannel::Cli).await
+        IpcClient::open(Box::new(HangsUp(cli)), IpcChannel::Cli).await
     }
 }
 
@@ -462,7 +490,7 @@ async fn a_broker_that_falls_silent_keeps_its_last_rows_marked_until_it_answers(
     let now = |id: &str| (id.to_string(), false);
     assert_eq!(ids(&next, false), [now("run-home"), old("run-office")]);
     assert_eq!(ids(&next, true), [now("done-home"), old("done-office")]);
-    let paging = next.history_page.clone().unwrap();
+    let paging = next.history_page.unwrap();
     assert_eq!(
         (paging.total, paging.partial),
         (1, true),
@@ -631,7 +659,7 @@ async fn older_rows_of_a_silent_broker_take_no_place_on_a_page() {
         let snap = within("the page", source.snapshot_page(window))
             .await
             .expect("a snapshot");
-        let paging = snap.history_page.clone().unwrap();
+        let paging = snap.history_page.unwrap();
         let rows = ids(&snap, true);
         let of = |stale: bool| rows.iter().filter(|(_, s)| *s == stale).count();
         pages.push((paging.total, paging.partial, of(false), of(true)));
