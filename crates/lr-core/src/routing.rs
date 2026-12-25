@@ -2,7 +2,7 @@ use crate::matching::{satisfies, Mismatch, MismatchReason};
 use crate::model::Zone;
 use crate::queue::{ClientView, QueueEntry, RunnerView, SLOT_PREFIX};
 use crate::requirements::Requirements;
-use crate::scheduler::Reject;
+use crate::scheduler::{Free, PoolLimits, Reject};
 use crate::stage::{Leftover, RunnerStage};
 use crate::zone::Site;
 use std::cmp::Reverse;
@@ -93,22 +93,30 @@ pub fn sort_by_preference(candidates: &mut [(&RunnerView, Zone)], zone_order: &[
 }
 
 /// Sorts suitable runners by `stages`, what one finds equal by the next; runners equal on every
-/// stage keep their order. The leftover of a runner is its capacity without `req`.
+/// stage are compared by the same stages over their whole capacity, and then keep their order.
+/// The leftover of a runner is what `req` leaves of its capacity within `pool`, of which at
+/// most `free` is free.
 pub fn sort_by_stages(
     candidates: &mut [(&RunnerView, Zone)],
     stages: &[RunnerStage],
     req: &Requirements,
+    pool: &PoolLimits,
+    free: Free,
 ) {
     candidates.sort_by_cached_key(|(runner, zone)| {
-        let capacity = (runner.caps.mem_mb, runner.caps.cpu);
-        let left = Leftover::after(capacity, capacity, req.mem_mb, req.cpu);
-        stages
-            .iter()
-            .map(|stage| match stage {
-                RunnerStage::Zone { order } => (false, order.rank(*zone) as u64),
-                RunnerStage::Resources(r) => r.key(r.of(&left)),
-            })
-            .collect::<Vec<_>>()
+        let whole = (runner.caps.mem_mb, runner.caps.cpu);
+        let usable = (whole.0.min(pool.mem_mb), whole.1.min(pool.cpu));
+        let now = Leftover::after(usable, (free.mem_mb, free.cpu), req.mem_mb, req.cpu);
+        let idle = Leftover::after(whole, whole, req.mem_mb, req.cpu);
+        [now, idle].map(|left| {
+            stages
+                .iter()
+                .map(|stage| match stage {
+                    RunnerStage::Zone { order } => (false, order.rank(*zone) as u64),
+                    RunnerStage::Resources(r) => r.key(r.of(&left)),
+                })
+                .collect::<Vec<_>>()
+        })
     });
 }
 

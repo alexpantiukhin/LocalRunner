@@ -4,7 +4,7 @@ use crate::model::{Timestamp, Zone};
 use crate::queue::{ClientView, Order, QueueEntry, RunnerView, ServeLog};
 use crate::ranking::Ranked;
 use crate::routing::{sort_by_preference, sort_by_stages};
-use crate::scheduler::{PoolLimits, Reject, Scheduler, Wait};
+use crate::scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 use crate::strategy::dispatch_order;
 use std::str::FromStr;
 
@@ -142,11 +142,13 @@ pub trait Policy {
     fn gate(&self, entry: &QueueEntry, running: &[&QueueEntry]) -> Result<(), Wait>;
     /// `[pool]` budget.
     fn pool(&self) -> &PoolLimits;
-    /// The suitable runners of `entry`, the most preferred first.
+    /// The suitable runners of `entry`, the most preferred first, while `free` of the pool is
+    /// free.
     fn rank_runners<'a>(
         &self,
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
+        free: Free,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>>;
     /// What set the runner order of `entry`: a rule or the default list; `None` when neither
     /// applies.
@@ -422,6 +424,7 @@ impl Policy for RulePolicy {
         &self,
         entry: &QueueEntry,
         mut candidates: Vec<(&'a RunnerView, Zone)>,
+        free: Free,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
         let (order, _) = self.chosen_runner_order(entry);
         let reason = self
@@ -429,7 +432,8 @@ impl Policy for RulePolicy {
             .unwrap_or_else(|| "zone, memory, cores, name".to_string());
         sort_by_preference(&mut candidates, &self.runner_zone_order);
         let stages = &entry.order.runner_stages;
-        sort_by_stages(&mut candidates, stages, &entry.order.requirements);
+        let req = &entry.order.requirements;
+        sort_by_stages(&mut candidates, stages, req, &self.pool, free);
         candidates.sort_by_key(|(runner, _)| {
             order
                 .iter()

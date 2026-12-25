@@ -3,8 +3,8 @@ use super::runners::RunnerSlot;
 use super::{Client, Engine};
 use crate::api::Viewer;
 use lr_core::{
-    suitable, JobId, Leftover, Plan, QueueEntry, Requirements, RunnerView, Scheduler, Timestamp,
-    Zone,
+    suitable, Free, JobId, Leftover, Plan, QueueEntry, Requirements, RunnerView, Scheduler,
+    Timestamp, Zone,
 };
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, CapabilitiesReply, HeldTag, OrderSpec, PoolInfo, RunnerCaps,
@@ -253,7 +253,12 @@ impl Engine {
             .filter(|view| view.online)
             .filter_map(|view| Some((view, suitable(entry, view, &self.site).ok()?)))
             .collect();
-        let ranked = self.policy.policy().rank_runners(entry, fitting);
+        let policy = self.policy.policy();
+        let idle = Free {
+            mem_mb: policy.pool().mem_mb,
+            cpu: policy.pool().cpu,
+        };
+        let ranked = policy.rank_runners(entry, fitting, idle);
         ranked.first().map(|r| r.candidate.0.name.clone())
     }
 

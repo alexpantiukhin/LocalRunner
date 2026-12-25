@@ -103,7 +103,7 @@ impl<'a> Planner<'a> {
         self.policy.gate(entry, &running)?;
         Ok(self
             .policy
-            .rank_runners(entry, free)
+            .rank_runners(entry, free, sched.free())
             .into_iter()
             .map(|r| r.candidate)
             .collect())

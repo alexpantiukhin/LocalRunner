@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
 use lr_core::{
-    Accept, Capabilities, ClientView, Condition, Declared, Endpoint, JobId, MachineRef, Order,
-    PoolLimits, QueueEntry, Requirements, Rule, RulePolicy, RunnerView, RunningJob, Site,
+    Accept, Capabilities, ClientView, Condition, Declared, Endpoint, Free, JobId, MachineRef,
+    Order, PoolLimits, QueueEntry, Requirements, Rule, RulePolicy, RunnerView, RunningJob, Site,
     Timestamp, Zone,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,13 @@ pub fn policy(mem_mb: u64, cpu: u32) -> RulePolicy {
         ..Rule::default()
     });
     p
+}
+
+pub fn idle(policy: &RulePolicy) -> Free {
+    Free {
+        mem_mb: policy.pool.mem_mb,
+        cpu: policy.pool.cpu,
+    }
 }
 
 pub fn client(label: &str) -> ClientView {

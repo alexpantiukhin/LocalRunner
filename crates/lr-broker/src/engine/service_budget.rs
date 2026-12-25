@@ -5,8 +5,8 @@
 use super::runners::RunnerSlot;
 use super::Engine;
 use lr_core::{
-    pick_next, ClientView, JobId, Order, Plan, Policy, PoolLimits, QueueEntry, QueueState, Ranked,
-    Reject, Requirements, RunnerView, RunningJob, ServeLog, Timestamp, Wait, Zone,
+    pick_next, ClientView, Free, JobId, Order, Plan, Policy, PoolLimits, QueueEntry, QueueState,
+    Ranked, Reject, Requirements, RunnerView, RunningJob, ServeLog, Timestamp, Wait, Zone,
 };
 use lr_proto::ServiceState;
 use std::collections::BTreeSet;
@@ -50,8 +50,9 @@ impl Policy for HeldPool<'_> {
         &self,
         entry: &QueueEntry,
         candidates: Vec<(&'a RunnerView, Zone)>,
+        free: Free,
     ) -> Vec<Ranked<(&'a RunnerView, Zone)>> {
-        self.inner.rank_runners(entry, candidates)
+        self.inner.rank_runners(entry, candidates, free)
     }
 
     fn runner_order_reason(&self, entry: &QueueEntry) -> Option<String> {
