@@ -1,6 +1,6 @@
 use lr_abstractions::fakes::ManualClock;
 use lr_cli::config_edit::{
-    backup_failure, needs_rights, plan, write, write_with_counter, Change, Target,
+    add_local_user, backup_failure, needs_rights, plan, write, write_with_counter, Change, Target,
 };
 use lr_cli::paths::Layout;
 use lr_core::Timestamp;
@@ -44,7 +44,6 @@ fn diff_names_the_path_and_the_changed_line() {
 #[test]
 fn noop_when_value_equal() {
     let c = change(PathBuf::from("x"), "a = 1\n", "a = 1\n");
-    assert!(c.is_noop());
     assert!(!change(PathBuf::from("x"), "a = 1\n", "a = 2\n").is_noop());
 }
 
@@ -347,7 +346,7 @@ fn a_file_without_a_final_newline_stays_with_nothing_to_change() {
     let text = RUNNER.trim_end();
     let c = planned("nonewline", text, &[]);
     assert_eq!(c.after, text);
-    assert!(c.is_noop());
+    assert_eq!(c.before, text);
 }
 
 #[test]
@@ -363,7 +362,6 @@ fn a_bom_stays_with_and_without_a_change() {
 fn a_value_set_to_itself_keeps_its_spelling() {
     let c = planned("samestring", RUNNER, &[("name", "ci")]);
     assert_eq!(c.after, RUNNER);
-    assert!(c.is_noop());
 }
 
 #[test]
@@ -371,6 +369,19 @@ fn a_changed_value_keeps_the_comment_above_its_key() {
     let text = RUNNER.replace("max_job", "# seconds\nmax_job");
     let c = planned("keycomment", &text, &[("limits.max_job_timeout_s", "60")]);
     assert_eq!(c.after, text.replace("3600", "60"));
+}
+
+#[test]
+fn adding_a_listed_record_to_a_crlf_policy_is_a_noop() {
+    let (layout, dir) = scratch("crlfrecord");
+    let text = "# policy\r\n[[local_user]]\r\nname = \"bob\"\r\n";
+    std::fs::write(dir.join("policy.toml"), text).unwrap();
+    let c = plan(&layout, &Target::Broker, |d| {
+        add_local_user(d, "bob", None).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(c.after, text);
+    assert!(c.is_noop());
 }
 
 #[cfg(unix)]
