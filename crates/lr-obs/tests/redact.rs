@@ -152,30 +152,27 @@ fn field_names_match_by_segment_case_insensitively() {
 }
 
 #[test]
-fn job_output_names_the_rule_that_masked_a_value_and_structured_text_does_not() {
+fn job_output_masks_only_declared_secret_values() {
     let r = plain();
-    assert_eq!(
-        r.redact_job_text("debug command: cargo test --all"),
-        format!("debug command: {MASK}(name: command)")
-    );
-    assert_eq!(
-        r.redact_job_text("GET /x?api_key=zz&page=1 token=abc def"),
-        format!("GET /x?api_key={MASK}(name: api_key)&page=1 token={MASK}(name: token) def")
-    );
+    for text in [
+        "    key: make(\"p\"),",
+        "token=abc",
+        "Authorization: Bearer x",
+        "fetch https://user:pw@host/repo.git",
+        "-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----",
+        "use lrj1.AAAA.bb to join",
+        "debug command: cargo test --all",
+    ] {
+        assert_eq!(r.redact_job_text(text), text);
+    }
     assert_eq!(
         r.redact_text("debug command: cargo test --all"),
         format!("debug command: {MASK}")
     );
     r.protect("hunter2hunter2");
     assert_eq!(
-        r.redact_job_text("x hunter2hunter2 y"),
-        format!("x {MASK} y"),
-        "a registered value has no name"
-    );
-    assert_eq!(r.redact_job_text("the token expired"), "the token expired");
-    assert_eq!(
         r.redact_job_text("home step\napi_token=hunter2hunter2\n"),
-        format!("home step\napi_token={MASK}(name: api_token)\n")
+        format!("home step\napi_token={MASK}\n")
     );
 }
 
@@ -208,7 +205,6 @@ fn a_path_separator_is_not_a_key_value_separator() {
         "panicked at auth::session: boom",
     ] {
         assert_eq!(r.redact_text(text), text);
-        assert_eq!(r.redact_job_text(text), text);
     }
     assert_eq!(r.redact_text("env: value"), format!("env: {MASK}"));
     assert_eq!(r.redact_text("token: value"), format!("token: {MASK}"));
@@ -230,7 +226,6 @@ fn a_source_position_is_not_a_key_value_pair() {
         "at secrets.py:8",
     ] {
         assert_eq!(r.redact_text(text), text);
-        assert_eq!(r.redact_job_text(text), text);
     }
     assert_eq!(
         r.redact_text("src/env.rs:12: token: value"),

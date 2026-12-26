@@ -291,7 +291,7 @@ async fn snapshot_collects_queue_runners_and_history_from_every_broker() {
         .iter()
         .find(|j| j.detail.summary.job.0 == "run-home")
         .unwrap();
-    assert_eq!(running.last_lines, ["home api_token=***"]);
+    assert_eq!(running.last_lines, ["home api_token=hunter2hunter2"]);
     let pools: Vec<(&str, u64)> = snap
         .runners
         .iter()
@@ -1297,6 +1297,7 @@ async fn with_logs_a_snapshot_embeds_the_last_500_lines_it_may_read_masked() {
         [home("done-home"), home("run-home")],
         "running and finished jobs only, not the queue"
     );
+    redactor.protect("hunter2hunter2");
     let logs = readable_logs(&client, &targets, &redactor).await;
     assert_eq!(
         logs,
@@ -1346,6 +1347,7 @@ async fn without_history_a_snapshot_asks_no_broker_for_finished_runs() {
 #[tokio::test]
 async fn stopped_broker_marks_its_data_stale_and_keeps_outbox_orders_and_log_copies() {
     let redactor = Redactor::new(&[]);
+    redactor.protect("letmein1");
     let (before, _) = fake_hub(hub(&["home", "office"], &[], Vec::new())).await;
     let first = build_snapshot(&before, &StatusFilter::default(), true, &redactor)
         .await
@@ -1412,6 +1414,13 @@ async fn stopped_broker_marks_its_data_stale_and_keeps_outbox_orders_and_log_cop
         .await
         .unwrap();
     assert_eq!(String::from_utf8(log).unwrap(), "step one\npassword=***\n");
+    let unregistered = log_copy(&after, &JobId("run-office".into()), &Redactor::new(&[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(unregistered).unwrap(),
+        "step one\npassword=letmein1\n"
+    );
     assert_eq!(
         log_copy(&after, &JobId("late-office".into()), &redactor).await,
         Err(DataError::NotFound)

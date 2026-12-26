@@ -558,22 +558,22 @@ fn history_show_prints_the_card_with_steps_and_no_secret_values() {
 }
 
 #[test]
-fn log_printer_names_the_rule_of_a_masked_value() {
+fn log_printer_prints_job_output_that_only_looks_secret_as_it_is() {
     let mut p = LogPrinter::default();
-    assert_eq!(
-        p.push("test prints command: cargo test\n"),
-        format!("test prints command: {}(name: command)\n", lr_obs::MASK)
-    );
+    let text = "    key: make(\"p\"),\ntest prints command: cargo test\ntoken=abc\n";
+    assert_eq!(p.push(text), text);
 }
 
 #[test]
 fn log_printer_masks_secrets_even_when_a_chunk_splits_them() {
-    let mut p = LogPrinter::default();
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("abcdef123");
+    let mut p = LogPrinter::new(redactor);
     assert_eq!(p.push("step one\napi_token=abc"), "step one\n");
-    let out = p.push("def123\nkey lrj1.ABCDEFGHIJKLMNOP done\ntail");
-    assert!(!out.contains("abc") && !out.contains("def123"), "{out}");
-    assert!(!out.contains("ABCDEFGHIJKLMNOP"), "{out}");
-    assert!(out.contains(lr_obs::MASK), "{out}");
+    assert_eq!(
+        p.push("def123\ntail"),
+        format!("api_token={}\n", lr_obs::MASK)
+    );
     assert_eq!(p.finish(), "tail");
     assert_eq!(p.finish(), "");
 }
@@ -2511,7 +2511,7 @@ async fn the_header_masks_secrets_and_stays_one_line() {
     let printed = printed_log(record(&[], &bound), &[]).await;
     assert_eq!(
         printed,
-        "=== job j1 | profile unit | args token=***(name: token) password=***(name: password) note=a b ===\n=== step build ===\nb1\n"
+        "=== job j1 | profile unit | args token=*** password=*** note=a b ===\n=== step build ===\nb1\n"
     );
     let json = printed_log(record(&[], &bound), &["--json"]).await;
     let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
@@ -2534,7 +2534,7 @@ async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
     let printed = printed_log_with(redactor, detail, &[]).await;
     assert_eq!(
         printed,
-        "=== job j1 | profile *** | args ***=v token=***(name: token) ===\n=== step build ===\nb1\n"
+        "=== job j1 | profile *** | args ***=v token=*** ===\n=== step build ===\nb1\n"
     );
 }
 
