@@ -584,3 +584,60 @@ fn an_empty_claude_list_means_no_plugin_is_installed() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn a_list_that_fails_is_a_warning_with_the_commands_to_update_by_hand() {
+    for (agent, other, commands) in [
+        (
+            "codex",
+            "claude",
+            "codex plugin marketplace upgrade al-localrunner && codex plugin add localrunner@al-localrunner",
+        ),
+        (
+            "claude",
+            "codex",
+            "claude plugin marketplace update al-localrunner && claude plugin update localrunner@al-localrunner --scope user --yes",
+        ),
+    ] {
+        let fake = Fake {
+            fail_on: Some(if agent == "codex" {
+                "codex plugin list"
+            } else {
+                "claude plugin list"
+            }),
+            ..fresh()
+        };
+        let lines = quiet(&fake, None, None);
+        let warning = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("warn  plugins in {agent}: failed: ")))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(warning.contains(commands), "{warning}");
+        assert!(warning.contains(&format!("--plugins {other}")), "{warning}");
+    }
+}
+
+#[test]
+fn an_agent_that_the_selection_excludes_is_not_asked() {
+    for (words, excluded) in [("claude", "codex"), ("codex", "claude"), ("project", "codex")] {
+        let fake = fresh();
+        let lines = quiet(&fake, Some(&Selection::parse(words).unwrap()), None);
+        assert!(
+            !fake.calls.borrow().iter().any(|c| c.starts_with(excluded)),
+            "{words}: {:?}",
+            fake.calls
+        );
+        assert!(
+            lines.contains(&format!(
+                "note  plugins in {excluded}: skipped (not in --plugins)"
+            )),
+            "{words}: {lines:?}"
+        );
+    }
+    let fake = fresh();
+    quiet(&fake, Some(&Selection::parse("user").unwrap()), None);
+    for agent in ["claude", "codex"] {
+        let list = format!("{agent} plugin list");
+        assert!(fake.calls.borrow().iter().any(|c| c.starts_with(&list)));
+    }
+}
