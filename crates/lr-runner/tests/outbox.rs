@@ -245,7 +245,7 @@ async fn output_is_cut_into_chunks_within_the_text_limit() {
 }
 
 #[tokio::test]
-async fn non_utf8_output_is_sent_as_lossy_text() {
+async fn non_utf8_output_is_sent_as_console_text() {
     let rig = Rig::new();
     rig.files.mkdir(Path::new("/w/tree"));
     rig.script(
@@ -262,7 +262,10 @@ async fn non_utf8_output_is_sent_as_lossy_text() {
     .await;
     rig.advance(SEC).await;
     let text = chunks_text(&b.until_result().await);
-    assert_eq!(text, "ok \u{FFFD}\u{FFFD} end\n");
+    assert_eq!(
+        text,
+        lr_abstractions::console::console_text(b"ok \xff\xfe end\n")
+    );
 }
 
 #[tokio::test]
