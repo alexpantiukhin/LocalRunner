@@ -3096,7 +3096,9 @@ async fn the_broker_service_of_this_installation_is_offered_an_update() {
     for owner in [Owner::This, Owner::Unknown] {
         let o = run(installed_service_case(owner)).await;
         assert!(
-            o.said.iter().any(|l| l.starts_with("broker service: updated")),
+            o.said
+                .iter()
+                .any(|l| l.starts_with("broker service: updated")),
             "{:?}",
             o.said
         );
