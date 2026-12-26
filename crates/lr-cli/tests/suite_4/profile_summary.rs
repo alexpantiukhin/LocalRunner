@@ -1,7 +1,9 @@
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::profile_cmd::{hub_fits, Shape};
-use lr_cli::commands::profile_summary::fit_lines;
+use lr_cli::commands::profile_summary::{
+    compact_fit_lines, compact_secret_lines, fit_lines, Problem,
+};
 use lr_cli::commands::profile_summary::{run_warnings, summarize, summary_lines, verdict};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::parse_profiles;
@@ -76,6 +78,7 @@ fn fit(runner: &str, reasons: &[&str], state: RunnerLiveness) -> RunnerFit {
         fits: reasons.is_empty(),
         reasons: reasons.iter().map(|r| r.to_string()).collect(),
         state,
+        unmanaged: false,
     }
 }
 
@@ -676,4 +679,155 @@ async fn a_profile_refused_for_its_platform_is_not_asked_of_the_hub_again() {
         .filter(|r| matches!(r, CliRequest::Read(_)))
         .count();
     assert_eq!(reads, 1);
+}
+
+fn slot(runner: &str) -> RunnerFit {
+    RunnerFit {
+        unmanaged: true,
+        ..fit(
+            runner,
+            &["the runner takes only the slot of its unmanaged registration"],
+            RunnerLiveness::Online,
+        )
+    }
+}
+
+async fn fits_of(text: &str, brokers: &[&str], judge: Judge) -> Vec<String> {
+    let (client, _) = fake_hub(brokers, judge).await;
+    let list = hub_fits(&client, &parse_profiles(text).unwrap(), &Shape::default())
+        .await
+        .unwrap();
+    compact_fit_lines(&list)
+}
+
+#[tokio::test]
+async fn the_compact_report_is_one_line_per_profile_with_the_runners_that_fit() {
+    let two = format!("{UNIT}{SHIP}");
+    assert_eq!(
+        fits_of(&two, &["home", "vps"], two_brokers()).await,
+        vec![
+            "ship    fits: home/r1, vps/vps (offline) (1 do not)",
+            "unit    fits: home/r1, vps/vps (offline) (1 do not)",
+        ]
+    );
+    let one: Judge = Box::new(|_, _| vec![fit("ci", &[], RunnerLiveness::Online), slot("hook")]);
+    assert_eq!(
+        fits_of(UNIT, &["home"], one).await,
+        vec!["unit    fits: ci"]
+    );
+}
+
+#[tokio::test]
+async fn a_profile_that_fits_nowhere_gives_one_reason_line_per_runner() {
+    let judge: Judge = Box::new(|_, _| {
+        vec![
+            fit(
+                "ci",
+                &["tag windows is not declared", "adb not found"],
+                RunnerLiveness::Online,
+            ),
+            slot("hook"),
+        ]
+    });
+    assert_eq!(
+        fits_of(UNIT, &["home", "vps"], judge).await,
+        vec![
+            "unit    fits NOWHERE",
+            "    home/ci: tag windows is not declared; adb not found",
+            "    vps/ci: tag windows is not declared; adb not found",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_full_report_leaves_unmanaged_registrations_out() {
+    let (client, _) = fake_hub(
+        &["home"],
+        Box::new(|_, _| vec![fit("ci", &[], RunnerLiveness::Online), slot("hook")]),
+    )
+    .await;
+    let list = hub_fits(&client, &parse_profiles(UNIT).unwrap(), &Shape::default())
+        .await
+        .unwrap();
+    let text = fit_lines(&list).join("\n");
+    assert!(text.contains("ci (online): fits"), "{text}");
+    assert!(!text.contains("hook"), "{text}");
+}
+
+#[test]
+fn a_verdict_of_an_older_broker_is_not_of_an_unmanaged_registration() {
+    let fit: RunnerFit =
+        serde_json::from_str(r#"{"runner":"ci","fits":true,"state":"online"}"#).unwrap();
+    assert!(!fit.unmanaged);
+}
+
+#[test]
+fn the_compact_secrets_report_keeps_each_finding_once_with_its_profiles() {
+    let problem = |profile: &str, level: &'static str, message: &str| Problem {
+        profile: profile.into(),
+        check: "secrets",
+        level,
+        message: message.into(),
+    };
+    let lines = vec![
+        "profile a".to_string(),
+        "    policy: not checked, policy.toml is not readable here (ask the machine owner)".into(),
+    ];
+    assert_eq!(
+        compact_secret_lines(
+            &lines,
+            &[
+                problem("a", "error", "secret x: missing"),
+                problem("b", "error", "secret x: missing"),
+                problem("b", "warning", "secret y: missing"),
+            ]
+        ),
+        vec![
+            "secrets: policy: not checked, policy.toml is not readable here (ask the machine owner)",
+            "error: profile a, b: secret x: missing",
+            "warning: profile b: secret y: missing",
+        ]
+    );
+    assert_eq!(
+        compact_secret_lines(&["profile a".to_string()], &[]),
+        vec!["secrets: no problems found"]
+    );
+    let none = vec!["no profile asks for a secret".to_string()];
+    assert_eq!(compact_secret_lines(&none, &[]), none);
+}
+
+#[test]
+fn without_a_name_or_verbose_a_profile_takes_one_line_and_no_secret_details() {
+    let dir = crate::common::TempDir::new("compact");
+    let file = dir.path().join("profiles.toml");
+    std::fs::write(
+        &file,
+        UNIT.replace("cpu = 1\n", "cpu = 1\nsecrets = [\"registry_cred\"]\n"),
+    )
+    .unwrap();
+    let check = |extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+            .args(["profile", "check", "--file"])
+            .arg(&file)
+            .args(extra)
+            .env("LOCALRUNNER_STATE_DIR", dir.path().join("state"))
+            .output()
+            .expect("the binary runs");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let short = check(&[]);
+    assert!(
+        short.contains("profile unit: no platforms, timeout 60 s"),
+        "{short}"
+    );
+    assert!(
+        !short.contains("resources:") && !short.contains("as the variable"),
+        "{short}"
+    );
+    for full in [check(&["--verbose"]), check(&["unit"])] {
+        assert!(
+            full.contains("resources:") && full.contains("as the variable REGISTRY_CRED"),
+            "{full}"
+        );
+    }
 }

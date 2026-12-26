@@ -333,6 +333,7 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
+                unmanaged: false,
             }]),
             wait: None,
         },
@@ -347,6 +348,7 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
+                unmanaged: false,
             }],
         },
         _ => ReadReply::NotFound {

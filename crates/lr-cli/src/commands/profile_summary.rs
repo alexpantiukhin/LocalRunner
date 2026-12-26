@@ -643,3 +643,17 @@ pub fn fit_lines(list: &[ProfileFits]) -> Vec<String> {
     }
     out
 }
+
+/// The lines of `profile check` without a named profile: one per profile with the runners that
+/// fit it, and the reasons of each runner only for a profile that fits none.
+pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
+    let _ = list;
+    Vec::new()
+}
+
+/// The secrets report of `profile check` without a named profile: the findings, each said once
+/// for all the profiles it concerns, and whether the policy was checked at all.
+pub fn compact_secret_lines(lines: &[String], problems: &[Problem]) -> Vec<String> {
+    let _ = (lines, problems);
+    Vec::new()
+}

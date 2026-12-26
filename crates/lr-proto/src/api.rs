@@ -913,6 +913,10 @@ pub struct RunnerFit {
     pub reasons: Vec<String>,
     /// How recently the runner was heard.
     pub state: RunnerLiveness,
+    /// The verdict is for the slot of an unmanaged registration, which never takes an order;
+    /// false also from a broker that does not say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmanaged: bool,
 }
 
 /// A runner on the runners page.

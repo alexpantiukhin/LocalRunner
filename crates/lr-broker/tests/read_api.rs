@@ -1534,6 +1534,7 @@ fn fit(runner: &str, reasons: &[&str], state: RunnerLiveness) -> RunnerFit {
         fits: reasons.is_empty(),
         reasons: reasons.iter().map(|r| r.to_string()).collect(),
         state,
+        unmanaged: false,
     }
 }
 

@@ -1462,6 +1462,7 @@ fn fit_of(runner: &str, fits: bool) -> lr_proto::RunnerFit {
             vec!["tag gradle is not declared".into()]
         },
         state: lr_proto::RunnerLiveness::Online,
+        unmanaged: false,
     }
 }
 

@@ -125,6 +125,7 @@ impl Engine {
                     fits: reasons.is_empty(),
                     reasons,
                     state,
+                    unmanaged: false,
                 };
                 Some((fit, long_offline))
             })
