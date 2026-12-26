@@ -7,6 +7,7 @@ mod dashboard_open;
 mod dashboard_slow_broker;
 mod dashboard_source;
 mod doctor_checks;
+mod doctor_owner;
 mod down_codes;
 mod git_repo;
 mod history_moved;

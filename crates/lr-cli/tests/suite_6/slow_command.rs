@@ -1,7 +1,9 @@
 use crate::common::hub_events::HANG;
 use clap::Parser;
 use lr_cli::commands::bounded::{output_within, within, Pace, RealPace, LIST_WITHIN};
-use lr_cli::commands::plugin_update::{parse_claude_list, run_updates, Agents, Step as Program};
+use lr_cli::commands::plugin_update::{
+    limit_of, parse_claude_list, run_updates, update_steps, Agents, Step as Program,
+};
 use lr_cli::commands::progress::{erase, rewrite};
 use lr_cli::commands::slow::{progress_line, Steps, Ticker, Ticks};
 use lr_cli::commands::{step_name, Cli};
@@ -326,6 +328,35 @@ fn a_program_that_gives_no_answer_is_killed_and_reported() {
 }
 
 #[test]
+fn a_silent_plugin_list_is_given_up_after_fifteen_seconds_and_an_update_is_not() {
+    for args in [["plugin", "list", "--json"].as_slice(), &["plugin", "list"]] {
+        let list = Program {
+            program: "codex".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: None,
+        };
+        assert_eq!(limit_of(&list), secs(15));
+    }
+    let copy = parse_claude_list(r#"[{"id":"localrunner@m","version":"0.1.0"}]"#).unwrap();
+    for step in update_steps(&copy[0]) {
+        assert_eq!(limit_of(&step), secs(300));
+    }
+    let list = Program {
+        program: "codex".into(),
+        args: vec!["plugin".into(), "list".into()],
+        cwd: None,
+    };
+    let mut command = this_test_as_a_child("slow_command::a_child_that_only_waits");
+    command.env(HANGING_CHILD, "1");
+    let pace = FakePace(Cell::new(Duration::ZERO));
+    assert_eq!(
+        output_within(&mut command, limit_of(&list), &pace).unwrap_err(),
+        "no answer within 15 s"
+    );
+    assert_eq!(pace.now(), secs(15));
+}
+
+#[test]
 fn a_child_that_starts_another() {
     if let Some(port) = std::env::var_os(DESCENDANT) {
         let port = port.to_str().unwrap().parse().unwrap();
@@ -563,7 +594,6 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
         ),
         ("init", "init: preparing this node"),
         ("install", "install: installing localrunner"),
-        ("upgrade", "upgrade: upgrading this node"),
         ("uninstall", "uninstall: removing localrunner"),
         ("autostart on", "autostart on: turning the autostart on"),
         ("autostart off", "autostart off: turning the autostart off"),
@@ -592,6 +622,7 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
         "runner run",
         "dashboard --foreground",
         "slot release r1 --log l",
+        "upgrade",
     ] {
         assert_eq!(named(line), None, "{line}");
     }

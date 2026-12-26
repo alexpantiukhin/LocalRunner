@@ -297,6 +297,11 @@
     var d = new Date(ms), two = function (v) { return (v < 10 ? "0" : "") + v; };
     return two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
   }
+  function awaitedLoad() {
+    var r = S.load.report || {}, waited = r.pending || [];
+    var lost = (r.stale || []).filter(function (b) { return waited.indexOf(b) < 0; });
+    return waited.map(function (b) { return { broker: b, pending: true }; }).concat(lost.map(function (b) { return { broker: b, note: "its last figures are shown" }; }));
+  }
   function renderLoad() {
     var L = S.load, note = $("ld-note"), blocks = $("ld-blocks");
     L.drawn = L.v;
@@ -311,9 +316,8 @@
     $("ld-metric-fill").disabled = L.group !== "broker";
     LD_FILTERS.forEach(function (k) { loadOptions("ld-" + k, L.seen[k], L[k]); });
     LD_SHOW.forEach(function (k) { $("ld-show-" + k).checked = L.show[k]; });
-    var waited = L.report && L.report.pending || [];
-    var text = L.error ? "Could not get the statistics: " + L.error : L.asking && !L.report ? "Asking the hub…"
-      : waited.length ? "Not all statistics are here: still waiting for the answer of " + waited.join(", ") + "; its figures are added when it comes." : "";
+    var text = L.error ? "Could not get the statistics: " + L.error : L.asking && !L.report ? "Asking the hub…" : "";
+    showAwaited(["ld-wait"].concat(S.tab === "stats" ? ["head-wait"] : []), awaitedLoad(), "figures");
     note.textContent = text;
     note.hidden = !text;
     $("ld-stamp").textContent = L.report ? "as of " + clockOf(L.report.taken_at) : "";
@@ -560,11 +564,16 @@
   }
   var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
   function renderFits(c) {
-    var pane = $("card-runners"), note = el("p", { cls: "note", text: "The runners of every broker, as they are now." });
+    var pane = $("card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
+    var note = el("div", { cls: "bar" }, [el("span", { cls: "rn-warn", text: "The runners of every broker, as they are now." }), mark]);
     if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
     var silent = c.pending.map(function (b) { return { broker: b, pending: true }; }).concat(c.unanswered.map(function (b) { return { broker: b, note: "it did not answer" }; }));
-    var missing = silentText(silent, "runners").map(function (t) { return el("p", { cls: "note", text: t }); });
-    if (c.fits === null) { pane.replaceChildren.apply(pane, missing.length ? missing : [el("p", { cls: "note", text: noVerdicts(c.broker) })]); return; }
+    markAwaited(mark, silent, "runners");
+    if (c.fits === null) {
+      var why = silent.length ? silentText(silent, "runners") : [noVerdicts(c.broker)];
+      pane.replaceChildren.apply(pane, why.map(function (t) { return el("p", { cls: "note", text: t }); }));
+      return;
+    }
     var rows = c.fits.filter(function (f) { return !isUnmanaged(f.broker || c.broker, f.runner); }).map(function (f) {
       var broker = f.broker || c.broker;
       return el("tr", { "data-runner": f.runner }, [
@@ -578,8 +587,8 @@
       el("thead", {}, [el("tr", {}, FIT_COLS.map(function (h) { return el("th", { text: h }); }))]),
       el("tbody", { id: "card-fits" }, rows)
     ]);
-    var list = rows.length ? [el("div", { cls: "scroll" }, [table])] : missing.length ? [] : [el("p", { cls: "note", text: "The broker knows no runner." })];
-    pane.replaceChildren.apply(pane, [note].concat(missing, list));
+    var list = rows.length ? [el("div", { cls: "scroll" }, [table])] : silent.length ? [] : [el("p", { cls: "note", text: "The broker knows no runner." })];
+    pane.replaceChildren.apply(pane, [note].concat(list));
   }
   function zoneOf(broker, name) {
     var card = cardOf(broker, name), row = card && card.rows.filter(function (r) { return r.label === "zone"; })[0];
@@ -955,18 +964,30 @@
   function silentText(silent, what) {
     var waited = (silent || []).filter(function (b) { return b.pending; }), lost = (silent || []).filter(function (b) { return !b.pending; });
     var parts = [];
-    if (waited.length) parts.push("still waiting for the answer of " + waited.map(function (b) { return b.broker; }).join(", ") + "; its " + what + " are added when it comes");
+    var many = waited.length > 1;
+    if (waited.length) parts.push("still waiting for the answer" + (many ? "s" : "") + " of " + waited.map(function (b) { return b.broker; }).join(", ") + "; " + (many ? "their " : "its ") + what + " are added when " + (many ? "they come" : "it comes"));
     if (lost.length) parts.push(what + " may be missing or out of date, no answer from: " + lost.map(function (b) { return b.broker + " (" + b.note + ")"; }).join(", "));
     return parts;
   }
-  function showNote(id, parts) {
-    $(id).hidden = !parts.length;
-    $(id).textContent = parts.join(" · ");
+  function markAwaited(mark, silent, what) {
+    var names = function (pending) { return (silent || []).filter(function (b) { return !!b.pending === pending; }).map(function (b) { return b.broker; }).join(", "); };
+    var waited = names(true), lost = names(false);
+    mark.textContent = [waited && "waiting: " + waited, lost && "no answer: " + lost].filter(Boolean).join(" · ");
+    mark.title = silentText(silent, what).join(" · ");
+    mark.tabIndex = mark.textContent ? 0 : -1;
+    if (!mark.textContent) mark.classList.remove("open");
   }
-  function renderHistoryNote() { showNote("history-note", silentText(S.data.history_silent, "runs")); }
+  function tappable(mark) {
+    var flip = function () { mark.classList.toggle("open", !!mark.textContent && !mark.classList.contains("open")); };
+    mark.addEventListener("click", flip);
+    mark.addEventListener("keydown", function (e) { if (e.key === "Enter") flip(); });
+    return mark;
+  }
+  function showAwaited(ids, silent, what) { ids.forEach(function (id) { markAwaited($(id), silent, what); }); }
   function renderQueueNote() {
     var qc = S.data.queue_count, cut = !!qc && qc.total > qc.shown;
-    showNote("queue-note", (cut ? ["shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest"] : []).concat(silentText(S.data.queue_silent, "orders")));
+    $("queue-note").hidden = !cut;
+    $("queue-note").textContent = cut ? "shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest" : "";
   }
   function brokerOptions() {
     var names = (S.data.brokers || []).map(function (b) { return b.name; }), chosen = S.filters.broker;
@@ -996,10 +1017,10 @@
       th.classList.toggle("asc", th.dataset.sort === shownSort.col && shownSort.dir > 0);
       th.classList.toggle("desc", th.dataset.sort === shownSort.col && shownSort.dir < 0);
     });
-    if (S.tab === "queue") { renderTable($("queue-body"), QCOLS); renderQueueNote(); }
-    if (S.tab === "history") { renderTable($("history-body"), HCOLS); renderPager(); renderHistoryNote(); }
-    if (S.tab === "stats" && S.load.drawn !== S.load.v) renderLoad();
-    if (S.tab === "nodes") renderNodes();
+    if (S.tab === "queue") { renderTable($("queue-body"), QCOLS); renderQueueNote(); showAwaited(["f-wait", "head-wait"], S.data.queue_silent, "orders"); }
+    if (S.tab === "history") { renderTable($("history-body"), HCOLS); renderPager(); showAwaited(["f-wait", "head-wait"], S.data.history_silent, "runs"); }
+    if (S.tab === "stats") { showAwaited(["head-wait"], awaitedLoad(), "figures"); if (S.load.drawn !== S.load.v) renderLoad(); }
+    if (S.tab === "nodes") { showAwaited(["head-wait"], [], ""); renderNodes(); }
     if (S.open) {
       var fresh = recordOf(S.cur && S.cur.type === "job" ? S.cur.job : S.open);
       if (fresh) fillCard(fresh);
@@ -1335,6 +1356,7 @@
   $("card-cancel").addEventListener("click", function () { if (S.open) askCancel([S.open]); });
   $("cancel-no").addEventListener("click", function () { $("cancel-dialog").close(); });
   $("cancel-yes").addEventListener("click", doCancel);
+  ["f-wait", "ld-wait", "head-wait"].forEach(function (id) { tappable($(id)); });
   $("help").addEventListener("click", function () { $("help-dialog").showModal(); });
   $("help-close").addEventListener("click", function () { $("help-dialog").close(); });
   $("log-search").addEventListener("input", showLog);

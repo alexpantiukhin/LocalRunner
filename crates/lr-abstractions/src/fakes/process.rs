@@ -1,7 +1,8 @@
 use crate::clock::Clock;
 use crate::process::{
-    mask_secrets, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, Liveness, ProcessError,
-    ProcessInspector, ProcessRef, ProcessRunner, SpawnSpec, StepOutcome, Stop, StopSignal, Usage,
+    mask_secrets, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, Liveness, OutputStream,
+    ProcessError, ProcessInspector, ProcessRef, ProcessRunner, SpawnSpec, StepOutcome, Stop,
+    StopSignal, Usage,
 };
 use async_trait::async_trait;
 use lr_core::{JobId, JobState, StepState};
@@ -133,6 +134,7 @@ struct Calls {
     spawns: Vec<SpawnSpec>,
     kills: Vec<ProcessRef>,
     refused: Vec<String>,
+    boot_id: Option<String>,
     next_pid: u32,
 }
 
@@ -170,6 +172,11 @@ impl FakeProcessRunner {
     /// Makes every later `spawn` of `command` fail, as a program that cannot be started.
     pub fn refuse_spawn(&self, command: &str) {
         self.calls.lock().unwrap().refused.push(command.to_string());
+    }
+
+    /// Sets the id of the boot that `boot_id` reports.
+    pub fn set_boot_id(&self, id: &str) {
+        self.calls.lock().unwrap().boot_id = Some(id.to_string());
     }
 
     /// Every job spec passed to `run_job`, in call order.
@@ -237,6 +244,10 @@ impl FakeProcessRunner {
 
 #[async_trait]
 impl ProcessRunner for FakeProcessRunner {
+    fn boot_id(&self) -> Option<String> {
+        self.calls.lock().unwrap().boot_id.clone()
+    }
+
     async fn run_job(
         &self,
         spec: JobSpec,
@@ -297,7 +308,13 @@ impl ProcessRunner for FakeProcessRunner {
             output.emit(JobEvent::StepProcess { index, process }).await;
             if !step_script.output.is_empty() {
                 let data = mask_secrets(&step_script.output, &secrets);
-                output.emit(JobEvent::Output { index, data }).await;
+                output
+                    .emit(JobEvent::Output {
+                        index,
+                        stream: OutputStream::Stdout,
+                        data,
+                    })
+                    .await;
             }
             let (step_state, code) = self
                 .run_step(&step_script, limit, spec.cancel_grace, &mut stop)

@@ -1,3 +1,4 @@
+use lr_abstractions::console::oem_bytes;
 use lr_abstractions::{SecretValue, MASK};
 
 /// Masks secret values in a byte stream that arrives in arbitrary chunks.
@@ -5,7 +6,8 @@ use lr_abstractions::{SecretValue, MASK};
 /// [`lr_abstractions::mask_secrets`] sees one buffer only, so a value split between two reads
 /// would escape it. The masker holds back the tail of a chunk only while it can still be the
 /// start of a secret, so at most `longest secret - 1` bytes wait for the next chunk and output
-/// is otherwise passed on at once. Bytes are never decoded: non-UTF-8 output passes unchanged.
+/// is otherwise passed on at once. Bytes are never decoded: non-UTF-8 output passes unchanged, so
+/// on Windows a value is also looked for as the OEM code page writes it.
 pub struct Masker {
     secrets: Vec<Vec<u8>>,
     held: Vec<u8>,
@@ -17,7 +19,11 @@ impl Masker {
     pub fn new(secrets: &[&SecretValue]) -> Masker {
         let mut secrets: Vec<Vec<u8>> = secrets
             .iter()
-            .map(|s| s.expose().as_bytes().to_vec())
+            .flat_map(|s| {
+                let value = s.expose();
+                [Some(value.as_bytes().to_vec()), oem_bytes(value)]
+            })
+            .flatten()
             .filter(|s| !s.is_empty())
             .collect();
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));

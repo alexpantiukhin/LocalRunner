@@ -62,7 +62,7 @@ pub async fn serve_runner(
     started: impl FnOnce(),
     stop: impl Future<Output = ()>,
 ) -> ServiceEnd {
-    let running = match crate::roles::start_runners(layout, Some(name), 1, None, false).await {
+    let mut running = match crate::roles::start_runners(layout, Some(name), 1, None, false).await {
         Ok(r) => r,
         Err(e) => {
             service_log_in(
@@ -72,9 +72,13 @@ pub async fn serve_runner(
             return ServiceEnd::NotStarted;
         }
     };
+    let request = running.stop_request();
     started();
     tokio::select! {
-        _ = stop => ServiceEnd::Stopped,
+        _ = stop => {
+            request.received().await;
+            ServiceEnd::Stopped
+        }
         exits = running.wait() => {
             for e in exits {
                 if let lr_runner::AgentExit::Refused(p) = e {

@@ -3,6 +3,7 @@
 //! with their programs, and the reachability and certificate of every joined broker.
 
 use crate::build::{BROKER_FILE, KEY_FILE};
+use crate::commands::upgrade_hooks::{HostServices, NodeServices};
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
@@ -330,14 +331,21 @@ pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
         .is_some_and(|text| crate::runner_config::allows_same_user_as_broker(&text))
 }
 
-fn same_user(layout: &Layout, out: &mut Vec<Check>) {
+/// The verdict of [`same_user_verdict`] for each runner of `layout`, judged for the user of the
+/// installation; nothing when its broker is the OS service.
+pub fn same_user_checks(layout: &Layout, services: &dyn NodeServices) -> Vec<Check> {
+    let mut out = Vec::new();
+    if layout.broker_is_service_with(services.broker_installed()) {
+        return out;
+    }
     for name in layout.runner_names() {
         let label = format!("runner {name} and broker user");
         let Ok(text) = crate::runner_file::text_in_use(layout, &name) else {
             continue;
         };
         let allowed = crate::runner_config::allows_same_user_as_broker(&text);
-        match same_user_verdict(layout, allowed) {
+        let owner = layout.owner().map(|o| o.user.as_str());
+        match same_user_verdict_for(layout, allowed, owner) {
             Ok(None) => {}
             Ok(Some(risk)) => out.push(check(
                 label,
@@ -347,6 +355,7 @@ fn same_user(layout: &Layout, out: &mut Vec<Check>) {
             Err(refusal) => out.push(check(label, Status::Fail, refusal)),
         }
     }
+    out
 }
 
 /// One `warn` per secret of runner `name` whose source gives no value now (an `env:` variable
@@ -395,7 +404,9 @@ pub fn secret_checks_for(
         .collect()
 }
 
-async fn runners(layout: &Layout, out: &mut Vec<Check>) {
+/// The checks of the settings, programs and secrets of each runner of `layout`.
+pub async fn runner_checks(layout: &Layout, services: &dyn NodeServices) -> Vec<Check> {
+    let mut out = Vec::new();
     let host = crate::host::resources();
     for name in layout.runner_names() {
         let dir = layout.runner_dir(&name);
@@ -412,7 +423,9 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
             Ok(mut cfg) => {
                 let problems = cfg.check_programs();
                 let env_notes = cfg.env_notes(cfg!(windows), |n| std::env::var(n).ok());
-                let env = crate::unit_env::runner_env(layout, &name).await;
+                let env =
+                    crate::unit_env::runner_env(layout, &name, || services.runner_runs(&name))
+                        .await;
                 let secrets = secret_checks_for(&name, &cfg.secrets, &env);
                 if problems.is_empty()
                     && cfg.warnings.is_empty()
@@ -438,6 +451,7 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
             }
         }
     }
+    out
 }
 
 /// How runner autostart is set up for one runner.
@@ -597,16 +611,23 @@ fn output_of(program: &str, args: &[&str]) -> Option<std::process::Output> {
     std::process::Command::new(path).args(args).output().ok()
 }
 
-fn login_entry(os: crate::os_service::Os, name: &str) -> bool {
-    lr_net::current_os_user()
-        .is_ok_and(|user| crate::os_service::runner_service::login_entry(os, &user, name))
+fn installation_user(layout: &Layout) -> Option<String> {
+    match layout.owner() {
+        Some(owner) => Some(owner.user.clone()),
+        None => lr_net::current_os_user().ok(),
+    }
 }
 
-fn linger(os: crate::os_service::Os) -> Option<bool> {
+fn login_entry(layout: &Layout, os: crate::os_service::Os, name: &str) -> bool {
+    installation_user(layout)
+        .is_some_and(|user| crate::os_service::runner_service::login_entry(os, &user, name))
+}
+
+fn linger(layout: &Layout, os: crate::os_service::Os) -> Option<bool> {
     if os != crate::os_service::Os::Linux {
         return None;
     }
-    let user = lr_net::current_os_user().ok()?;
+    let user = installation_user(layout)?;
     let out = output_of("loginctl", &["show-user", "-p", "Linger", &user])?;
     parse_linger(&String::from_utf8_lossy(&out.stdout))
 }
@@ -619,7 +640,7 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let service =
             runner_service::installed(os, &name).then(|| runner_service::running(os, &name));
-        let login = login_entry(os, &name);
+        let login = login_entry(layout, os, &name);
         let joined = layout.runner_dir(&name).join(BROKER_FILE).is_file();
         let found = AutostartFound {
             local_channel: runner_service::local_runner_refusal(os, &name, joined).is_some(),
@@ -630,7 +651,7 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
                 service.is_some(),
                 &SystemProbe,
             ),
-            linger: if login { linger(os) } else { None },
+            linger: if login { linger(layout, os) } else { None },
         };
         out.extend(autostart_check(&name, &found));
         if os == Os::Linux && found.service.is_some() {
@@ -918,8 +939,9 @@ pub trait HookFacts {
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Whether `<dir>/.env` sets both hook variables.
     fn env_sets_both_hooks(&self, dir: &Path) -> bool;
-    /// The non-empty lines of the file `path`, oldest first; none when the file is missing, an
-    /// error when it cannot be read.
+    /// The non-empty lines of the hook log `path`, oldest first; none when the file is missing,
+    /// an error when it cannot be read. This machine leaves the wait lines out and keeps the
+    /// last mebibyte of the others.
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>>;
 }
 
@@ -950,37 +972,47 @@ impl HookFacts for HostHookFacts {
         crate::unmanaged_hooks::env_sets_both_hooks(dir)
     }
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = match std::fs::File::open(path) {
+        use std::io::BufRead;
+        let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let cut = file.metadata()?.len().saturating_sub(HOOK_LOG_BYTES);
-        file.seek(SeekFrom::Start(cut))?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut kept = std::collections::VecDeque::new();
+        let mut size = 0;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let text = String::from_utf8_lossy(&bytes);
-        let mut lines = text.lines();
-        if cut > 0 {
-            lines.next();
+        while reader.read_until(b'\n', &mut bytes)? > 0 {
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end_matches(['\r', '\n']);
+            if !line.trim().is_empty() && !is_wait_line(line) {
+                size += line.len();
+                kept.push_back(line.to_string());
+                while size > HOOK_LOG_BYTES {
+                    size -= kept.pop_front().map_or(size, |old| old.len());
+                }
+            }
+            bytes.clear();
         }
-        Ok(lines
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_string)
-            .collect())
+        Ok(kept.into())
     }
 }
 
-const HOOK_LOG_BYTES: u64 = 1024 * 1024;
+fn is_wait_line(line: &str) -> bool {
+    line.split_once(": ")
+        .is_some_and(|(_, said)| said.starts_with(crate::commands::slot_cmd::WAITING))
+}
+
+const HOOK_LOG_BYTES: usize = 1024 * 1024;
 
 const HOOK_LOG_WINDOW_MS: u64 = 24 * 3600 * 1000;
 
 /// One check per unmanaged runner in `infos`: whether a hook has reached the broker, whether the
 /// hook files and the `.env` lines are in place and the files are what this version writes (for
 /// the runners of this machine), and whether
-/// the hook log has lines of the last 24 hours (the hooks write it only when they refuse or
-/// fail, never on a granted or released slot; the oldest such line, the cause, is quoted);
+/// the hook log has failures of the last 24 hours (the hooks write nothing on a granted or
+/// released slot, and lines of a job that waits for the pool are not failures; the oldest
+/// failure, the cause, is quoted);
 /// `ok` when all is in place.
 pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -> Vec<Check> {
     unmanaged_checks_of(infos, true, facts)
@@ -1115,8 +1147,9 @@ fn hook_findings(
             )),
             Ok(lines) => {
                 let cause = lines.into_iter().find(|line| {
-                    crate::commands::timefmt::parse_time(line)
-                        .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
+                    !is_wait_line(line)
+                        && crate::commands::timefmt::parse_time(line)
+                            .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
                 });
                 if let Some(line) = cause {
                     found.push(format!(
@@ -1129,10 +1162,14 @@ fn hook_findings(
     found
 }
 
-/// The hook checks of the unmanaged runners stored in the `broker.db` of the state directory
-/// `root`, for a node whose hub does not answer.
-fn unmanaged_database_checks(root: &Path, facts: &dyn HookFacts) -> Vec<Check> {
-    let found = match crate::commands::upgrade_hooks::from_db(root) {
+/// The hook checks of the unmanaged runners stored in the `broker.db` of the broker of `layout`,
+/// for a node whose hub does not answer.
+pub fn hub_silent_checks(
+    layout: &Layout,
+    services: &dyn NodeServices,
+    facts: &dyn HookFacts,
+) -> Vec<Check> {
+    let found = match crate::commands::upgrade_hooks::from_layout_db(layout, services) {
         Ok(found) => found,
         Err(why) => {
             return vec![check(
@@ -1268,9 +1305,10 @@ pub fn broker_root(layout: &Layout) -> PathBuf {
 
 async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
     let Ok(client) = crate::commands::jobs::hub(layout).await else {
-        let flags = HookFlags::of_layout(layout, crate::paths::default_root().as_deref());
-        out.extend(unmanaged_database_checks(
-            &broker_root(layout),
+        let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+        out.extend(hub_silent_checks(
+            layout,
+            &HostServices,
             &HostHookFacts { flags },
         ));
         return;
@@ -1292,7 +1330,7 @@ pub async fn runner_listing_checks(
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
-    let flags = HookFlags::of_layout(layout, crate::paths::default_root().as_deref());
+    let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
     out.extend(unmanaged_checks_in(&per, &HostHookFacts { flags }));
     out
 }
@@ -1307,8 +1345,8 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     let mut out = Vec::new();
     basics(layout, elevated, &mut out);
     policy(layout, &mut out).await;
-    runners(layout, &mut out).await;
-    same_user(layout, &mut out);
+    out.extend(runner_checks(layout, &HostServices).await);
+    out.extend(same_user_checks(layout, &HostServices));
     autostart(layout, &mut out);
     brokers(layout, &mut out).await;
     runner_versions(layout, &mut out).await;
@@ -1337,9 +1375,11 @@ pub fn report_lines(all: &[Check], out: &Out) -> Vec<String> {
     report.lines(out)
 }
 
-/// `doctor [--json]`: exit code 1 when a check failed.
+/// `doctor [--json]`: exit code 1 when a check failed. Run by root on the state directory of
+/// another user, it checks the installation as that user sees it.
 pub async fn run(layout: &Layout, json: bool) -> Result<i32, String> {
-    let all = checks(layout).await;
+    let layout = layout.of_owner(crate::paths::installation_owner(&layout.root));
+    let all = checks(&layout).await;
     if json {
         println!(
             "{}",

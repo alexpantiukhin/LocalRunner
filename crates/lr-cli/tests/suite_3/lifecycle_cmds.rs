@@ -166,8 +166,12 @@ fn status_masks_the_last_lines_of_running_jobs() {
     let mut views = vec![("local".to_string(), view)];
     mask_status(&mut views, &Redactor::new(&[]));
     let json = status_json(&views).to_string();
-    assert!(!json.contains("hunter2hunter2"), "{json}");
-    assert!(json.contains("login"), "{json}");
+    assert!(json.contains("login api_token=hunter2hunter2"), "{json}");
+    let redactor = Redactor::new(&[]);
+    redactor.protect("hunter2hunter2");
+    mask_status(&mut views, &redactor);
+    let json = status_json(&views).to_string();
+    assert!(json.contains("login api_token=***"), "{json}");
 }
 
 #[test]
@@ -176,10 +180,10 @@ fn the_dashboard_log_tail_is_masked_whole_lines_only() {
     use lr_dashboard::LOG_TAIL_BYTES;
     use lr_obs::Redactor;
     let r = Redactor::new(&[]);
-    let short = masked_tail(b"start\napi_token=hunter2hunter2\n", &r);
-    let short = String::from_utf8(short).unwrap();
-    assert!(short.starts_with("start\n"), "{short}");
-    assert!(!short.contains("hunter2hunter2"), "{short}");
+    let text = b"start\napi_token=hunter2hunter2\n";
+    assert_eq!(masked_tail(text, &r), text);
+    r.protect("hunter2hunter2");
+    assert_eq!(masked_tail(text, &r), b"start\napi_token=***\n");
     let mut long = "api_token=".to_string();
     long.push_str(&"s".repeat(LOG_TAIL_BYTES));
     long.push_str("\nlast line\n");

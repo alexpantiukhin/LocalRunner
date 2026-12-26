@@ -11,10 +11,11 @@ use crate::ipc_client::IpcClient;
 use crate::needs_rows::masked_value;
 use crate::paths::Layout;
 use lr_core::JobId;
-use lr_obs::{LoggingConfig, Redactor};
+use lr_obs::{LoggingConfig, Redactor, MASK};
 use lr_proto::{CliRead, CliReply, CliRequest, JobSummary, ReadReply, ReadRequest};
 use regex::Regex;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +29,6 @@ const OWNER_POLL: Duration = Duration::from_secs(1);
 pub struct LogPrinter {
     redactor: Arc<Redactor>,
     pending: String,
-    named: bool,
 }
 
 /// The redactor of CLI output: the built-in sensitive names plus `[redact] fields` of
@@ -49,37 +49,16 @@ impl Default for LogPrinter {
 }
 
 impl LogPrinter {
-    /// A printer that masks with `redactor` and names the rule of a value masked by a sensitive
-    /// name (`***(name: command)`).
+    /// A printer that masks the registered secret values of `redactor` and nothing else.
     pub fn new(redactor: Arc<Redactor>) -> LogPrinter {
         LogPrinter {
             redactor,
             pending: String::new(),
-            named: true,
-        }
-    }
-
-    /// A printer that masks with `redactor` and shows every mask as `***`.
-    pub fn plain(redactor: Arc<Redactor>) -> LogPrinter {
-        LogPrinter {
-            named: false,
-            ..LogPrinter::new(redactor)
         }
     }
 
     fn fresh(&self) -> LogPrinter {
-        LogPrinter {
-            redactor: self.redactor.clone(),
-            pending: String::new(),
-            named: self.named,
-        }
-    }
-
-    fn redact(&self, text: &str) -> String {
-        match self.named {
-            true => self.redactor.redact_job_text(text),
-            false => self.redactor.redact_text(text),
-        }
+        LogPrinter::new(self.redactor.clone())
     }
 
     /// The redacted whole lines that `text` completes.
@@ -91,13 +70,13 @@ impl LogPrinter {
             None => return String::new(),
         };
         let done: String = self.pending.drain(..cut).collect();
-        self.redact(&done)
+        self.redactor.redact_job_text(&done)
     }
 
     /// The redacted rest after the last line end.
     pub fn finish(&mut self) -> String {
         let rest = std::mem::take(&mut self.pending);
-        self.redact(&rest)
+        self.redactor.redact_job_text(&rest)
     }
 }
 
@@ -498,6 +477,17 @@ pub fn log_header(job: &JobId, profile: Option<&str>, args: &[(String, String)])
     format!("=== {} ===\n", parts.join(" | "))
 }
 
+fn name_masks(header: String, redactor: &Redactor, args: &[(String, String)]) -> String {
+    let names: BTreeSet<&str> = args
+        .iter()
+        .filter(|(n, v)| v == MASK && redactor.is_sensitive_field(n))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    names.into_iter().fold(header, |h, n| {
+        h.replace(&format!(" {n}={MASK}"), &format!(" {n}={MASK}(name: {n})"))
+    })
+}
+
 struct Described {
     profile: Option<String>,
     args: Vec<(String, String)>,
@@ -545,7 +535,8 @@ pub async fn log_on(
             .iter()
             .map(|(n, v)| (n.clone(), masked_value(redactor, n, v)))
             .collect();
-        redactor.redact_job_text(&log_header(&q.job, d.profile.as_deref(), &args))
+        let shown = redactor.redact_text(&log_header(&q.job, d.profile.as_deref(), &args));
+        redactor.redact_job_text(&name_masks(shown, redactor, &args))
     });
     let mut print = |text: &str| {
         let filtered;

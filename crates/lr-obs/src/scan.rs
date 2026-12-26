@@ -248,7 +248,7 @@ fn is_source_position(word: &str, rest: &str) -> bool {
         })
 }
 
-pub(crate) fn key_values(s: &str, named: bool, sensitive: impl Fn(&str) -> bool) -> String {
+pub(crate) fn key_values(s: &str, sensitive: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut from = 0;
     let mut i = 0;
@@ -287,11 +287,6 @@ pub(crate) fn key_values(s: &str, named: bool, sensitive: impl Fn(&str) -> bool)
         if let Some((mask_from, mask_to, resume)) = value_span(s, j, until) {
             out.push_str(&s[from..mask_from]);
             out.push_str(MASK);
-            if named {
-                out.push_str("(name: ");
-                out.push_str(word);
-                out.push(')');
-            }
             from = mask_to;
             i = resume;
         }

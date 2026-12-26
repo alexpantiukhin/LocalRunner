@@ -2,8 +2,9 @@
 
 use super::args::ProfileAction;
 use super::profile_summary::{
-    command_line_warnings, fit_lines, platform_narrowing_warnings, run_warnings, summarize,
-    summary_lines_for, totals, totals_line, BrokerFits, Problem, ProfileFits, ProfileSummary,
+    command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
+    platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
+    BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
@@ -589,12 +590,26 @@ pub async fn check(
     if profiles.is_empty() && broken.is_empty() && needs.is_empty() {
         println!("no profiles in {}", path.display());
     }
+    let compact = profile.is_none() && !verbose;
+    let described = match (compact, &runners) {
+        (false, _) => summary_lines_for(&summaries, true),
+        (true, Some(_)) => Vec::new(),
+        (true, None) => summary_lines_for(&summaries, false)
+            .into_iter()
+            .filter(|l| !l.starts_with(' '))
+            .collect(),
+    };
     let runner_lines = match (&runners, &note) {
+        (Some(list), _) if compact => compact_fit_lines(list),
         (Some(list), _) => fit_lines(list),
         (None, Some(note)) => vec![format!("note: {note}")],
         (None, None) => Vec::new(),
     };
-    for l in summary_lines_for(&summaries, verbose || profile.is_some())
+    let secret_lines = match compact {
+        true => compact_secret_lines(&secret_lines, &problems),
+        false => secret_lines,
+    };
+    for l in described
         .into_iter()
         .chain(variant_lines.into_iter().map(|w| format!("warning: {w}")))
         .chain(runner_lines)

@@ -1,5 +1,5 @@
 use crate::mask::Masker;
-use lr_abstractions::{ResourceLimits, SecretValue};
+use lr_abstractions::{OutputStream, ResourceLimits, SecretValue};
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
@@ -22,7 +22,7 @@ const CHANNEL: usize = 16;
 pub(crate) struct Spawned {
     pub(crate) child: Child,
     pub(crate) tree: Tree,
-    pub(crate) output: mpsc::Receiver<Vec<u8>>,
+    pub(crate) output: mpsc::Receiver<(OutputStream, Vec<u8>)>,
     pub(crate) readers: Vec<JoinHandle<()>>,
 }
 
@@ -108,13 +108,20 @@ pub(crate) fn spawn_step(
     if let Some(stdout) = child.stdout.take() {
         readers.push(forward(
             stdout,
+            OutputStream::Stdout,
             Masker::new(mask),
             tx.clone(),
             waits.clone(),
         ));
     }
     if let Some(stderr) = child.stderr.take() {
-        readers.push(forward(stderr, Masker::new(mask), tx, waits.clone()));
+        readers.push(forward(
+            stderr,
+            OutputStream::Stderr,
+            Masker::new(mask),
+            tx,
+            waits.clone(),
+        ));
     }
     Ok(Spawned {
         child,
@@ -132,8 +139,9 @@ pub(crate) fn spawn_service(launch: &Launch<'_>) -> io::Result<(Child, Tree)> {
 
 fn forward<R>(
     mut stream: R,
+    source: OutputStream,
     mut masker: Masker,
-    out: mpsc::Sender<Vec<u8>>,
+    out: mpsc::Sender<(OutputStream, Vec<u8>)>,
     waits: watch::Sender<u64>,
 ) -> JoinHandle<()>
 where
@@ -147,7 +155,7 @@ where
                 Ok(0) | Err(_) => {
                     let rest = masker.finish();
                     if open && !rest.is_empty() {
-                        let _ = out.send(rest).await;
+                        let _ = out.send((source, rest)).await;
                     }
                     break;
                 }
@@ -157,7 +165,7 @@ where
                         if out.capacity() == 0 {
                             waits.send_modify(|n| *n += 1);
                         }
-                        if out.send(piece).await.is_err() {
+                        if out.send((source, piece)).await.is_err() {
                             open = false;
                         }
                     }

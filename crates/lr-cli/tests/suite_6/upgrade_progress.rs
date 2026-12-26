@@ -72,7 +72,7 @@ fn compose_files_are_named_as_edited_in_place_and_without_them_nothing_is_said()
     assert_eq!(compose_note(&[]), "");
     let note = compose_note(&["a/compose.yml".into(), "b.yml".into()]);
     assert!(
-        note.contains("a/compose.yml, b.yml") && note.contains("in place"),
+        note.contains("in place in:\n    a/compose.yml\n    b.yml\n"),
         "{note}"
     );
     assert!(note.contains("downloaded and verified first"), "{note}");

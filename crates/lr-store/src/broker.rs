@@ -3,10 +3,10 @@ use crate::outbox::{self, RESULTS};
 use crate::{job_read, job_write, logs, prune, registry, schema};
 use async_trait::async_trait;
 use lr_abstractions::{
-    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobRow,
-    JobSpecRow, Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry,
-    OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState,
-    Stats, StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
+    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobPage, JobRecord,
+    JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog,
+    OutboxEntry, OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow,
+    RunnerState, Stats, StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
 };
 use lr_core::{JobId, Timestamp};
 use std::any::Any;
@@ -214,6 +214,13 @@ impl BrokerStore for SqliteBrokerStore {
         let filter = filter.clone();
         self.db
             .run(move |c| read(c, |c| job_read::job_rows(c, &filter)))
+            .await
+    }
+
+    async fn job_page(&self, filter: &JobFilter) -> Result<JobPage, StoreError> {
+        let filter = filter.clone();
+        self.db
+            .run(move |c| read(c, |c| job_read::job_page(c, &filter)))
             .await
     }
 

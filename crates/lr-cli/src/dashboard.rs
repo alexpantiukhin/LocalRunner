@@ -13,7 +13,9 @@ pub use crate::dashboard_model::{
     add_hub_orders, build_snapshot, build_snapshot_page, detail_of, finished_page, finished_runs,
     hub_orders, keep_last_known, HISTORY_LIMIT, ORDERS_WAIT,
 };
-use crate::dashboard_model::{assemble, available, now, number_queue, shown_queue_order};
+use crate::dashboard_model::{
+    add_newer_orders, assemble, available, now, number_queue, shown_queue_order,
+};
 use crate::dashboard_reads::{with_late_answers, Desk};
 use crate::ipc_client::IpcClient;
 use crate::load_model::build_load;
@@ -98,8 +100,9 @@ fn unavailable(e: impl ToString) -> DataError {
     DataError::Unavailable(e.to_string())
 }
 
-/// The last [`LOG_TAIL_BYTES`] of a log copy as whole lines masked by `redactor`: a line cut by
-/// the start of the tail is left out, so a secret it carried cannot pass half-masked.
+/// The last [`LOG_TAIL_BYTES`] of a log copy as whole lines with the registered secrets of
+/// `redactor` masked: a line cut by the start of the tail is left out, so a secret it carried
+/// cannot pass half-masked.
 pub fn masked_tail(bytes: &[u8], redactor: &Redactor) -> Vec<u8> {
     let start = bytes.len().saturating_sub(LOG_TAIL_BYTES);
     let mut tail = &bytes[start..];
@@ -111,7 +114,7 @@ pub fn masked_tail(bytes: &[u8], redactor: &Redactor) -> Vec<u8> {
         tail = &tail[skip..];
     }
     redactor
-        .redact_text(&String::from_utf8_lossy(tail))
+        .redact_job_text(&String::from_utf8_lossy(tail))
         .into_bytes()
 }
 
@@ -346,10 +349,12 @@ impl DataSource for HubSource {
             self.desk.lives(&names, by),
             history_slice(&reads, &names, &history, taken_at)
         );
+        let behind = lives.iter().filter(|(_, got)| got.behind);
+        let behind: Vec<String> = behind.map(|(name, _)| name.clone()).collect();
         let runs = Some((history.clone(), slice));
         let redactor = cli_redactor(&self.layout);
         let mut snap = assemble(taken_at, brokers, lives, runs, &redactor);
-        add_hub_orders(&mut snap, orders, &StatusFilter::default());
+        add_newer_orders(&mut snap, orders, &StatusFilter::default(), &behind);
         let order = shown_queue_order(&snap);
         number_queue(&mut snap, &order);
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());

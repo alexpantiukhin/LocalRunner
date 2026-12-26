@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use lr_abstractions::fakes::MemoryBrokerStore;
 use lr_abstractions::{
-    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobRow,
-    JobSpecRow, Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry,
-    OutboxKind, PruneLimits, PruneReport, Revoked, RunnerRow, RunnerState, Stats, StatsQuery,
-    StepUpdate, StoreError, Transition,
+    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobPage, JobRecord,
+    JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog,
+    OutboxEntry, OutboxKind, PruneLimits, PruneReport, Revoked, RunnerRow, RunnerState, Stats,
+    StatsQuery, StepUpdate, StoreError, Transition,
 };
 use lr_core::{JobId, Timestamp};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -32,6 +32,7 @@ pub struct FaultyStore {
     pub whole_log_reads: AtomicUsize,
     pub filters: Mutex<Vec<JobFilter>>,
     pub loaded: Mutex<Vec<String>>,
+    pub given: AtomicUsize,
     pub runner_states: AtomicUsize,
     pub fail_reserve: AtomicBool,
     pub fail_unmanaged: AtomicBool,
@@ -64,6 +65,7 @@ impl FaultyStore {
             whole_log_reads: AtomicUsize::new(0),
             filters: Mutex::new(Vec::new()),
             loaded: Mutex::new(Vec::new()),
+            given: AtomicUsize::new(0),
             runner_states: AtomicUsize::new(0),
             fail_reserve: AtomicBool::new(false),
             fail_unmanaged: AtomicBool::new(false),
@@ -194,14 +196,23 @@ impl BrokerStore for FaultyStore {
         self.inner.job(key).await
     }
     async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
-        self.inner.job_rows(filter).await
+        let rows = self.inner.job_rows(filter).await?;
+        self.given.fetch_add(rows.len(), Ordering::SeqCst);
+        Ok(rows)
+    }
+    async fn job_page(&self, filter: &JobFilter) -> Result<JobPage, StoreError> {
+        let page = self.inner.job_page(filter).await?;
+        self.given.fetch_add(page.rows.len(), Ordering::SeqCst);
+        Ok(page)
     }
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {
         self.inner.oldest_run_start().await
     }
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError> {
         self.filters.lock().unwrap().push(filter.clone());
-        self.inner.jobs(filter).await
+        let runs = self.inner.jobs(filter).await?;
+        self.given.fetch_add(runs.len(), Ordering::SeqCst);
+        Ok(runs)
     }
     async fn stats(&self, query: &StatsQuery) -> Result<Stats, StoreError> {
         self.inner.stats(query).await

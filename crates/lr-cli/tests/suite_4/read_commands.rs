@@ -558,22 +558,22 @@ fn history_show_prints_the_card_with_steps_and_no_secret_values() {
 }
 
 #[test]
-fn log_printer_names_the_rule_of_a_masked_value() {
+fn log_printer_prints_job_output_that_only_looks_secret_as_it_is() {
     let mut p = LogPrinter::default();
-    assert_eq!(
-        p.push("test prints command: cargo test\n"),
-        format!("test prints command: {}(name: command)\n", lr_obs::MASK)
-    );
+    let text = "    key: make(\"p\"),\ntest prints command: cargo test\ntoken=abc\n";
+    assert_eq!(p.push(text), text);
 }
 
 #[test]
 fn log_printer_masks_secrets_even_when_a_chunk_splits_them() {
-    let mut p = LogPrinter::default();
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("abcdef123");
+    let mut p = LogPrinter::new(redactor);
     assert_eq!(p.push("step one\napi_token=abc"), "step one\n");
-    let out = p.push("def123\nkey lrj1.ABCDEFGHIJKLMNOP done\ntail");
-    assert!(!out.contains("abc") && !out.contains("def123"), "{out}");
-    assert!(!out.contains("ABCDEFGHIJKLMNOP"), "{out}");
-    assert!(out.contains(lr_obs::MASK), "{out}");
+    assert_eq!(
+        p.push("def123\ntail"),
+        format!("api_token={}\n", lr_obs::MASK)
+    );
     assert_eq!(p.finish(), "tail");
     assert_eq!(p.finish(), "");
 }
@@ -1878,6 +1878,7 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
             fits,
             reasons: reasons.iter().map(|r| r.to_string()).collect(),
             state: RunnerLiveness::Online,
+            unmanaged: false,
         },
     };
     let rows = vec![
@@ -1947,6 +1948,7 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
             fits,
             reasons: if fits { vec![] } else { vec!["busy".into()] },
             state: RunnerLiveness::Online,
+            unmanaged: false,
         },
     };
     vec![
@@ -2535,6 +2537,18 @@ async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
     assert_eq!(
         printed,
         "=== job j1 | profile *** | args ***=v token=***(name: token) ===\n=== step build ===\nb1\n"
+    );
+}
+
+#[tokio::test]
+async fn the_name_appended_to_a_mask_is_masked_too() {
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("name: token");
+    let detail = record(&[], &[("token", "abc def")]);
+    let printed = printed_log_with(redactor, detail, &[]).await;
+    assert_eq!(
+        printed,
+        "=== job j1 | profile unit | args token=***(***) ===\n=== step build ===\nb1\n"
     );
 }
 

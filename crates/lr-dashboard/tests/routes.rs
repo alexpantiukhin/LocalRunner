@@ -266,12 +266,14 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
+                unmanaged: false,
             },
             RunnerFit {
                 runner: "mac-1".into(),
                 fits: false,
                 reasons: vec!["tag gradle is not declared".into()],
                 state: RunnerLiveness::Offline,
+                unmanaged: false,
             },
         ]),
     );

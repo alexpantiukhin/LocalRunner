@@ -89,12 +89,17 @@ pub struct LoadReport {
     /// Time in the queue over all brokers, ms.
     #[serde(default)]
     pub wait_ms: Option<Summary>,
-    /// Brokers that could not answer the load request.
+    /// Brokers that could not answer the load request; their figures are not in the report, except
+    /// those of the brokers in `stale`.
     #[serde(default)]
     pub without_load: Vec<String>,
-    /// Brokers whose answer is still awaited; their figures are not in the report.
+    /// Brokers whose answer is still awaited; their figures are not in the report, except those
+    /// of the brokers in `stale`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<String>,
+    /// Brokers whose figures in the report are those of an older answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<String>,
     /// Orders the brokers refused, by reason, merged across brokers; absent when no broker
     /// counts them. Refusals made by the hub itself are not stored and not counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]

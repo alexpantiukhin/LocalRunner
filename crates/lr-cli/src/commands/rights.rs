@@ -64,6 +64,16 @@ pub fn layout_args(layout: &Layout) -> Vec<String> {
     ]
 }
 
+/// The command line of an elevated `doctor` for this installation, after the program.
+pub fn doctor_args(layout: &Layout, json: bool) -> Vec<String> {
+    let mut args = layout_args(layout);
+    args.push("doctor".into());
+    if json {
+        args.push("--json".into());
+    }
+    args
+}
+
 /// Decides how the step runs. Without the rights, with a terminal and without `--no-elevate`
 /// it says what will be done with them, asks, and on a yes runs `args` (the whole command
 /// line after the program) elevated through `elevator`. Without a terminal, or with

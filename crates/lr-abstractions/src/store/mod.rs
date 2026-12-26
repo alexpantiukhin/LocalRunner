@@ -15,12 +15,13 @@ pub use broker_rows::{
     outlives_cancel, Admission, Applied, GithubRunRow, Inbound, Intake, JobKey, JobLogRow,
     JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow, OrderRow,
     Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState, SourceKind,
-    StepRow, StepUpdate, Transition, UnmanagedRow, LOG_TRUNCATED_MARK,
+    StepRow, StepUpdate, Transition, UnmanagedRow, LOG_TRUNCATED_MARK, MOVED_CODE, REJECTED_PREFIX,
+    SLOT_MARK,
 };
 pub use hub::{ActiveOrder, BrokerLink, HubStore};
 pub use query::{
-    compute_stats, nearest_rank, ClientUsage, JobFilter, MemoryStats, ProfileStats, Spread, Stats,
-    StatsQuery, StepStats,
+    compute_stats, nearest_rank, ClientUsage, Ending, JobFilter, JobPage, MemoryStats,
+    ProfileStats, Spread, Stats, StatsQuery, StepStats,
 };
 pub use runner::{CacheEntry, CacheKey, RunnerStore, ServiceRow, ServiceState};
 

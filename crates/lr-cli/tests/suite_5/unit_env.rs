@@ -62,3 +62,17 @@ fn the_shell_text_says_it_is_the_shell_and_not_the_runner() {
     assert!(text.contains("in this shell"), "{text}");
     assert!(!text.contains("in the runner process"), "{text}");
 }
+
+#[test]
+fn a_runner_whose_service_runs_has_no_missing_variables_when_its_process_cannot_be_asked() {
+    use lr_cli::unit_env::{env_without_process, RunnerEnv};
+    assert!(env_without_process(true, None)
+        .lookup("LR_SURELY_UNSET_VARIABLE")
+        .is_some());
+    assert!(env_without_process(false, None)
+        .lookup("LR_SURELY_UNSET_VARIABLE")
+        .is_none());
+    let unit = [("TOKEN".to_string(), "abc".to_string())].into();
+    let env = env_without_process(false, Some(unit));
+    assert!(matches!(env, RunnerEnv::Unit(_)));
+}

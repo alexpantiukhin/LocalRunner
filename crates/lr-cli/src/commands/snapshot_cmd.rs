@@ -62,7 +62,7 @@ pub async fn readable_logs(
             client,
             Some(broker),
             &q,
-            LogPrinter::plain(redactor.clone()),
+            LogPrinter::new(redactor.clone()),
             &mut |t| text.push_str(t),
         )
         .await

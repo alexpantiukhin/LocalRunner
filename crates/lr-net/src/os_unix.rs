@@ -3,6 +3,12 @@ use std::ffi::CStr;
 
 /// Login name of `uid` from the user database; the number when the database has no entry.
 pub(crate) fn user_name(uid: u32) -> String {
+    account_of_uid(uid).map_or_else(|| uid.to_string(), |(name, _)| name)
+}
+
+/// The login name and the home directory of `uid` from the user database; `None` when it has no
+/// entry.
+pub fn account_of_uid(uid: u32) -> Option<(String, std::path::PathBuf)> {
     let mut buf = vec![0 as libc::c_char; 4096];
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result: *mut libc::passwd = std::ptr::null_mut();
@@ -16,11 +22,13 @@ pub(crate) fn user_name(uid: u32) -> String {
         )
     };
     if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
-        return uid.to_string();
+        return None;
     }
-    unsafe { CStr::from_ptr(pwd.pw_name) }
-        .to_string_lossy()
-        .into_owned()
+    let text = |p: *const libc::c_char| match p.is_null() {
+        true => String::new(),
+        false => unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned(),
+    };
+    Some((text(pwd.pw_name), text(pwd.pw_dir).into()))
 }
 
 /// Login name of the effective user of this process.

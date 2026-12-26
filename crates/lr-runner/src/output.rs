@@ -1,63 +1,22 @@
 use crate::agent::Shared;
 use crate::background::marker_text;
+use crate::lines::{Lines, TextSink};
 use crate::outbox::Outbox;
 use async_trait::async_trait;
+use lr_abstractions::console;
 use lr_abstractions::{JobEvent, JobOutcome, JobOutput, Level, ProcessRef, StepOutcome};
 use lr_core::JobId;
 use lr_proto::{split_text, Chunk, RunnerToBroker, StepResult, CHUNK_TEXT_LIMIT};
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-
-#[derive(Default)]
-pub(crate) struct Utf8Stream {
-    held: Vec<u8>,
-}
-
-impl Utf8Stream {
-    pub(crate) fn feed(&mut self, data: &[u8]) -> String {
-        self.held.extend_from_slice(data);
-        let mut out = String::new();
-        let mut rest: &[u8] = &self.held;
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(s) => {
-                    out.push_str(s);
-                    rest = &[];
-                    break;
-                }
-                Err(e) => {
-                    let (good, bad) = rest.split_at(e.valid_up_to());
-                    out.push_str(std::str::from_utf8(good).unwrap_or_default());
-                    match e.error_len() {
-                        Some(n) => {
-                            out.push('\u{FFFD}');
-                            rest = &bad[n..];
-                        }
-                        None => {
-                            rest = bad;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        self.held = rest.to_vec();
-        out
-    }
-
-    pub(crate) fn finish(&mut self) -> String {
-        let tail = String::from_utf8_lossy(&self.held).into_owned();
-        self.held.clear();
-        tail
-    }
-}
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
 pub(crate) struct Forward<'a> {
     pub(crate) shared: &'a Shared,
     pub(crate) outbox: &'a Outbox,
     pub(crate) job: JobId,
     pub(crate) ords: Vec<Option<u32>>,
-    pub(crate) streams: Mutex<HashMap<usize, Utf8Stream>>,
+    pub(crate) lines: Lines,
     pub(crate) reported: Mutex<HashSet<usize>>,
     pub(crate) disk_window: Mutex<(Option<usize>, String)>,
     pub(crate) disk_full: std::sync::atomic::AtomicBool,
@@ -80,7 +39,7 @@ impl<'a> Forward<'a> {
             outbox: &shared.outbox,
             job,
             ords,
-            streams: Mutex::new(HashMap::new()),
+            lines: Lines::new(Arc::clone(&shared.deps.clock), console::oem_decoder()),
             reported: Mutex::new(HashSet::new()),
             disk_window: Mutex::new((None, String::new())),
             disk_full: std::sync::atomic::AtomicBool::new(false),
@@ -97,15 +56,9 @@ impl<'a> Forward<'a> {
         }
     }
 
-    fn decode(&self, index: usize, data: Option<&[u8]>) -> String {
-        let Ok(mut streams) = self.streams.lock() else {
-            return String::new();
-        };
-        let s = streams.entry(index).or_default();
-        match data {
-            Some(d) => s.feed(d),
-            None => s.finish(),
-        }
+    /// Runs `main`, which writes output here, passing on unfinished lines in time.
+    pub(crate) async fn drive<T>(&self, main: impl Future<Output = T>) -> T {
+        self.lines.drive(main, self).await
     }
 
     pub(crate) fn ran_out_of_disk(&self) -> bool {
@@ -165,7 +118,8 @@ impl<'a> Forward<'a> {
 
     async fn remember(&self, process: &ProcessRef) {
         let marker = self.shared.marker();
-        let text = marker_text(&self.job, Some(process));
+        let boot = self.shared.deps.process.boot_id();
+        let text = marker_text(&self.job, Some(process), boot.as_deref());
         if let Err(e) = self.shared.deps.files.write(&marker, &text).await {
             self.shared.diag.event(
                 Level::Error,
@@ -179,8 +133,7 @@ impl<'a> Forward<'a> {
         if let Ok(mut r) = self.reported.lock() {
             r.insert(index);
         }
-        let tail = self.decode(index, None);
-        self.chunks(index, &tail).await;
+        self.lines.finish(index, self).await;
         let Some(ord) = self.ords.get(index).copied().flatten() else {
             return;
         };
@@ -202,15 +155,23 @@ impl<'a> Forward<'a> {
 }
 
 #[async_trait]
+impl TextSink for Forward<'_> {
+    async fn send(&self, index: usize, text: &str) {
+        self.chunks(index, text).await;
+    }
+}
+
+#[async_trait]
 impl JobOutput for Forward<'_> {
     async fn emit(&self, event: JobEvent) {
         match event {
             JobEvent::StepStarted { .. } => {}
             JobEvent::StepProcess { process, .. } => self.remember(&process).await,
-            JobEvent::Output { index, data } => {
-                let text = self.decode(index, Some(&data));
-                self.chunks(index, &text).await;
-            }
+            JobEvent::Output {
+                index,
+                stream,
+                data,
+            } => self.lines.output(index, stream, &data, self).await,
             JobEvent::StepFinished { index, outcome } => self.finished(index, outcome).await,
         }
     }

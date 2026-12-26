@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// How long a program may take to list something.
 pub const LIST_WITHIN: Duration = Duration::from_secs(60);
 
+/// How long a coding agent may take to list its plugins.
+pub const PLUGIN_LIST_WITHIN: Duration = Duration::from_secs(15);
+
 /// How long a program may take to update something.
 pub const UPDATE_WITHIN: Duration = Duration::from_secs(300);
 

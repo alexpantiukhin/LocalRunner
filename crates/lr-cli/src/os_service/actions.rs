@@ -93,8 +93,8 @@ fn run(program: &str, args: &[String], tolerate: &Tolerate) -> Result<(), String
     if fine {
         Ok(())
     } else {
-        let err = super::console_text::console_text(&out.stderr);
-        let text = super::console_text::console_text(&out.stdout);
+        let err = lr_abstractions::console::console_text(&out.stderr);
+        let text = lr_abstractions::console::console_text(&out.stdout);
         Err(format!("exit code {code}: {}{}", err.trim(), text.trim()))
     }
 }

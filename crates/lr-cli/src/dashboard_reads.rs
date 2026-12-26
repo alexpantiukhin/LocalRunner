@@ -60,6 +60,8 @@ impl Missing {
 pub(crate) struct Got<T> {
     pub(crate) value: Option<Arc<T>>,
     pub(crate) missing: Option<Missing>,
+    /// The value is a recent answer to the question that is being asked again.
+    pub(crate) behind: bool,
 }
 
 impl<T> From<Result<T, String>> for Got<T> {
@@ -68,10 +70,12 @@ impl<T> From<Result<T, String>> for Got<T> {
             Ok(value) => Got {
                 value: Some(Arc::new(value)),
                 missing: None,
+                behind: false,
             },
             Err(note) => Got {
                 value: None,
                 missing: Some(Missing::failed(note)),
+                behind: false,
             },
         }
     }
@@ -89,6 +93,7 @@ struct Entry<T> {
     outdated: bool,
     slow: bool,
     good: Option<Arc<T>>,
+    answered: Option<Instant>,
     error: Option<String>,
     ended: Option<Instant>,
     work: Option<AbortHandle>,
@@ -105,6 +110,7 @@ impl<T> Entry<T> {
             outdated: false,
             slow: false,
             good: None,
+            answered: None,
             error: None,
             ended: None,
             work: None,
@@ -116,6 +122,22 @@ impl<T> Entry<T> {
         Got {
             value: self.good.clone(),
             missing: self.error.clone().map(Missing::failed),
+            behind: false,
+        }
+    }
+
+    /// What is known while the question is being asked again: an answer younger than [`KEEP`]
+    /// still counts as current.
+    fn meanwhile(&self) -> Got<T> {
+        let recent = self.answered.is_some_and(|at| at.elapsed() < KEEP);
+        let behind = recent && self.error.is_none();
+        Got {
+            value: self.good.clone(),
+            missing: (!behind).then(|| Missing {
+                note: self.error.clone(),
+                running: true,
+            }),
+            behind,
         }
     }
 
@@ -128,6 +150,7 @@ impl<T> Entry<T> {
         match result {
             Ok(value) => {
                 self.good = Some(Arc::new(value));
+                self.answered = self.ended;
                 self.error = None;
             }
             Err(note) => self.error = Some(note),
@@ -143,7 +166,6 @@ impl<T> Entry<T> {
 type Entries<T> = BTreeMap<Question, Entry<T>>;
 
 struct Reads<T> {
-    stands: bool,
     entries: Arc<Mutex<Entries<T>>>,
     turn: AtomicU64,
     late: broadcast::Sender<String>,
@@ -169,19 +191,9 @@ fn make_room<T>(entries: &mut Entries<T>, asked: &Question) -> bool {
 impl<T: Send + Sync + 'static> Reads<T> {
     fn new(late: broadcast::Sender<String>) -> Reads<T> {
         Reads {
-            stands: false,
             entries: Arc::default(),
             turn: AtomicU64::new(0),
             late,
-        }
-    }
-
-    /// Reads whose last answer to a question stands for the current one while the question is
-    /// asked again, until an answer fails.
-    fn standing(late: broadcast::Sender<String>) -> Reads<T> {
-        Reads {
-            stands: true,
-            ..Reads::new(late)
         }
     }
 
@@ -221,6 +233,7 @@ impl<T: Send + Sync + 'static> Reads<T> {
                     note: finished.then(|| "newer questions replaced this one".to_string()),
                     running: !finished,
                 }),
+                behind: false,
             };
         };
         if entry.running.is_none() {
@@ -228,14 +241,7 @@ impl<T: Send + Sync + 'static> Reads<T> {
         }
         entry.missed = true;
         entry.slow = true;
-        let stands = self.stands && entry.good.is_some() && entry.error.is_none();
-        Got {
-            value: entry.good.clone(),
-            missing: (!stands).then(|| Missing {
-                note: entry.error.clone(),
-                running: true,
-            }),
-        }
+        entry.meanwhile()
     }
 
     fn start(
@@ -263,6 +269,11 @@ impl<T: Send + Sync + 'static> Reads<T> {
         });
         entry.work = Some(task.abort_handle());
         done
+    }
+
+    fn last(&self, broker: &str, question: String) -> Option<Arc<T>> {
+        let entries = locked(&self.entries);
+        entries.get(&(broker.to_string(), question))?.good.clone()
     }
 
     fn is_slow(&self, broker: &str) -> bool {
@@ -309,6 +320,10 @@ async fn read_holding(
     Ok(Some(Holding { fits, needs }))
 }
 
+fn load_question(query: &LoadQuery) -> String {
+    format!("{} {:?} {:?}", query.period_s, query.runner, query.client)
+}
+
 /// The reads of one dashboard with what its brokers answered last.
 pub(crate) struct Desk {
     hub: Arc<dyn HubDial>,
@@ -327,8 +342,8 @@ impl Desk {
         Desk {
             hub,
             live: Reads::new(late.clone()),
-            history: Reads::standing(late.clone()),
-            orders: Reads::standing(late.clone()),
+            history: Reads::new(late.clone()),
+            orders: Reads::new(late.clone()),
             load: Reads::new(late.clone()),
             jobs: Reads::new(late.clone()),
             fits: Reads::new(late.clone()),
@@ -369,7 +384,7 @@ impl Desk {
         filter: LoadFilter,
         by: Instant,
     ) -> Got<LoadView> {
-        let question = format!("{} {:?} {:?}", query.period_s, query.runner, query.client);
+        let question = load_question(query);
         let work = || -> Work<LoadView> {
             let (hub, broker) = (self.hub.clone(), broker.to_string());
             Box::pin(async move {
@@ -381,6 +396,15 @@ impl Desk {
         };
         let slow = self.is_slow(broker);
         self.load.ask(broker, question, by, slow, work).await
+    }
+
+    /// The last load `broker` told for `query`, without asking it.
+    pub(crate) fn last_load(&self, broker: &str, query: &LoadQuery) -> Got<LoadView> {
+        Got {
+            value: self.load.last(broker, load_question(query)),
+            missing: Some(Missing::failed("no connection".to_string())),
+            behind: false,
+        }
     }
 
     /// What the first of `brokers` to answer that has `job` tells of it, by `by`; without one,

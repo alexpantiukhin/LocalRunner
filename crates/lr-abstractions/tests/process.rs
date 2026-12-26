@@ -128,7 +128,7 @@ async fn events_report_step_boundaries_and_output_in_order() {
     assert!(
         matches!(&events[1], JobEvent::StepProcess { index: 0, process } if process.start.is_some())
     );
-    assert!(matches!(&events[2], JobEvent::Output { index: 0, data } if data == b"hello\n"));
+    assert!(matches!(&events[2], JobEvent::Output { index: 0, data, .. } if data == b"hello\n"));
     assert!(matches!(
         &events[3],
         JobEvent::StepFinished { index: 0, .. }

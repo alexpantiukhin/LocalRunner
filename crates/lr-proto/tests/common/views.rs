@@ -175,6 +175,7 @@ pub fn read_replies() -> Vec<ReadReply> {
                 fits: false,
                 reasons: vec!["adb not found".into()],
                 state: RunnerLiveness::Offline,
+                unmanaged: false,
             }]),
             wait: Some(Box::new(lr_proto::WaitParts {
                 reason: "the runner is busy".into(),
@@ -188,6 +189,7 @@ pub fn read_replies() -> Vec<ReadReply> {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
+                unmanaged: false,
             }],
         },
         ReadReply::Stats(stats()),

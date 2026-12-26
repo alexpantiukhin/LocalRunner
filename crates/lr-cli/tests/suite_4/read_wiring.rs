@@ -89,8 +89,8 @@ async fn run_job(layout: &Layout, dir: &TempDir) -> JobId {
     assert_eq!(code, Ok(0));
     assert!(output.contains("read-me"), "{output}");
     assert!(
-        !output.contains("hunter2hunter2") && !output.contains("pin4242pin"),
-        "run and wait mask the output: {output}"
+        output.contains("hunter2hunter2") && output.contains("pin4242pin"),
+        "run and wait mask declared secrets only: {output}"
     );
     job
 }
@@ -135,12 +135,8 @@ async fn read_commands_and_full_down_on_loopback() {
         .expect("log of a finished job ends");
     assert!(log.contains("read-me"), "{log}");
     assert!(
-        !log.contains("hunter2hunter2"),
-        "the CLI masks secrets: {log}"
-    );
-    assert!(
-        !log.contains("pin4242pin"),
-        "the CLI masks the [redact] fields of logging.toml: {log}"
+        log.contains("hunter2hunter2") && log.contains("pin4242pin"),
+        "the CLI prints what no declared secret covers: {log}"
     );
     let missing = LogQuery {
         job: JobId("no-such-job".into()),

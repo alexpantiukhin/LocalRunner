@@ -832,6 +832,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         | Command::Run { .. }
         | Command::Wait { .. }
         | Command::Slot { .. }
+        | Command::Upgrade(_)
         | Command::Dashboard {
             foreground: true, ..
         }
@@ -912,7 +913,6 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         },
         Command::Init { .. } => "init: preparing this node",
         Command::Install { .. } => "install: installing localrunner",
-        Command::Upgrade(_) => "upgrade: upgrading this node",
         Command::Uninstall { .. } => "uninstall: removing localrunner",
         Command::Autostart { switch, .. } => match switch {
             Switch::On => "autostart on: turning the autostart on",
@@ -1510,10 +1510,9 @@ pub async fn run(cli: Cli) -> i32 {
             if elevate {
                 let need = rights::Need {
                     what: "doctor --elevate",
-                    why: "read the policy.toml of the broker service",
+                    why: "read the policy.toml and the broker.db of the broker service",
                 };
-                let mut args = rights::layout_args(&layout);
-                args.push("doctor".into());
+                let args = rights::doctor_args(&layout, json);
                 let session = rights::session(false, no_elevate, elevated_child);
                 match rights::run_with_rights(&need, &session, &args, || Ok(-1)) {
                     Ok(-1) => crate::doctor::run(&layout, json).await,

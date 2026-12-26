@@ -16,6 +16,7 @@
 //! roles enable in `dev-dependencies`.
 
 pub mod clock;
+pub mod console;
 pub mod datasource;
 pub mod files;
 pub mod host;
@@ -44,19 +45,20 @@ pub use logsink::{Level, LogSink, Record, Role};
 pub use meter::{metric, Meter};
 pub use process::{
     ceiling_rule, mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput,
-    JobSpec, JobStep, LimitedResource, Liveness, ProcessError, ProcessInspector, ProcessRef,
-    ProcessRunner, ResourceLimits, SpawnSpec, StepOutcome, Stop, StopHandle, StopSignal, Usage,
-    DEFAULT_CANCEL_GRACE, MASK,
+    JobSpec, JobStep, LimitedResource, Liveness, OutputStream, ProcessError, ProcessInspector,
+    ProcessRef, ProcessRunner, ResourceLimits, SpawnSpec, StepOutcome, Stop, StopHandle,
+    StopSignal, Usage, DEFAULT_CANCEL_GRACE, MASK,
 };
 pub use secrets::{SecretError, SecretSource, SecretValue};
 pub use store::{
     outlives_cancel, ActiveOrder, Admission, Applied, BrokerLink, BrokerStore, CacheEntry,
-    CacheKey, ClientUsage, GithubRunRow, HubStore, Inbound, Intake, JobFilter, JobKey, JobLogRow,
-    JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow,
-    MemoryStats, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind, Placement, ProfileStats,
-    PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState, RunnerStore, ServiceRow,
-    ServiceState, SourceKind, Spread, Stats, StatsQuery, StepRow, StepStats, StepUpdate,
-    StoreError, Transition, UnmanagedRow, LOG_TRUNCATED_MARK,
+    CacheKey, ClientUsage, Ending, GithubRunRow, HubStore, Inbound, Intake, JobFilter, JobKey,
+    JobLogRow, JobPage, JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind,
+    MachineRow, MemoryStats, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind, Placement,
+    ProfileStats, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState,
+    RunnerStore, ServiceRow, ServiceState, SourceKind, Spread, Stats, StatsQuery, StepRow,
+    StepStats, StepUpdate, StoreError, Transition, UnmanagedRow, LOG_TRUNCATED_MARK, MOVED_CODE,
+    REJECTED_PREFIX, SLOT_MARK,
 };
 pub use transport::{
     Dialer, Frame, Listener, Peer, PeerAccess, Transport, TransportError, MAX_FRAME_BYTES,

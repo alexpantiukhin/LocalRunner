@@ -157,6 +157,10 @@ async fn kill_unmanaged(pid: u32, start: u64) {
 
 #[async_trait]
 impl ProcessRunner for ExecRunner {
+    fn boot_id(&self) -> Option<String> {
+        crate::probe::boot_id()
+    }
+
     async fn run_job(&self, spec: JobSpec, output: &dyn JobOutput, stop: StopSignal) -> JobOutcome {
         crate::job::run_job(&spec, self.clock.as_ref(), &self.output_waits, output, stop).await
     }

@@ -1771,3 +1771,28 @@ async fn a_released_slot_counts_the_whole_pool() {
     assert_eq!(row.load.mem_mb_ms, 16384 * 20_000);
     assert_eq!(row.load.cpu_ms, 8 * 20_000);
 }
+
+#[tokio::test]
+async fn the_verdict_for_an_unmanaged_registration_says_so() {
+    let h = Harness::start("");
+    let _r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    added(&mut alex, "ci", 3600).await;
+    let request = ReadRequest::Fits {
+        needs: JobNeeds {
+            requirements: req(512, 1, 60),
+            args: Default::default(),
+            bound_args: Vec::new(),
+            zones_default: false,
+        },
+    };
+    let ReadReply::Fits { fits } = alex.read(request).await else {
+        panic!("expected fits");
+    };
+    let mut flags: Vec<(&str, bool)> = fits
+        .iter()
+        .map(|f| (f.runner.as_str(), f.unmanaged))
+        .collect();
+    flags.sort();
+    assert_eq!(flags, vec![("ci", true), ("r1", false)]);
+}

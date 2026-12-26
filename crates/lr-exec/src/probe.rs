@@ -16,6 +16,10 @@ pub(crate) fn probe(pid: u32) -> Probe {
     os::probe(pid)
 }
 
+pub(crate) fn boot_id() -> Option<String> {
+    os::boot_id()
+}
+
 /// The start fingerprint of a running process; `None` when the process is gone or its start
 /// cannot be read. It is an opaque value, compared only for equality with another value from
 /// this function on the same machine, and stable across processes and calls:

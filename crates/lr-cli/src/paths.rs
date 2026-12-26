@@ -26,7 +26,61 @@ pub struct Layout {
     suffix: String,
     ipc_dir: PathBuf,
     own_ipc_dir: PathBuf,
+    owner: Option<Owner>,
 }
+
+/// The OS user an installation belongs to when this process runs as root for that user (`sudo`):
+/// the home directory and the id of the process are root's then, not those of the installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    /// The login name.
+    pub user: String,
+    /// The uid, which names the control channels of the user's hub and runners.
+    pub principal: String,
+    /// The home directory.
+    pub home: PathBuf,
+}
+
+/// The owner of an installation whose state directory belongs to `dir_uid`, for a process of
+/// `process_uid`: only root works for somebody else. `account` gives the login name and the home
+/// directory of a uid; `None` when the process works for itself or the account is unknown.
+pub fn owner_of(
+    process_uid: u32,
+    dir_uid: u32,
+    account: impl FnOnce(u32) -> Option<(String, PathBuf)>,
+) -> Option<Owner> {
+    if process_uid != 0 || dir_uid == 0 {
+        return None;
+    }
+    let (user, home) = account(dir_uid)?;
+    Some(Owner {
+        user,
+        principal: dir_uid.to_string(),
+        home,
+    })
+}
+
+/// The owner of the state directory `root` when this process runs as root for that user;
+/// `None` for any other process, for the broker service's directory and on Windows.
+#[cfg(unix)]
+pub fn installation_owner(root: &Path) -> Option<Owner> {
+    use std::os::unix::fs::MetadataExt;
+    let process = unsafe { libc::geteuid() };
+    if process != 0 || root == service_root() {
+        return None;
+    }
+    let dir = std::fs::metadata(root).ok()?.uid();
+    owner_of(process, dir, lr_net::account_of_uid)
+}
+
+/// The owner of the state directory `root` when this process runs as root for that user;
+/// `None` on Windows.
+#[cfg(not(unix))]
+pub fn installation_owner(_root: &Path) -> Option<Owner> {
+    None
+}
+
+const UNIX_DEFAULT: &str = ".local/share/al-localrunner";
 
 fn fnv64(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -39,7 +93,14 @@ pub fn default_root() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Al.LocalRunner"))
     } else {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/al-localrunner"))
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(UNIX_DEFAULT))
+    }
+}
+
+fn default_root_of(owner: Option<&Owner>) -> Option<PathBuf> {
+    match owner {
+        Some(owner) => Some(owner.home.join(UNIX_DEFAULT)),
+        None => default_root(),
     }
 }
 
@@ -93,8 +154,22 @@ impl Layout {
     /// A layout over explicit directories. The default directory of the user and the service
     /// directory use the fixed IPC names, so a hub finds the broker service by them.
     pub fn new(root: PathBuf, config: PathBuf) -> Layout {
+        Layout::owned_by(root, config, None)
+    }
+
+    /// This installation as its user `owner` sees it, for a process that runs as root for that
+    /// user (see [`installation_owner`]); `None`: as the user of this process sees it.
+    pub fn of_owner(&self, owner: Option<Owner>) -> Layout {
+        Layout {
+            job_root: self.job_root.clone(),
+            ..Layout::owned_by(self.root.clone(), self.config.clone(), owner)
+        }
+    }
+
+    /// [`Layout::new`] for the installation of `owner`; `None`: of the user of this process.
+    pub fn owned_by(root: PathBuf, config: PathBuf, owner: Option<Owner>) -> Layout {
         let service = root == service_root();
-        let suffix = if service || Some(&root) == default_root().as_ref() {
+        let suffix = if service || Some(&root) == default_root_of(owner.as_ref()).as_ref() {
             String::new()
         } else {
             format!("-{:016x}", fnv64(&root.to_string_lossy()))
@@ -116,7 +191,19 @@ impl Layout {
             suffix,
             ipc_dir,
             own_ipc_dir,
+            owner,
         }
+    }
+
+    /// The user this installation belongs to, when this process runs as root for that user.
+    pub fn owner(&self) -> Option<&Owner> {
+        self.owner.as_ref()
+    }
+
+    /// The state directory a command without flags uses when the user of this installation runs
+    /// it.
+    pub fn default_root(&self) -> Option<PathBuf> {
+        default_root_of(self.owner.as_ref())
     }
 
     /// The layout of the broker service.

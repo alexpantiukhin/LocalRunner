@@ -334,6 +334,31 @@ fn a_broker_without_load_is_named_in_a_note() {
 }
 
 #[test]
+fn a_broker_that_failed_with_its_old_figures_shown_is_named_in_the_mark() {
+    let mut r = report();
+    r["without_load"] = json!(["old", "vps"]);
+    r["stale"] = json!(["vps"]);
+    let out = run_with(
+        LIVE,
+        &r,
+        r##"
+  press("g"); press("s"); await tick();
+  out.text = shown();
+  out.mark = ["ld-wait", "head-wait"].map(function (id) { return [$(id).textContent, $(id).title]; });
+"##,
+        "a_broker_that_failed_with_old_figures",
+    );
+    let shown = text(&out, "text");
+    assert!(shown.contains("No statistics from: old."), "{shown}");
+    assert!(shown.contains("vps (1 runner)"), "{shown}");
+    let mark = json!([
+        "no answer: vps",
+        "figures may be missing or out of date, no answer from: vps (its last figures are shown)"
+    ]);
+    assert_eq!(out["mark"], json!([mark, mark]), "{out}");
+}
+
+#[test]
 fn a_truncated_report_shows_its_note() {
     let mut r = report();
     r["truncated"] = json!(true);
@@ -843,6 +868,8 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
   var update = function (broker) {{ sources[0].listeners.update({{ data: JSON.stringify({{ broker: broker, event: {{ type: "unknown" }} }}) }}); }};
   press("g"); press("s"); await tick();
   out.waiting = shown();
+  var mark = function () {{ return [$("ld-wait").textContent, $("ld-wait").title, $("head-wait").textContent, $("ld-note").hidden]; }};
+  out.mark = mark();
   update("home"); await tick();
   out.other = asks().length;
   update("office"); update("office"); await tick(); await tick();
@@ -851,6 +878,7 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
   update("office"); update("office"); await tick(); await tick();
   out.answered = asks().length;
   out.full = shown();
+  out.gone = mark();
   update("office"); sources[0].onopen(); await tick();
   out.settled = asks().length;
 "##
@@ -858,16 +886,74 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
         "statistics_of_a_slow_broker",
     );
     let waiting = text(&out, "waiting");
-    assert!(
-        waiting.contains("still waiting for the answer of office"),
-        "{waiting}"
+    assert_eq!(
+        out["mark"],
+        json!([
+            "waiting: office",
+            "still waiting for the answer of office; its figures are added when it comes",
+            "waiting: office",
+            true
+        ])
     );
+    assert_eq!(out["gone"], json!(["", "", "", true]));
     assert!(waiting.contains("home"), "the rest is shown: {waiting}");
     assert_eq!(out["other"], 1, "another broker does not ask again: {out}");
     assert_eq!(out["asked"], 3, "one ask at a time, then once more: {out}");
     assert_eq!(out["answered"], 4, "the answer needs no other ask: {out}");
     assert!(!text(&out, "full").contains("still waiting"), "{out}");
     assert_eq!(out["settled"], 4, "nothing is awaited any more: {out}");
+}
+
+#[test]
+fn the_figures_of_an_older_answer_are_grey_and_the_others_are_not() {
+    let mut old = report();
+    old["pending"] = json!(["vps"]);
+    old["stale"] = json!(["vps"]);
+    old["rejected"] = json!([]);
+    old["runners"][0]["only_here"] = json!(1);
+    old["runners"][2]["only_here"] = json!(2);
+    let scenario = format!(
+        r##"
+  var cls = function (n) {{ return (n.className || "") + " " + (n.attrs && n.attrs["class"] || ""); }};
+  var grey = function () {{
+    var tops = [], walk = function (n) {{ if (/\bstale\b/.test(cls(n))) {{ tops.push(n.text()); return; }} (n.children || []).forEach(walk); }};
+    walk($("ld-blocks")); return tops;
+  }};
+  var group = async function (g, m) {{ set("ld-group", g); set("ld-metric", m); await tick(); return grey(); }};
+  press("g"); press("s"); await tick();
+  $("ld-show-why").checked = true; $("ld-show-why").fire("change");
+  out.broker = await group("broker", "busy");
+  out.fill = await group("broker", "fill");
+  out.runner = await group("runner", "busy");
+  out.client = await group("client", "busy");
+  loadData = {next};
+  $("ld-refresh").fire("click"); await tick(); await tick();
+  out.none = grey();
+"##,
+        next = report()
+    );
+    let out = run_with(LIVE, &old, &scenario, "figures_of_an_older_answer");
+    for view in ["broker", "fill", "runner"] {
+        let grey = out[view].as_array().unwrap();
+        let grey: Vec<&str> = grey.iter().map(|t| t.as_str().unwrap()).collect();
+        for want in ["vps", "Run time", "Hub: waiting", "Rejected orders"] {
+            assert!(
+                grey.iter().any(|t| t.contains(want)),
+                "{view}: {want} in {grey:?}"
+            );
+        }
+        for text in &grey {
+            assert!(
+                !text.contains("home") && !text.contains("box-1"),
+                "{view}: {text}"
+            );
+        }
+    }
+    let client = out["client"].to_string();
+    for want in ["Busy time by client", "Hub: waiting", "Jobs: run time"] {
+        assert!(client.contains(want), "{want}: {client}");
+    }
+    assert_eq!(out["none"], json!([]), "{out}");
 }
 
 #[test]

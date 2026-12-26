@@ -723,8 +723,9 @@ pub enum ProfileAction {
         /// Print one JSON document instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the commands of every profile, expanded; without it only one profile named on
-        /// the command line shows them, so a file of many profiles stays short.
+        /// Print the full report of every profile: its summary with the expanded commands, the
+        /// verdict of every runner and the whole secrets report; without it only one profile
+        /// named on the command line gets it, and a file of many profiles takes a line each.
         #[arg(long)]
         verbose: bool,
         /// Exit with 1 on a warning too, not only on an error: a secret that no runner provides,
