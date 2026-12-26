@@ -12,6 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Globalization"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 

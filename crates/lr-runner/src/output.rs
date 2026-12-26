@@ -2,18 +2,26 @@ use crate::agent::Shared;
 use crate::background::marker_text;
 use crate::outbox::Outbox;
 use async_trait::async_trait;
+use lr_abstractions::console::{self, OemDecoder};
 use lr_abstractions::{JobEvent, JobOutcome, JobOutput, Level, ProcessRef, StepOutcome};
 use lr_core::JobId;
 use lr_proto::{split_text, Chunk, RunnerToBroker, StepResult, CHUNK_TEXT_LIMIT};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-#[derive(Default)]
-pub(crate) struct Utf8Stream {
+pub(crate) struct LineStream {
     held: Vec<u8>,
+    oem: OemDecoder,
 }
 
-impl Utf8Stream {
+impl LineStream {
+    pub(crate) fn new(oem: OemDecoder) -> LineStream {
+        LineStream {
+            held: Vec::new(),
+            oem,
+        }
+    }
+
     pub(crate) fn feed(&mut self, data: &[u8]) -> String {
         self.held.extend_from_slice(data);
         let mut out = String::new();
@@ -57,7 +65,7 @@ pub(crate) struct Forward<'a> {
     pub(crate) outbox: &'a Outbox,
     pub(crate) job: JobId,
     pub(crate) ords: Vec<Option<u32>>,
-    pub(crate) streams: Mutex<HashMap<usize, Utf8Stream>>,
+    pub(crate) streams: Mutex<HashMap<usize, LineStream>>,
     pub(crate) reported: Mutex<HashSet<usize>>,
     pub(crate) disk_window: Mutex<(Option<usize>, String)>,
     pub(crate) disk_full: std::sync::atomic::AtomicBool,
@@ -101,7 +109,9 @@ impl<'a> Forward<'a> {
         let Ok(mut streams) = self.streams.lock() else {
             return String::new();
         };
-        let s = streams.entry(index).or_default();
+        let s = streams
+            .entry(index)
+            .or_insert_with(|| LineStream::new(console::oem_decoder()));
         match data {
             Some(d) => s.feed(d),
             None => s.finish(),
@@ -213,5 +223,74 @@ impl JobOutput for Forward<'_> {
             }
             JobEvent::StepFinished { index, outcome } => self.finished(index, outcome).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineStream;
+
+    fn cp866(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0xAF => char::from_u32(0x410 + u32::from(b - 0x80)),
+                0xE0..=0xEF => char::from_u32(0x440 + u32::from(b - 0xE0)),
+                _ => Some(char::from(b)),
+            })
+            .map(Option::unwrap_or_default)
+            .collect()
+    }
+
+    const OBR: [u8; 3] = [0x8E, 0xA1, 0xE0];
+
+    #[test]
+    fn a_utf8_character_split_between_reads_stays_intact() {
+        let mut s = LineStream::new(Some(cp866));
+        let bytes = "Привет\n".as_bytes();
+        let first = s.feed(&bytes[..3]);
+        assert_eq!(first, "П");
+        assert_eq!(first + &s.feed(&bytes[3..]), "Привет\n");
+    }
+
+    #[test]
+    fn a_line_in_the_oem_code_page_is_read_in_it() {
+        let mut s = LineStream::new(Some(cp866));
+        let mut data = OBR.to_vec();
+        data.extend_from_slice(b" ok\r\n");
+        data.extend_from_slice("да\n".as_bytes());
+        assert_eq!(s.feed(&data), "Обр ok\r\nда\n");
+    }
+
+    #[test]
+    fn the_rest_of_an_oem_line_is_read_in_the_same_code_page() {
+        let mut s = LineStream::new(Some(cp866));
+        assert_eq!(s.feed(&OBR), "Обр");
+        assert_eq!(s.feed(&[0xE0, 0xA0, 0xA0]), "раа");
+        assert_eq!(s.feed(b"\n"), "\n");
+        assert_eq!(s.feed("да\n".as_bytes()), "да\n");
+    }
+
+    #[test]
+    fn a_partial_line_arrives_without_its_newline() {
+        let mut s = LineStream::new(Some(cp866));
+        assert_eq!(s.feed("шаг 1".as_bytes()), "шаг 1");
+        assert_eq!(s.feed(&[b' ', 0x8E, b'.']), " О.");
+    }
+
+    #[test]
+    fn a_tail_that_never_completes_is_flushed_in_the_oem_code_page() {
+        let mut s = LineStream::new(Some(cp866));
+        assert_eq!(s.feed(&[b'a', 0xE0]), "a");
+        assert_eq!(s.finish(), "р");
+    }
+
+    #[test]
+    fn without_an_oem_code_page_bad_bytes_are_replaced_one_by_one() {
+        let mut s = LineStream::new(None);
+        assert_eq!(s.feed(&[0xFF, b'a', 0xD0]), "\u{FFFD}a");
+        assert_eq!(s.feed(&[0xB0, b'\n']), "а\n");
+        assert_eq!(s.feed(&[0xD0]), "");
+        assert_eq!(s.finish(), "\u{FFFD}");
     }
 }

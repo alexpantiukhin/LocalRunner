@@ -16,6 +16,7 @@
 //! roles enable in `dev-dependencies`.
 
 pub mod clock;
+pub mod console;
 pub mod datasource;
 pub mod files;
 pub mod host;

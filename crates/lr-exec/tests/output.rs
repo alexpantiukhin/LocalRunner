@@ -25,6 +25,16 @@ fn secret(value: &str) -> SecretValue {
     SecretValue::new(value)
 }
 
+#[cfg(windows)]
+#[test]
+fn a_value_printed_in_the_oem_code_page_is_masked() {
+    let value = secret("tok°en-value");
+    let printed = lr_abstractions::console::oem_bytes("tok°en-value").expect("OEM code page");
+    let mut masker = Masker::new(&[&value]);
+    let text = feed(&mut masker, &[b"a ", &printed, b" b"]);
+    assert_eq!(text, format!("a {} b", lr_abstractions::MASK).into_bytes());
+}
+
 fn feed(masker: &mut Masker, pieces: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::new();
     for piece in pieces {
