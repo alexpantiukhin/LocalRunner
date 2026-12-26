@@ -179,6 +179,14 @@ pub fn wire_source(s: SourceKind) -> WireSource {
     }
 }
 
+/// The stored form of a source kind.
+pub(crate) fn source_kind(s: WireSource) -> SourceKind {
+    match s {
+        WireSource::Session => SourceKind::Session,
+        WireSource::Github => SourceKind::Github,
+    }
+}
+
 /// The unmasked summary of a stored run.
 pub fn summary_of(row: &JobRow) -> JobSummary {
     JobSummary {

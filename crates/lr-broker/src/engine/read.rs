@@ -2,9 +2,10 @@ use super::conn::ConnId;
 use super::wire::log_read_pieces;
 use super::{Client, Engine};
 use crate::api::{
-    access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, stats_view,
-    summary_of_job, wire_source, Access, Viewer,
+    access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, source_kind,
+    stats_view, summary_of_job, Access, Viewer,
 };
+use crate::policy::OthersOrders;
 use crate::MAX_SUBSCRIPTIONS;
 use lr_abstractions::{Frame, JobFilter, JobKey, JobRecord, JobRow, StatsQuery};
 use lr_core::{JobId, JobState};
@@ -53,15 +54,17 @@ pub(super) fn passes(
         && source.is_none_or(|w| s_source == Some(w))
 }
 
+pub(super) fn offset_of(cursor: &Option<String>) -> usize {
+    let number = cursor.as_deref().and_then(|c| c.parse().ok());
+    number.unwrap_or(0)
+}
+
 pub(super) fn page<T>(
     items: Vec<T>,
     cursor: &Option<String>,
     limit: u64,
 ) -> (Vec<T>, Option<String>) {
-    let start = cursor
-        .as_deref()
-        .and_then(|c| c.parse::<usize>().ok())
-        .unwrap_or(0);
+    let start = offset_of(cursor);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     let total = items.len();
     let out: Vec<T> = items.into_iter().skip(start).take(limit).collect();
@@ -115,6 +118,24 @@ impl Engine {
             run_client,
             self.policy.file().visibility.others_orders,
         )
+    }
+
+    /// `filter` narrowed to the runs whose filtered fields `viewer` may see: a hidden run, and one
+    /// whose project, label, profile or source is hidden when the filter names it, does not match.
+    pub(super) fn readable(&self, viewer: &Viewer, filter: JobFilter) -> JobFilter {
+        let by_fields = filter.project.is_some()
+            || filter.label.is_some()
+            || filter.profile.is_some()
+            || filter.source.is_some();
+        let own_only = match self.policy.file().visibility.others_orders {
+            OthersOrders::Hidden => true,
+            OthersOrders::Summary => by_fields,
+            OthersOrders::Full => false,
+        };
+        JobFilter {
+            readable: (own_only && !viewer.owner).then(|| viewer.key.clone()),
+            ..filter
+        }
     }
 
     pub(crate) async fn read(&mut self, conn: ConnId, client: &Client, call: ReadCall) {
@@ -362,31 +383,27 @@ impl Engine {
             Some(r) => r.effective_count(limit),
             None => limit,
         };
-        let ended = |rec: &JobRecord| rec.job.finished_at.unwrap_or(rec.job.queued_at);
-        let mut finals: Vec<JobRecord> = self
-            .store
-            .jobs(&scan())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|rec| rec.job.state.is_final())
-            .filter(|rec| wanted.since.is_none_or(|t| ended(rec) >= t))
-            .collect();
-        finals.sort_by(|a, b| (ended(b), &b.job.key.job).cmp(&(ended(a), &a.job.key.job)));
-        let mut recent = Vec::new();
-        for rec in finals {
-            if recent.len() as u64 >= count {
-                break;
-            }
-            let a = self.access_to(viewer, &rec.job.key.client);
-            if let Some(s) = mask_summary(record_summary(&rec), a) {
-                let source = a.sees_fields().then(|| wire_source(rec.job.source));
-                if passes(&f.project, &f.source, &f.label, &s, source) {
-                    recent.push(s);
-                }
-            }
-        }
-        recent
+        let filter = self.readable(
+            viewer,
+            JobFilter {
+                project: f.project.clone(),
+                source: f.source.map(source_kind),
+                label: f.label.clone(),
+                final_only: true,
+                ended_since: wanted.since,
+                limit: Some(usize::try_from(count).unwrap_or(usize::MAX)),
+                by_finish: true,
+                ..JobFilter::default()
+            },
+        );
+        let ended = self.store.jobs(&filter).await.unwrap_or_default();
+        ended
+            .iter()
+            .filter_map(|rec| {
+                let access = self.access_to(viewer, &rec.job.key.client);
+                mask_summary(record_summary(rec), access)
+            })
+            .collect()
     }
 
     pub(crate) async fn run_of(
@@ -409,10 +426,14 @@ impl Engine {
         if client.is_some() {
             return Err(not_found(job));
         }
-        let rows = self.store.jobs(&scan()).await.unwrap_or_default();
+        let named = JobFilter {
+            jobs: Some(vec![job.clone()]),
+            limit: Some(SCAN_LIMIT),
+            ..JobFilter::default()
+        };
+        let rows = self.store.jobs(&named).await.unwrap_or_default();
         let mut found: Vec<(JobRecord, Access)> = rows
             .into_iter()
-            .filter(|rec| &rec.job.key.job == job)
             .filter_map(|rec| {
                 let a = self.access_to(viewer, &rec.job.key.client);
                 (a != Access::Hidden).then_some((rec, a))
@@ -710,13 +731,6 @@ impl Engine {
                 message: e.to_string(),
             },
         }
-    }
-}
-
-fn scan() -> JobFilter {
-    JobFilter {
-        limit: Some(SCAN_LIMIT),
-        ..JobFilter::default()
     }
 }
 
