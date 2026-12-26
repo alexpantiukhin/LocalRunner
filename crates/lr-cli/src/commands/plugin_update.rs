@@ -2,8 +2,9 @@
 //! that are older than the binary it installs and offers to update them through the CLI of the
 //! agent (Claude Code, Codex).
 
-use super::bounded::{output_within, RealPace, LIST_WITHIN, UPDATE_WITHIN};
+use super::bounded::{output_within, RealPace, PLUGIN_LIST_WITHIN, UPDATE_WITHIN};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// A coding agent that has a plugin CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,13 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+        }
+    }
+
+    fn other(self) -> Agent {
+        match self {
+            Agent::Claude => Agent::Codex,
+            Agent::Codex => Agent::Claude,
         }
     }
 }
@@ -71,6 +79,14 @@ impl Step {
     }
 }
 
+/// How long `step` may take: a list of plugins much less than an update.
+pub fn limit_of(step: &Step) -> Duration {
+    match step.args.iter().any(|a| a == "list") {
+        true => PLUGIN_LIST_WITHIN,
+        false => UPDATE_WITHIN,
+    }
+}
+
 /// Runs the programs of the agents.
 pub trait Agents {
     /// Runs `step` and gives its standard output, or the reason it failed (the program is not
@@ -104,12 +120,8 @@ impl Agents for OsAgents {
         if let Some(dir) = &step.cwd {
             cmd.current_dir(dir);
         }
-        let limit = match step.args.iter().any(|a| a == "list") {
-            true => LIST_WITHIN,
-            false => UPDATE_WITHIN,
-        };
         let _step = super::slow::step(format!("running `{}`", step.line()));
-        let out = output_within(&mut cmd, limit, &RealPace::new())?;
+        let out = output_within(&mut cmd, limit_of(step), &RealPace::new())?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -225,6 +237,8 @@ pub fn update_steps(plugin: &Installed) -> Vec<Step> {
 pub enum Listing {
     /// The agent is not installed.
     NotInstalled,
+    /// `--plugins` names none of its copies, so it was not asked.
+    Excluded,
     /// Its list command failed or its answer could not be read, with the command and the reason.
     Failed(String),
     /// The installed copies, empty when there is none.
@@ -233,9 +247,12 @@ pub enum Listing {
 
 type Parse = fn(&str) -> Result<Vec<Installed>, String>;
 
-/// Asks each agent for its installed `localrunner` plugins.
-pub fn survey(agents: &dyn Agents) -> [(Agent, Listing); 2] {
+/// Asks each agent that `selection` can take a copy of for its installed `localrunner` plugins.
+pub fn survey(agents: &dyn Agents, selection: Option<&Selection>) -> [(Agent, Listing); 2] {
     let ask = |agent: Agent, args: &[&str], parse: Parse| {
+        if selection.is_some_and(|s| !s.asks(agent)) {
+            return (agent, Listing::Excluded);
+        }
         if !agents.present(agent.program()) {
             return (agent, Listing::NotInstalled);
         }
@@ -271,7 +288,7 @@ fn copies(listings: &[(Agent, Listing)]) -> Vec<Installed> {
 /// The installed `localrunner` plugins of both agents; an agent that is not installed or does
 /// not answer adds nothing.
 pub fn detect(agents: &dyn Agents) -> Vec<Installed> {
-    copies(&survey(agents))
+    copies(&survey(agents, None))
 }
 
 fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
@@ -280,7 +297,12 @@ fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
         Listing::NotInstalled => {
             format!("note  plugins in {name}: skipped: {name} is not in PATH")
         }
-        Listing::Failed(why) => format!("warn  plugins in {name}: failed: {why}"),
+        Listing::Excluded => format!("note  plugins in {name}: skipped (not in --plugins)"),
+        Listing::Failed(why) => format!(
+            "warn  plugins in {name}: failed: {why}; update by hand: {}, or skip {name} with `--plugins {}`",
+            by_hand(agent),
+            agent.other().program()
+        ),
         Listing::Found(found) if found.is_empty() => {
             format!("note  plugins in {name}: skipped: no localrunner plugin is installed")
         }
@@ -293,6 +315,18 @@ fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
         }
         Listing::Found(_) => return None,
     })
+}
+
+fn by_hand(agent: Agent) -> String {
+    let copy = Installed {
+        agent,
+        id: "localrunner@al-localrunner".into(),
+        version: String::new(),
+        scope: None,
+        project: None,
+    };
+    let commands: Vec<String> = update_steps(&copy).iter().map(Step::line).collect();
+    commands.join(" && ")
 }
 
 /// One line for the plan of `upgrade`.
@@ -375,6 +409,16 @@ impl Selection {
         }
     }
 
+    fn asks(&self, agent: Agent) -> bool {
+        match self {
+            Selection::All => true,
+            Selection::None => false,
+            Selection::Words(words) => words.iter().any(|w| {
+                w == "user" || w == agent.program() || (w == "project" && agent == Agent::Claude)
+            }),
+        }
+    }
+
     fn takes(&self, p: &Installed) -> bool {
         match self {
             Selection::All => true,
@@ -407,7 +451,8 @@ pub fn is_other_project(p: &Installed, here: Option<&std::path::Path>) -> bool {
 /// `here`) are listed apart and left alone, and the person confirms (`yes`, or `yes` typed) the
 /// rest. Without a terminal and without `--yes`, or after a no, the lines say what is left and
 /// the commands to run. An agent with no older copy has one line that says why: it is not in
-/// `PATH`, its list command failed, it has no copy, or its copies are current. With
+/// `PATH`, its list command failed, it has no copy, its copies are current, or `selection` can
+/// take none of them, in which case it is not asked. With
 /// `--plugins none` no agent is asked and one line says that the step is skipped. `emit` gets each
 /// line as soon as it is known.
 #[allow(clippy::too_many_arguments)]
@@ -425,7 +470,7 @@ pub fn offer_updates_for(
         emit("note  plugins: skipped (--plugins none)");
         return;
     }
-    let listings = survey(agents);
+    let listings = survey(agents, selection);
     let all_old = outdated(&copies(&listings), new);
     if !all_old.is_empty() {
         offer_copies(
