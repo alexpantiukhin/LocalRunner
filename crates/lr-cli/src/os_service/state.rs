@@ -58,7 +58,7 @@ pub fn parse_launchctl_state(output: &str) -> Option<bool> {
 fn output_of(program: &str, args: &[&str]) -> Option<String> {
     let path = programs::program_path(program).ok()?;
     let out = Command::new(path).args(args).output().ok()?;
-    Some(super::console_text::console_text(&out.stdout))
+    Some(lr_abstractions::console::console_text(&out.stdout))
 }
 
 /// Whether the broker service is running according to the service manager: `None` when that is

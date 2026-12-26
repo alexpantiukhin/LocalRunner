@@ -695,6 +695,8 @@ steps = [
 
 A profile has either `command` or `steps`. A failed step stops the job; `continue_on_failure = true` lets it go on. The fields in one place (section 5 of the architecture document has the reasoning, `localrunner profile check` has the last word):
 
+**Encoding of step output.** The log is UTF-8. On Windows many native programs print in the OEM code page of the console (cp866 on a Russian system), so the runner reads the output line by line: a line that is valid UTF-8 is kept, any other line is read in the OEM code page. A line without its end is passed on at once, so a progress line does not wait for a newline. The code page of the console is not changed (no `chcp`). A declared secret is masked in both encodings. On Linux and macOS bytes that are not UTF-8 are shown as the replacement character.
+
 | Field | Required | Default | Meaning |
 |---|---|---|---|
 | `command` or `steps` | one of the two, never both | none | one command, or an ordered list of steps; a zone variant `[profile.X.zone.<zone>]` may replace them |

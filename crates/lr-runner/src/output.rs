@@ -9,9 +9,12 @@ use lr_proto::{split_text, Chunk, RunnerToBroker, StepResult, CHUNK_TEXT_LIMIT};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+/// The output of one step as text. A line that is not UTF-8 is read in the OEM code page where
+/// there is one. A line without its end is passed on at once, except an unfinished character.
 pub(crate) struct LineStream {
     held: Vec<u8>,
     oem: OemDecoder,
+    oem_line: bool,
 }
 
 impl LineStream {
@@ -19,19 +22,46 @@ impl LineStream {
         LineStream {
             held: Vec::new(),
             oem,
+            oem_line: false,
         }
     }
 
     pub(crate) fn feed(&mut self, data: &[u8]) -> String {
         self.held.extend_from_slice(data);
+        let buf = std::mem::take(&mut self.held);
         let mut out = String::new();
-        let mut rest: &[u8] = &self.held;
+        let Some(oem) = self.oem else {
+            self.utf8(&buf, &mut out);
+            return out;
+        };
+        for piece in buf.split_inclusive(|&b| b == b'\n' || b == b'\r') {
+            let ended = piece.ends_with(b"\n") || piece.ends_with(b"\r");
+            if self.oem_line {
+                out.push_str(&oem(piece));
+            } else if ended {
+                out.push_str(&console::decode_line(piece, oem));
+            } else {
+                match std::str::from_utf8(piece) {
+                    Err(e) if e.error_len().is_some() => {
+                        out.push_str(&oem(piece));
+                        self.oem_line = true;
+                    }
+                    _ => self.utf8(piece, &mut out),
+                }
+            }
+            if ended {
+                self.oem_line = false;
+            }
+        }
+        out
+    }
+
+    fn utf8(&mut self, mut rest: &[u8], out: &mut String) {
         loop {
             match std::str::from_utf8(rest) {
                 Ok(s) => {
                     out.push_str(s);
-                    rest = &[];
-                    break;
+                    return;
                 }
                 Err(e) => {
                     let (good, bad) = rest.split_at(e.valid_up_to());
@@ -42,21 +72,22 @@ impl LineStream {
                             rest = &bad[n..];
                         }
                         None => {
-                            rest = bad;
-                            break;
+                            self.held = bad.to_vec();
+                            return;
                         }
                     }
                 }
             }
         }
-        self.held = rest.to_vec();
-        out
     }
 
     pub(crate) fn finish(&mut self) -> String {
-        let tail = String::from_utf8_lossy(&self.held).into_owned();
-        self.held.clear();
-        tail
+        let tail = std::mem::take(&mut self.held);
+        self.oem_line = false;
+        match self.oem {
+            Some(oem) => console::decode_line(&tail, oem),
+            None => String::from_utf8_lossy(&tail).into_owned(),
+        }
     }
 }
 
