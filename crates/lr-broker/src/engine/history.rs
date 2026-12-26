@@ -88,6 +88,7 @@ impl Engine {
             active_only: f.active_only,
             limit: None,
             by_finish: true,
+            ..JobFilter::default()
         };
         let rows = self.store.job_rows(&filter).await;
         let rows = rows.map_err(|_| unavailable())?;
