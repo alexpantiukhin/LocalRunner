@@ -159,7 +159,8 @@ var LRLoad = (function () {
    */
   function render(root, report, ask) {
     var rows = report[ask.group + "s"] || [], kids = [];
-    if ((report.without_load || []).length) kids.push(el("p", { cls: "note", text: "No statistics from: " + report.without_load.join(", ") + "." }));
+    var none = (report.without_load || []).filter(function (b) { return !isOld(report, b); });
+    if (none.length) kids.push(el("p", { cls: "note", text: "No statistics from: " + none.join(", ") + "." }));
     if (report.truncated) kids.push(el("p", { cls: "note", text: "The broker holds more runs than were counted; the oldest are left out." }));
     kids.push(loadBlock(report, rows, ask));
     if (ask.show.hub) kids.push(hubBlock(report));

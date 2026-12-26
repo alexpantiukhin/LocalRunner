@@ -271,6 +271,11 @@ impl<T: Send + Sync + 'static> Reads<T> {
         done
     }
 
+    fn last(&self, broker: &str, question: String) -> Option<Arc<T>> {
+        let entries = locked(&self.entries);
+        entries.get(&(broker.to_string(), question))?.good.clone()
+    }
+
     fn is_slow(&self, broker: &str) -> bool {
         locked(&self.entries)
             .iter()
@@ -313,6 +318,10 @@ async fn read_holding(
         _ => None,
     };
     Ok(Some(Holding { fits, needs }))
+}
+
+fn load_question(query: &LoadQuery) -> String {
+    format!("{} {:?} {:?}", query.period_s, query.runner, query.client)
 }
 
 /// The reads of one dashboard with what its brokers answered last.
@@ -375,7 +384,7 @@ impl Desk {
         filter: LoadFilter,
         by: Instant,
     ) -> Got<LoadView> {
-        let question = format!("{} {:?} {:?}", query.period_s, query.runner, query.client);
+        let question = load_question(query);
         let work = || -> Work<LoadView> {
             let (hub, broker) = (self.hub.clone(), broker.to_string());
             Box::pin(async move {
@@ -387,6 +396,15 @@ impl Desk {
         };
         let slow = self.is_slow(broker);
         self.load.ask(broker, question, by, slow, work).await
+    }
+
+    /// The last load `broker` told for `query`, without asking it.
+    pub(crate) fn last_load(&self, broker: &str, query: &LoadQuery) -> Got<LoadView> {
+        Got {
+            value: self.load.last(broker, load_question(query)),
+            missing: Some(Missing::failed("no connection".to_string())),
+            behind: false,
+        }
     }
 
     /// What the first of `brokers` to answer that has `job` tells of it, by `by`; without one,

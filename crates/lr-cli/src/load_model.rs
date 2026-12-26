@@ -1,7 +1,7 @@
 //! The load report of the hub: the load views of the brokers merged into rows.
 
 use crate::commands::view::{problem, read};
-use crate::dashboard_reads::{Desk, Got};
+use crate::dashboard_reads::Desk;
 use crate::ipc_client::IpcClient;
 use futures_util::future::join_all;
 use lr_abstractions::LoadQuery;
@@ -217,8 +217,8 @@ pub(crate) async fn read_load(
 
 /// The load of `brokers` (only `query.broker` when set) of the last `query.period_s` seconds, as
 /// far as they answer by `by`. A broker that does not know the request or fails, and one that is
-/// not available, goes to `without_load`; one whose answer is still awaited goes to `pending`, and
-/// to `stale` too when the report has the figures of its older answer.
+/// not available, goes to `without_load`; one whose answer is still awaited goes to `pending`.
+/// Either goes to `stale` too when it answered before: the report then has those figures.
 pub(crate) async fn build_load(
     desk: &Desk,
     brokers: Vec<BrokerStatus>,
@@ -240,8 +240,8 @@ pub(crate) async fn build_load(
         let filter = filter.clone();
         async move {
             let got = match b.available {
-                true => Some(desk.load(&b.name, query, filter, by).await),
-                false => None,
+                true => desk.load(&b.name, query, filter, by).await,
+                false => desk.last_load(&b.name, query),
             };
             (b.name, got)
         }
@@ -250,23 +250,16 @@ pub(crate) async fn build_load(
     let (mut views, mut without_load) = (Vec::new(), Vec::new());
     let (mut pending, mut stale) = (Vec::new(), Vec::new());
     for (name, got) in answers {
-        match got {
-            Some(Got {
-                value,
-                missing: Some(m),
-                ..
-            }) if m.running => {
-                if let Some(view) = value {
-                    stale.push(name.clone());
-                    views.push((name.clone(), LoadView::clone(&view)));
-                }
-                pending.push(name);
-            }
-            Some(Got {
-                value: Some(view),
-                missing: None,
-                ..
-            }) => views.push((name, LoadView::clone(&view))),
+        let known = got.value.is_some();
+        if let Some(view) = got.value {
+            views.push((name.clone(), LoadView::clone(&view)));
+        }
+        if known && got.missing.is_some() {
+            stale.push(name.clone());
+        }
+        match got.missing {
+            Some(m) if m.running => pending.push(name),
+            None if known => {}
             _ => without_load.push(name),
         }
     }

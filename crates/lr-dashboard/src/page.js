@@ -298,7 +298,9 @@
     return two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
   }
   function awaitedLoad() {
-    return (S.load.report && S.load.report.pending || []).map(function (b) { return { broker: b, pending: true }; });
+    var r = S.load.report || {}, waited = r.pending || [];
+    var lost = (r.stale || []).filter(function (b) { return waited.indexOf(b) < 0; });
+    return waited.map(function (b) { return { broker: b, pending: true }; }).concat(lost.map(function (b) { return { broker: b, note: "its last figures are shown" }; }));
   }
   function renderLoad() {
     var L = S.load, note = $("ld-note"), blocks = $("ld-blocks");
