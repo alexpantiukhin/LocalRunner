@@ -49,23 +49,16 @@ fn the_wait_counts_only_the_blocking_jobs() {
 fn jobs_of_other_runners_are_named_as_not_waited_for() {
     let lines = mixed().elsewhere_lines(&local());
     assert_eq!(
-        lines[0],
-        "running on runners this upgrade does not stop (not waited for): j9"
-    );
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(
-        lines[1].contains("j9")
-            && lines[1].contains("does not cancel it")
-            && lines[1].contains("the job keeps running at its broker")
-            && lines[1].contains("a `run` or `submit --wait` on it ends with exit 3")
-            && lines[1].contains("`localrunner wait j9` reads its result once the hub is back"),
-        "{lines:?}"
-    );
-    assert!(
-        lines[1].contains(
-            "the upgrade detaches it, so the end of the process that sent it no longer cancels it"
-        ),
-        "{lines:?}"
+        lines,
+        [
+            "running on other runners: 1 (not waited for)",
+            "  j9",
+            "  stopping the hub does not cancel them: they keep running at their brokers",
+            "  `run` or `submit --wait` on them ends with exit 3 (`wait` too, after 60 s without the hub)",
+            "  `localrunner wait <job>` reads the result once the hub is back",
+            "  the upgrade detaches them: the end of the process that sent them no longer cancels them",
+            "  a hub absent longer than `[orphans] absent_after_min` leaves waiting orders to the policy",
+        ]
     );
     assert!(Activity::default().elsewhere_lines(&local()).is_empty());
 }

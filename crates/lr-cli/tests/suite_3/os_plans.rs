@@ -1727,7 +1727,13 @@ fn up_and_upgrade_leave_a_runner_service_to_its_manager_and_say_how_to_restart_i
             "{line}"
         );
     }
-    let upgrade = runner_service::upgrade_line(Os::MacOs, "box");
+    let left = runner_service::upgrade_line(Os::MacOs, "box", true);
+    assert!(
+        left.contains("does not start it (--no-elevate)")
+            && left.ends_with("sudo launchctl kickstart -k system/com.al-localrunner.runner-box"),
+        "{left}"
+    );
+    let upgrade = runner_service::upgrade_line(Os::MacOs, "box", false);
     assert!(
         upgrade.contains("starts it again after the binary is replaced")
             && upgrade

@@ -148,6 +148,7 @@ struct Case {
     answers: usize,
     interrupted: bool,
     wait_timeout: Option<std::time::Duration>,
+    no_elevate: bool,
     copy_fails: bool,
     pool: Vec<PoolRunner>,
     after_restart: Vec<PoolRunner>,
@@ -340,6 +341,7 @@ async fn run(case: Case) -> Outcome {
         cancel: case.cancel,
         dry_run: case.dry_run,
         wait_timeout: case.wait_timeout,
+        no_elevate: case.no_elevate,
     };
     let mut input = case.typed.as_bytes();
     let mut out = Vec::new();
@@ -431,6 +433,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         answers: 0,
         interrupted: false,
         wait_timeout: None,
+        no_elevate: false,
         copy_fails: false,
         pool: Vec::new(),
         after_restart: Vec::new(),
@@ -661,16 +664,75 @@ fn busy_case() -> Case {
 
 #[test]
 fn the_activity_lines_name_running_jobs_and_the_waiting_orders() {
-    let lines = busy().lines();
-    assert_eq!(lines[0], "running jobs: 1");
-    assert!(lines[1].contains("j1 on r1"));
-    assert!(lines[2].starts_with("waiting orders: 2"));
-    assert_eq!(Activity::default().lines(), ["no job runs or waits"]);
+    let lines = busy().lines(false, false);
+    assert_eq!(
+        lines,
+        [
+            "running jobs: 1 (the upgrade waits for them)",
+            "  j1 on r1 (tests)",
+            "  --cancel cancels them, --wait-timeout <time> gives up",
+            "waiting orders: 2 (stay queued)",
+            "  j2, j3",
+        ]
+    );
+    assert_eq!(
+        Activity::default().lines(false, false),
+        ["no job runs or waits"]
+    );
     let unknown = Activity {
         note: Some("the hub is not running".into()),
         ..Activity::default()
     };
-    assert!(unknown.lines()[0].contains("hub"));
+    assert!(unknown.lines(false, false)[0].contains("hub"));
+}
+
+#[test]
+fn the_job_lines_of_the_plan_follow_the_flags() {
+    let cancelled = busy().lines(true, false);
+    assert_eq!(cancelled[0], "running jobs: 1 (the upgrade cancels them)");
+    assert!(
+        !cancelled.iter().any(|l| l.contains("--cancel")),
+        "{cancelled:?}"
+    );
+    let timed = busy().lines(false, true);
+    assert_eq!(timed[2], "  --cancel cancels them");
+}
+
+#[test]
+fn no_line_of_the_plan_is_longer_than_120_characters() {
+    use lr_cli::commands::upgrade_cmd::broker_service_plan;
+    use lr_cli::commands::upgrade_fetch::compose_note;
+    use lr_cli::os_service::{runner_service::upgrade_line, Os};
+    let ids: Vec<String> = (1..=60).map(|i| format!("j1a2b1a825ad-{i}")).collect();
+    let many = Activity {
+        running: vec!["j1 on r1 (tests)".into()],
+        running_jobs: ids
+            .iter()
+            .map(|j| RunningJob {
+                job: j.clone(),
+                runner: Some("elsewhere".into()),
+                running_ms: None,
+            })
+            .collect(),
+        queued: ids.clone(),
+        ..Activity::default()
+    };
+    let mut plan = many.lines(false, false);
+    plan.extend(many.elsewhere_lines(&Default::default()));
+    for no_elevate in [false, true] {
+        plan.extend(broker_service_plan(false, no_elevate));
+        plan.push(upgrade_line(Os::Linux, "box", no_elevate));
+    }
+    plan.push(compose_note(&["a/compose.yml".into()]));
+    let silent = [peer("old", "ci-1", Some("0.17.2"), true)];
+    plan.extend(plan_lines(&silent, "0.22.0"));
+    for line in plan.iter().flat_map(|l| l.lines()) {
+        assert!(line.chars().count() <= 120, "{line}");
+    }
+    assert!(
+        plan.iter().any(|l| l.contains("j1a2b1a825ad-60")),
+        "{plan:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1666,7 +1728,7 @@ async fn upgrade_cancel_lists_the_cancelled_and_the_queued_orders() {
         "{:?}",
         waited.said
     );
-    let lines = busy().lines().join("\n");
+    let lines = busy().lines(true, false).join("\n");
     assert!(lines.contains("waiting orders: 2"), "{lines}");
     assert!(lines.contains("j2, j3"), "{lines}");
 }
@@ -1784,18 +1846,47 @@ fn plan_lines_name_the_runners_that_do_not_report_secret_and_variable_names() {
 }
 
 #[test]
-fn the_plan_says_the_service_update_follows_and_what_agrees_to_it() {
-    use lr_cli::commands::upgrade_cmd::BROKER_SERVICE_PLAN as plan;
-    assert!(plan.contains("broker update-service"), "{plan}");
-    assert!(
-        plan.contains("while the roles are stopped this command updates it"),
-        "{plan}"
+fn the_service_plan_is_short_lines_that_follow_the_flags() {
+    use lr_cli::commands::upgrade_cmd::broker_service_plan;
+    assert_eq!(
+        broker_service_plan(false, false),
+        [
+            "broker service: updated while the roles are stopped",
+            "  needs administrator rights (UAC or sudo)",
+            "  you are asked before it",
+            "  jobs on other machines go on",
+        ]
     );
-    assert!(
-        plan.contains("--yes") && plan.contains("--no-elevate"),
-        "{plan}"
+    assert_eq!(
+        broker_service_plan(true, false),
+        [
+            "broker service: updated while the roles are stopped",
+            "  needs administrator rights (UAC or sudo)",
+            "  jobs on other machines go on",
+        ]
     );
-    assert!(!plan.contains("does not touch"), "{plan}");
+    for yes in [false, true] {
+        assert_eq!(
+            broker_service_plan(yes, true),
+            ["broker service: not updated; run `localrunner broker update-service` yourself"]
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_plan_of_a_run_with_yes_and_no_elevate_says_what_they_mean() {
+    use lr_cli::commands::upgrade_cmd::broker_service_plan;
+    for no_elevate in [false, true] {
+        let mut c = installed_service_case(Owner::This);
+        c.no_elevate = no_elevate;
+        let o = run(c).await;
+        let said = o.said.join("\n");
+        assert!(
+            said.contains(&broker_service_plan(true, no_elevate).join("\n")),
+            "{said}"
+        );
+        assert!(!said.contains("you are asked"), "{said}");
+    }
 }
 
 #[test]
@@ -2970,7 +3061,7 @@ fn installed_service_case(owner: Owner) -> Case {
 
 #[tokio::test(start_paused = true)]
 async fn the_broker_service_of_another_installation_is_only_named() {
-    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    use lr_cli::commands::upgrade_cmd::FOREIGN_BROKER_SERVICE;
     for (old, new) in [
         ("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
         ("0.1.0 (protocol 1.0)", "0.2.0 (protocol 2.0)"),
@@ -2987,7 +3078,7 @@ async fn the_broker_service_of_another_installation_is_only_named() {
             .count();
         assert_eq!(named, 1, "{:?}", o.said);
         assert!(
-            !o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            !o.said.iter().any(|l| l.starts_with("broker service:")),
             "{:?}",
             o.said
         );
@@ -3001,11 +3092,11 @@ async fn the_broker_service_of_another_installation_is_only_named() {
 
 #[tokio::test(start_paused = true)]
 async fn the_broker_service_of_this_installation_is_offered_an_update() {
-    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    use lr_cli::commands::upgrade_cmd::FOREIGN_BROKER_SERVICE;
     for owner in [Owner::This, Owner::Unknown] {
         let o = run(installed_service_case(owner)).await;
         assert!(
-            o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            o.said.iter().any(|l| l.starts_with("broker service: updated")),
             "{:?}",
             o.said
         );

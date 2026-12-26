@@ -594,7 +594,6 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
         ),
         ("init", "init: preparing this node"),
         ("install", "install: installing localrunner"),
-        ("upgrade", "upgrade: upgrading this node"),
         ("uninstall", "uninstall: removing localrunner"),
         ("autostart on", "autostart on: turning the autostart on"),
         ("autostart off", "autostart off: turning the autostart off"),
@@ -623,6 +622,7 @@ fn every_command_has_a_step_but_the_ones_that_serve_follow_or_wait_for_a_job() {
         "runner run",
         "dashboard --foreground",
         "slot release r1 --log l",
+        "upgrade",
     ] {
         assert_eq!(named(line), None, "{line}");
     }
