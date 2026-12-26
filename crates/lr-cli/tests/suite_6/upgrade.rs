@@ -664,7 +664,7 @@ fn busy_case() -> Case {
 
 #[test]
 fn the_activity_lines_name_running_jobs_and_the_waiting_orders() {
-    let lines = busy().lines(false, false);
+    let lines = busy().lines(false, true, false);
     assert_eq!(
         lines,
         [
@@ -676,26 +676,35 @@ fn the_activity_lines_name_running_jobs_and_the_waiting_orders() {
         ]
     );
     assert_eq!(
-        Activity::default().lines(false, false),
+        Activity::default().lines(false, true, false),
         ["no job runs or waits"]
     );
     let unknown = Activity {
         note: Some("the hub is not running".into()),
         ..Activity::default()
     };
-    assert!(unknown.lines(false, false)[0].contains("hub"));
+    assert!(unknown.lines(false, true, false)[0].contains("hub"));
 }
 
 #[test]
 fn the_job_lines_of_the_plan_follow_the_flags() {
-    let cancelled = busy().lines(true, false);
+    let cancelled = busy().lines(true, false, false);
     assert_eq!(cancelled[0], "running jobs: 1 (the upgrade cancels them)");
     assert!(
         !cancelled.iter().any(|l| l.contains("--cancel")),
         "{cancelled:?}"
     );
-    let timed = busy().lines(false, true);
+    let timed = busy().lines(false, true, true);
     assert_eq!(timed[2], "  --cancel cancels them");
+}
+
+#[test]
+fn the_plan_does_not_present_the_wait_as_decided_before_the_question() {
+    let asked = busy().lines(false, false, false);
+    assert_eq!(
+        asked[0],
+        "running jobs: 1 (you choose: wait for them or cancel them)"
+    );
 }
 
 #[test]
@@ -717,7 +726,7 @@ fn no_line_of_the_plan_is_longer_than_120_characters() {
         queued: ids.clone(),
         ..Activity::default()
     };
-    let mut plan = many.lines(false, false);
+    let mut plan = many.lines(false, true, false);
     plan.extend(many.elsewhere_lines(&Default::default()));
     for no_elevate in [false, true] {
         plan.extend(broker_service_plan(false, no_elevate));
@@ -1733,7 +1742,7 @@ async fn upgrade_cancel_lists_the_cancelled_and_the_queued_orders() {
         "{:?}",
         waited.said
     );
-    let lines = busy().lines(true, false).join("\n");
+    let lines = busy().lines(true, true, false).join("\n");
     assert!(lines.contains("waiting orders: 2"), "{lines}");
     assert!(lines.contains("j2, j3"), "{lines}");
 }
