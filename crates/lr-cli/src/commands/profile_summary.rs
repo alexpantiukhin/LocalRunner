@@ -624,12 +624,12 @@ pub fn fit_lines(list: &[ProfileFits]) -> Vec<String> {
             p.profile
         ));
         for b in p.brokers.iter().flatten() {
-            if b.fits.is_empty() {
+            if managed(&b.fits).next().is_none() {
                 out.push(format!("  broker {}: knows no runner", b.broker));
                 continue;
             }
             out.push(format!("  broker {}:", b.broker));
-            for f in &b.fits {
+            for f in managed(&b.fits) {
                 let verdict = if f.fits { "fits" } else { "does not fit" };
                 out.push(format!(
                     "    {} ({}): {verdict}",
@@ -647,13 +647,99 @@ pub fn fit_lines(list: &[ProfileFits]) -> Vec<String> {
 /// The lines of `profile check` without a named profile: one per profile with the runners that
 /// fit it, and the reasons of each runner only for a profile that fits none.
 pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
-    let _ = list;
-    Vec::new()
+    let width = list.iter().map(|p| p.profile.len()).max().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut unanswered: Vec<&String> = Vec::new();
+    for p in list {
+        for x in &p.problems {
+            if !unanswered.contains(&x) {
+                unanswered.push(x);
+            }
+        }
+        let name = format!("{:<width$}    ", p.profile);
+        if let Some(e) = &p.error {
+            out.push(format!("{name}not checked: {e}"));
+            continue;
+        }
+        let brokers = p.brokers.as_deref().unwrap_or_default();
+        if brokers.is_empty() {
+            out.push(format!("{name}not checked: no broker answered"));
+            continue;
+        }
+        let several = brokers.len() > 1;
+        let (mut fitting, mut others) = (Vec::new(), Vec::new());
+        for b in brokers {
+            for f in managed(&b.fits) {
+                let full = format!("{}/{}", b.broker, f.runner);
+                if !f.fits {
+                    others.push(format!("    {full}: {}", f.reasons.join("; ")));
+                    continue;
+                }
+                let shown = if several { full } else { f.runner.clone() };
+                fitting.push(match f.state {
+                    RunnerLiveness::Online => shown,
+                    state => format!("{shown} ({})", state_word(state)),
+                });
+            }
+        }
+        if !fitting.is_empty() {
+            let rest = match others.len() {
+                0 => String::new(),
+                1 => " (1 does not)".to_string(),
+                n => format!(" ({n} do not)"),
+            };
+            out.push(format!("{name}fits: {}{rest}", fitting.join(", ")));
+            continue;
+        }
+        out.push(format!("{name}fits NOWHERE"));
+        if others.is_empty() {
+            others.push("    the brokers know no runner that takes orders".into());
+        }
+        out.extend(others);
+    }
+    out.extend(unanswered.into_iter().cloned());
+    out
 }
 
 /// The secrets report of `profile check` without a named profile: the findings, each said once
-/// for all the profiles it concerns, and whether the policy was checked at all.
+/// for all the profiles it concerns, and whether there was anything to check them against.
 pub fn compact_secret_lines(lines: &[String], problems: &[Problem]) -> Vec<String> {
-    let _ = (lines, problems);
-    Vec::new()
+    if !lines.iter().any(|l| l.starts_with("profile ")) {
+        return lines.to_vec();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for line in lines.iter().map(|l| l.trim()) {
+        let unchecked = line.starts_with("policy: not checked")
+            || line.starts_with("runner: no runner of this installation");
+        let line = format!("secrets: {line}");
+        if unchecked && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    let mut found: Vec<(&Problem, Vec<&str>)> = Vec::new();
+    for p in problems.iter().filter(|p| p.check == "secrets") {
+        match found
+            .iter_mut()
+            .find(|(f, _)| f.level == p.level && f.message == p.message)
+        {
+            Some((_, profiles)) => profiles.push(&p.profile),
+            None => found.push((p, vec![&p.profile])),
+        }
+    }
+    if found.is_empty() && out.is_empty() {
+        out.push("secrets: no problems found".into());
+    }
+    out.extend(found.into_iter().map(|(p, profiles)| {
+        format!(
+            "{}: profile {}: {}",
+            p.level,
+            profiles.join(", "),
+            p.message
+        )
+    }));
+    out
+}
+
+fn managed(fits: &[RunnerFit]) -> impl Iterator<Item = &RunnerFit> {
+    fits.iter().filter(|f| !f.unmanaged)
 }
