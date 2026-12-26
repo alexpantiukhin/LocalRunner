@@ -1,6 +1,9 @@
 //! Field redaction (spec 12): every record passes here before any sink sees it.
 //!
-//! What is masked, in this order, with [`MASK`]:
+//! The output of a job is not a record: [`Redactor::redact_job_text`] masks in it the
+//! registered secret values only and looks for nothing else.
+//!
+//! What is masked in records and in [`Redactor::redact_text`], in this order, with [`MASK`]:
 //! 1. secret values registered at run time ([`Redactor::protect`], [`RedactingSecrets`]),
 //!    wherever they occur in the message, field values, component or MachineId;
 //! 2. PEM blocks whose header names a `PRIVATE KEY`, up to their `END` line;
@@ -279,31 +282,29 @@ impl Redactor {
     /// Masks registered values, known secret formats and sensitive `name=value` pairs in text.
     pub fn redact_text(&self, text: &str) -> String {
         let out = self.matcher().mask(text);
-        self.scan(&out, false)
+        self.scan(&out)
     }
 
-    /// [`Redactor::redact_text`] for the output of a job: a value masked by a sensitive name is
-    /// shown as `***(name: <name>)`, so a reader can tell the masker from the program's output.
-    /// What is masked is the same.
+    /// The output of a job with the registered secret values masked and nothing else: neither a
+    /// sensitive name nor the shape of a value masks anything here.
     pub fn redact_job_text(&self, text: &str) -> String {
-        let out = self.matcher().mask(text);
-        self.scan(&out, true)
+        self.matcher().mask(text)
     }
 
     fn bounded(&self, text: &str, max: usize) -> String {
         let matcher = self.matcher();
         let cut = matcher.cut(text, max);
         let input = cut.map_or(text, |at| &text[..at]);
-        let out = self.scan(&matcher.mask(input), false);
+        let out = self.scan(&matcher.mask(input));
         truncate(out, max, cut.is_some())
     }
 
-    fn scan(&self, text: &str, named: bool) -> String {
+    fn scan(&self, text: &str) -> String {
         let out = scan::private_keys(text);
         let out = scan::join_codes(&out);
         let out = scan::url_credentials(&out);
         let out = scan::auth_schemes(&out);
-        scan::key_values(&out, named, |w| self.is_sensitive_field(w))
+        scan::key_values(&out, |w| self.is_sensitive_field(w))
     }
 
     /// The record with every secret masked and every value bounded.

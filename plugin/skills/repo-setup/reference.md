@@ -61,7 +61,7 @@ There is no `env`, no working directory, no `matrix` and no retry of a failed st
 3. A `keychain:` secret source is parsed but not read by `profile check`; prefer `file:` (made by `localrunner secret set`; it survives restarts and works for a runner that is an OS service; `profile check` only tells whether the file exists), `env:` only for a one-off run.
 3. The secret names `PATH`, `HOME`, `TEMP`, `TMP` and `LOCALRUNNER_*` are reserved and fail the job.
 4. The `check` of a profile's `programs` runs only on the runner, against its own `[programs]`.
-5. Masking of secrets in output is job-wide and exact: never use short values such as `true` or `1` as secrets.
+5. Masking of secrets in output is job-wide and exact: never use short values such as `true` or `1` as secrets. Only declared secrets are masked in job output: every secret value goes into a `[secret.<name>]` and the profile asks for it; a value written in `[job_env]` or printed by the job any other way is shown as it is.
 
 ## Machine settings the skill may propose
 

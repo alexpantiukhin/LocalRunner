@@ -98,8 +98,9 @@ fn unavailable(e: impl ToString) -> DataError {
     DataError::Unavailable(e.to_string())
 }
 
-/// The last [`LOG_TAIL_BYTES`] of a log copy as whole lines masked by `redactor`: a line cut by
-/// the start of the tail is left out, so a secret it carried cannot pass half-masked.
+/// The last [`LOG_TAIL_BYTES`] of a log copy as whole lines with the registered secrets of
+/// `redactor` masked: a line cut by the start of the tail is left out, so a secret it carried
+/// cannot pass half-masked.
 pub fn masked_tail(bytes: &[u8], redactor: &Redactor) -> Vec<u8> {
     let start = bytes.len().saturating_sub(LOG_TAIL_BYTES);
     let mut tail = &bytes[start..];
@@ -111,7 +112,7 @@ pub fn masked_tail(bytes: &[u8], redactor: &Redactor) -> Vec<u8> {
         tail = &tail[skip..];
     }
     redactor
-        .redact_text(&String::from_utf8_lossy(tail))
+        .redact_job_text(&String::from_utf8_lossy(tail))
         .into_bytes()
 }
 

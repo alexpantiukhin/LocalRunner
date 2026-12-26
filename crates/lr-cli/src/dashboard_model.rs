@@ -416,7 +416,7 @@ fn live_jobs(broker: &str, status: &StatusView, redactor: &Redactor) -> Vec<Dash
         j.last_lines = r
             .last_lines
             .iter()
-            .map(|l| redactor.redact_text(l))
+            .map(|l| redactor.redact_job_text(l))
             .collect();
         j.requested = r.requested.clone();
         j.needs = needs_of(&r.needs);
