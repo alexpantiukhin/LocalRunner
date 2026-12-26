@@ -64,6 +64,9 @@ pub struct JobFilter {
     /// id then client key, both descending; runs not finished come after them, newest queued
     /// first, ties again by job id then client key, both descending.
     pub by_finish: bool,
+    /// Orders by [`JobRow::ended_at`], the last one first, ties by job id, queue time, then
+    /// client key, all descending; wins over `by_finish`.
+    pub by_end: bool,
 }
 
 impl JobFilter {

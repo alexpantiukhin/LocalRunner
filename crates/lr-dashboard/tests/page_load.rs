@@ -880,6 +880,58 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
 }
 
 #[test]
+fn the_figures_of_an_older_answer_are_grey_and_the_others_are_not() {
+    let mut old = report();
+    old["pending"] = json!(["vps"]);
+    old["stale"] = json!(["vps"]);
+    old["rejected"] = json!([]);
+    old["runners"][0]["only_here"] = json!(1);
+    old["runners"][2]["only_here"] = json!(2);
+    let scenario = format!(
+        r##"
+  var cls = function (n) {{ return (n.className || "") + " " + (n.attrs && n.attrs["class"] || ""); }};
+  var grey = function () {{
+    var tops = [], walk = function (n) {{ if (/\bstale\b/.test(cls(n))) {{ tops.push(n.text()); return; }} (n.children || []).forEach(walk); }};
+    walk($("ld-blocks")); return tops;
+  }};
+  var group = async function (g, m) {{ set("ld-group", g); set("ld-metric", m); await tick(); return grey(); }};
+  press("g"); press("s"); await tick();
+  $("ld-show-why").checked = true; $("ld-show-why").fire("change");
+  out.broker = await group("broker", "busy");
+  out.fill = await group("broker", "fill");
+  out.runner = await group("runner", "busy");
+  out.client = await group("client", "busy");
+  loadData = {next};
+  $("ld-refresh").fire("click"); await tick(); await tick();
+  out.none = grey();
+"##,
+        next = report()
+    );
+    let out = run_with(LIVE, &old, &scenario, "figures_of_an_older_answer");
+    for view in ["broker", "fill", "runner"] {
+        let grey = out[view].as_array().unwrap();
+        let grey: Vec<&str> = grey.iter().map(|t| t.as_str().unwrap()).collect();
+        for want in ["vps", "Run time", "Hub: waiting", "Rejected orders"] {
+            assert!(
+                grey.iter().any(|t| t.contains(want)),
+                "{view}: {want} in {grey:?}"
+            );
+        }
+        for text in &grey {
+            assert!(
+                !text.contains("home") && !text.contains("box-1"),
+                "{view}: {text}"
+            );
+        }
+    }
+    let client = out["client"].to_string();
+    for want in ["Busy time by client", "Hub: waiting", "Jobs: run time"] {
+        assert!(client.contains(want), "{want}: {client}");
+    }
+    assert_eq!(out["none"], json!([]), "{out}");
+}
+
+#[test]
 fn reset_clears_the_filters_and_the_period_of_the_stats_tab_only() {
     let out = run(
         r##"

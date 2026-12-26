@@ -36,6 +36,10 @@ const ENDS: [(JobState, Option<&str>); 13] = [
     (JobState::Queued, None),
 ];
 
+fn unfinished(i: u64) -> bool {
+    i % 8 == 6
+}
+
 fn run(i: u64) -> JobRecord {
     let n = i as usize;
     let id = match i % 11 {
@@ -46,7 +50,10 @@ fn run(i: u64) -> JobRecord {
         CLIENTS[n % 3],
         &id,
         ["unit", "lint"][n / 2 % 2],
-        Timestamp(START + i * 37 % 101 * 1_000),
+        Timestamp(match unfinished(i) {
+            true => START + 200_500 + i * 7 % 13 * 1_000,
+            false => START + i * 37 % 101 * 1_000,
+        }),
     );
     let (state, reason) = ENDS[n * 5 % ENDS.len()];
     let queued = made.job.queued_at;
@@ -61,8 +68,7 @@ fn run(i: u64) -> JobRecord {
         state,
         cancel_reason: reason.map(str::to_string),
         started_at: (state != JobState::Queued).then(|| queued.plus_secs(5)),
-        finished_at: state
-            .is_final()
+        finished_at: (state.is_final() && !unfinished(i))
             .then(|| Timestamp(START + 200_000 + i * 7 % 13 * 1_000)),
         ..made.job
     };
@@ -438,7 +444,7 @@ async fn recent_gives_the_last_ended_of_what_the_reader_sees() {
         let h = Harness::start(&format!("[visibility]\nothers_orders = \"{word}\"\n"));
         let mut all = fill(&h, 60).await;
         all.retain(|r| r.job.state.is_final());
-        all.sort_by_key(|r| Reverse((r.job.finished_at, r.job.key.job.clone())));
+        all.sort_by_key(|r| Reverse((r.job.ended_at(), r.job.key.job.clone())));
         for (user, owner) in VIEWERS {
             let mut conn = h.local_hub(user).await;
             let viewer = Viewer {
@@ -455,7 +461,7 @@ async fn recent_gives_the_last_ended_of_what_the_reader_sees() {
                 let since = recent.and_then(|r| r.since);
                 let want: Vec<JobSummary> = all
                     .iter()
-                    .filter(|r| r.job.finished_at >= since)
+                    .filter(|r| since.is_none_or(|s| r.job.ended_at() >= s))
                     .filter_map(|r| seen(r, &viewer, others))
                     .filter(|(s, source, _)| {
                         same(&f.project, &s.project)

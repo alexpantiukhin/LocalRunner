@@ -582,12 +582,21 @@ async fn statistics_and_verdicts_of_a_recent_answer_are_not_awaited() {
     let (load, _) = report(&source).await;
     assert_eq!(load.brokers.len(), 2);
     assert!(load.pending.is_empty(), "{:?}", load.pending);
+    assert!(load.stale.is_empty(), "{:?}", load.stale);
     let (told, _) = verdicts(&source, "run-home").await;
     assert_eq!(judges(&told).unwrap().len(), 2);
     assert!(told.pending.is_empty(), "{:?}", told.pending);
 
     tokio::time::advance(Duration::from_secs(10)).await;
-    assert_eq!(report(&source).await.0.pending, ["office"]);
+    let (old, _) = report(&source).await;
+    assert_eq!(old.pending, ["office"]);
+    assert_eq!(old.stale, ["office"]);
+    assert_eq!(
+        (old.brokers, old.runners),
+        (load.brokers, load.runners),
+        "the figures of the older answer stay"
+    );
+    assert!(old.without_load.is_empty(), "{:?}", old.without_load);
     assert_eq!(verdicts(&source, "run-home").await.0.pending, ["office"]);
 }
 
@@ -689,6 +698,7 @@ async fn the_statistics_leave_out_and_name_a_broker_that_has_not_answered() {
     assert_eq!(names(&first), ["home"]);
     assert_eq!(first.pending, ["office"]);
     assert!(first.without_load.is_empty(), "{:?}", first.without_load);
+    assert!(first.stale.is_empty(), "{:?}", first.stale);
 
     let (_, took) = report(&source).await;
     assert_eq!(took, Duration::ZERO);

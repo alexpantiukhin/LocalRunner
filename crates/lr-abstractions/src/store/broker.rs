@@ -127,7 +127,7 @@ pub trait BrokerStore: Send + Sync {
     async fn job(&self, key: &JobKey) -> Result<Option<JobRecord>, StoreError>;
 
     /// Runs matching `filter`, newest `queued_at` first (newest finished first with
-    /// [`JobFilter::by_finish`]); `offset` and `limit` cut a part out of that order.
+    /// [`JobFilter::by_finish`], last ended first with [`JobFilter::by_end`]); `offset` and `limit` cut a part out of that order.
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError>;
 
     /// The rows of the runs [`BrokerStore::jobs`] gives for `filter`, in the same order, without

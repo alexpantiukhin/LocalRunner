@@ -32,6 +32,7 @@ fn a_row_without_the_optional_figures_parses_and_a_report_round_trips() {
         wait_ms: wait.summary(),
         without_load: vec!["old".into()],
         pending: vec!["slow".into()],
+        stale: vec!["slow".into()],
         rejected: None,
     };
     let text = serde_json::to_string(&report).unwrap();

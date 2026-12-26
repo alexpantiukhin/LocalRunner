@@ -3725,6 +3725,64 @@ fn several_awaited_brokers_are_named_in_the_plural_and_the_mark_goes_with_the_la
 }
 
 #[test]
+fn a_tap_on_the_mark_opens_its_whole_text_over_the_page_and_another_closes_it() {
+    let mut v = moved_snapshot();
+    let answered = v.clone();
+    v["queue_silent"] = serde_json::json!([
+        {"broker": "vps", "note": "still waiting for its answer", "pending": true},
+        {"broker": "vps2", "note": "still waiting for its answer", "pending": true}
+    ]);
+    let scenario = format!(
+        r##"{ONLY_ASKED_REFRESHES}
+  var open = function () {{ return ["head-wait", "f-wait"].map(function (id) {{ return $(id).classList.contains("open"); }}); }};
+  var key = function (k) {{ ($("head-wait").listeners.keydown || []).forEach(function (f) {{ f({{ key: k, preventDefault: function () {{}} }}); }}); }};
+  out.start = open();
+  out.reach = $("head-wait").tabIndex;
+  $("head-wait").fire("click");
+  out.tapped = open();
+  sources[0].onopen(); await tick();
+  out.refreshed = open();
+  $("head-wait").fire("click");
+  out.again = open();
+  key("Enter");
+  out.enter = open();
+  nextData = {answered};
+  sources[0].onopen(); await tick();
+  out.gone = open();
+  out.unreach = $("head-wait").tabIndex;
+  $("head-wait").fire("click");
+  out.empty = open();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "a_tap_on_the_mark",
+    );
+    let both = |head: bool| serde_json::json!([head, false]);
+    assert_eq!(out["start"], both(false), "{out}");
+    assert_eq!(out["reach"], 0, "{out}");
+    assert_eq!(out["tapped"], both(true), "{out}");
+    assert_eq!(out["refreshed"], both(true), "{out}");
+    assert_eq!(out["again"], both(false), "{out}");
+    assert_eq!(out["enter"], both(true), "{out}");
+    assert_eq!(out["gone"], both(false), "{out}");
+    assert_eq!(out["unreach"], -1, "{out}");
+    assert_eq!(out["empty"], both(false), "{out}");
+    let css = include_str!("../src/page.css");
+    let whole = css.lines().find(|l| l.starts_with(".await.open::after"));
+    let whole = whole.expect("a rule for the open mark");
+    for part in [
+        "content: attr(title)",
+        "position: fixed",
+        "white-space: normal",
+    ] {
+        assert!(whole.contains(part), "{whole}");
+    }
+}
+
+#[test]
 fn nothing_that_comes_and_goes_stands_above_a_grid_and_old_rows_are_only_grey() {
     let html = include_str!("../src/page.html");
     for tab in ["queue", "history"] {

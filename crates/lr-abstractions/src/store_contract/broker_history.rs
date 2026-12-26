@@ -131,6 +131,40 @@ pub async fn history_by_finish_time_keeps_a_late_finish_under_the_limit(store: &
     }
 }
 
+/// Ordered by end, a run without a finish time stands where its queue time puts it among the
+/// others, also at the edges of a page.
+pub async fn history_by_end_puts_a_run_without_a_finish_time_by_its_queue_time(
+    store: &dyn BrokerStore,
+) {
+    finished(store, "c1", "old", "check", (1, 2, 90), JobState::Passed).await;
+    finished(store, "c2", "b", "check", (10, 11, 20), JobState::Failed).await;
+    finished(store, "c1", "c", "check", (30, 31, 40), JobState::Passed).await;
+    finished(store, "c2", "d", "check", (50, 51, 40), JobState::Passed).await;
+    for (id, queued) in [("z", 60), ("a", 70), ("m", 15)] {
+        let order = intake("c1", id, "lint", at(queued));
+        store.accept(order).await.unwrap();
+    }
+    let want = ["old", "a", "z", "d", "c", "b", "m"];
+    for (offset, limit) in [
+        (0, None),
+        (0, Some(1)),
+        (0, Some(2)),
+        (1, Some(3)),
+        (2, None),
+    ] {
+        let page = JobFilter {
+            by_end: true,
+            offset,
+            limit,
+            ..JobFilter::default()
+        };
+        let rows = store.job_rows(&page).await.unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.key.job.0.as_str()).collect();
+        let cut = limit.map_or(want.len(), |l| offset + l);
+        assert_eq!(ids, want[offset..cut], "{offset} {limit:?}");
+    }
+}
+
 /// The rows alone are the rows of the runs the same filter gives, in the same order, also for a
 /// list of job ids: the runs of every client with one of them.
 pub async fn rows_are_those_of_the_runs_in_the_same_order(store: &dyn BrokerStore) {
@@ -283,13 +317,15 @@ pub async fn a_page_is_cut_and_counted_from_what_the_filter_selects(store: &dyn 
         ..base()
     }));
     for filter in filters.iter().flat_map(|f| {
-        [true, false].map(|by_finish| JobFilter {
+        [(false, false), (true, false), (false, true)].map(|(by_finish, by_end)| JobFilter {
             by_finish,
+            by_end,
             ..f.clone()
         })
     }) {
         let every = JobFilter {
             by_finish: filter.by_finish,
+            by_end: filter.by_end,
             ..base()
         };
         let mut want = store.job_rows(&every).await.unwrap();
