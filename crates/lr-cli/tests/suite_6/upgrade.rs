@@ -1424,8 +1424,8 @@ async fn a_runner_service_is_not_started_again_nor_waited_for_and_its_restart_is
     assert!(o.started.is_empty(), "no user copy: {:?}", o.started);
     let said = o.said.join("\n");
     assert!(
-        said.contains("runner r1 runs as the OS service")
-            && said.contains("asks for administrator rights"),
+        said.contains("runner r1: OS service")
+            && said.contains("starts it again after the binary is replaced (administrator rights)"),
         "{said}"
     );
     assert!(!said.contains("did not reconnect"), "{said}");
