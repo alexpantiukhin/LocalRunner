@@ -13,7 +13,9 @@ pub use crate::dashboard_model::{
     add_hub_orders, build_snapshot, build_snapshot_page, detail_of, finished_page, finished_runs,
     hub_orders, keep_last_known, HISTORY_LIMIT, ORDERS_WAIT,
 };
-use crate::dashboard_model::{assemble, available, now, number_queue, shown_queue_order};
+use crate::dashboard_model::{
+    add_newer_orders, assemble, available, now, number_queue, shown_queue_order,
+};
 use crate::dashboard_reads::{with_late_answers, Desk};
 use crate::ipc_client::IpcClient;
 use crate::load_model::build_load;
@@ -347,10 +349,12 @@ impl DataSource for HubSource {
             self.desk.lives(&names, by),
             history_slice(&reads, &names, &history, taken_at)
         );
+        let behind = lives.iter().filter(|(_, got)| got.behind);
+        let behind: Vec<String> = behind.map(|(name, _)| name.clone()).collect();
         let runs = Some((history.clone(), slice));
         let redactor = cli_redactor(&self.layout);
         let mut snap = assemble(taken_at, brokers, lives, runs, &redactor);
-        add_hub_orders(&mut snap, orders, &StatusFilter::default());
+        add_newer_orders(&mut snap, orders, &StatusFilter::default(), &behind);
         let order = shown_queue_order(&snap);
         number_queue(&mut snap, &order);
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());

@@ -659,6 +659,17 @@ fn matches(filter: &StatusFilter, s: &JobSummary) -> bool {
 /// Adds the orders of the hub the brokers did not report: those waiting in its outbox, and
 /// those of a broker that is unreachable or has not answered, marked stale (spec 9.3).
 pub fn add_hub_orders(snap: &mut DashboardSnapshot, orders: Vec<HubOrder>, filter: &StatusFilter) {
+    add_newer_orders(snap, orders, filter, &[]);
+}
+
+/// As [`add_hub_orders`], also with the orders that the answers of the brokers `behind` lack:
+/// they count as current but are older than the orders of the hub.
+pub(crate) fn add_newer_orders(
+    snap: &mut DashboardSnapshot,
+    orders: Vec<HubOrder>,
+    filter: &StatusFilter,
+    behind: &[String],
+) {
     for o in orders.into_iter().filter(|o| matches(filter, &o.summary)) {
         if snap
             .jobs
@@ -671,12 +682,14 @@ pub fn add_hub_orders(snap: &mut DashboardSnapshot, orders: Vec<HubOrder>, filte
             snap.brokers.iter().any(|s| s.name == b && s.available)
                 && !snap.queue_silent.iter().any(|s| s.broker == b)
         };
+        let live = match o.summary.state {
+            JobState::Running => DashboardList::Running,
+            _ => DashboardList::Queued,
+        };
         let (list, stale) = match (&o.broker, o.outbox) {
             (_, true) => (DashboardList::Outbox, false),
-            (Some(b), false) if !answered(b) => match o.summary.state {
-                JobState::Running => (DashboardList::Running, true),
-                _ => (DashboardList::Queued, true),
-            },
+            (Some(b), false) if !answered(b) => (live, true),
+            (Some(b), false) if behind.contains(b) => (live, false),
             _ => continue,
         };
         snap.jobs.push(DashboardJob {

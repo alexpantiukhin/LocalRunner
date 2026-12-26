@@ -254,6 +254,7 @@ pub(crate) async fn build_load(
             Some(Got {
                 value: Some(view),
                 missing: None,
+                ..
             }) => views.push((name, LoadView::clone(&view))),
             _ => without_load.push(name),
         }
