@@ -57,6 +57,8 @@ pub use keys::{
 pub use listen_addr::{ListenAddr, DEFAULT_PORT};
 pub use listener::TlsListener;
 pub use local_users::{peer_kind, LocalClient, LocalUser, LocalUsers, LOCAL_CLIENT_PREFIX};
+#[cfg(unix)]
+pub use os_unix::account_of_uid;
 pub use registry::{
     check_name, CodeRequest, JoinRequest, Registry, RegistryError, MAX_NAME_LEN, OPEN_CODE_CACHE_MS,
 };

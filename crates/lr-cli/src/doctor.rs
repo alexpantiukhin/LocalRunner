@@ -337,7 +337,8 @@ fn same_user(layout: &Layout, out: &mut Vec<Check>) {
             continue;
         };
         let allowed = crate::runner_config::allows_same_user_as_broker(&text);
-        match same_user_verdict(layout, allowed) {
+        let owner = layout.owner().map(|o| o.user.as_str());
+        match same_user_verdict_for(layout, allowed, owner) {
             Ok(None) => {}
             Ok(Some(risk)) => out.push(check(
                 label,
@@ -597,16 +598,23 @@ fn output_of(program: &str, args: &[&str]) -> Option<std::process::Output> {
     std::process::Command::new(path).args(args).output().ok()
 }
 
-fn login_entry(os: crate::os_service::Os, name: &str) -> bool {
-    lr_net::current_os_user()
-        .is_ok_and(|user| crate::os_service::runner_service::login_entry(os, &user, name))
+fn installation_user(layout: &Layout) -> Option<String> {
+    match layout.owner() {
+        Some(owner) => Some(owner.user.clone()),
+        None => lr_net::current_os_user().ok(),
+    }
 }
 
-fn linger(os: crate::os_service::Os) -> Option<bool> {
+fn login_entry(layout: &Layout, os: crate::os_service::Os, name: &str) -> bool {
+    installation_user(layout)
+        .is_some_and(|user| crate::os_service::runner_service::login_entry(os, &user, name))
+}
+
+fn linger(layout: &Layout, os: crate::os_service::Os) -> Option<bool> {
     if os != crate::os_service::Os::Linux {
         return None;
     }
-    let user = lr_net::current_os_user().ok()?;
+    let user = installation_user(layout)?;
     let out = output_of("loginctl", &["show-user", "-p", "Linger", &user])?;
     parse_linger(&String::from_utf8_lossy(&out.stdout))
 }
@@ -619,7 +627,7 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
     for name in layout.runner_names() {
         let service =
             runner_service::installed(os, &name).then(|| runner_service::running(os, &name));
-        let login = login_entry(os, &name);
+        let login = login_entry(layout, os, &name);
         let joined = layout.runner_dir(&name).join(BROKER_FILE).is_file();
         let found = AutostartFound {
             local_channel: runner_service::local_runner_refusal(os, &name, joined).is_some(),
@@ -630,7 +638,7 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
                 service.is_some(),
                 &SystemProbe,
             ),
-            linger: if login { linger(os) } else { None },
+            linger: if login { linger(layout, os) } else { None },
         };
         out.extend(autostart_check(&name, &found));
         if os == Os::Linux && found.service.is_some() {
@@ -1141,10 +1149,10 @@ fn hook_findings(
     found
 }
 
-/// The hook checks of the unmanaged runners stored in the `broker.db` of the state directory
-/// `root`, for a node whose hub does not answer.
-fn unmanaged_database_checks(root: &Path, facts: &dyn HookFacts) -> Vec<Check> {
-    let found = match crate::commands::upgrade_hooks::from_db(root) {
+/// The hook checks of the unmanaged runners stored in the `broker.db` of the broker of `layout`,
+/// for a node whose hub does not answer.
+fn unmanaged_database_checks(layout: &Layout, facts: &dyn HookFacts) -> Vec<Check> {
+    let found = match crate::commands::upgrade_hooks::from_layout_db(layout) {
         Ok(found) => found,
         Err(why) => {
             return vec![check(
@@ -1280,11 +1288,8 @@ pub fn broker_root(layout: &Layout) -> PathBuf {
 
 async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
     let Ok(client) = crate::commands::jobs::hub(layout).await else {
-        let flags = HookFlags::of_layout(layout, crate::paths::default_root().as_deref());
-        out.extend(unmanaged_database_checks(
-            &broker_root(layout),
-            &HostHookFacts { flags },
-        ));
+        let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+        out.extend(unmanaged_database_checks(layout, &HostHookFacts { flags }));
         return;
     };
     if let Ok((per, problems)) = crate::commands::read_cmd::fetch_runners(&client, None).await {
@@ -1304,7 +1309,7 @@ pub async fn runner_listing_checks(
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
-    let flags = HookFlags::of_layout(layout, crate::paths::default_root().as_deref());
+    let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
     out.extend(unmanaged_checks_in(&per, &HostHookFacts { flags }));
     out
 }

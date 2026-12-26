@@ -135,7 +135,11 @@ impl Elevator for Never {
 
 #[test]
 fn without_a_terminal_doctor_names_the_command_for_the_installation_of_the_user() {
-    let layout = Layout::owned_by("/home/alice/state".into(), "/home/alice/config".into(), None);
+    let layout = Layout::owned_by(
+        "/home/alice/state".into(),
+        "/home/alice/config".into(),
+        None,
+    );
     let mut input = std::io::Cursor::new(Vec::new());
     let mut out = Vec::new();
     let said = ask_for_rights(

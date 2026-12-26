@@ -3,14 +3,14 @@
 //! written again with their settings, and for any other a command is printed.
 
 use super::read_cmd::{fetch_runners, is_unmanaged};
-use crate::doctor::{broker_db_presence, broker_root, LocalUnmanaged};
+use crate::doctor::{broker_db_presence, LocalUnmanaged};
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::Level;
 use crate::unmanaged_hooks::{add_command, review_hooks, rewrite_hooks, HookFlags, HookState};
 use lr_proto::RunnerInfo;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const HUB_WITHIN: Duration = Duration::from_secs(20);
@@ -96,6 +96,34 @@ pub async fn first_known<F: Future<Output = Option<Vec<Registration>>>>(
     }
 }
 
+/// The state directory whose `broker.db` holds the registrations `layout` answers for: the
+/// service's when its broker is the OS service (`service`: the service is installed), else its
+/// own. `None` when there is nothing to check: the service belongs to another installation, as
+/// its `definition` tells, and this one has neither a role nor a hub that uses it.
+pub fn hooks_root(layout: &Layout, service: bool, definition: Option<&str>) -> Option<PathBuf> {
+    if !layout.broker_is_service_with(service) {
+        return Some(layout.root.clone());
+    }
+    let has_role = || {
+        !crate::init::roles(layout).is_empty()
+            || !layout.runner_names().is_empty()
+            || layout.root.join("hub.db").exists()
+    };
+    let foreign = layout.broker_service_is_foreign(true, definition);
+    (!foreign || has_role()).then(crate::paths::service_root)
+}
+
+/// The registrations in the `broker.db` that [`hooks_root`] finds for `layout` on this machine;
+/// none when there is nothing to check.
+pub fn from_layout_db(layout: &Layout) -> Result<Vec<Registration>, String> {
+    let os = Os::current();
+    let service = layout.broker_is_service();
+    let definition = service
+        .then(|| crate::os_service::broker_service_definition(os))
+        .flatten();
+    hooks_root(layout, service, definition.as_deref()).map_or(Ok(Vec::new()), |root| from_db(&root))
+}
+
 /// The registrations of the broker of `layout`: from the pool the hub lists when `hub` runs,
 /// else from `broker.db`.
 pub async fn registrations(layout: &Layout, hub: bool) -> Registrations {
@@ -105,8 +133,7 @@ pub async fn registrations(layout: &Layout, hub: bool) -> Registrations {
         client.close().await;
         from_pool(&fetched.ok()?.0)
     };
-    let root = broker_root(layout);
-    first_known(pool, || from_db(&root), hub.then_some(HUB_WITHIN)).await
+    first_known(pool, || from_layout_db(layout), hub.then_some(HUB_WITHIN)).await
 }
 
 /// Writes the outdated hook scripts of `found` again for the binary `installed` and tells what

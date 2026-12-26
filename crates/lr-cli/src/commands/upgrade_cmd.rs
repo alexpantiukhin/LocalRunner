@@ -569,7 +569,9 @@ impl Job<'_> {
         };
         if protocol_changed {
             println!("warning: the major protocol version changes");
-            println!("  upgrade the brokers, hubs and runners of other machines in the same window");
+            println!(
+                "  upgrade the brokers, hubs and runners of other machines in the same window"
+            );
             if self.own_broker_service(roles) {
                 println!(
                     "  the broker service speaks the old protocol until `localrunner broker update-service` runs"
@@ -645,7 +647,9 @@ impl Job<'_> {
                 change.path.display(),
                 self.new.text
             ));
-            roles.say("  while the hub is stopped this command puts the stages that do the same there");
+            roles.say(
+                "  while the hub is stopped this command puts the stages that do the same there",
+            );
             roles.say("  a backup stays beside the file; the change:");
             roles.say(change.diff().trim_end());
         }
@@ -830,7 +834,7 @@ impl Job<'_> {
             os,
             &installed,
             &roles.unmanaged_runners(self.running.hub).await,
-            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+            &HookFlags::of_layout(self.layout, self.layout.default_root().as_deref()),
             self.running.hub,
         );
         drop(checking);

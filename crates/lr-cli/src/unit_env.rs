@@ -3,6 +3,7 @@
 //! them is not the environment of the runner.
 
 use crate::paths::Layout;
+use lr_net::ServerIdentity;
 use lr_proto::{ControlReply, IpcChannel, RunnerControl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -52,9 +53,9 @@ pub fn systemd_environment(home: &Path, unit: &str) -> Option<BTreeMap<String, S
     Some(env)
 }
 
-/// [`systemd_environment`] of the unit that `autostart on` registers for runner `name`;
-/// `None` off Linux, without a home directory or without that unit.
-pub fn runner_unit_environment(name: &str) -> Option<BTreeMap<String, String>> {
+/// [`systemd_environment`] of the unit that `autostart on` registers for runner `name` of the
+/// user of `layout`; `None` off Linux, without a home directory or without that unit.
+pub fn runner_unit_environment(layout: &Layout, name: &str) -> Option<BTreeMap<String, String>> {
     if !cfg!(target_os = "linux") {
         return None;
     }
@@ -64,7 +65,11 @@ pub fn runner_unit_environment(name: &str) -> Option<BTreeMap<String, String>> {
         "--name".into(),
         name.into(),
     ])?;
-    systemd_environment(&crate::os_service::home_dir().ok()?, &unit)
+    let home = match layout.owner() {
+        Some(owner) => owner.home.clone(),
+        None => crate::os_service::home_dir().ok()?,
+    };
+    systemd_environment(&home, &unit)
 }
 
 fn assignment(line: &str) -> Option<(String, String)> {
@@ -117,11 +122,14 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// The environment an `env:` secret of a runner is checked against, the first of these that can
-/// be read: the running process itself (names only, asked over its control channel), the
-/// variables its systemd unit sets, this shell.
+/// be read: the running process itself (names only, asked over its control channel), nothing for
+/// a service that runs and cannot be asked, the variables its systemd unit sets, this shell.
 pub enum RunnerEnv {
     /// Names of the non-empty variables of the running runner process.
     Process(BTreeSet<String>),
+    /// The OS service of the runner runs, but its process did not answer: which variables it has
+    /// is unknown, so none is reported as missing.
+    RunningService,
     /// What the unit of the runner sets.
     Unit(BTreeMap<String, String>),
     /// The shell that runs the command: the runner is not running and has no unit.
@@ -133,6 +141,7 @@ impl RunnerEnv {
     pub fn lookup(&self, var: &str) -> Option<String> {
         match self {
             RunnerEnv::Process(names) => names.contains(var).then(|| "set".to_string()),
+            RunnerEnv::RunningService => Some("unknown".to_string()),
             RunnerEnv::Unit(map) => map.get(var).cloned(),
             RunnerEnv::Shell => std::env::var(var).ok(),
         }
@@ -144,6 +153,9 @@ impl RunnerEnv {
             RunnerEnv::Process(_) => {
                 format!("the variable {var} is not set in the runner process")
             }
+            RunnerEnv::RunningService => {
+                format!("the runner service did not say whether the variable {var} is set")
+            }
             RunnerEnv::Unit(_) => format!(
                 "the variable {var} is not set by the unit of the runner (its Environment and EnvironmentFile lines), and the runner is not running"
             ),
@@ -154,14 +166,24 @@ impl RunnerEnv {
     }
 }
 
-/// The names of the variables of the running runner `name`; `None` when it does not run, is
-/// of another user or is too old to answer.
+/// The names of the variables of the running runner `name`, which belongs to the user of
+/// `layout`; `None` when it does not run or is too old to answer.
 pub async fn process_variables(layout: &Layout, name: &str) -> Option<BTreeSet<String>> {
-    let principal = lr_net::current_os_principal().ok()?;
-    let address = layout.runner_ipc(&principal, name);
-    let c = crate::ipc_client::IpcClient::connect(&address, IpcChannel::RunnerControl)
-        .await
-        .ok()?;
+    let server = match layout.owner() {
+        Some(owner) => ServerIdentity::principal(owner.principal.clone()),
+        None => ServerIdentity::current_user().ok()?,
+    };
+    let principal = match layout.owner() {
+        Some(owner) => owner.principal.clone(),
+        None => lr_net::current_os_principal().ok()?,
+    };
+    let c = crate::ipc_client::IpcClient::connect_to(
+        &layout.runner_ipc(&principal, name),
+        IpcChannel::RunnerControl,
+        server.or_admins(),
+    )
+    .await
+    .ok()?;
     let reply = c.call::<_, ControlReply>(&RunnerControl::Environment).await;
     c.close().await;
     match reply {
@@ -170,13 +192,35 @@ pub async fn process_variables(layout: &Layout, name: &str) -> Option<BTreeSet<S
     }
 }
 
-/// The [`RunnerEnv`] of runner `name`.
-pub async fn runner_env(layout: &Layout, name: &str) -> RunnerEnv {
-    if let Some(names) = process_variables(layout, name).await {
-        return RunnerEnv::Process(names);
+fn service_runs(name: &str) -> bool {
+    use crate::os_service::autostart::Entry;
+    use crate::os_service::launch::{unmanaged_unit, SystemProbe};
+    use crate::os_service::{runner_service, Os};
+    let os = Os::current();
+    if runner_service::installed(os, name) {
+        return runner_service::running(os, name) == Some(true);
     }
-    match runner_unit_environment(name) {
+    unmanaged_unit(&Entry::Runner(Some(name.to_string())), false, &SystemProbe)
+        .is_some_and(|unit| unit.running == Some(true))
+}
+
+/// The [`RunnerEnv`] of a runner whose process did not answer: `service_runs` is whether its OS
+/// service runs, `unit` what its user unit sets.
+pub fn env_without_process(
+    service_runs: bool,
+    unit: Option<BTreeMap<String, String>>,
+) -> RunnerEnv {
+    match unit {
+        _ if service_runs => RunnerEnv::RunningService,
         Some(map) => RunnerEnv::Unit(map),
         None => RunnerEnv::Shell,
+    }
+}
+
+/// The [`RunnerEnv`] of runner `name`.
+pub async fn runner_env(layout: &Layout, name: &str) -> RunnerEnv {
+    match process_variables(layout, name).await {
+        Some(names) => RunnerEnv::Process(names),
+        None => env_without_process(service_runs(name), runner_unit_environment(layout, name)),
     }
 }
