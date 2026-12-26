@@ -918,8 +918,9 @@ pub trait HookFacts {
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Whether `<dir>/.env` sets both hook variables.
     fn env_sets_both_hooks(&self, dir: &Path) -> bool;
-    /// The non-empty lines of the file `path`, oldest first; none when the file is missing, an
-    /// error when it cannot be read.
+    /// The non-empty lines of the hook log `path`, oldest first; none when the file is missing,
+    /// an error when it cannot be read. This machine leaves the wait lines out and keeps the
+    /// last mebibyte of the others.
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>>;
 }
 
@@ -950,29 +951,38 @@ impl HookFacts for HostHookFacts {
         crate::unmanaged_hooks::env_sets_both_hooks(dir)
     }
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = match std::fs::File::open(path) {
+        use std::io::BufRead;
+        let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let cut = file.metadata()?.len().saturating_sub(HOOK_LOG_BYTES);
-        file.seek(SeekFrom::Start(cut))?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut kept = std::collections::VecDeque::new();
+        let mut size = 0;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let text = String::from_utf8_lossy(&bytes);
-        let mut lines = text.lines();
-        if cut > 0 {
-            lines.next();
+        while reader.read_until(b'\n', &mut bytes)? > 0 {
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end_matches(['\r', '\n']);
+            if !line.trim().is_empty() && !is_wait_line(line) {
+                size += line.len();
+                kept.push_back(line.to_string());
+                while size > HOOK_LOG_BYTES {
+                    size -= kept.pop_front().map_or(size, |old| old.len());
+                }
+            }
+            bytes.clear();
         }
-        Ok(lines
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_string)
-            .collect())
+        Ok(kept.into())
     }
 }
 
-const HOOK_LOG_BYTES: u64 = 1024 * 1024;
+fn is_wait_line(line: &str) -> bool {
+    line.split_once(": ")
+        .is_some_and(|(_, said)| said.starts_with(crate::commands::slot_cmd::WAITING))
+}
+
+const HOOK_LOG_BYTES: usize = 1024 * 1024;
 
 const HOOK_LOG_WINDOW_MS: u64 = 24 * 3600 * 1000;
 
@@ -1116,9 +1126,9 @@ fn hook_findings(
             )),
             Ok(lines) => {
                 let cause = lines.into_iter().find(|line| {
-                    !line.contains(crate::commands::slot_cmd::WAITING)
+                    !is_wait_line(line)
                         && crate::commands::timefmt::parse_time(line)
-                        .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
+                            .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
                 });
                 if let Some(line) = cause {
                     found.push(format!(
