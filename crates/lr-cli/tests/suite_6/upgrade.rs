@@ -723,8 +723,13 @@ fn no_line_of_the_plan_is_longer_than_120_characters() {
         plan.extend(broker_service_plan(false, no_elevate));
         plan.push(upgrade_line(Os::Linux, "box", no_elevate));
     }
-    plan.push(compose_note(&["a/compose.yml".into()]));
-    let silent = [peer("old", "ci-1", Some("0.17.2"), true)];
+    let files: Vec<PathBuf> = (1..=12)
+        .map(|i| format!("deploy/{i}/compose.yml").into())
+        .collect();
+    plan.push(compose_note(&files));
+    let silent: Vec<PoolRunner> = (1..=30)
+        .map(|i| peer(&format!("runner-{i}"), "ci-1", Some("0.17.2"), true))
+        .collect();
     plan.extend(plan_lines(&silent, "0.22.0"));
     for line in plan.iter().flat_map(|l| l.lines()) {
         assert!(line.chars().count() <= 120, "{line}");
@@ -1831,13 +1836,12 @@ fn plan_lines_name_the_runners_that_do_not_report_secret_and_variable_names() {
         peer("new", "ci-3", Some("0.21.0"), true),
         peer("gone", "ci-4", Some("0.10.0"), false),
     ];
-    let planned = plan_lines(&pool, "0.22.0").join("\n");
-    let line = planned
-        .lines()
-        .find(|l| l.contains("do not report the names of secrets and variables"))
-        .unwrap_or_else(|| panic!("{planned}"));
-    assert!(line.contains("old") && line.contains("unknown"), "{line}");
-    assert!(!line.contains("new") && !line.contains("gone"), "{line}");
+    let planned = plan_lines(&pool, "0.22.0");
+    let at = planned
+        .iter()
+        .position(|l| l.contains("do not report the names of secrets and variables"))
+        .unwrap_or_else(|| panic!("{planned:?}"));
+    assert_eq!(planned[at + 1], "  old, unknown", "{planned:?}");
     let reported = report_lines(&pool, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
     assert!(
         reported.contains("do not report the names of secrets and variables"),
