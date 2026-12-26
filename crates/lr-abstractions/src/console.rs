@@ -5,6 +5,11 @@
 /// UTF-8 only.
 pub type OemDecoder = Option<fn(&[u8]) -> String>;
 
+/// The fallback for bytes that are not UTF-8 on this platform.
+pub fn oem_decoder() -> OemDecoder {
+    None
+}
+
 /// The line as UTF-8 when all of it is valid, otherwise what `oem` reads in all of it.
 pub fn decode_line(bytes: &[u8], oem: impl Fn(&[u8]) -> String) -> String {
     let _ = oem;
