@@ -69,6 +69,7 @@ fn the_hooks_are_looked_up_in_the_database_of_the_broker_service_of_the_owner() 
     let layout = node(dir.path());
     let own = definition(&layout.root);
     assert_eq!(hooks_root(&layout, true, Some(&own)), Some(service_root()));
+    std::fs::write(layout.root.join("broker.db"), b"").unwrap();
     assert_eq!(hooks_root(&layout, true, None), Some(service_root()));
     assert_eq!(
         hooks_root(&layout, false, None),
@@ -83,6 +84,13 @@ fn an_installation_without_a_role_beside_the_service_of_another_has_no_hooks_to_
     let foreign = definition(&dir.path().join("bob"));
     let layout = node(dir.path());
     assert_eq!(hooks_root(&layout, true, Some(&foreign)), None);
+    assert_eq!(hooks_root(&layout, false, None), None, "no service at all");
+    assert_eq!(
+        hooks_root(&layout, true, None),
+        None,
+        "a service definition that names no owner"
+    );
+    assert_eq!(hooks_root(&layout, true, Some("[Service]\n")), None);
     std::fs::write(layout.root.join("hub.db"), b"").unwrap();
     assert_eq!(
         hooks_root(&layout, true, Some(&foreign)),
