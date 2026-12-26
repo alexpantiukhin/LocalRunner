@@ -28,6 +28,10 @@ pub const REPLY_WAIT: Duration = Duration::from_secs(10);
 /// How often a waiting hook says again that it waits, when nothing changed.
 pub const REPEAT: Duration = Duration::from_secs(300);
 
+/// How the hook log line of a job that only waits for its slot begins after the time and the
+/// hook: such a line reports no failure.
+pub const WAITING: &str = "localrunner: waiting for the pool of ";
+
 const SILENCE_S: u64 = HEARTBEAT_INTERVAL_S * MISSED_HEARTBEATS_OFFLINE as u64;
 
 /// What a hook prints and its exit code.
@@ -102,7 +106,7 @@ impl<'a> Hook<'a> {
             format!("; held by: {}", w.holders.join("; "))
         };
         format!(
-            "localrunner: waiting for the pool of {}: place {} of {} in the queue of this machine's broker, waited {}{holders}{reason}",
+            "{WAITING}{}: place {} of {} in the queue of this machine's broker, waited {}{holders}{reason}",
             self.name,
             w.position,
             w.of,

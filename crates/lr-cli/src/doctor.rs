@@ -979,8 +979,9 @@ const HOOK_LOG_WINDOW_MS: u64 = 24 * 3600 * 1000;
 /// One check per unmanaged runner in `infos`: whether a hook has reached the broker, whether the
 /// hook files and the `.env` lines are in place and the files are what this version writes (for
 /// the runners of this machine), and whether
-/// the hook log has lines of the last 24 hours (the hooks write it only when they refuse or
-/// fail, never on a granted or released slot; the oldest such line, the cause, is quoted);
+/// the hook log has failures of the last 24 hours (the hooks write nothing on a granted or
+/// released slot, and lines of a job that waits for the pool are not failures; the oldest
+/// failure, the cause, is quoted);
 /// `ok` when all is in place.
 pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -> Vec<Check> {
     unmanaged_checks_of(infos, true, facts)
@@ -1115,7 +1116,8 @@ fn hook_findings(
             )),
             Ok(lines) => {
                 let cause = lines.into_iter().find(|line| {
-                    crate::commands::timefmt::parse_time(line)
+                    !line.contains(crate::commands::slot_cmd::WAITING)
+                        && crate::commands::timefmt::parse_time(line)
                         .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
                 });
                 if let Some(line) = cause {
