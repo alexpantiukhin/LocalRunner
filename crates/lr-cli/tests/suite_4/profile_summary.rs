@@ -706,8 +706,8 @@ async fn the_compact_report_is_one_line_per_profile_with_the_runners_that_fit() 
     assert_eq!(
         fits_of(&two, &["home", "vps"], two_brokers()).await,
         vec![
-            "ship    fits: home/r1, vps/vps (offline) (1 do not)",
-            "unit    fits: home/r1, vps/vps (offline) (1 do not)",
+            "ship    fits: home/r1, vps/vps (offline) (1 does not)",
+            "unit    fits: home/r1, vps/vps (offline) (1 does not)",
         ]
     );
     let one: Judge = Box::new(|_, _| vec![fit("ci", &[], RunnerLiveness::Online), slot("hook")]);
