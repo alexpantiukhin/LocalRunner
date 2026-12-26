@@ -3361,7 +3361,7 @@ fn history_names_the_brokers_that_did_not_answer() {
         &format!(
             r#"{FIELDS}
   toHistory();
-  var note = function () {{ return {{ hidden: $("history-note").hidden, text: $("history-note").textContent }}; }};
+  var note = function () {{ return {{ text: $("f-wait").textContent, title: $("f-wait").title }}; }};
   out.silent = note();
   nextData = {}; sources[0].onopen(); await tick();
   out.all = note();
@@ -3370,13 +3370,13 @@ fn history_names_the_brokers_that_did_not_answer() {
         ),
         "silent_brokers",
     );
-    assert_eq!(out["silent"]["hidden"], false, "{out}");
-    let text = out["silent"]["text"].as_str().unwrap();
+    assert_eq!(out["silent"]["text"], "no answer: office", "{out}");
+    let text = out["silent"]["title"].as_str().unwrap();
     assert!(
         text.contains("office") && text.contains("no answer in 3 s"),
         "{text}"
     );
-    assert_eq!(out["all"]["hidden"], true, "{out}");
+    assert_eq!(out["all"], serde_json::json!({"text": "", "title": ""}));
 }
 
 #[test]
@@ -3643,9 +3643,11 @@ fn the_page_tells_a_broker_it_waits_for_from_one_that_gave_no_answer() {
         serde_json::json!({"offset": 40, "limit": 20, "total": 1, "partial": true});
     let scenario = format!(
         r##"{NAV}{FIELDS}{ONLY_ASKED_REFRESHES}
-  out.queue = {{ hidden: $("queue-note").hidden, text: $("queue-note").textContent }};
+  var mark = function () {{ return ["f-wait", "head-wait"].map(function (id) {{ return [$(id).textContent, $(id).title]; }}); }};
+  out.cut = $("queue-note").textContent;
+  out.queue = mark();
   toHistory();
-  out.history = $("history-note").textContent;
+  out.history = mark();
   out.pager = $("hp-text").textContent;
   nextData = {beyond};
   sources[0].onopen(); await tick();
@@ -3658,20 +3660,21 @@ fn the_page_tells_a_broker_it_waits_for_from_one_that_gave_no_answer() {
         &scenario,
         "a_broker_waited_for_and_one_without_an_answer",
     );
-    assert_eq!(out["queue"]["hidden"], false, "{out}");
-    for note in [&out["queue"]["text"], &out["history"]] {
-        let note = note.as_str().unwrap();
-        assert!(
-            note.contains("still waiting for the answer of office"),
-            "{note}"
-        );
-        assert!(
-            note.contains("no answer from: vps (broker vps did not answer)"),
-            "{note}"
-        );
+    for (tab, what) in [("queue", "orders"), ("history", "runs")] {
+        for mark in out[tab].as_array().unwrap() {
+            assert_eq!(mark[0], "waiting: office · no answer: vps", "{out}");
+            assert_eq!(
+                mark[1],
+                format!(
+                    "still waiting for the answer of office; its {what} are added when it comes \
+                     · {what} may be missing or out of date, no answer from: vps (broker vps did \
+                     not answer)"
+                ),
+                "{out}"
+            );
+        }
     }
-    let queue = out["queue"]["text"].as_str().unwrap();
-    assert!(queue.contains("shown 3 of 9 queued orders"), "{queue}");
+    assert_eq!(out["cut"], cut(9), "{out}");
     assert_eq!(
         out["pager"], "shown 2 of 1 runs, page 1 of 1 (incomplete: not every broker answered)",
         "{out}"
@@ -3680,6 +3683,78 @@ fn the_page_tells_a_broker_it_waits_for_from_one_that_gave_no_answer() {
         out["asked"], 1,
         "a list that is not complete yet does not step back: {out}"
     );
+}
+
+#[test]
+fn several_awaited_brokers_are_named_in_the_plural_and_the_mark_goes_with_the_last_one() {
+    let mut v = moved_snapshot();
+    let answered = v.clone();
+    v["queue_silent"] = serde_json::json!([
+        {"broker": "vps", "note": "still waiting for its answer", "pending": true},
+        {"broker": "vps2", "note": "still waiting for its answer", "pending": true}
+    ]);
+    let scenario = format!(
+        r##"{NAV}{ONLY_ASKED_REFRESHES}
+  var mark = function () {{ return [$("f-wait").textContent, $("f-wait").title, $("f-wait").hidden, $("head-wait").textContent]; }};
+  out.both = mark();
+  toNodes();
+  out.nodes = $("head-wait").textContent;
+  location.hash = "#tab=queue"; handlers.hashchange();
+  nextData = {answered};
+  sources[0].onopen(); await tick();
+  out.none = mark();
+"##
+    );
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        &scenario,
+        "several_awaited_brokers",
+    );
+    assert_eq!(
+        out["both"],
+        serde_json::json!([
+            "waiting: vps, vps2",
+            "still waiting for the answers of vps, vps2; their orders are added when they come",
+            false,
+            "waiting: vps, vps2"
+        ])
+    );
+    assert_eq!(out["nodes"], "", "the machines carry notes of their own");
+    assert_eq!(out["none"], serde_json::json!(["", "", false, ""]));
+}
+
+#[test]
+fn nothing_that_comes_and_goes_stands_above_a_grid_and_old_rows_are_only_grey() {
+    let html = include_str!("../src/page.html");
+    for tab in ["queue", "history"] {
+        let section = html
+            .split_once(&format!("<section id=\"tab-{tab}\""))
+            .and_then(|(_, rest)| rest.split_once("<table"))
+            .unwrap()
+            .0;
+        assert!(!section.contains("class=\"note\""), "{section}");
+        assert!(!section.contains(" hidden></p>"), "{section}");
+    }
+    let filters = html
+        .split_once("<section class=\"filters")
+        .and_then(|(_, rest)| rest.split_once("</section>"))
+        .unwrap()
+        .0;
+    let last = filters.trim_end().lines().last().unwrap();
+    assert!(last.contains("id=\"f-wait\" class=\"await\""), "{last}");
+    let css = include_str!("../src/page.css");
+    let rule = |of: &str| {
+        let found = css.lines().find(|l| l.trim_start().starts_with(of));
+        found.unwrap_or_else(|| panic!("no rule {of}"))
+    };
+    assert!(rule(".await {").contains("width: 16em"));
+    let stale = rule("tr.stale");
+    assert!(stale.contains("opacity"), "{stale}");
+    let italic = css.lines().filter(|l| l.contains("italic"));
+    for line in italic {
+        assert!(line.starts_with("tr.slot:not(.stale)"), "{line}");
+    }
 }
 
 #[test]
@@ -3815,7 +3890,7 @@ const VERDICTS_LATER: &str = r##"
   var update = function (broker) { sources[0].listeners.update({ data: JSON.stringify({ broker: broker, event: { type: "unknown" } }) }); };
   var home = { broker: "home", runner: "box-1", fits: true, state: "online" }, office = { broker: "office", runner: "mac-1", fits: false, reasons: ["busy"], state: "online" };
   var told = function (body) { routes["/api/explain/"] = { body: body }; };
-  var shown = function () { return { text: $("card-runners").text(), rows: verdicts().length, asks: explains().length }; };
+  var shown = function () { return { text: $("card-runners").text(), mark: find($("card-runners"), function (n) { return n.className === "await"; })[0].title, rows: verdicts().length, asks: explains().length }; };
   var open = async function (i) { $("queue-body").children[i].fire("click"); await tick(); $("card-tab-runners").fire("click"); await tick(); };
 "##;
 
@@ -3850,8 +3925,10 @@ fn the_verdicts_of_an_awaited_broker_are_added_when_it_answers() {
         let got = &out[step];
         assert_eq!(got["rows"], rows, "{step}: {out}");
         assert_eq!(got["asks"], asks, "{step}: {out}");
+        let mark = got["mark"].as_str().unwrap();
+        assert_eq!(mark.contains(waits), awaited, "{step}: {mark}");
         let text = got["text"].as_str().unwrap();
-        assert_eq!(text.contains(waits), awaited, "{step}: {text}");
+        assert!(!text.contains(waits), "no line above the verdicts: {text}");
     }
 }
 
@@ -3882,7 +3959,7 @@ fn verdicts_that_come_while_they_are_asked_for_or_another_card_is_open_are_not_m
     assert_eq!(out["hidden"], 2, "a hidden tab asks nothing: {out}");
     assert_eq!(out["back"]["asks"], 3, "{out}");
     assert_eq!(out["back"]["rows"], 2, "{out}");
-    let back = out["back"]["text"].as_str().unwrap();
+    let back = out["back"]["mark"].as_str().unwrap();
     assert!(back.contains("no answer from: vps"), "{back}");
 }
 

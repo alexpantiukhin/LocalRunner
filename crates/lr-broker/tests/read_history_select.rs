@@ -565,7 +565,7 @@ async fn a_small_read_costs_the_store_the_runs_it_shows_however_long_the_history
         fill(&h, runs).await;
         for (what, ask, shown) in &asks {
             let mut conn = match *what {
-                "a run of another client" => h.local_hub("dave").await,
+                "a run of another client" => h.local_hub("bob").await,
                 _ => h.local_hub("alex").await,
             };
             h.faults.given.store(0, Ordering::SeqCst);

@@ -843,6 +843,8 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
   var update = function (broker) {{ sources[0].listeners.update({{ data: JSON.stringify({{ broker: broker, event: {{ type: "unknown" }} }}) }}); }};
   press("g"); press("s"); await tick();
   out.waiting = shown();
+  var mark = function () {{ return [$("ld-wait").textContent, $("ld-wait").title, $("head-wait").textContent, $("ld-note").hidden]; }};
+  out.mark = mark();
   update("home"); await tick();
   out.other = asks().length;
   update("office"); update("office"); await tick(); await tick();
@@ -851,6 +853,7 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
   update("office"); update("office"); await tick(); await tick();
   out.answered = asks().length;
   out.full = shown();
+  out.gone = mark();
   update("office"); sources[0].onopen(); await tick();
   out.settled = asks().length;
 "##
@@ -858,10 +861,16 @@ fn a_broker_whose_statistics_are_awaited_is_named_and_asked_for_when_it_answers(
         "statistics_of_a_slow_broker",
     );
     let waiting = text(&out, "waiting");
-    assert!(
-        waiting.contains("still waiting for the answer of office"),
-        "{waiting}"
+    assert_eq!(
+        out["mark"],
+        json!([
+            "waiting: office",
+            "still waiting for the answer of office; its figures are added when it comes",
+            "waiting: office",
+            true
+        ])
     );
+    assert_eq!(out["gone"], json!(["", "", "", true]));
     assert!(waiting.contains("home"), "the rest is shown: {waiting}");
     assert_eq!(out["other"], 1, "another broker does not ask again: {out}");
     assert_eq!(out["asked"], 3, "one ask at a time, then once more: {out}");

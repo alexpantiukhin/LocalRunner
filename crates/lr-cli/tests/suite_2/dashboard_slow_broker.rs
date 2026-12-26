@@ -11,7 +11,7 @@ use lr_cli::paths::Layout;
 use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, DashboardEvent, DashboardList, DashboardSnapshot,
-    HistoryFilter, IpcChannel, IpcOpenReply, JobSummary, LoadReport, LoadView, PoolLoad,
+    HistoryFilter, HubOrder, IpcChannel, IpcOpenReply, JobSummary, LoadReport, LoadView, PoolLoad,
     ProtocolError, ProtocolErrorCode, QueueEvent, ReadReply, ReadRequest, RunLoad, RunnerFit,
     RunnerLiveness, RunnerLoad, RunningView, StatusView, PROTOCOL_VERSION,
 };
@@ -29,6 +29,7 @@ struct FakeHub {
     hiding_cards: Mutex<BTreeSet<String>>,
     asked: Mutex<Vec<(String, ReadRequest)>>,
     runs: Mutex<BTreeMap<String, u64>>,
+    orders: Mutex<Vec<HubOrder>>,
     open: watch::Sender<usize>,
     events: broadcast::Sender<DashboardEvent>,
 }
@@ -42,6 +43,7 @@ impl FakeHub {
             hiding_cards: Mutex::default(),
             asked: Mutex::default(),
             runs: Mutex::default(),
+            orders: Mutex::default(),
             open: watch::channel(0).0,
             events: broadcast::channel(16).0,
         })
@@ -67,7 +69,7 @@ impl FakeHub {
             }
             CliRequest::Orders => {
                 return CliReply::Orders {
-                    orders: Vec::new(),
+                    orders: self.orders.lock().unwrap().clone(),
                     truncated: false,
                 }
             }
@@ -504,30 +506,89 @@ async fn a_late_answer_is_announced_once_and_the_next_view_carries_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_broker_that_falls_silent_keeps_its_last_rows_marked_until_it_answers() {
+async fn an_answer_counts_as_current_for_ten_seconds_and_is_marked_old_after_them() {
     let dir = TempDir::new("slow-broker-old");
     let hub = FakeHub::new(&["office", "home"]);
     let source = source(&hub, &dir);
+    let start = Instant::now();
     let (first, took) = snap(&source, HistorySearch::default()).await;
     assert_eq!(took, Duration::ZERO);
     assert_eq!(ids(&first, false), fresh(&["run-home", "run-office"]));
 
     let _office = hub.hold("office");
+    for passed in [ANSWER_WITHIN, Duration::from_secs(9)] {
+        let (next, _) = snap(&source, HistorySearch::default()).await;
+        assert_eq!(start.elapsed(), passed);
+        assert_eq!(ids(&next, false), fresh(&["run-home", "run-office"]));
+        assert_eq!(ids(&next, true), fresh(&["done-home", "done-office"]));
+        let paging = next.history_page.unwrap();
+        assert_eq!((paging.total, paging.partial), (2, false));
+        assert!(next.queue_silent.is_empty() && next.history_silent.is_empty());
+        let office = next.runners.iter().find(|r| r.broker == "office").unwrap();
+        assert!(!office.stale && !office.pending && !office.runners.is_empty());
+        tokio::time::advance(Duration::from_secs(9) - start.elapsed()).await;
+    }
+
+    tokio::time::advance(Duration::from_secs(1)).await;
     let (next, _) = snap(&source, HistorySearch::default()).await;
     let old = |id: &str| (id.to_string(), true);
     let now = |id: &str| (id.to_string(), false);
     assert_eq!(ids(&next, false), [now("run-home"), old("run-office")]);
-    assert_eq!(
-        ids(&next, true),
-        fresh(&["done-home", "done-office"]),
-        "the history it gave last stands while it is read again"
-    );
+    assert_eq!(ids(&next, true), [now("done-home"), old("done-office")]);
     let paging = next.history_page.unwrap();
-    assert_eq!((paging.total, paging.partial), (2, false));
-    assert!(next.history_silent.is_empty());
+    assert_eq!((paging.total, paging.partial), (1, true));
     assert_eq!(awaited(&next.queue_silent), [("office", true)]);
+    assert_eq!(awaited(&next.history_silent), [("office", true)]);
     let office = next.runners.iter().find(|r| r.broker == "office").unwrap();
     assert!(office.stale && office.pending && !office.runners.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_newer_than_the_answer_that_still_counts_is_shown_from_the_hub() {
+    let dir = TempDir::new("slow-broker-newer-order");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    snap(&source, HistorySearch::default()).await;
+    let _office = hub.hold("office");
+    hub.orders.lock().unwrap().extend(
+        [
+            ("run-office", JobState::Running, "office"),
+            ("new-office", JobState::Queued, "office"),
+            ("gone-home", JobState::Queued, "home"),
+        ]
+        .map(|(job, state, broker)| HubOrder {
+            summary: summary(job.into(), state),
+            broker: Some(broker.into()),
+            outbox: false,
+            log: None,
+        }),
+    );
+    let (next, _) = snap(&source, HistorySearch::default()).await;
+    assert_eq!(
+        ids(&next, false),
+        fresh(&["new-office", "run-home", "run-office"]),
+        "home answered this view, so its answer is the newer one"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn statistics_and_verdicts_of_a_recent_answer_are_not_awaited() {
+    let dir = TempDir::new("slow-broker-recent");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    report(&source).await;
+    verdicts(&source, "run-home").await;
+    let _office = hub.hold("office");
+    let (load, _) = report(&source).await;
+    assert_eq!(load.brokers.len(), 2);
+    assert!(load.pending.is_empty(), "{:?}", load.pending);
+    let (told, _) = verdicts(&source, "run-home").await;
+    assert_eq!(judges(&told).unwrap().len(), 2);
+    assert!(told.pending.is_empty(), "{:?}", told.pending);
+
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert_eq!(report(&source).await.0.pending, ["office"]);
+    assert_eq!(verdicts(&source, "run-home").await.0.pending, ["office"]);
 }
 
 #[tokio::test(start_paused = true)]
