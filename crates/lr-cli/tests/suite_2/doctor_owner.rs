@@ -1,10 +1,12 @@
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::rights::{ask_for_rights, doctor_args, Need, Session};
-use lr_cli::commands::upgrade_hooks::hooks_root;
+use lr_cli::commands::upgrade_hooks::{hooks_root, HostServices, NodeServices};
 use lr_cli::config_edit::Elevator;
+use lr_cli::doctor::{hub_silent_checks, runner_checks, same_user_checks, HostHookFacts, Status};
 use lr_cli::os_service::Os;
 use lr_cli::paths::{owner_of, service_root, Layout, Owner};
+use lr_cli::unmanaged_hooks::{write_env, write_hooks_with, HookFlags};
 use std::path::{Path, PathBuf};
 
 fn alice(home: &Path) -> Owner {
@@ -34,6 +36,43 @@ fn definition(owner: &Path) -> String {
             owner.display()
         ),
     }
+}
+
+struct Services {
+    broker: bool,
+    definition: Option<String>,
+    root: PathBuf,
+    running: &'static [&'static str],
+}
+
+impl Services {
+    fn new(broker: bool, definition: Option<&str>) -> Services {
+        Services {
+            broker,
+            definition: definition.map(str::to_string),
+            root: service_root(),
+            running: &[],
+        }
+    }
+}
+
+impl NodeServices for Services {
+    fn broker_installed(&self) -> bool {
+        self.broker
+    }
+    fn broker_definition(&self) -> Option<String> {
+        self.definition.clone()
+    }
+    fn broker_root(&self) -> PathBuf {
+        self.root.clone()
+    }
+    fn runner_runs(&self, name: &str) -> bool {
+        self.running.contains(&name)
+    }
+}
+
+fn root_of(layout: &Layout, broker: bool, definition: Option<&str>) -> Option<PathBuf> {
+    hooks_root(layout, &Services::new(broker, definition))
 }
 
 #[test]
@@ -68,11 +107,11 @@ fn the_hooks_are_looked_up_in_the_database_of_the_broker_service_of_the_owner() 
     let dir = TempDir::new("owner-hooks");
     let layout = node(dir.path());
     let own = definition(&layout.root);
-    assert_eq!(hooks_root(&layout, true, Some(&own)), Some(service_root()));
+    assert_eq!(root_of(&layout, true, Some(&own)), Some(service_root()));
     std::fs::write(layout.root.join("broker.db"), b"").unwrap();
-    assert_eq!(hooks_root(&layout, true, None), Some(service_root()));
+    assert_eq!(root_of(&layout, true, None), Some(service_root()));
     assert_eq!(
-        hooks_root(&layout, false, None),
+        root_of(&layout, false, None),
         Some(layout.root.clone()),
         "a broker of the user keeps its database in the state directory"
     );
@@ -83,24 +122,24 @@ fn an_installation_without_a_role_beside_the_service_of_another_has_no_hooks_to_
     let dir = TempDir::new("owner-no-role");
     let foreign = definition(&dir.path().join("bob"));
     let layout = node(dir.path());
-    assert_eq!(hooks_root(&layout, true, Some(&foreign)), None);
-    assert_eq!(hooks_root(&layout, false, None), None, "no service at all");
+    assert_eq!(root_of(&layout, true, Some(&foreign)), None);
+    assert_eq!(root_of(&layout, false, None), None, "no service at all");
     assert_eq!(
-        hooks_root(&layout, true, None),
+        root_of(&layout, true, None),
         None,
         "a service definition that names no owner"
     );
-    assert_eq!(hooks_root(&layout, true, Some("[Service]\n")), None);
+    assert_eq!(root_of(&layout, true, Some("[Service]\n")), None);
     std::fs::write(layout.root.join("hub.db"), b"").unwrap();
     assert_eq!(
-        hooks_root(&layout, true, Some(&foreign)),
+        root_of(&layout, true, Some(&foreign)),
         Some(service_root()),
         "its hub uses the broker service"
     );
     std::fs::remove_file(layout.root.join("hub.db")).unwrap();
     std::fs::create_dir_all(layout.runner_dir("r1")).unwrap();
     assert_eq!(
-        hooks_root(&layout, true, Some(&foreign)),
+        root_of(&layout, true, Some(&foreign)),
         Some(service_root())
     );
 }
@@ -181,4 +220,136 @@ fn without_a_terminal_doctor_names_the_command_for_the_installation_of_the_user(
         "{said}"
     );
     assert!(!doctor_args(&layout, false).contains(&"--json".to_string()));
+}
+
+async fn service_with_an_unmanaged_runner(root: &Path, dir: &Path) {
+    use lr_abstractions::{BrokerStore, UnmanagedRow};
+    std::fs::create_dir_all(root).unwrap();
+    let store = lr_store::SqliteBrokerStore::open(&root.join("broker.db")).unwrap();
+    let row = UnmanagedRow {
+        name: "gh".into(),
+        kind: "actions".into(),
+        dir: Some(dir.display().to_string()),
+        ttl_s: 60,
+        registered_at: lr_core::Timestamp(1),
+        last_hook_at: None,
+        last_hook: None,
+        label: None,
+    };
+    store.put_unmanaged(row).await.unwrap();
+}
+
+#[tokio::test]
+async fn doctor_reports_the_hooks_registered_in_the_database_of_the_broker_service() {
+    let dir = TempDir::new("owner-service-db");
+    let layout = node(dir.path());
+    let actions = dir.path().join("actions");
+    std::fs::create_dir_all(&actions).unwrap();
+    let services = Services {
+        root: dir.path().join("service"),
+        ..Services::new(true, Some(&definition(&layout.root)))
+    };
+    service_with_an_unmanaged_runner(&services.root, &actions).await;
+    let flags = HookFlags::of_layout(&layout, layout.default_root().as_deref());
+    assert_eq!(flags.state_dir, None, "the hooks run as the owner");
+    let facts = HostHookFacts {
+        flags: flags.clone(),
+    };
+
+    let missing = hub_silent_checks(&layout, &services, &facts);
+    assert!(!missing.is_empty());
+    assert!(
+        missing
+            .iter()
+            .all(|c| c.name == "unmanaged runner gh" && c.status == Status::Warn),
+        "{missing:?}"
+    );
+
+    let exe = std::env::current_exe().unwrap();
+    let files = write_hooks_with(Os::current(), &actions, &exe, "gh", &flags).unwrap();
+    write_env(&actions, &files).unwrap();
+    let found = hub_silent_checks(&layout, &services, &facts);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].name, "unmanaged runner gh");
+    assert_eq!(found[0].status, Status::Ok, "{found:?}");
+    assert_eq!(found[0].detail, "hook files in place");
+}
+
+#[tokio::test]
+async fn doctor_is_silent_about_a_service_database_when_the_installation_has_no_role() {
+    let dir = TempDir::new("owner-service-unreadable");
+    let layout = node(dir.path());
+    let root = dir.path().join("service");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("broker.db"), "not a database, only a text").unwrap();
+    for definition in [None, Some(definition(&dir.path().join("bob")))] {
+        let services = Services {
+            root: root.clone(),
+            ..Services::new(true, definition.as_deref())
+        };
+        let found = hub_silent_checks(&layout, &services, &HostHookFacts::default());
+        assert!(found.is_empty(), "{found:?}");
+    }
+    let services = Services {
+        root,
+        ..Services::new(true, Some(&definition(&layout.root)))
+    };
+    let found = hub_silent_checks(&layout, &services, &HostHookFacts::default());
+    assert!(
+        found.iter().any(|c| c.detail.contains("were not checked")),
+        "the owner of the service is told: {found:?}"
+    );
+}
+
+#[tokio::test]
+async fn doctor_reports_no_unset_secret_for_a_runner_whose_service_runs() {
+    let dir = TempDir::new("owner-secret");
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let runner = layout.runner_dir("box450");
+    std::fs::create_dir_all(&runner).unwrap();
+    std::fs::write(
+        runner.join("runner.toml"),
+        format!(
+            "mem_mb = 1024\ncpu = 1\n{}\n[secret.token]\nenv = \"LR_SURELY_UNSET_VARIABLE\"\n",
+            crate::common::env_path_toml()
+        ),
+    )
+    .unwrap();
+    let mut services = Services::new(false, None);
+    let unset = |all: &[lr_cli::doctor::Check]| all.iter().any(|c| c.detail.contains("is not set"));
+    let stopped = runner_checks(&layout, &services).await;
+    assert!(unset(&stopped), "{stopped:?}");
+    services.running = &["box450"];
+    let running = runner_checks(&layout, &services).await;
+    assert!(!running.is_empty());
+    assert!(!unset(&running), "{running:?}");
+}
+
+#[test]
+fn a_runner_beside_the_broker_service_of_the_owner_is_not_said_to_refuse_to_start() {
+    let dir = TempDir::new("owner-no-false-fail");
+    let layout = node(dir.path());
+    let runner = layout.runner_dir("r1");
+    std::fs::create_dir_all(&runner).unwrap();
+    std::fs::write(runner.join("runner.toml"), "mem_mb = 1024\ncpu = 1\n").unwrap();
+    std::fs::write(
+        layout.config_file("policy.toml"),
+        "[listen]\naddress = \"127.0.0.1:0\"\n",
+    )
+    .unwrap();
+    let found = same_user_checks(&layout, &Services::new(true, None));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn only_doctor_takes_the_owner_of_the_state_directory() {
+    let dir = TempDir::new("owner-scope");
+    let root = default_of(dir.path());
+    std::fs::create_dir_all(&root).unwrap();
+    let plain = Layout::new(root.clone(), root.clone());
+    assert_eq!(plain.owner(), None);
+    assert_eq!(plain.of_owner(None), plain);
+    let owned = plain.of_owner(Some(alice(dir.path())));
+    assert_eq!(owned, node(dir.path()));
+    assert!(!HostServices.runner_runs("lr-surely-no-such-runner"));
 }
