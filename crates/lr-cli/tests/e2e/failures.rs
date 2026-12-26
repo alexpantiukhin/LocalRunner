@@ -4,6 +4,7 @@ use crate::support::*;
 use lr_cli::commands::jobs::hub;
 use lr_cli::commands::view::find_job;
 use lr_cli::os_service::service_run::{serve_runner, ServiceEnd};
+use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners};
 use lr_core::JobState;
 use lr_proto::{QueueEvent, ReasonCode};
@@ -258,11 +259,53 @@ async fn a_runner_stopped_by_its_service_manager_names_the_stop_as_the_cause() {
     reader.close().await;
     assert!(text.contains("cause: stop_requested at "), "{text}");
     let told = detail.and_then(|d| d.cancel_text).expect("a cause");
-    assert!(told.contains("cause: stop_requested at "), "{told}");
+    let (_, cause) = told.split_once("; ").expect("a cause after what happened");
+    let at = cause
+        .strip_prefix("cause: stop_requested at ")
+        .expect("a stop request");
+    assert!(at.len() == 24 && at.ends_with('Z'), "a UTC time: {at}");
+
+    let id = job.0.as_str();
+    for args in [vec!["explain", id], vec!["history", "show", id]] {
+        let shown = stdout_of(&layout, &dir, &args).await;
+        assert!(shown.contains(cause), "{args:?}: {shown}");
+    }
+    let explained = json_of(&layout, &dir, &["explain", id, "--json"]).await;
+    let explained_text = explained["text"].as_str().expect("a text");
+    assert!(explained_text.contains(cause), "{explained}");
+    let shown = json_of(&layout, &dir, &["history", "show", id, "--json"]).await;
+    let outcome = shown["outcome"].as_str().expect("an outcome");
+    assert!(outcome.ends_with(cause), "{shown}");
+    assert_eq!(shown["job"]["cancel_text"], told.as_str(), "{shown}");
 
     runner.stopped().await;
     hub_role.stopped().await;
     broker.stopped().await;
     drop(release);
     remove(dir).await;
+}
+
+async fn stdout_of(layout: &Layout, dir: &TempDir, args: &[&str]) -> String {
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(&layout.root)
+        .arg("--config-dir")
+        .arg(&layout.config)
+        .args(args)
+        .current_dir(dir.path())
+        .output()
+        .await
+        .expect("the binary runs");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{args:?}: {text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
+async fn json_of(layout: &Layout, dir: &TempDir, args: &[&str]) -> serde_json::Value {
+    let text = stdout_of(layout, dir, args).await;
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{args:?}: {e}: {text}"))
 }

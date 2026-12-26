@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::atomic::Ordering;
 use common::*;
 use lr_abstractions::fakes::{JobScript, StepScript, FAKE_STEP_PID};
 use lr_abstractions::{Clock, DEFAULT_CANCEL_GRACE};
@@ -175,6 +176,7 @@ struct Restart {
     rebooted: bool,
     marker_of_old_version: bool,
     note_before_the_job: bool,
+    crash_before_the_result_is_stored: bool,
 }
 
 async fn detail_after_restart(how: Restart) -> (String, lr_core::Timestamp) {
@@ -216,6 +218,14 @@ async fn detail_after_restart(how: Restart) -> (String, lr_core::Timestamp) {
         rig.process.set_boot_id("boot-b");
     }
     rig.advance(5 * SEC).await;
+    if how.crash_before_the_result_is_stored {
+        rig.fail_push.store(true, Ordering::SeqCst);
+        let (_c, crashed) = rig.start();
+        rig.settle().await;
+        crashed.abort();
+        rig.settle().await;
+        rig.fail_push.store(false, Ordering::SeqCst);
+    }
     let (_c2, _h2) = rig.start();
     let b2 = Broker::accept(&rig).await;
     let r = result_of(&b2.until_result().await);
@@ -229,6 +239,20 @@ const RESTARTED: &str = "the runner restarted while the job ran; cause: ";
 async fn a_noted_stop_request_is_the_cause_of_the_restart_with_its_time() {
     let (detail, at) = detail_after_restart(Restart {
         stop_noted: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(
+        detail,
+        format!("{RESTARTED}stop_requested at {}", lr_core::rfc3339(at))
+    );
+}
+
+#[tokio::test]
+async fn a_stop_request_survives_a_crash_before_the_result_is_stored() {
+    let (detail, at) = detail_after_restart(Restart {
+        stop_noted: true,
+        crash_before_the_result_is_stored: true,
         ..Restart::default()
     })
     .await;
