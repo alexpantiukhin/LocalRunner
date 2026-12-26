@@ -409,7 +409,7 @@ async fn each_step_output_starts_with_a_header_line_with_job_fields() {
     let first_output = events
         .iter()
         .find_map(|e| match e {
-            JobEvent::Output { index: 0, data } => Some(data.clone()),
+            JobEvent::Output { index: 0, data, .. } => Some(data.clone()),
             _ => None,
         })
         .unwrap();

@@ -1,6 +1,6 @@
 use crate::clock::Clock;
 use crate::process::{
-    mask_secrets, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, Liveness, ProcessError,
+    mask_secrets, Exceeded, JobEvent, OutputStream, JobOutcome, JobOutput, JobSpec, Liveness, ProcessError,
     ProcessInspector, ProcessRef, ProcessRunner, SpawnSpec, StepOutcome, Stop, StopSignal, Usage,
 };
 use async_trait::async_trait;
@@ -297,7 +297,13 @@ impl ProcessRunner for FakeProcessRunner {
             output.emit(JobEvent::StepProcess { index, process }).await;
             if !step_script.output.is_empty() {
                 let data = mask_secrets(&step_script.output, &secrets);
-                output.emit(JobEvent::Output { index, data }).await;
+                output
+                    .emit(JobEvent::Output {
+                        index,
+                        stream: OutputStream::Stdout,
+                        data,
+                    })
+                    .await;
             }
             let (step_state, code) = self
                 .run_step(&step_script, limit, spec.cancel_grace, &mut stop)

@@ -51,7 +51,8 @@ async fn run_phase<'s>(
         ],
     };
     let forward = Forward::new(shared, p.job.clone(), phase.ords);
-    let outcome = shared.deps.process.run_job(spec, &forward, stop).await;
+    let run = shared.deps.process.run_job(spec, &forward, stop);
+    let outcome = forward.drive(run).await;
     forward.report_rest(&outcome).await;
     (outcome, forward)
 }

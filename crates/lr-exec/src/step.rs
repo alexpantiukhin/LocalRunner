@@ -2,7 +2,8 @@ use crate::limits::{limit_exceeded, oom_exceeded};
 use crate::spawn::Spawned;
 use crate::watch::Watch;
 use lr_abstractions::{
-    Clock, Enforce, Exceeded, JobEvent, JobOutput, ResourceLimits, Sleep, Stop, StopSignal, Usage,
+    Clock, Enforce, Exceeded, JobEvent, JobOutput, OutputStream, ResourceLimits, Sleep, Stop,
+    StopSignal, Usage,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -175,7 +176,7 @@ pub(crate) async fn supervise<'a>(
     let hold_mem = limits.resources.mode == Enforce::Limit && limits.resources.mem_mb.is_some();
     let mut exceeded: Option<Exceeded> = None;
     let mut notes: Vec<u8> = Vec::new();
-    let mut pending: Option<Vec<u8>> = None;
+    let mut pending: Option<(OutputStream, Vec<u8>)> = None;
     let mut inflight: Option<Emit<'a>> = None;
     let mut tick = tokio::time::interval(POLL);
     let mut ticks: u32 = 0;
@@ -184,12 +185,16 @@ pub(crate) async fn supervise<'a>(
             break;
         }
         if pending.is_none() && !notes.is_empty() {
-            pending = Some(std::mem::take(&mut notes));
+            pending = Some((OutputStream::Note, std::mem::take(&mut notes)));
         }
         if inflight.is_none() {
-            if let Some(data) = pending.take() {
+            if let Some((stream, data)) = pending.take() {
                 if !emitter.bounded {
-                    inflight = Some(emitter.emit(JobEvent::Output { index, data }));
+                    inflight = Some(emitter.emit(JobEvent::Output {
+                        index,
+                        stream,
+                        data,
+                    }));
                 }
             }
         }
@@ -356,10 +361,10 @@ pub(crate) async fn supervise<'a>(
     }
 }
 
-fn line_open(pending: &Option<Vec<u8>>, emitted_open: bool) -> bool {
+fn line_open(pending: &Option<(OutputStream, Vec<u8>)>, emitted_open: bool) -> bool {
     pending
         .as_ref()
-        .and_then(|p| p.last())
+        .and_then(|(_, data)| data.last())
         .map_or(emitted_open, |&b| b != b'\n')
 }
 

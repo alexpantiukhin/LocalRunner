@@ -3,12 +3,24 @@
 
 /// The decoder of the OEM code page on Windows; `None` elsewhere, where output is read as
 /// UTF-8 only.
-pub type OemDecoder = Option<fn(&[u8]) -> String>;
+pub type OemDecoder = Option<Oem>;
+
+/// An OEM code page: how its bytes are read and which of them start a two-byte character.
+#[derive(Debug, Clone, Copy)]
+pub struct Oem {
+    /// The text of bytes that hold whole characters.
+    pub decode: fn(&[u8]) -> String,
+    /// Whether a byte is the first half of a two-byte character (CP932, CP936).
+    pub is_lead_byte: fn(u8) -> bool,
+}
 
 /// The fallback for bytes that are not UTF-8 on this platform.
 pub fn oem_decoder() -> OemDecoder {
     #[cfg(windows)]
-    let decoder: OemDecoder = Some(windows::oem_text);
+    let decoder: OemDecoder = Some(Oem {
+        decode: windows::oem_text,
+        is_lead_byte: windows::is_lead_byte,
+    });
     #[cfg(not(windows))]
     let decoder: OemDecoder = None;
     decoder
@@ -25,7 +37,7 @@ pub fn decode_line(bytes: &[u8], oem: impl Fn(&[u8]) -> String) -> String {
 /// Text of a system tool's output, which `sc.exe` and its neighbours print in the OEM code page.
 pub fn console_text(bytes: &[u8]) -> String {
     match oem_decoder() {
-        Some(oem) => decode_line(bytes, oem),
+        Some(oem) => decode_line(bytes, oem.decode),
         None => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
@@ -45,7 +57,13 @@ pub fn oem_bytes(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 mod windows {
-    use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_OEMCP};
+    use windows_sys::Win32::Globalization::{
+        IsDBCSLeadByteEx, MultiByteToWideChar, WideCharToMultiByte, CP_OEMCP,
+    };
+
+    pub(super) fn is_lead_byte(byte: u8) -> bool {
+        unsafe { IsDBCSLeadByteEx(CP_OEMCP, byte) != 0 }
+    }
 
     pub(super) fn oem_text(bytes: &[u8]) -> String {
         let lossy = || String::from_utf8_lossy(bytes).into_owned();

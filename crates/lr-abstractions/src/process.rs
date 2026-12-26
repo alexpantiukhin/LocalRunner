@@ -196,6 +196,18 @@ pub struct JobOutcome {
     pub exceeded: Option<Exceeded>,
 }
 
+/// The source of a piece of job output. A receiver that decodes text keeps its state per
+/// source, since the pieces of two sources arrive interleaved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OutputStream {
+    /// Standard output of a step.
+    Stdout,
+    /// Standard error of a step.
+    Stderr,
+    /// Lines localrunner itself writes, in UTF-8.
+    Note,
+}
+
 /// Progress of a running job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobEvent {
@@ -220,6 +232,8 @@ pub enum JobEvent {
     Output {
         /// Step index.
         index: usize,
+        /// Where the bytes come from.
+        stream: OutputStream,
         /// Output bytes, not necessarily UTF-8 or line aligned.
         data: Vec<u8>,
     },

@@ -3,7 +3,7 @@ use crate::log::{cancel_line, header_line, SOFT_STOP_NOT_DELIVERED};
 use crate::spawn::{spawn_step, Launch};
 use crate::step::{supervise, Emitter, Ended, Limits};
 use lr_abstractions::{
-    mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, JobStep, ProcessRef,
+    mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, OutputStream, JobSpec, JobStep, ProcessRef,
     SecretValue, StepOutcome, StopSignal, Usage,
 };
 use lr_core::{CpuHeld, JobState, StepState};
@@ -33,7 +33,14 @@ fn not_run(step: &JobStep, state: StepState) -> StepOutcome {
 impl<'a> Job<'a> {
     async fn output(&mut self, index: usize, data: Vec<u8>, stop: &mut StopSignal) {
         self.emitter
-            .send(JobEvent::Output { index, data }, stop)
+            .send(
+                JobEvent::Output {
+                    index,
+                    stream: OutputStream::Note,
+                    data,
+                },
+                stop,
+            )
             .await;
     }
 

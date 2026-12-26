@@ -44,7 +44,7 @@ pub use load::{HostLoad, LoadSample};
 pub use logsink::{Level, LogSink, Record, Role};
 pub use meter::{metric, Meter};
 pub use process::{
-    ceiling_rule, mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput,
+    ceiling_rule, mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput, OutputStream,
     JobSpec, JobStep, LimitedResource, Liveness, ProcessError, ProcessInspector, ProcessRef,
     ProcessRunner, ResourceLimits, SpawnSpec, StepOutcome, Stop, StopHandle, StopSignal, Usage,
     DEFAULT_CANCEL_GRACE, MASK,

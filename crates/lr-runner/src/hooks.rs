@@ -3,7 +3,8 @@ use crate::hooks_config::{apply_owner_env, CleanupHook, CleanupOn};
 use crate::output::Forward;
 use crate::prepare::{job_env, job_label};
 use lr_abstractions::{
-    stop_signal, JobEvent, JobOutput, JobSpec, JobStep, Level, DEFAULT_CANCEL_GRACE,
+    stop_signal, JobEvent, JobOutput, JobSpec, JobStep, Level, OutputStream,
+    DEFAULT_CANCEL_GRACE,
 };
 use lr_core::{JobId, JobState, StepSpec};
 
@@ -40,7 +41,8 @@ async fn run_hook(shared: &Shared, job: &JobId, hook: &CleanupHook, vars: &[(Str
     let forward = Forward::new(shared, job.clone(), vec![None]);
     let (_handle, signal) = stop_signal();
     let spec = hook_spec(shared, job, hook, vars);
-    let outcome = shared.deps.process.run_job(spec, &forward, signal).await;
+    let run = shared.deps.process.run_job(spec, &forward, signal);
+    let outcome = forward.drive(run).await;
     forward.report_rest(&outcome).await;
     if outcome.state == JobState::Passed {
         return;
@@ -69,6 +71,7 @@ async fn run_hook(shared: &Shared, job: &JobId, hook: &CleanupHook, vars: &[(Str
     forward
         .emit(JobEvent::Output {
             index: 0,
+            stream: OutputStream::Note,
             data: line.into_bytes(),
         })
         .await;

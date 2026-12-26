@@ -1,7 +1,7 @@
 mod common;
 
 use common::{events_bytes, fresh_file, helper_command, job, step, Helper, Links, Recorder, HANG};
-use lr_abstractions::{stop_signal, JobEvent, JobSpec, ProcessRunner, SecretValue};
+use lr_abstractions::{stop_signal, JobEvent, JobSpec, OutputStream, ProcessRunner, SecretValue};
 use lr_core::JobState;
 use lr_exec::{ExecRunner, LogWriter, Masker, SystemClock, MAX_CHUNK, MAX_LINE};
 use std::sync::Arc;
@@ -103,6 +103,26 @@ async fn secret_split_across_output_chunks_is_masked() {
         .filter(|e| matches!(e, JobEvent::Output { .. }))
         .count();
     assert!(pieces >= 2);
+}
+
+#[tokio::test]
+async fn the_events_name_the_stream_they_come_from() {
+    let (state, out) = run(job("streams", 60, vec![step("s", BOTH_STREAMS, 30)])).await;
+    assert_eq!(state, JobState::Passed);
+    let of = |wanted: OutputStream| -> String {
+        out.events()
+            .iter()
+            .filter_map(|e| match e {
+                JobEvent::Output { stream, data, .. } if *stream == wanted => {
+                    Some(String::from_utf8_lossy(data).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (stdout, stderr) = (of(OutputStream::Stdout), of(OutputStream::Stderr));
+    assert!(stdout.contains("out2") && !stdout.contains("err"), "{stdout}");
+    assert!(stderr.contains("err2") && !stderr.contains("out"), "{stderr}");
 }
 
 #[tokio::test]
