@@ -10,6 +10,7 @@ use lr_abstractions::{
 use lr_core::{JobId, Timestamp, Zone};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::any::Any;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,12 @@ impl SqliteHubStore {
         SqliteHubStore {
             db: self.db.keep_alive(guard),
         }
+    }
+
+    /// Resolves once the connection of this store is closed: after the handle was dropped and
+    /// every call still running on it has ended.
+    pub fn released(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.db.released()
     }
 
     /// The database file.
@@ -197,6 +204,22 @@ impl HubStore for SqliteHubStore {
                 let n = c.execute(
                     "UPDATE active_order SET spec_json = ?2 WHERE job_id = ?1",
                     params![job.0, spec_json],
+                )?;
+                if n == 0 {
+                    return Err(not_found(format!("active order {job}")));
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    async fn detach(&self, job: &JobId) -> Result<(), StoreError> {
+        let job = job.clone();
+        self.db
+            .run(move |c| {
+                let n = c.execute(
+                    "UPDATE active_order SET detached = 1 WHERE job_id = ?1",
+                    [&job.0],
                 )?;
                 if n == 0 {
                     return Err(not_found(format!("active order {job}")));

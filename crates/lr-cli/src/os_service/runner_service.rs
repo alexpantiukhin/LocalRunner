@@ -568,7 +568,7 @@ pub fn service_config(os: Os, name: &str) -> Option<Option<ServiceConfig>> {
     }
     #[cfg(windows)]
     {
-        read_service_config(&service_name(os, name))
+        query_service(&service_name(os, name)).map(|read| read.map(|(config, _)| config))
     }
     #[cfg(not(windows))]
     {
@@ -576,8 +576,22 @@ pub fn service_config(os: Os, name: &str) -> Option<Option<ServiceConfig>> {
     }
 }
 
+/// The display name of the installed Windows service `service`; `None` when there is none or it
+/// cannot be read, and on other systems.
+pub(super) fn display_name(service: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        query_service(service).flatten().map(|(_, name)| name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = service;
+        None
+    }
+}
+
 #[cfg(windows)]
-fn read_service_config(service: &str) -> Option<Option<ServiceConfig>> {
+fn query_service(service: &str) -> Option<Option<(ServiceConfig, String)>> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST};
     use windows_sys::Win32::System::Services::{
         CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceConfigW,
@@ -611,9 +625,13 @@ fn read_service_config(service: &str) -> Option<Option<ServiceConfig>> {
         let config = buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
         let size = (buf.len() * 8) as u32;
         let read = if QueryServiceConfigW(svc, config, size, &mut needed) != 0 {
-            text((*config).lpBinaryPathName).map(|command| ServiceConfig {
-                command,
-                account: text((*config).lpServiceStartName).unwrap_or_default(),
+            text((*config).lpBinaryPathName).map(|command| {
+                let registered = ServiceConfig {
+                    command,
+                    account: text((*config).lpServiceStartName).unwrap_or_default(),
+                };
+                let display = text((*config).lpDisplayName).unwrap_or_default();
+                (registered, display)
             })
         } else {
             None

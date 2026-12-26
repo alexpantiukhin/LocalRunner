@@ -72,6 +72,7 @@ pub fn mask_summary(mut s: JobSummary, access: Access) -> Option<JobSummary> {
             s.github_run_url = None;
             s.peak_mem_mb = None;
             s.peak_disk_mb = None;
+            s.cpu_held = None;
             s.labels = Vec::new();
             s.cancelled_by = None;
             s.priority = None;
@@ -139,7 +140,7 @@ pub fn reason_of(cancel_reason: Option<&str>) -> Option<ReasonCode> {
 }
 
 /// The explanation stored with a rejected order (`rejected_*: text`).
-fn rejection_text(row: &JobRow) -> Option<String> {
+pub(crate) fn rejection_text(row: &JobRow) -> Option<String> {
     let text = row.cancel_reason.as_deref()?;
     let Some(ReasonCode::Rejected(_)) = reason_of(Some(text)) else {
         return None;
@@ -196,6 +197,7 @@ pub fn summary_of(row: &JobRow) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: row.peak_mem_mb,
         peak_disk_mb: row.peak_disk_mb,
+        cpu_held: row.cpu_held,
         labels: Vec::new(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         zone: row.zone.as_deref().and_then(|z| z.parse().ok()),
@@ -339,6 +341,7 @@ pub(crate) fn summary_of_job(job: &Job) -> JobSummary {
         },
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: job.spec.labels.clone(),
         cancelled_by: job.cancel.as_ref().and_then(|c| c.actor()),
         zone: job.zone,

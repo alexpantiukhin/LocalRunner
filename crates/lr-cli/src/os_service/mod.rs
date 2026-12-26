@@ -176,6 +176,18 @@ pub fn service_installed(os: Os) -> bool {
     }
 }
 
+/// The definition of the installed broker service that names the installation that installed
+/// it (see [`plans::definition_owner`]): the systemd unit, the launchd plist or the display name
+/// of the Windows service; `None` when it cannot be read.
+pub fn broker_service_definition(os: Os) -> Option<String> {
+    let name = service_name(os);
+    match os {
+        Os::Windows => runner_service::display_name(name),
+        Os::Linux => std::fs::read_to_string(format!("/etc/systemd/system/{name}.service")).ok(),
+        Os::MacOs => std::fs::read_to_string(format!("/Library/LaunchDaemons/{name}.plist")).ok(),
+    }
+}
+
 /// The user an installation is for (spec 3.8): the one who ran `sudo`; for an elevated
 /// Windows process (UAC, possibly with another administrator's credentials) the user logged on
 /// to the session; else the user of this process.

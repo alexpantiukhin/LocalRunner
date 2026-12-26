@@ -1,6 +1,9 @@
 //! The `localrunner` binary's library: the composition root (`build`), the role startup
 //! (`roles`) and the commands (`commands`).
 
+#[macro_use]
+mod output;
+
 pub mod admin;
 pub mod broker_admin;
 pub mod broker_local;

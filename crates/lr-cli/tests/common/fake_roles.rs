@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
@@ -23,6 +24,25 @@ pub fn with_runner(dir: &super::TempDir) -> Layout {
     std::fs::create_dir_all(root.join("runner").join("r1")).unwrap();
     std::fs::create_dir_all(&config).unwrap();
     Layout::new(root, config)
+}
+
+/// The texts a watched file had at each step of a command.
+#[derive(Clone, Default)]
+pub struct Watch {
+    pub file: PathBuf,
+    pub texts: Arc<Mutex<Vec<(String, String)>>>,
+    /// Written to the file of this name beside the watched one when the hub is told to stop.
+    pub changed_at_stop: Option<(String, String)>,
+    /// Written to the watched file when a binary is replaced.
+    pub changed_at_replace: Option<String>,
+}
+
+impl Watch {
+    pub fn look(&self, step: &str) {
+        if let Ok(text) = std::fs::read_to_string(&self.file) {
+            self.texts.lock().unwrap().push((step.to_string(), text));
+        }
+    }
 }
 
 /// Running roles whose runners keep answering for `answers_left` probes (`usize::MAX`: they
@@ -72,6 +92,13 @@ pub struct FakeRoles {
     pub unmanaged: Registrations,
     /// Whether the registrations were asked for with a running hub.
     pub unmanaged_asked: Mutex<Vec<bool>>,
+    /// The definition of the installed broker service.
+    pub definition: Option<String>,
+    /// The environment of the shell.
+    pub env: Vec<(String, String)>,
+    /// The configuration files of the broker service; any other does not exist.
+    pub service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
+    pub watch: Watch,
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
@@ -80,6 +107,8 @@ pub struct FakeRoles {
     pub update: Mutex<Option<Update>>,
     /// The roles that answer after they were started.
     pub answering: Mutex<RunningRoles>,
+    /// The steps, in order.
+    pub steps: Mutex<Vec<Ticker>>,
 }
 
 impl FakeRoles {
@@ -121,11 +150,16 @@ impl FakeRoles {
             link_asked: AtomicUsize::new(0),
             unmanaged: Registrations::Known(Vec::new()),
             unmanaged_asked: Mutex::default(),
+            definition: None,
+            env: Vec::new(),
+            service_files: Vec::new(),
+            watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
+            steps: Mutex::default(),
         }
     }
 
@@ -178,6 +212,25 @@ impl Roles for FakeRoles {
 
     async fn dashboard_running(&self) -> bool {
         self.dashboard
+    }
+
+    fn broker_service_definition(&self) -> Option<String> {
+        self.definition.clone()
+    }
+
+    fn broker_service_file(&self, name: &str) -> std::io::Result<String> {
+        match self.service_files.iter().find(|(n, _)| n == name) {
+            Some((_, Ok(text))) => Ok(text.clone()),
+            Some((_, Err(kind))) => Err((*kind).into()),
+            None => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        self.env
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
     }
 
     async fn runner_link(&self, name: &str) -> LinkAnswer {
@@ -245,6 +298,11 @@ impl Roles for FakeRoles {
         self.said.lock().unwrap().push(line.to_string());
     }
 
+    fn step(&self, ticker: Ticker) -> Step {
+        self.steps.lock().unwrap().push(ticker);
+        Step::default()
+    }
+
     fn is_live(&self) -> bool {
         self.is_live
     }
@@ -271,6 +329,10 @@ impl Roles for FakeRoles {
 
     async fn stop_hub(&self) -> Result<bool, String> {
         self.event("stop hub");
+        self.watch.look("stop hub");
+        if let Some((name, text)) = &self.watch.changed_at_stop {
+            std::fs::write(self.watch.file.with_file_name(name), text).unwrap();
+        }
         self.hub_stops.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }

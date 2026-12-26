@@ -116,6 +116,7 @@ fn queued(broker: &str, job: &str, priority: Option<i64>, queued_at: u64) -> Das
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     };

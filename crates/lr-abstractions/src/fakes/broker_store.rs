@@ -1,9 +1,10 @@
 use super::broker_jobs::BrokerState;
 use crate::store::{
     compute_stats, Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord,
-    JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow, OrderRow, OutboxBacklog,
-    OutboxEntry, OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow,
-    RunnerState, Stats, StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
+    JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow, OrderRow,
+    OutboxBacklog, OutboxEntry, OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow,
+    Revoked, RunnerRow, RunnerState, Stats, StatsQuery, StepUpdate, StoreError, Transition,
+    UnmanagedRow,
 };
 use async_trait::async_trait;
 use lr_core::{JobId, Timestamp};
@@ -207,6 +208,11 @@ impl BrokerStore for MemoryBrokerStore {
 
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError> {
         Ok(self.lock().jobs(filter))
+    }
+
+    async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
+        let records = self.lock().jobs(filter);
+        Ok(records.into_iter().map(|r| r.job).collect())
     }
 
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {

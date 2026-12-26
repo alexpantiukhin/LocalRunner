@@ -111,22 +111,30 @@ pub async fn registrations(layout: &Layout, hub: bool) -> Registrations {
 
 /// Writes the outdated hook scripts of `found` again for the binary `installed` and tells what
 /// was done and what is left to the user; a runner whose hooks are current is not named.
-/// `given` are the directory flags of a runner whose scripts tell none.
+/// `given` are the directory flags of a runner whose scripts tell none; `hub` is whether a hub
+/// ran on this machine.
 pub fn refresh(
     os: Os,
     installed: &Path,
     found: &Registrations,
     given: &HookFlags,
+    hub: bool,
 ) -> Vec<(Level, String)> {
     let known = match found {
         Registrations::Known(known) => known,
         Registrations::Unknown(why) => {
+            let doctor = match hub {
+                true => "run `localrunner doctor` while the hub runs",
+                false => {
+                    "run `localrunner doctor` as an administrator (`localrunner doctor --elevate`)"
+                }
+            };
             return vec![(
                 Level::Warn,
                 format!(
-                    "the job hooks of unmanaged runners were not checked ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, run `localrunner doctor` while the hub runs; it names each outdated hook and the command that writes it again"
+                    "the job hooks of unmanaged runners were not checked ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, {doctor}; it names each outdated hook and the command that writes it again"
                 ),
-            )]
+            )];
         }
     };
     known

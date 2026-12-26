@@ -1,3 +1,4 @@
+use crate::cpu::CpuCount;
 use crate::guard::Reaped;
 use crate::limits::{MemoryEvidence, MemoryHold};
 use crate::mem_unix::rss_bytes;
@@ -30,6 +31,10 @@ impl Scope {
 
     fn cpu_capped(&self) -> bool {
         false
+    }
+
+    fn throttled_periods(&self) -> Option<u64> {
+        None
     }
 
     fn memory_hold(&self) -> MemoryHold {
@@ -166,6 +171,13 @@ impl Tree {
             }
         };
         Some(crate::limits::mb_of(rss_bytes(&pids)))
+    }
+
+    pub(crate) fn cpu_count(&self) -> Option<CpuCount> {
+        self.scope
+            .as_ref()?
+            .throttled_periods()
+            .map(CpuCount::Throttled)
     }
 
     pub(crate) fn refresh_memory_evidence(&self) {

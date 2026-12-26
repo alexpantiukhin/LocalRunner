@@ -2,7 +2,7 @@
 //! not touch, after it as the runners that are still on another version. Each machine runs its
 //! own `upgrade`; nothing here changes a remote node.
 
-use super::read_cmd::fetch_runners;
+use super::read_cmd::{fetch_runners, is_unmanaged};
 use super::upgrade_cmd::{Version, RECONNECT_WITHIN};
 use crate::paths::Layout;
 use lr_proto::{RunnerInfo, WireSecret};
@@ -64,10 +64,11 @@ pub fn unset(secrets: &BTreeMap<String, WireSecret>) -> Vec<(String, String)> {
 }
 
 /// The runners of the brokers the hub knows, without those of this installation named in `own`
-/// (see [`is_own`]).
+/// (see [`is_own`]) and without the unmanaged runners, which run no `localrunner` to upgrade.
 pub fn rows(infos: impl IntoIterator<Item = RunnerInfo>, own: &[String]) -> Vec<PoolRunner> {
     infos
         .into_iter()
+        .filter(|r| !is_unmanaged(r))
         .map(|r| PoolRunner {
             unset_secrets: unset(&r.caps.secrets),
             name: r.name,
@@ -146,18 +147,27 @@ pub fn unreported_names_lines(pool: &[PoolRunner]) -> Vec<String> {
     )]
 }
 
-/// The plan's lines about the other runners: who they are and that this command leaves them
-/// alone. `new` is the version being installed.
+/// The plan's lines about the other runners that are not on `new`, the version being installed:
+/// who they are and that this command leaves them alone. Empty when there are none.
 pub fn plan_lines(pool: &[PoolRunner], new: &str) -> Vec<String> {
-    if pool.is_empty() {
+    let behind = behind(pool, new);
+    if behind.is_empty() {
         return Vec::new();
     }
     let mut out = vec![format!(
         "other runners of the pool (not touched; each machine runs its own `localrunner upgrade` to {new}):"
     )];
-    out.extend(pool.iter().map(describe));
-    out.extend(unreported_names_lines(pool));
+    out.extend(behind.iter().map(describe));
+    out.extend(unreported_names_lines(&behind));
     out
+}
+
+/// The runners of `pool` that are not on version `new`.
+fn behind(pool: &[PoolRunner], new: &str) -> Vec<PoolRunner> {
+    pool.iter()
+        .filter(|r| r.version.as_deref() != Some(new))
+        .cloned()
+        .collect()
 }
 
 /// Why the version this binary is refuses to start runner `name` of `layout`, with the way out;
@@ -342,18 +352,13 @@ pub fn report_lines(
         })
         .collect();
     let mut out = Vec::new();
-    for r in pool
-        .iter()
-        .filter(|r| !restarted.iter().any(|(n, _)| is_own(r, n)))
-    {
+    let mut others = behind(pool, &new.text);
+    others.retain(|r| !restarted.iter().any(|(n, _)| is_own(r, n)));
+    for r in &others {
         let place = match r.machine.as_deref() {
             Some(machine) => format!("{} on {machine}", r.name),
             None => format!("{} (joined from another machine)", r.name),
         };
-        let current = r.version.as_deref() == Some(new.text.as_str());
-        if current {
-            continue;
-        }
         if r.kind == Kind::Container {
             out.push(format!(
                 "{place}: not updated: runs in a container, manual step (replace its image or run `localrunner upgrade --compose FILE` there)"
@@ -375,12 +380,6 @@ pub fn report_lines(
                 .into(),
         );
     }
-    let others: Vec<PoolRunner> = pool
-        .iter()
-        .filter(|r| !restarted.iter().any(|(n, _)| is_own(r, n)))
-        .filter(|r| r.version.as_deref() != Some(new.text.as_str()))
-        .cloned()
-        .collect();
     let unreported = if lr_proto::reports_names(&new.text) {
         unreported_names_lines(&others)
     } else {

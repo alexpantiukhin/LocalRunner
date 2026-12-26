@@ -12,6 +12,7 @@ mod awake;
 mod boot;
 mod clock;
 mod console;
+mod cpu;
 #[cfg(unix)]
 mod guard;
 mod job;
@@ -45,7 +46,7 @@ pub use clock::SystemClock;
 pub use console::ensure_console;
 pub use log::{cancel_line, header_line, LogWriter, MAX_LINE, SOFT_STOP_NOT_DELIVERED};
 pub use mask::Masker;
-pub use probe::{process_start, OsProcessInspector};
+pub use probe::{kill_descendants, process_start, OsProcessInspector};
 pub use runner::ExecRunner;
 pub use spawn::{os_env, MAX_CHUNK};
 

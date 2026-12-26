@@ -34,12 +34,12 @@ mod track;
 mod turns;
 
 pub use client::LOG_READ_BYTES;
-pub use deps::HubDeps;
+pub use deps::{HubDeps, UpgradeLive};
 pub use engine::{Hub, ReloadLogging, ReloadPolicy, LOCAL_BROKER};
 pub use policy::{
-    parse_hub_policy, BrokersPolicy, HubPolicy, HubPolicyError, HubRule, OnExpire, OutboxPolicy,
-    Preference, ZoneQuery,
+    parse_hub_policy, removed_key_stages, BrokersPolicy, HubPolicy, HubPolicyError, HubRule,
+    OnExpire, OutboxPolicy, Preference, ZoneQuery,
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};
-pub use removed::REMOVED_BROKER_KEYS;
+pub use removed::{Replacement, REMOVED_BROKER_KEYS};
 pub use stage::{LoadMetric, LoadStage, Stage};

@@ -4,6 +4,7 @@
 use super::stop_window::StopWindow;
 use super::{RoleArg, Switch};
 use crate::init::{self, NodeRole};
+use crate::os_service::launch::{unmanaged_unit, ServiceProbe, SystemProbe};
 use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
 use crate::os_service::runner_service::{self, RunnerServiceInputs};
 use crate::os_service::state::{named_restart_command, named_status_command};
@@ -93,6 +94,7 @@ pub fn install_service_plan_with(layout: &Layout, no_start: bool) -> Result<Vec<
         root: service_root(),
         configs: layout.config.clone(),
         user: original_user()?,
+        owner: Some(std::path::absolute(&layout.root).unwrap_or_else(|_| layout.root.clone())),
     };
     Ok(if no_start {
         plans::install_service_no_start(&inputs)
@@ -534,6 +536,15 @@ pub fn autostart(
     )
 }
 
+/// What `autostart on|off` asks about the system units localrunner did not install, and where
+/// its note about one that `off` leaves or `on` skips goes.
+pub struct Units<'a> {
+    /// The service managers of the machine.
+    pub probe: &'a dyn ServiceProbe,
+    /// Prints one note line.
+    pub say: &'a dyn Fn(&str),
+}
+
 /// `autostart` in a process whose rights are `elevated`: the broker service needs them unless
 /// `--dry-run` (spec 16.5).
 pub fn autostart_with(
@@ -544,6 +555,25 @@ pub fn autostart_with(
     dry_run: bool,
     elevated: bool,
 ) -> Result<i32, String> {
+    let units = Units {
+        probe: &SystemProbe,
+        say: &|line| println!("{line}"),
+    };
+    autostart_units(layout, switch, role, runner, dry_run, elevated, &units)
+}
+
+/// [`autostart_with`] that learns about system units from `units`: `on` refuses a named hub or
+/// runner an enabled one already starts and skips it otherwise, `off` names the one it leaves.
+#[allow(clippy::too_many_arguments)]
+pub fn autostart_units(
+    layout: &Layout,
+    switch: Switch,
+    role: Option<RoleArg>,
+    runner: Option<String>,
+    dry_run: bool,
+    elevated: bool,
+    units: &Units<'_>,
+) -> Result<i32, String> {
     let on = switch == Switch::On;
     let requested = role;
     if let Some(name) = runner {
@@ -553,14 +583,23 @@ pub fn autostart_with(
             );
         }
         crate::runner_config::check_runner_name(&name)?;
+        let who = format!("runner {name}");
+        let entry = Entry::Runner(Some(name.clone()));
+        let managed = runner_service::installed(Os::current(), &name);
+        let unit = unmanaged_unit(&entry, managed, units.probe);
         if on {
+            if let Some(unit) = &unit {
+                return Err(unit_refusal(&who, &unit.name));
+            }
             runner_may_start(layout, &name)?;
         }
-        let entry = Entry::Runner(Some(name));
         let label = entry.name();
         apply(&autostart_plan(layout, entry, on)?, dry_run).map_err(task_hint)?;
         if !dry_run {
             println!("{}", autostart_line(on, &label));
+        }
+        if let Some(unit) = unit {
+            (units.say)(&unit_left(&who, &unit.name));
         }
         return Ok(0);
     }
@@ -586,24 +625,50 @@ pub fn autostart_with(
             continue;
         }
         for entry in entries(layout, role) {
-            if let (true, Entry::Runner(runner)) = (on, &entry) {
-                let name = runner
-                    .clone()
-                    .unwrap_or_else(|| crate::roles::runner_base_name(layout, None, None));
-                let os = Os::current();
-                if runner_service::installed(os, &name) {
+            let os = Os::current();
+            let runner = match &entry {
+                Entry::Hub => None,
+                Entry::Runner(n) => Some(
+                    n.clone()
+                        .unwrap_or_else(|| crate::roles::runner_base_name(layout, None, None)),
+                ),
+            };
+            let managed = runner
+                .as_deref()
+                .is_some_and(|name| runner_service::installed(os, name));
+            let who = runner
+                .as_deref()
+                .map_or_else(|| "hub".to_string(), |name| format!("runner {name}"));
+            let unit = unmanaged_unit(&entry, managed, units.probe);
+            if on {
+                if let (Some(name), true) = (&runner, managed) {
                     println!(
-                        "runner {name}: skipped, it runs as the OS service {}",
-                        runner_service::service_name(os, &name)
+                        "{who}: skipped, it runs as the OS service {}",
+                        runner_service::service_name(os, name)
                     );
                     continue;
                 }
-                runner_may_start(layout, &name)?;
+                if let Some(unit) = &unit {
+                    if entry == Entry::Hub && requested == Some(RoleArg::Hub) {
+                        return Err(unit_refusal(&who, &unit.name));
+                    }
+                    (units.say)(&format!(
+                        "{who}: skipped, the system unit {} (not installed by localrunner) starts it",
+                        unit.name
+                    ));
+                    continue;
+                }
+                if let Some(name) = &runner {
+                    runner_may_start(layout, name)?;
+                }
             }
             let name = entry.name();
             apply(&autostart_plan(layout, entry, on)?, dry_run).map_err(task_hint)?;
             if !dry_run {
                 println!("{}", autostart_line(on, &name));
+            }
+            if let Some(unit) = unit {
+                (units.say)(&unit_left(&who, &unit.name));
             }
         }
     }
@@ -619,6 +684,21 @@ pub fn autostart_with(
         );
     }
     Ok(0)
+}
+
+fn unit_refusal(who: &str, unit: &str) -> String {
+    format!(
+        "autostart on {who}: the system unit {unit} is enabled (not installed by localrunner), \
+         and a login autostart would start {who} twice; keep the unit, or disable it first: \
+         sudo systemctl disable --now {unit}"
+    )
+}
+
+fn unit_left(who: &str, unit: &str) -> String {
+    format!(
+        "{who}: the system unit {unit} (not installed by localrunner) is left enabled; to stop it \
+         starting: sudo systemctl disable --now {unit}"
+    )
 }
 
 /// The line `autostart on|off` prints for a login entry: `on` says when it starts.
@@ -1027,10 +1107,12 @@ pub struct AutostartRow {
     pub role: String,
     /// The runner's name, else the role's.
     pub name: String,
-    /// `login`, `service` or `none`.
+    /// `login`, `service`, `unit` (a system unit localrunner did not install) or `none`.
     pub kind: String,
-    /// For a service: whether it runs now, when the manager said.
+    /// For a service or a unit: whether it runs now, when the manager said.
     pub running: Option<bool>,
+    /// For `unit`: the system unit's name.
+    pub unit: Option<String>,
 }
 
 impl AutostartRow {
@@ -1041,8 +1123,34 @@ impl AutostartRow {
             name: name.into(),
             kind: kind.into(),
             running,
+            unit: None,
         }
     }
+}
+
+/// How the OS starts `entry`, shown as `role` `name`: `service` is the runner's OS service and
+/// whether it runs, `login` whether a login entry starts it, and `probe` answers for a system
+/// unit localrunner did not install.
+pub fn autostart_row(
+    role: &str,
+    name: &str,
+    entry: &Entry,
+    service: Option<Option<bool>>,
+    login: bool,
+    probe: &dyn ServiceProbe,
+) -> AutostartRow {
+    if let Some(unit) = unmanaged_unit(entry, service.is_some(), probe) {
+        return AutostartRow {
+            unit: Some(unit.name),
+            ..AutostartRow::new(role, name, "unit", unit.running)
+        };
+    }
+    let (kind, running) = match (service, login) {
+        (Some(running), _) => ("service", running),
+        (None, true) => ("login", None),
+        _ => ("none", None),
+    };
+    AutostartRow::new(role, name, kind, running)
 }
 
 /// The lines `autostart status` prints, one per row.
@@ -1054,16 +1162,18 @@ pub fn autostart_status_lines(rows: &[AutostartRow]) -> Vec<String> {
             } else {
                 r.role.clone()
             };
+            let state = match r.running {
+                Some(true) => ", running",
+                Some(false) => ", stopped",
+                None => "",
+            };
             match r.kind.as_str() {
                 "login" => format!("{who}: on (starts at user login)"),
-                "service" => {
-                    let state = match r.running {
-                        Some(true) => ", running",
-                        Some(false) => ", stopped",
-                        None => "",
-                    };
-                    format!("{who}: on (OS service{state})")
-                }
+                "service" => format!("{who}: on (OS service{state})"),
+                "unit" => format!(
+                    "{who}: on (system unit {}{state}; not installed by localrunner)",
+                    r.unit.as_deref().unwrap_or_default()
+                ),
                 _ => format!("{who}: off"),
             }
         })
@@ -1074,13 +1184,17 @@ pub fn autostart_status_lines(rows: &[AutostartRow]) -> Vec<String> {
 pub fn autostart_status_json(rows: &[AutostartRow]) -> serde_json::Value {
     rows.iter()
         .map(|r| {
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "role": r.role,
                 "name": r.name,
                 "kind": r.kind,
                 "on": r.kind != "none",
                 "running": r.running,
-            })
+            });
+            if let Some(unit) = &r.unit {
+                row["unit"] = serde_json::Value::from(unit.as_str());
+            }
+            row
         })
         .collect::<Vec<_>>()
         .into()
@@ -1117,12 +1231,14 @@ pub fn autostart_status(layout: &Layout, role: Option<RoleArg>, json: bool) -> R
                 })
                 .flatten();
             let login = crate::os_service::runner_service::login_entry_of(os, &user, &entry);
-            let (kind, running) = match (service, login) {
-                (Some(running), _) => ("service", running),
-                (None, true) => ("login", None),
-                _ => ("none", None),
-            };
-            rows.push(AutostartRow::new(role_name, &name, kind, running));
+            rows.push(autostart_row(
+                role_name,
+                &name,
+                &entry,
+                service,
+                login,
+                &SystemProbe,
+            ));
         }
     }
     if json {

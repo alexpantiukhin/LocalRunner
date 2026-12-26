@@ -341,7 +341,7 @@ fn rule_index(doc: &DocumentMut, path: &str, name: &str) -> Result<Option<usize>
         .position(|r| r.name.as_deref() == Some(name)))
 }
 
-fn plain(value: &Value) -> Option<toml::Value> {
+pub(super) fn plain(value: &Value) -> Option<toml::Value> {
     let mut value = value.clone();
     value.decor_mut().clear();
     toml::from_str::<toml::Table>(&format!("v = {value}"))

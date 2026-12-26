@@ -130,6 +130,51 @@ pub async fn history_by_finish_time_keeps_a_late_finish_under_the_limit(store: &
     }
 }
 
+/// The rows alone are the rows of the runs the same filter gives, in the same order, also for a
+/// list of job ids: the runs of every client with one of them.
+pub async fn rows_are_those_of_the_runs_in_the_same_order(store: &dyn BrokerStore) {
+    finished(store, "c1", "a", "check", (1, 2, 90), JobState::Passed).await;
+    finished(store, "c2", "b", "check", (10, 11, 20), JobState::Failed).await;
+    finished(store, "c2", "a", "lint", (30, 31, 40), JobState::Passed).await;
+    store
+        .accept(intake("c1", "z", "lint", at(60)))
+        .await
+        .unwrap();
+    let ids = |ids: &[&str]| {
+        Some(
+            ids.iter()
+                .map(|id| lr_core::JobId(id.to_string()))
+                .collect(),
+        )
+    };
+    for (jobs, want) in [
+        (None, vec!["c1/a", "c2/a", "c2/b", "c1/z"]),
+        (ids(&["a", "z", "unknown"]), vec!["c1/a", "c2/a", "c1/z"]),
+        (ids(&[]), vec![]),
+    ] {
+        let filter = JobFilter {
+            by_finish: true,
+            jobs,
+            ..JobFilter::default()
+        };
+        let rows = store.job_rows(&filter).await.unwrap();
+        let named: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}/{}", r.key.client, r.key.job))
+            .collect();
+        assert_eq!(named, want);
+        let whole = store.jobs(&filter).await.unwrap();
+        let whole: Vec<_> = whole.into_iter().map(|r| r.job).collect();
+        assert_eq!(rows, whole);
+    }
+    let limited = JobFilter {
+        by_finish: true,
+        limit: Some(2),
+        ..JobFilter::default()
+    };
+    assert_eq!(store.job_rows(&limited).await.unwrap().len(), 2);
+}
+
 /// The window filters keep the runs that were running at some moment of it: started at or before
 /// its end and not finished before its start; a run still going overlaps, an order that never
 /// started does not.

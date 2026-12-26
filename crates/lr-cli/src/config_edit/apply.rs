@@ -203,6 +203,7 @@ fn run_shell_line(line: &str) -> Result<i32, String> {
         ("sh", vec!["-c", line])
     };
     let path = crate::os_service::programs::program_path(program)?;
+    let _pause = crate::commands::slow::pause();
     let status = std::process::Command::new(path)
         .args(args)
         .status()
@@ -529,7 +530,10 @@ pub async fn run_change(
     opts: ApplyOpts,
     elevator: &dyn Elevator,
 ) -> Result<i32, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let (mut out, mut err) = (
+        crate::commands::slow::stdout(),
+        crate::commands::slow::stderr(),
+    );
     run_change_with(
         layout, target, change, opts, elevator, &LiveRoles, &mut out, &mut err,
     )

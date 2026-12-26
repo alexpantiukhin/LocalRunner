@@ -90,6 +90,9 @@ pub struct JobRow {
     pub peak_mem_mb: Option<u64>,
     /// Peak size of the run's working and temporary directories in MB.
     pub peak_disk_mb: Option<u64>,
+    /// How long the run was at its CPU quota, as the runner reported it at the end; `None` when
+    /// it was not noticeable.
+    pub cpu_held: Option<lr_core::CpuHeld>,
     /// Zone of the runner it was granted to, relative to the client; `None` for a run granted
     /// before the broker kept it and while it waits.
     pub zone: Option<String>,
@@ -268,6 +271,9 @@ pub struct Transition {
     pub peak_mem_mb: Option<u64>,
     /// Peak disk use in MB reported with a final state, kept when `None`.
     pub peak_disk_mb: Option<u64>,
+    /// How long the run was at its CPU quota, as the runner reported it at the end; `None` when
+    /// it was not noticeable.
+    pub cpu_held: Option<lr_core::CpuHeld>,
 }
 
 impl Transition {
@@ -281,6 +287,7 @@ impl Transition {
             cancel_reason: None,
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
         }
     }
 }

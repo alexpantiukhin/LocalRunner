@@ -1,3 +1,4 @@
+use crate::cpu::CpuCount;
 use crate::limits::{job_object_hold, MemoryEvidence, MemoryHold};
 use crate::limits_windows::{apply, peak_job_mb};
 use crate::os_windows::handle_start;
@@ -5,6 +6,7 @@ use lr_abstractions::ResourceLimits;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 use tokio::process::{Child, Command};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
@@ -29,6 +31,7 @@ pub(crate) struct Tree {
     pid: u32,
     start: Option<u64>,
     hold: MemoryHold,
+    cpu_capped: bool,
 }
 
 unsafe impl Send for Tree {}
@@ -87,13 +90,15 @@ impl Tree {
             if job.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let tree = Tree {
+            let mut tree = Tree {
                 job,
                 pid,
                 start: handle_start(process),
                 hold: job_object_hold(limits),
+                cpu_capped: false,
             };
-            if apply(job, limits).is_err() || AssignProcessToJobObject(job, process) == 0 {
+            tree.cpu_capped = apply(job, limits)?;
+            if AssignProcessToJobObject(job, process) == 0 {
                 return Err(io::Error::last_os_error());
             }
             resume_threads(pid)?;
@@ -133,7 +138,7 @@ impl Tree {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    fn accounting(&self) -> Option<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
         unsafe {
             let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
             let ok = QueryInformationJobObject(
@@ -143,8 +148,18 @@ impl Tree {
                 size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
                 null_mut(),
             );
-            ok != 0 && info.ActiveProcesses == 0
+            (ok != 0).then_some(info)
         }
+    }
+
+    pub(crate) fn cpu_count(&self) -> Option<CpuCount> {
+        let info = self.cpu_capped.then(|| self.accounting()).flatten()?;
+        let ticks = u64::try_from(info.TotalUserTime + info.TotalKernelTime).ok()?;
+        Some(CpuCount::Used(Duration::from_micros(ticks / 10)))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.accounting().is_some_and(|i| i.ActiveProcesses == 0)
     }
 }
 

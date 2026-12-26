@@ -39,6 +39,7 @@ fn cancelled(name: &str) -> Final {
         detail: Some(format!("cancelled while service {name} started")),
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
     }
 }
 

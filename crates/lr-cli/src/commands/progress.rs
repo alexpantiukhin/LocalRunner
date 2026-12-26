@@ -1,6 +1,7 @@
 //! A status line rewritten in place on a terminal.
 
-const WIDTH: usize = 79;
+/// The columns a status line takes.
+pub const WIDTH: usize = 79;
 
 /// `text` written over the current line: cut to 79 columns and padded to them, so it covers a
 /// longer line before it without wrapping in a terminal of 80 columns.

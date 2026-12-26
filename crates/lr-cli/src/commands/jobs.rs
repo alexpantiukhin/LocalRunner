@@ -5,6 +5,7 @@ use super::confirm::{proceed, Console, Stdio, Strength};
 use super::log_cmd::{cli_redactor, LogPrinter};
 use super::wait_events::Place;
 use super::OrderArgs;
+use crate::broker_local::{self, BrokerLink};
 use crate::facts::{collect_github, collect_session};
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
@@ -18,6 +19,47 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+const HUB_NOT_RUNNING: &str = "the hub is not running; start it: localrunner up";
+
+/// Where `status` and `runners` read from.
+pub enum ReadSource {
+    /// The hub of the current OS user, which asks all its brokers.
+    Hub(IpcClient),
+    /// The broker of this machine, asked directly because no hub runs.
+    Broker(BrokerLink),
+}
+
+fn reads_local_broker(layout: &Layout, broker: Option<&str>) -> bool {
+    let asked = match broker {
+        Some(name) => name == "local",
+        None => {
+            let roles = crate::init::roles(layout);
+            match roles.is_empty() {
+                true => !layout.root.join("hub.db").exists(),
+                false => !roles.contains(&crate::init::NodeRole::Hub),
+            }
+        }
+    };
+    asked && crate::build::local_broker_configured(layout)
+}
+
+/// The hub, or the broker of this machine when the hub does not run and either `broker` is
+/// `local` or no broker is named and this machine has no hub.
+pub async fn read_source(layout: &Layout, broker: Option<&str>) -> Result<ReadSource, String> {
+    match hub(layout).await {
+        Ok(client) => Ok(ReadSource::Hub(client)),
+        Err(e) if e == HUB_NOT_RUNNING && reads_local_broker(layout, broker) => broker_local::open(
+            layout,
+        )
+        .await
+        .map(ReadSource::Broker)
+        .map_err(|why| {
+            format!("the hub is not running and the broker of this machine cannot be asked: {why}")
+        }),
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens the CLI channel of the current OS user's hub.
 pub async fn hub(layout: &Layout) -> Result<IpcClient, String> {
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
@@ -25,7 +67,7 @@ pub async fn hub(layout: &Layout) -> Result<IpcClient, String> {
     IpcClient::connect(&address, IpcChannel::Cli)
         .await
         .map_err(|e| match e.starts_with(&format!("{address}: ")) {
-            true => "the hub is not running; start it: localrunner up".to_string(),
+            true => HUB_NOT_RUNNING.to_string(),
             false => format!("the hub did not open its channel: {e}"),
         })
 }
@@ -70,6 +112,8 @@ pub enum Ended {
         exit_code: Option<i32>,
         /// Reason code.
         reason: Option<ReasonCode>,
+        /// How long the job was at its CPU quota, when that was noticeable.
+        cpu_held: Option<lr_core::CpuHeld>,
     },
     /// The hub refused the order.
     Rejected,
@@ -157,16 +201,20 @@ impl Ended {
 }
 
 /// Hands the output of `job` to `out` as it comes, whole lines masked by `redactor`, until the
-/// job ends; the result is the exit code for the process.
+/// job ends; the result is the exit code for the process. When the hub goes away first, `note`
+/// gets the sentence that names `localrunner wait <job>`.
 pub async fn follow(
     client: &IpcClient,
     job: &JobId,
     redactor: &Arc<Redactor>,
     out: &mut dyn FnMut(&str),
+    note: &mut dyn FnMut(&str),
 ) -> Result<i32, String> {
-    Ok(follow_to_end(client, job, redactor, out)
-        .await?
-        .process_code())
+    let ended = follow_to_end(client, job, redactor, out).await?;
+    if let Some(notice) = ended.stop_notice(job) {
+        note(&notice);
+    }
+    Ok(ended.process_code())
 }
 
 /// [`follow`], returning how the job ended.
@@ -223,6 +271,7 @@ async fn follow_to_end_with(
                 state,
                 exit_code,
                 reason,
+                cpu_held,
             } if &j == job => {
                 if let Some(line) = exit_notice(job, state, reason.as_ref(), announce) {
                     eprintln!("{line}");
@@ -231,6 +280,7 @@ async fn follow_to_end_with(
                     state,
                     exit_code,
                     reason,
+                    cpu_held,
                 });
             }
             CliReply::Rejected { code, detail } => {
@@ -272,6 +322,7 @@ pub fn ended_of(s: &lr_proto::JobSummary) -> Option<Ended> {
         state: s.state,
         exit_code: s.exit_code,
         reason: s.reason.clone(),
+        cpu_held: s.cpu_held,
     })
 }
 
@@ -336,6 +387,7 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
             state,
             exit_code,
             reason,
+            ..
         } => (
             serde_json::json!(state),
             serde_json::json!(exit_code),
@@ -347,7 +399,7 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
             serde_json::Value::Null,
         ),
     };
-    serde_json::json!({
+    let mut line = serde_json::json!({
         "job": job,
         "state": state,
         "exit_code": exit_code,
@@ -359,7 +411,15 @@ pub fn ended_json_at(job: &JobId, ended: &Ended, place: &Place) -> serde_json::V
         "platform": place.platform,
         "runner_os": place.runner_os,
         "moved": place.moved,
-    })
+    });
+    if let Ended::Exit {
+        cpu_held: Some(held),
+        ..
+    } = ended
+    {
+        line["cpu_held"] = serde_json::json!(held);
+    }
+    line
 }
 
 /// How many last lines of the log `wait` prints without `--full`.
@@ -492,7 +552,7 @@ pub async fn submit(
         intake_wait_s: intake_wait(wait, args.no_intake_check),
         dry_run: args.dry_run,
     };
-    let mut stdout = std::io::stdout();
+    let mut stdout = super::slow::stdout();
     let mut placed: Option<String> = None;
     let code = submit_on(client, req, json, &cli_redactor(layout), &mut |text| {
         let _ = stdout.write_all(text.as_bytes());
@@ -505,7 +565,7 @@ pub async fn submit(
     if code == 0 && detach && !wait && !json && !quiet {
         if let Some(job) = placed {
             let _ = write!(
-                std::io::stderr(),
+                super::slow::stderr(),
                 "{}",
                 detach_hint(&JobId(job), profile.as_deref(), &label)
             );
@@ -543,7 +603,7 @@ pub async fn submit_on(
             ));
         }
         CliReply::Submitted { job, warnings } => {
-            print_warnings(&warnings, &mut std::io::stderr());
+            print_warnings(&warnings, &mut super::slow::stderr());
             job
         }
         CliReply::DryRun {
@@ -587,7 +647,11 @@ pub async fn submit_on(
         return Ok(0);
     }
     eprintln!("job {job}");
-    follow(&client, &job, redactor, out).await.or_else(|e| {
+    follow(&client, &job, redactor, out, &mut |note| {
+        eprintln!("{note}")
+    })
+    .await
+    .or_else(|e| {
         eprintln!("error: {e}");
         Ok(EXIT_WAIT_FAILED)
     })
@@ -653,7 +717,7 @@ pub async fn wait(
     client.send(&CliRequest::Wait { job: job.clone() }).await?;
     let redactor = cli_redactor(layout);
     let place = Arc::new(std::sync::Mutex::new(Place::default()));
-    let mut stderr = std::io::stderr();
+    let mut stderr = super::slow::stderr();
     let mut tail = Tail::new(WAIT_TAIL_LINES);
     let pulse = Arc::new(super::wait_events::Pulse::default());
     let watch = {
@@ -671,7 +735,7 @@ pub async fn wait(
     };
     let got = std::cell::Cell::new(false);
     let ended = if full && !json {
-        let mut stdout = std::io::stdout();
+        let mut stdout = super::slow::stdout();
         let mut sink = super::wait_events::voiced(&pulse, |text: &str| {
             got.set(true);
             let _ = stdout.write_all(text.as_bytes());
@@ -710,7 +774,7 @@ pub async fn wait(
                 let _ = stderr.write_all(body.as_bytes());
             }
             false => {
-                let mut stdout = std::io::stdout();
+                let mut stdout = super::slow::stdout();
                 let _ = stdout.write_all(body.as_bytes());
                 let _ = stdout.flush();
             }
@@ -734,6 +798,9 @@ pub async fn wait(
     if let Some(notice) = ended.stop_notice(&job) {
         eprintln!("{notice}");
     } else if let Some(line) = place.line(&job) {
+        eprintln!("{line}");
+    }
+    if let Some(line) = cpu_note(&job, &ended) {
         eprintln!("{line}");
     }
     if matches!(
@@ -773,9 +840,9 @@ async fn replay_stored_log(
         if !full {
             tail.push(text);
         } else if json {
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = super::slow::stderr().write_all(text.as_bytes());
         } else {
-            let mut stdout = std::io::stdout();
+            let mut stdout = super::slow::stdout();
             let _ = stdout.write_all(text.as_bytes());
             let _ = stdout.flush();
         }
@@ -849,6 +916,22 @@ pub fn wait_targets(
                 .ok_or_else(|| format!("job {id} is not a job of label {l} known to the hub")),
         })
         .collect()
+}
+
+/// The line `wait` prints on stderr after the result of a job that was at its CPU quota for a
+/// noticeable time.
+pub fn cpu_note(job: &JobId, ended: &Ended) -> Option<String> {
+    let Ended::Exit {
+        cpu_held: Some(held),
+        ..
+    } = ended
+    else {
+        return None;
+    };
+    Some(format!(
+        "job {job}: {}; raise cpu in the profile or lower the parallelism",
+        held.note()
+    ))
 }
 
 /// One result line of `wait` over several jobs: job, profile (`-` when unknown), state.
@@ -992,9 +1075,13 @@ pub async fn wait_jobs(
                             Err(why) => (Err(why), Place::default()),
                         },
                     };
+                    let note = ended.as_ref().ok().and_then(|e| cpu_note(&job, e));
                     let (line, job_code) =
                         wait_result_at(&job, profile.as_deref(), ended, &place, json);
                     println!("{line}");
+                    if let Some(note) = note {
+                        eprintln!("{note}");
+                    }
                     pulse.spoke();
                     code = combined_code(code, job_code, json);
                 }

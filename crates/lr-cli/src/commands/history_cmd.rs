@@ -15,6 +15,7 @@ use lr_proto::{
     ending_words, HistoryFilter, JobDetail, JobSummary, ReadReply, ReadRequest, ReasonCode,
     WireSource, HISTORY_LIMIT_MAX,
 };
+pub use lr_proto::{is_moved, is_rejected};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -46,18 +47,9 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
         moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)).then_some(false),
+        search: None,
+        jobs: None,
     }
-}
-
-/// Whether the run was refused at intake and never started.
-pub fn is_rejected(s: &JobSummary) -> bool {
-    s.state == JobState::Cancelled && matches!(s.reason, Some(ReasonCode::Rejected(_)))
-}
-
-/// Whether the record is the one a broker closed when it gave the order back: the order was not
-/// cancelled, it continues at another broker.
-pub fn is_moved(s: &JobSummary) -> bool {
-    matches!(s.state, JobState::Cancelled | JobState::Failed) && s.reason == Some(ReasonCode::Moved)
 }
 
 /// The `finished` of every JSON: the state is final and the record is not one of an order that
@@ -381,6 +373,7 @@ pub fn show_lines_full(
     if let Some(m) = s.peak_disk_mb {
         card.row("peak disk", format!("{m} MB"));
     }
+    card.row_opt("cpu", s.cpu_held.map(|h| h.note()));
     card.row_opt("github", d.github_run_url.clone());
     card.row_opt("outcome", ending_words(d));
     card.row_opt("moved", way_text(moved_from, broker));

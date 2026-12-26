@@ -1082,6 +1082,7 @@
       ["Timeout", s.timeout_s && !(j.needs || []).length ? dur(s.timeout_s * 1000) : null],
       ["Broker", j.broker], [isRejected(s) ? "Rejected because" : "Waiting because", d.wait_reason], ["Queued", when(s.queued_at)], ["Exit code", s.exit_code], ["Outcome", j.ending], ["Moved", movesText(j)],
       ["Peak memory", s.peak_mem_mb != null ? s.peak_mem_mb + " MB" : null], ["Peak disk", s.peak_disk_mb != null ? s.peak_disk_mb + " MB" : null],
+      ["CPU quota", s.cpu_held ? "reached (" + s.cpu_held.cores + (s.cpu_held.cores === 1 ? " core" : " cores") + ") for " + dur(s.cpu_held.held_ms) + " of " + dur(s.cpu_held.run_ms) : null],
       ["Secrets", (d.secrets || []).join(", ")]];
     var dl = $("card-fields");
     dl.replaceChildren();

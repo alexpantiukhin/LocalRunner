@@ -1,14 +1,14 @@
 use crate::agent::Shared;
 use crate::hooks_config::apply_owner_env;
 use crate::job::{skip_steps, Final};
-use crate::limits::{exceeded_detail, job_limits, mode};
+use crate::limits::{cpu_line, exceeded_detail, job_limits, mode};
 use crate::output::Forward;
 use crate::prepare::{job_temp, Prepared};
 use crate::source::{plan_source, SourcePlan};
 use lr_abstractions::{
     CacheKey, Enforce, JobOutcome, JobSpec, JobStep, Level, StopSignal, Usage, DEFAULT_CANCEL_GRACE,
 };
-use lr_core::JobState;
+use lr_core::{CpuHeld, JobState};
 use lr_proto::{ReasonCode, WireCode};
 use std::path::{Path, PathBuf};
 
@@ -20,12 +20,12 @@ struct Phase<'a> {
     env: &'a [(String, String)],
 }
 
-async fn run_phase(
-    shared: &Shared,
+async fn run_phase<'s>(
+    shared: &'s Shared,
     p: &Prepared<'_>,
     phase: Phase<'_>,
     stop: StopSignal,
-) -> (JobOutcome, bool) {
+) -> (JobOutcome, Forward<'s>) {
     let mut dirs = Vec::new();
     if !matches!(p.spec.code, WireCode::WorkTree { .. }) {
         dirs.push(phase.cwd.to_path_buf());
@@ -53,13 +53,24 @@ async fn run_phase(
     let forward = Forward::new(shared, p.job.clone(), phase.ords);
     let outcome = shared.deps.process.run_job(spec, &forward, stop).await;
     forward.report_rest(&outcome).await;
-    let full = forward.ran_out_of_disk();
-    (outcome, full)
+    (outcome, forward)
 }
 
 fn merge_peaks(into: &mut Usage, from: &Usage) {
     into.peak_mem_mb = into.peak_mem_mb.max(from.peak_mem_mb);
     into.peak_disk_mb = into.peak_disk_mb.max(from.peak_disk_mb);
+    into.cpu_held = CpuHeld::add(into.cpu_held, from.cpu_held);
+}
+
+/// Judges the time at the CPU quota of the whole job: one worth reporting ends the log with a
+/// line, after the last step that ran; any other is dropped.
+async fn report_cpu(peaks: &mut Usage, out: &JobOutcome, log: &Forward<'_>) {
+    peaks.cpu_held = peaks.cpu_held.filter(CpuHeld::noticeable);
+    if let Some(held) = &peaks.cpu_held {
+        let last = out.steps.iter().rposition(|s| s.started_at.is_some());
+        log.line(last.unwrap_or(0), &cpu_line(held, cfg!(windows)))
+            .await;
+    }
 }
 
 fn final_of(
@@ -87,6 +98,7 @@ fn final_of(
         detail,
         peak_mem_mb: peaks.peak_mem_mb,
         peak_disk_mb: peaks.peak_disk_mb,
+        cpu_held: peaks.cpu_held.map(Box::new),
     }
 }
 
@@ -243,9 +255,39 @@ pub(crate) async fn run_phases(shared: &Shared, p: Prepared<'_>, stop: StopSigna
         cwd: &plan.job_cwd,
         env: &env,
     };
-    let (out, disk_full) = run_phase(shared, &p, phase, stop).await;
+    let (out, forward) = run_phase(shared, &p, phase, stop).await;
+    let disk_full = forward.ran_out_of_disk();
     merge_peaks(&mut peaks, &out.usage);
+    report_cpu(&mut peaks, &out, &forward).await;
     cleanup.run().await;
     let enforce = mode(spec.limits.as_ref(), &shared.job_settings());
     final_of(&out, &peaks, None, disk_full, enforce)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage(held_ms: u64, run_ms: u64) -> Usage {
+        Usage {
+            cpu_held: Some(CpuHeld {
+                held_ms,
+                run_ms,
+                cores: 2.0,
+            }),
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn the_phases_of_a_job_add_up_their_time_at_the_quota() {
+        let mut all = Usage::default();
+        merge_peaks(&mut all, &usage(600, 5_000));
+        merge_peaks(&mut all, &usage(700, 6_000));
+        merge_peaks(&mut all, &Usage::default());
+        assert_eq!(all.cpu_held, usage(1_300, 11_000).cpu_held);
+        assert!(all.cpu_held.unwrap().noticeable());
+        merge_peaks(&mut all, &usage(0, 60_000));
+        assert!(!all.cpu_held.unwrap().noticeable());
+    }
 }

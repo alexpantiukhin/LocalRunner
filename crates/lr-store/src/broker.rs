@@ -3,13 +3,14 @@ use crate::outbox::{self, RESULTS};
 use crate::{job_read, job_write, logs, prune, registry, schema};
 use async_trait::async_trait;
 use lr_abstractions::{
-    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobSpecRow,
-    Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind,
-    Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState, Stats,
-    StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
+    Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord, JobRow,
+    JobSpecRow, Join, JoinCodeRow, LogAppend, MachineRow, OrderRow, OutboxBacklog, OutboxEntry,
+    OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState,
+    Stats, StatsQuery, StepUpdate, StoreError, Transition, UnmanagedRow,
 };
 use lr_core::{JobId, Timestamp};
 use std::any::Any;
+use std::future::Future;
 use std::path::Path;
 
 /// `broker.db` with `logs/` next to it (spec 14), on SQLite: WAL, foreign keys, one connection
@@ -65,6 +66,12 @@ impl SqliteBrokerStore {
         SqliteBrokerStore {
             db: self.db.keep_alive(guard),
         }
+    }
+
+    /// Resolves once the connection of this store is closed: after the handle was dropped and
+    /// every call still running on it has ended.
+    pub fn released(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.db.released()
     }
 
     /// The database file.
@@ -200,6 +207,13 @@ impl BrokerStore for SqliteBrokerStore {
         let filter = filter.clone();
         self.db
             .run(move |c| read(c, |c| job_read::jobs(c, &filter)))
+            .await
+    }
+
+    async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
+        let filter = filter.clone();
+        self.db
+            .run(move |c| read(c, |c| job_read::job_rows(c, &filter)))
             .await
     }
 

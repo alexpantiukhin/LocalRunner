@@ -170,6 +170,7 @@ async fn a_runner_that_failed_on_disk_takes_no_order_until_it_reports_free_space
         reason: Some(ReasonCode::DiskInsufficient),
         detail: None,
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     }))
@@ -225,6 +226,7 @@ fn out_of_disk(job: &str, seq: u64) -> RunnerToBroker {
         reason: Some(ReasonCode::DiskInsufficient),
         detail: Some("needs 5 GB, 1 GB free".into()),
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     })

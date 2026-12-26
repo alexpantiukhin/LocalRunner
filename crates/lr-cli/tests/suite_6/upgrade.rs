@@ -1,8 +1,9 @@
-use crate::common::fake_roles::{with_runner, FakeRoles, Update, LIVE_END};
+use crate::common::fake_roles::{with_runner, FakeRoles, Update, Watch, LIVE_END};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 #[cfg(unix)]
 use lr_cli::commands::down_cmd::{IpcRoles, Roles};
+use lr_cli::commands::slow::Ticker;
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_cmd::RECONNECT_WITHIN;
 use lr_cli::commands::upgrade_cmd::{
@@ -116,10 +117,15 @@ struct Recorder {
     applied: Mutex<Vec<String>>,
     fail: bool,
     events: Arc<Mutex<Vec<String>>>,
+    watch: Watch,
 }
 
 impl System for Recorder {
     fn apply(&self, action: &Action) -> Result<(), String> {
+        self.watch.look("replace");
+        if let Some(text) = &self.watch.changed_at_replace {
+            std::fs::write(&self.watch.file, text).unwrap();
+        }
         self.applied.lock().unwrap().push(action.to_string());
         self.events.lock().unwrap().push("replace".into());
         match self.fail {
@@ -165,6 +171,57 @@ struct Case {
     starts_answer: bool,
     update: Option<Update>,
     events: Arc<Mutex<Vec<String>>>,
+    owner: Owner,
+    env: Vec<(String, String)>,
+    /// Configuration files, by path under the configuration directory.
+    files: Vec<(&'static str, String)>,
+    recorded_roles: &'static str,
+    service_files: Vec<(String, Result<String, std::io::ErrorKind>)>,
+    changed_at_stop: Option<(String, String)>,
+    changed_at_replace: Option<String>,
+    #[cfg(unix)]
+    closed_config: bool,
+    dir: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Unknown,
+    This,
+    Another,
+}
+
+fn service_definition(owner: Owner, layout: &lr_cli::paths::Layout) -> Option<String> {
+    let state = match owner {
+        Owner::Unknown => return None,
+        Owner::This => layout.root.clone(),
+        Owner::Another => layout.root.join("another"),
+    };
+    Some(definition_naming(state))
+}
+
+fn definition_naming(state: PathBuf) -> String {
+    let os = Os::current();
+    let plan =
+        lr_cli::os_service::plans::install_service(&lr_cli::os_service::plans::ServiceInputs {
+            os,
+            exe: "localrunner".into(),
+            binary: "service/localrunner".into(),
+            root: "service".into(),
+            configs: state.clone(),
+            user: "alex".into(),
+            owner: Some(state),
+        });
+    plan.into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            Action::Run { args, .. } if args.first().is_some_and(|w| w == "create") => {
+                let at = args.iter().position(|w| w == "DisplayName=")?;
+                args.get(at + 1).cloned()
+            }
+            _ => None,
+        })
+        .unwrap()
 }
 
 struct Outcome {
@@ -184,8 +241,13 @@ struct Outcome {
     dashboard_starts: usize,
     started_from: Vec<std::path::PathBuf>,
     lived: Vec<String>,
+    steps: Vec<String>,
+    tickers: Vec<Ticker>,
     events: Vec<String>,
     unmanaged_asked: Vec<bool>,
+    policy_at: Vec<(String, String)>,
+    /// The files of the configuration directory after the run.
+    left: Vec<(String, String)>,
 }
 
 async fn run(case: Case) -> Outcome {
@@ -194,8 +256,30 @@ async fn run(case: Case) -> Outcome {
     for name in &case.running.runners {
         std::fs::create_dir_all(layout.runner_dir(name)).unwrap();
     }
+    for (name, text) in &case.files {
+        put(&layout.config.join(name), text);
+    }
+    if !case.recorded_roles.is_empty() {
+        put(
+            &layout.root.join(lr_cli::init::ROLES_FILE),
+            case.recorded_roles,
+        );
+    }
+    #[cfg(unix)]
+    let _closed = case
+        .closed_config
+        .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.env = case.env.clone();
+    roles.service_files = case.service_files.clone();
+    roles.watch = Watch {
+        file: layout.config_file("hub-policy.toml"),
+        texts: Arc::default(),
+        changed_at_stop: case.changed_at_stop.clone(),
+        changed_at_replace: case.changed_at_replace.clone(),
+    };
+    roles.definition = service_definition(case.owner, &layout);
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
@@ -223,11 +307,13 @@ async fn run(case: Case) -> Outcome {
     let system = Recorder {
         fail: case.copy_fails,
         events: roles.events.clone(),
+        watch: roles.watch.clone(),
         ..Recorder::default()
     };
     let started = Mutex::new(Vec::new());
     let start = |argv: &[String]| -> std::io::Result<u32> {
         started.lock().unwrap().push(argv.to_vec());
+        roles.watch.look(&format!("start {}", argv[0]));
         let mut events = roles.events.lock().unwrap();
         events.push(format!("start {}", argv[0]));
         if case.starts_answer {
@@ -243,7 +329,7 @@ async fn run(case: Case) -> Outcome {
     let (old, new) = (case.old.map(v), v(case.new));
     let job = Job {
         layout: &layout,
-        dir: Path::new("bin"),
+        dir: &case.dir,
         exe: Path::new("new/localrunner"),
         old: old.as_ref(),
         new: &new,
@@ -281,11 +367,23 @@ async fn run(case: Case) -> Outcome {
     let out = String::from_utf8_lossy(&out).into_owned();
     let service_starts = roles.service_starts.lock().unwrap().clone();
     let lived = roles.lived.lock().unwrap().clone();
+    let tickers = roles.steps.lock().unwrap().clone();
+    let steps = tickers.iter().map(|t| t.name().to_string()).collect();
     let mut events = roles.events.lock().unwrap().clone();
     events.dedup();
     let started_from = roles.started_from.lock().unwrap().clone();
     let unmanaged_asked = roles.unmanaged_asked.lock().unwrap().clone();
+    let policy_at = roles.watch.texts.lock().unwrap().clone();
+    let left = names_in(&layout.config)
+        .into_iter()
+        .map(|name| {
+            let text = std::fs::read_to_string(layout.config.join(&name)).unwrap_or_default();
+            (name, text)
+        })
+        .collect();
     Outcome {
+        policy_at,
+        left,
         unmanaged_asked,
         started_from,
         result,
@@ -300,6 +398,8 @@ async fn run(case: Case) -> Outcome {
         out,
         said: roles.said(),
         lived,
+        steps,
+        tickers,
         events,
         said_err: roles.said_err(),
         service_starts,
@@ -354,6 +454,16 @@ fn case(old: &'static str, new: &'static str) -> Case {
         starts_answer: false,
         update: None,
         events: Arc::default(),
+        owner: Owner::Unknown,
+        env: Vec::new(),
+        files: Vec::new(),
+        recorded_roles: "",
+        service_files: Vec::new(),
+        changed_at_stop: None,
+        changed_at_replace: None,
+        #[cfg(unix)]
+        closed_config: false,
+        dir: "bin".into(),
     }
 }
 
@@ -456,6 +566,67 @@ async fn upgrade_drains_the_runner_replaces_the_binary_and_starts_it_from_the_in
     assert!(o.copies[0].contains("new") && o.copies[0].contains("bin"));
     assert_eq!(o.started.len(), 1, "{:?}", o.started);
     assert_eq!(&o.started[0][..3], ["runner", "run", "--name"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_long_step_of_the_upgrade_names_itself() {
+    let mut c = hub_case();
+    c.running = running(true, true, &["r1"]);
+    c.dashboard = true;
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(
+        o.steps,
+        [
+            "reading the services of this machine",
+            "checking the settings",
+            "stopping r1",
+            "waiting for r1 to exit",
+            "waiting for the runners to stop",
+            "stopping the hub",
+            "stopping the broker",
+            "checking the settings",
+            "replacing the binary",
+            "starting the broker",
+            "starting the hub",
+            "starting the runners",
+            "starting the dashboard",
+            "waiting for the runners to reconnect",
+            "checking the job hooks",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_steps_on_services_and_on_the_jobs_name_themselves() {
+    let mut c = busy_case();
+    c.broker_service = true;
+    c.service_runner = Some(Some(true));
+    c.answers = 3;
+    let o = run(c).await;
+    for name in [
+        "updating the broker service",
+        "starting the runner services",
+        "reading how the jobs ended",
+    ] {
+        assert!(o.steps.iter().any(|s| s == name), "{name}: {:?}", o.steps);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_running_jobs_speaks_every_five_seconds_without_a_terminal() {
+    let mut c = busy_case();
+    c.answers = 3;
+    let mut wait = run(c)
+        .await
+        .tickers
+        .into_iter()
+        .find(|t| t.name() == "waiting for the running jobs")
+        .unwrap();
+    let seconds: Vec<u64> = (0..=12)
+        .filter(|s| wait.at(std::time::Duration::from_secs(*s), false).is_some())
+        .collect();
+    assert_eq!(seconds, [1, 6, 11]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1078,8 +1249,23 @@ fn report_lines_mark_container_and_offline_runners_manual_step() {
 }
 
 #[test]
+fn plan_lines_list_only_the_runners_that_are_not_on_the_new_version() {
+    let pool = [
+        peer("done", "ci-1", Some("0.1.1"), true),
+        peer("away", "ci-2", Some("0.1.0"), false),
+        peer("late", "ci-3", Some("0.1.0"), true),
+        peer("parked", "ci-4", Some("0.1.1"), false),
+    ];
+    let all = plan_lines(&pool, "0.1.1").join("\n");
+    assert!(all.contains("away") && all.contains("offline"), "{all}");
+    assert!(all.contains("late"), "{all}");
+    assert!(!all.contains("done") && !all.contains("parked"), "{all}");
+}
+
+#[test]
 fn no_lines_when_every_runner_is_on_the_new_version() {
     let pool = [peer("a", "m1", Some("0.1.1"), true)];
+    assert!(plan_lines(&pool, "0.1.1").is_empty());
     assert!(report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
     assert!(report_lines(&[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
 }
@@ -1335,56 +1521,58 @@ fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
     );
 }
 
+fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::RunnerInfo {
+    let caps = lr_proto::WireCapabilities {
+        environment: None,
+        os: None,
+        secrets: Default::default(),
+        job_env: Default::default(),
+        platforms: Default::default(),
+        mem_mb: 0,
+        cpu: 0,
+        disk_mb: 0,
+        programs: Default::default(),
+        tags: Default::default(),
+        max_job_timeout_s: None,
+        services: Default::default(),
+        machine: Some(lr_core::MachineRef(machine.into())),
+        accept_min_mem_mb: None,
+        accept_min_free_disk_mb: None,
+        cache_max_mb: None,
+        cache_used_mb: None,
+        cache_free_mb: None,
+        service_mem_mb: Default::default(),
+        commands: Default::default(),
+        enforcement: None,
+        version: version.map(String::from),
+        enforce_limit: false,
+        programs_missing: Default::default(),
+    };
+    lr_proto::RunnerInfo {
+        zone: None,
+        name: name.into(),
+        online: true,
+        caps,
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind: None,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        unmanaged: None,
+    }
+}
+
 #[test]
 fn the_runners_of_this_installation_are_not_part_of_the_pool() {
     use lr_cli::commands::upgrade_pool::rows;
-    let info = |name: &str, machine: &str, version: &str| {
-        let caps = lr_proto::WireCapabilities {
-            environment: None,
-            os: None,
-            secrets: Default::default(),
-            job_env: Default::default(),
-            platforms: Default::default(),
-            mem_mb: 0,
-            cpu: 0,
-            disk_mb: 0,
-            programs: Default::default(),
-            tags: Default::default(),
-            max_job_timeout_s: None,
-            services: Default::default(),
-            machine: Some(lr_core::MachineRef(machine.into())),
-            accept_min_mem_mb: None,
-            accept_min_free_disk_mb: None,
-            cache_max_mb: None,
-            cache_used_mb: None,
-            cache_free_mb: None,
-            service_mem_mb: Default::default(),
-            commands: Default::default(),
-            enforcement: None,
-            version: Some(version.into()),
-            enforce_limit: false,
-            programs_missing: Default::default(),
-        };
-        lr_proto::RunnerInfo {
-            zone: None,
-            name: name.into(),
-            online: true,
-            caps,
-            last_seen: None,
-            free_mem_mb: 0,
-            free_cpu: 0,
-            held_tags: Vec::new(),
-            services: Vec::new(),
-            unmet: Vec::new(),
-            liveness: None,
-            silent_for_s: None,
-            kind: None,
-            pool: None,
-            can_start_now: None,
-            busy: None,
-            unmanaged: None,
-        }
-    };
+    let info = |name, machine, version| runner_info(name, machine, Some(version));
     let got = rows(
         vec![
             info("r1", "local:alex", "0.1.0"),
@@ -1555,6 +1743,22 @@ async fn every_page_of_the_queue_is_read_and_listed() {
         2,
         "a token that comes back unchanged ends the reading"
     );
+}
+
+#[test]
+fn unmanaged_runners_are_not_part_of_the_pool() {
+    use lr_cli::commands::upgrade_pool::rows;
+    let mut actions = runner_info("gh-actions", "local:ci", None);
+    actions.kind = Some(lr_proto::RunnerKind::Unmanaged);
+    let mut joined = runner_info("dock", "ci-9", Some("0.1.0"));
+    joined.kind = Some(lr_proto::RunnerKind::Joined);
+    let got = rows(vec![actions, joined], &[]);
+    let names: Vec<&str> = got.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["dock"]);
+    let planned = plan_lines(&got, "0.22.0").join("\n");
+    assert!(!planned.contains("gh-actions"), "{planned}");
+    let reported = report_lines(&got, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    assert!(!reported.contains("gh-actions"), "{reported}");
 }
 
 #[test]
@@ -2713,4 +2917,683 @@ async fn a_shell_that_reads_the_old_hook_keeps_reading_it_after_the_rewrite() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+}
+
+fn whole_node_case() -> Case {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.running = running(true, true, &["r1"]);
+    c.starts_answer = true;
+    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
+    c
+}
+
+fn proot_warnings(o: &Outcome) -> usize {
+    o.said_err
+        .iter()
+        .filter(|l| l.contains("runs under proot"))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn upgrade_under_proot_warns_once_for_all_the_roles_it_starts() {
+    let mut c = whole_node_case();
+    c.env = vec![("PD_CONTAINER".to_string(), "proot-distro".to_string())];
+    let o = run(c).await;
+    assert!(o.started.len() >= 3, "{:?}", o.started);
+    assert_eq!(proot_warnings(&o), 1, "{:?}", o.said_err);
+    let plain = run(whole_node_case()).await;
+    assert_eq!(proot_warnings(&plain), 0, "{:?}", plain.said_err);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_without_a_hub_is_told_to_run_doctor_as_an_administrator() {
+    let mut c = hubless();
+    c.unmanaged = Registrations::Unknown("broker.db: access denied".into());
+    let said = report_of(&run(c).await);
+    assert!(
+        said.contains("as an administrator") && said.contains("localrunner doctor --elevate"),
+        "{said}"
+    );
+    assert!(!said.contains("while the hub runs"), "{said}");
+    let mut c = hub_case();
+    c.unmanaged = Registrations::Unknown("broker.db: access denied".into());
+    let said = report_of(&run(c).await);
+    assert!(said.contains("while the hub runs"), "{said}");
+}
+
+fn installed_service_case(owner: Owner) -> Case {
+    let mut c = whole_node_case();
+    c.broker_service = true;
+    c.owner = owner;
+    c
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_service_of_another_installation_is_only_named() {
+    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    for (old, new) in [
+        ("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
+        ("0.1.0 (protocol 1.0)", "0.2.0 (protocol 2.0)"),
+        ("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)"),
+    ] {
+        let mut c = installed_service_case(Owner::Another);
+        (c.old, c.new) = (Some(old), new);
+        let o = run(c).await;
+        assert!(o.result.is_ok(), "{:?}", o.result);
+        let named = o
+            .said
+            .iter()
+            .filter(|l| *l == FOREIGN_BROKER_SERVICE)
+            .count();
+        assert_eq!(named, 1, "{:?}", o.said);
+        assert!(
+            !o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            !o.events.iter().any(|e| e.contains("service")),
+            "{:?}",
+            o.events
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_service_of_this_installation_is_offered_an_update() {
+    use lr_cli::commands::upgrade_cmd::{BROKER_SERVICE_PLAN, FOREIGN_BROKER_SERVICE};
+    for owner in [Owner::This, Owner::Unknown] {
+        let o = run(installed_service_case(owner)).await;
+        assert!(
+            o.said.iter().any(|l| l == BROKER_SERVICE_PLAN),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            !o.said.iter().any(|l| l == FOREIGN_BROKER_SERVICE),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            o.events.iter().any(|e| e == "update service"),
+            "{:?}",
+            o.events
+        );
+    }
+}
+
+#[test]
+fn the_real_roles_read_the_environment_of_this_shell() {
+    use lr_cli::commands::down_cmd::{IpcRoles, Roles};
+    let dir = TempDir::new("ipc-roles-env");
+    let layout = with_runner(&dir);
+    let roles = IpcRoles {
+        layout: &layout,
+        principal: lr_net::current_os_principal().unwrap(),
+        no_elevate: true,
+        elevated_child: false,
+        yes: false,
+    };
+    assert!(std::env::var("PATH").is_ok());
+    assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());
+    assert_eq!(roles.env("LOCALRUNNER_TEST_UNSET_VARIABLE"), None);
+}
+
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[test]
+fn a_service_installed_through_a_link_to_the_state_directory_is_this_installations() {
+    use lr_cli::paths::Layout;
+    let dir = TempDir::new("owner-link");
+    let (real, link, other) = (
+        dir.path().join("real"),
+        dir.path().join("link"),
+        dir.path().join("other"),
+    );
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    link_dir(&real, &link);
+    for (installed, upgrading) in [(&link, &real), (&real, &link)] {
+        let layout = Layout::new(upgrading.clone(), upgrading.clone());
+        let definition = definition_naming(installed.clone());
+        assert!(
+            !layout.broker_service_is_foreign(true, Some(&definition)),
+            "installed through {}, upgraded through {}",
+            installed.display(),
+            upgrading.display()
+        );
+        let theirs = definition_naming(other.clone());
+        assert!(layout.broker_service_is_foreign(true, Some(&theirs)));
+    }
+}
+
+const OLD_POLICY: &str = r#"# mine
+[brokers]
+order = ["office"] # first
+# spread the jobs
+strategy = "balanced"
+balance_metric = "busy" # time, not runs
+balance_window = "6h"
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+broker_zone_order = "any"
+
+[outbox]
+ttl_hours = 48 # two days
+"#;
+
+const NEW_POLICY: &str = r#"# mine
+[brokers]
+order = ["office"] # first
+# spread the jobs
+# time, not runs
+stage = [
+  { by = "zone", order = ["local", "lan", "remote"] },
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "busy", window = "6h" },
+]
+
+[[brokers.rule]]
+name = "heavy"
+when = { mem_mb = { ge = 4096 } }
+stage = [
+  { by = "load", metric = "jobs" },
+  { by = "load", metric = "busy", window = "6h" },
+]
+
+[outbox]
+ttl_hours = 48 # two days
+"#;
+
+fn crlf(text: &str) -> String {
+    text.replace('\n', "\r\n")
+}
+
+fn policy_case(text: impl Into<String>) -> Case {
+    let mut c = whole_node_case();
+    c.files = vec![("hub-policy.toml", text.into())];
+    c
+}
+
+fn nothing_stopped(o: &Outcome) {
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert_eq!((o.hub_stops, o.broker_stops), (0, 0));
+    assert!(o.copies.is_empty() && o.started.is_empty());
+}
+
+fn seen_at(o: &Outcome, step: &str) -> Vec<String> {
+    o.policy_at
+        .iter()
+        .filter(|(s, _)| s == step)
+        .map(|(_, text)| text.clone())
+        .collect()
+}
+
+fn backups(o: &Outcome) -> Vec<&(String, String)> {
+    o.left
+        .iter()
+        .filter(|(name, _)| name.starts_with("hub-policy.toml."))
+        .collect()
+}
+
+fn policy_left(o: &Outcome) -> &str {
+    let file = o.left.iter().find(|(name, _)| name == "hub-policy.toml");
+    &file.unwrap().1
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_the_new_version_refuses_is_named_before_anything_stops() {
+    for (file, text, key) in [
+        ("hub-policy.toml", "[brokers]\nordr = []\n", "ordr"),
+        ("policy.toml", "nonsense = 1\n", "nonsense"),
+        ("logging.toml", "nonsense = 1\n", "nonsense"),
+        ("runner.toml", "[limits]\n", "[env] path"),
+        (
+            "hub-policy.toml",
+            "[brokers]\nstrategy = \"balanced\"\n[outbox]\nttl_hours = 0\n",
+            "ttl_hours",
+        ),
+    ] {
+        for dry_run in [false, true] {
+            let mut c = whole_node_case();
+            c.files = vec![(file, text.into())];
+            c.dry_run = dry_run;
+            let o = run(c).await;
+            let why = o.result.clone().expect_err(file);
+            assert!(why.contains("nothing replaced"), "{file}: {why}");
+            nothing_stopped(&o);
+            let named = o.said.iter().any(|l| {
+                l.contains(&format!("config{}{file}", std::path::MAIN_SEPARATOR)) && l.contains(key)
+            });
+            assert!(named, "{file}: {:?}", o.said);
+            assert_eq!(o.left, [(file.to_string(), text.to_string())]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_refused_settings_file_is_named_at_once() {
+    let mut c = whole_node_case();
+    c.files = vec![
+        ("hub-policy.toml", "nonsense = 1\n".into()),
+        ("policy.toml", "nonsense = 1\n".into()),
+    ];
+    let o = run(c).await;
+    let errors: Vec<&String> = o.said.iter().filter(|l| l.starts_with("error: ")).collect();
+    assert_eq!(errors.len(), 2, "{:?}", o.said);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_of_a_role_this_installation_lacks_is_not_checked() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.files = vec![
+        ("hub-policy.toml", "nonsense = 1\n".into()),
+        ("policy.toml", "nonsense = 1\n".into()),
+    ];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_policy_of_a_hub_that_does_not_run_now_is_rewritten_too() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.files = vec![("hub-policy.toml", OLD_POLICY.into())];
+    c.recorded_roles = "hub\nrunner\n";
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(policy_left(&o), NEW_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn yes_rewrites_the_removed_keys_after_the_replacement_and_before_the_hub_starts() {
+    let o = run(policy_case(crlf(OLD_POLICY))).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(seen_at(&o, "stop hub"), [crlf(OLD_POLICY)]);
+    let replacing = seen_at(&o, "replace");
+    assert!(!replacing.is_empty());
+    assert!(
+        replacing.iter().all(|text| *text == crlf(OLD_POLICY)),
+        "the old binary never sees the new file: {replacing:?}"
+    );
+    assert_eq!(seen_at(&o, "start hub"), [crlf(NEW_POLICY)]);
+    assert_eq!(policy_left(&o), crlf(NEW_POLICY));
+    let kept = backups(&o);
+    assert_eq!(kept.len(), 1, "{:?}", o.left);
+    assert_eq!(kept[0].1, crlf(OLD_POLICY));
+    assert!(
+        o.said.iter().any(|l| l.contains(&kept[0].0)),
+        "the backup is named: {:?}",
+        o.said
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_a_terminal_the_rewrite_is_shown_and_asked_about() {
+    for (typed, agreed) in [("y\ny\n", true), ("y\nn\n", false)] {
+        let mut c = policy_case(OLD_POLICY);
+        c.yes = false;
+        c.terminal = true;
+        c.typed = typed;
+        let o = run(c).await;
+        let said = o.said.join("\n");
+        for line in [
+            "-strategy = \"balanced\"",
+            "-broker_zone_order = \"any\"",
+            "+  { by = \"load\", metric = \"busy\", window = \"6h\" },",
+        ] {
+            assert!(said.contains(line), "{line}: {said}");
+        }
+        assert_eq!(o.out.matches("[y/N]").count(), 2, "{}", o.out);
+        assert!(o.out.contains("hub-policy.toml"), "{}", o.out);
+        if agreed {
+            assert_eq!(o.result, Ok(0));
+            assert_eq!(policy_left(&o), NEW_POLICY);
+        } else {
+            assert_eq!(o.result, Ok(1));
+            nothing_stopped(&o);
+            assert_eq!(policy_left(&o), OLD_POLICY);
+            assert!(backups(&o).is_empty(), "{:?}", o.left);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dry_run_shows_the_rewrite_and_writes_nothing() {
+    let mut c = policy_case(OLD_POLICY);
+    c.dry_run = true;
+    c.yes = false;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    nothing_stopped(&o);
+    assert!(
+        o.said.join("\n").contains("-strategy = \"balanced\""),
+        "{:?}",
+        o.said
+    );
+    assert_eq!(
+        o.left,
+        [("hub-policy.toml".to_string(), OLD_POLICY.to_string())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_replacement_leaves_the_old_policy_to_the_old_hub() {
+    let mut c = policy_case(crlf(OLD_POLICY));
+    c.copy_fails = true;
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert!(
+        o.policy_at
+            .iter()
+            .all(|(_, text)| *text == crlf(OLD_POLICY)),
+        "{:?}",
+        o.policy_at
+    );
+    assert_eq!(seen_at(&o, "start hub").len(), 1);
+    assert_eq!(
+        o.left,
+        [("hub-policy.toml".to_string(), crlf(OLD_POLICY))],
+        "nothing was written"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_replacement_that_left_the_new_binary_still_rewrites_the_policy() {
+    let mut c = policy_case(OLD_POLICY);
+    c.new = concat!(env!("CARGO_PKG_VERSION"), " (protocol 2.0)");
+    c.copy_fails = true;
+    c.dir = Path::new(env!("CARGO_BIN_EXE_localrunner"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(seen_at(&o, "start hub"), [NEW_POLICY.to_string()]);
+    assert_eq!(backups(&o).len(), 1, "{:?}", o.left);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_edited_while_the_upgrade_waited_is_left_alone_and_nothing_is_replaced() {
+    let edited = OLD_POLICY.replace("office", "home");
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(("hub-policy.toml".into(), edited.clone()));
+    let o = run(c).await;
+    let why = o.result.clone().unwrap_err();
+    assert!(
+        why.contains("hub-policy.toml") && why.contains("nothing replaced"),
+        "{why}"
+    );
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert_eq!(seen_at(&o, "start hub"), std::slice::from_ref(&edited));
+    assert_eq!(o.left, [("hub-policy.toml".to_string(), edited)]);
+}
+
+fn not_checked(o: &Outcome) -> Vec<&String> {
+    o.said
+        .iter()
+        .filter(|l| l.contains("not checked"))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_policy_of_the_broker_service_is_checked_when_it_can_be_read() {
+    let denied = || Err(std::io::ErrorKind::PermissionDenied);
+    let mut c = service_case();
+    c.service_files = vec![
+        ("policy.toml".into(), denied()),
+        ("logging.toml".into(), denied()),
+    ];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    let lines = not_checked(&o);
+    assert_eq!(lines.len(), 1, "{:?}", o.said);
+    assert!(lines[0].contains("policy.toml"), "{}", lines[0]);
+
+    let o = run(service_case()).await;
+    assert!(not_checked(&o).is_empty(), "{:?}", o.said);
+
+    let mut c = service_case();
+    c.service_files = vec![("policy.toml".into(), Ok("nonsense = 1\n".into()))];
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert!(!o.events.contains(&"update service".to_string()));
+
+    let mut c = installed_service_case(Owner::Another);
+    c.service_files = vec![("policy.toml".into(), denied())];
+    let o = run(c).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert!(not_checked(&o).is_empty(), "{:?}", o.said);
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_policy_this_user_cannot_rewrite_refuses_before_anything_stops() {
+    let mut c = policy_case(OLD_POLICY);
+    c.closed_config = true;
+    let o = run(c).await;
+    let why = o.result.clone().unwrap_err();
+    assert!(
+        why.contains("hub-policy.toml") && why.contains("nothing replaced"),
+        "{why}"
+    );
+    nothing_stopped(&o);
+    assert_eq!(policy_left(&o), OLD_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settings_file_broken_while_the_upgrade_waited_replaces_nothing() {
+    for (file, text) in [
+        ("policy.toml", "nonsense = 1\n"),
+        ("logging.toml", "nonsense = 1\n"),
+        ("runner.toml", "[limits]\n"),
+        ("hub-policy.toml", "nonsense = 1\n"),
+    ] {
+        let mut c = policy_case(OLD_POLICY);
+        c.changed_at_stop = Some((file.into(), text.into()));
+        let o = run(c).await;
+        let why = o.result.clone().expect_err(file);
+        assert!(why.contains("nothing replaced"), "{file}: {why}");
+        assert!(
+            o.said
+                .iter()
+                .any(|l| l.starts_with("error: ") && l.contains(file)),
+            "{file}: {:?}",
+            o.said
+        );
+        assert!(o.copies.is_empty(), "{file}: {:?}", o.copies);
+        assert_eq!(seen_at(&o, "start hub").len(), 1, "the old roles start");
+        assert!(backups(&o).is_empty(), "{:?}", o.left);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_harmless_change_while_the_upgrade_waited_does_not_stop_it() {
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(("logging.toml".into(), "# mine\n".into()));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(policy_left(&o), NEW_POLICY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_given_up_after_the_wait_starts_the_runner_services_again() {
+    let mut c = policy_case(OLD_POLICY);
+    c.service_runner = Some(Some(true));
+    c.changed_at_stop = Some(("policy.toml".into(), "nonsense = 1\n".into()));
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_could_not_be_written_after_the_replacement_fails_the_upgrade() {
+    let edited = OLD_POLICY.replace("office", "home");
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_replace = Some(edited.clone());
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(!o.copies.is_empty());
+    assert_eq!(seen_at(&o, "start hub"), std::slice::from_ref(&edited));
+    assert_eq!(policy_left(&o), edited);
+    let told = o.said_err.join("\n");
+    for part in [
+        "hub-policy.toml",
+        "localrunner policy set-broker-stages \"[{ by = 'zone'",
+        "--rule heavy",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(
+        report_of(&o).contains("upgraded to 0.1.1, but the hub policy was not rewritten"),
+        "{:?}",
+        o.said
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_of_the_broker_service_alone_checks_its_files_first() {
+    for name in ["policy.toml", "logging.toml"] {
+        let mut c = installed_service_case(Owner::This);
+        c.old = Some("0.1.1 (protocol 1.0)");
+        c.service_files = vec![(name.into(), Ok("nonsense = 1\n".into()))];
+        let o = run(c).await;
+        let why = o.result.clone().expect_err(name);
+        assert!(why.contains("nothing stopped"), "{why}");
+        assert!(
+            o.said
+                .iter()
+                .any(|l| l.starts_with("error: ") && l.contains(name)),
+            "{:?}",
+            o.said
+        );
+        assert!(
+            !o.events.contains(&"update service".to_string()),
+            "{:?}",
+            o.events
+        );
+    }
+    let mut c = installed_service_case(Owner::This);
+    c.old = Some("0.1.1 (protocol 1.0)");
+    c.service_files = vec![(
+        "policy.toml".into(),
+        Err(std::io::ErrorKind::PermissionDenied),
+    )];
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(not_checked(&o).len(), 1, "{:?}", o.said);
+    assert!(o.events.contains(&"update service".to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_moved_to_stages_by_hand_while_the_upgrade_waited_is_kept_and_the_upgrade_goes_on()
+{
+    let mine = "[brokers]\nstage = [{ by = \"load\", metric = \"jobs\" }] # mine\n";
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_stop = Some(("hub-policy.toml".into(), mine.into()));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert!(!o.copies.is_empty());
+    assert_eq!(seen_at(&o, "start hub"), [mine.to_string()]);
+    assert_eq!(o.left, [("hub-policy.toml".to_string(), mine.to_string())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_keys_that_appear_while_the_upgrade_waited_replace_nothing() {
+    let mut c = policy_case("[brokers]\n");
+    c.changed_at_stop = Some(("hub-policy.toml".into(), OLD_POLICY.into()));
+    let o = run(c).await;
+    assert!(o.result.clone().unwrap_err().contains("nothing replaced"));
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert_eq!(policy_left(&o), OLD_POLICY);
+}
+
+async fn changed_at_replace(text: &str) -> Outcome {
+    let mut c = policy_case(OLD_POLICY);
+    c.changed_at_replace = Some(text.into());
+    let o = run(c).await;
+    assert_eq!(policy_left(&o), text);
+    o
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_command_for_an_unwritten_policy_comes_from_the_file_as_it_is_now() {
+    let o = changed_at_replace(&OLD_POLICY.replace("\"busy\"", "\"runs\"")).await;
+    assert_eq!(o.result, Ok(1));
+    let told = o.said_err.join("\n");
+    assert!(
+        told.contains("set-broker-stages \"[") && told.contains("metric = 'runs'"),
+        "{told}"
+    );
+    assert!(!told.contains("busy"), "{told}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_exact_command_is_given_for_an_unwritten_policy_that_cannot_be_parsed() {
+    for text in ["strategy = \n", "nonsense = 1\n"] {
+        let o = changed_at_replace(text).await;
+        assert_eq!(o.result, Ok(1));
+        let told = o.said_err.join("\n");
+        assert!(
+            told.contains("hub-policy.toml")
+                && told.contains("localrunner policy set-broker-stages"),
+            "{told}"
+        );
+        assert!(!told.contains("set-broker-stages \"["), "{told}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_moved_to_stages_during_the_replacement_is_kept_and_is_no_failure() {
+    let o = changed_at_replace("[brokers]\nstage = []\n").await;
+    assert_eq!(o.result, Ok(0));
+    assert!(o.said_err.is_empty(), "{:?}", o.said_err);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_that_replaced_nothing_starts_the_dashboard_again() {
+    for (copy_fails, dashboard_fails, line) in [
+        (false, false, "dashboard: started again"),
+        (true, false, "dashboard: started again"),
+        (
+            true,
+            true,
+            "dashboard: not started again (the port is busy)",
+        ),
+    ] {
+        let mut c = policy_case(OLD_POLICY);
+        c.dashboard = true;
+        c.dashboard_fails = dashboard_fails;
+        c.copy_fails = copy_fails;
+        if !copy_fails {
+            c.changed_at_stop = Some(("policy.toml".into(), "nonsense = 1\n".into()));
+        }
+        let o = run(c).await;
+        assert!(o.result.is_err(), "{:?}", o.result);
+        assert_eq!(o.dashboard_starts, 1, "the copy fails: {copy_fails}");
+        assert!(o.said.iter().any(|l| l.contains(line)), "{:?}", o.said);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_that_replaced_nothing_starts_no_dashboard_when_none_ran() {
+    let mut c = policy_case(OLD_POLICY);
+    c.copy_fails = true;
+    let o = run(c).await;
+    assert!(o.result.is_err());
+    assert_eq!(o.dashboard_starts, 0);
 }

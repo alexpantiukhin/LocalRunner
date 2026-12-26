@@ -153,6 +153,30 @@ pub async fn set_spec_replaces_the_stored_order(store: &dyn HubStore) {
     ));
 }
 
+/// Only the named order becomes detached, everything else of it stays, and a repeat changes
+/// nothing.
+pub async fn detach_marks_only_the_named_order(store: &dyn HubStore) {
+    submitted(store, "j1", 1).await;
+    submitted(store, "j2", 1).await;
+    let before = store.active(&id("j1")).await.unwrap().unwrap();
+    assert!(!before.detached);
+    store.detach(&id("j1")).await.unwrap();
+    store.detach(&id("j1")).await.unwrap();
+    let after = store.active(&id("j1")).await.unwrap().unwrap();
+    assert_eq!(
+        after,
+        ActiveOrder {
+            detached: true,
+            ..before
+        }
+    );
+    assert!(!store.active(&id("j2")).await.unwrap().unwrap().detached);
+    assert!(matches!(
+        store.detach(&id("ghost")).await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
 /// Re-brokering starts both streams of the job over: broker and `last_seq` cleared, old
 /// entries gone, the new order is seq 1 (spec 3.1, 3.9).
 pub async fn rebroker_restarts_both_streams_at_one(store: &dyn HubStore) {

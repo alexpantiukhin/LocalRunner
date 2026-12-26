@@ -6,7 +6,7 @@ use lr_abstractions::{
     mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, JobStep, ProcessRef,
     SecretValue, StepOutcome, StopSignal, Usage,
 };
-use lr_core::{JobState, StepState};
+use lr_core::{CpuHeld, JobState, StepState};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -93,11 +93,17 @@ impl<'a> Job<'a> {
         };
         let finished = supervise(spawned, limits, index, stop, &mut self.emitter).await;
         if finished.soft_failed {
-            let text = format!("{SOFT_STOP_NOT_DELIVERED}; killed after the grace\n");
+            let killed = if finished.grace_killed {
+                "; killed after the grace"
+            } else {
+                ""
+            };
+            let text = format!("{SOFT_STOP_NOT_DELIVERED}{killed}\n");
             self.line(index, &text, stop).await;
         }
         self.usage.peak_mem_mb = self.usage.peak_mem_mb.max(finished.usage.peak_mem_mb);
         self.usage.peak_disk_mb = self.usage.peak_disk_mb.max(finished.usage.peak_disk_mb);
+        self.usage.cpu_held = CpuHeld::add(self.usage.cpu_held, finished.usage.cpu_held);
         if let Some(ex) = finished.exceeded {
             let line = match finished.ended {
                 Ended::Exceeded => kill_line(&ex),

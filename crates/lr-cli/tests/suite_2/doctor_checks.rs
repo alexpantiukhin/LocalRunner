@@ -311,6 +311,7 @@ fn doctor_warns_that_a_login_autostart_stops_at_logout() {
         let found = AutostartFound {
             service: None,
             login: true,
+            unit: None,
             linger,
             local_channel: false,
         };
@@ -327,6 +328,7 @@ fn doctor_warns_that_a_login_autostart_stops_at_logout() {
     let nothing = AutostartFound {
         service: None,
         login: false,
+        unit: None,
         linger: Some(true),
         local_channel: false,
     };
@@ -343,6 +345,7 @@ fn doctor_sends_a_local_channel_runner_to_join_before_a_service() {
     let local = AutostartFound {
         service: None,
         login: true,
+        unit: None,
         linger: None,
         local_channel: true,
     };
@@ -371,6 +374,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let lingering = AutostartFound {
         service: None,
         login: true,
+        unit: None,
         linger: parse_linger("Linger=yes\n"),
         local_channel: false,
     };
@@ -381,6 +385,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
         let service = AutostartFound {
             service: Some(running),
             login: false,
+            unit: None,
             linger: None,
             local_channel: false,
         };
@@ -391,6 +396,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let stopped = AutostartFound {
         service: Some(Some(false)),
         login: false,
+        unit: None,
         linger: None,
         local_channel: false,
     };
@@ -400,6 +406,7 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
     let both = AutostartFound {
         service: Some(Some(true)),
         login: true,
+        unit: None,
         linger: None,
         local_channel: false,
     };
@@ -1000,6 +1007,41 @@ mod unmanaged_doctor {
         );
     }
 
+    #[tokio::test]
+    async fn doctor_without_a_hub_reads_the_registrations_from_the_database() {
+        use lr_abstractions::{BrokerStore, UnmanagedRow};
+        let dir = crate::common::TempDir::new("doctor-hubless-hooks");
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let layout = lr_cli::paths::Layout::new(state.clone(), dir.path().join("config"));
+        let store = lr_store::SqliteBrokerStore::open(&state.join("broker.db")).unwrap();
+        let row = UnmanagedRow {
+            name: "gh".into(),
+            kind: "actions".into(),
+            dir: Some(dir.path().join("actions").display().to_string()),
+            ttl_s: 60,
+            registered_at: lr_core::Timestamp(1),
+            last_hook_at: None,
+            last_hook: None,
+            label: None,
+        };
+        store.put_unmanaged(row).await.unwrap();
+        drop(store);
+        let found = lr_cli::doctor::checks(&layout).await;
+        let gh: Vec<_> = found
+            .iter()
+            .filter(|c| c.name == "unmanaged runner gh")
+            .collect();
+        assert_eq!(gh.len(), 1, "{found:?}");
+        assert_eq!(gh[0].status, Status::Warn);
+        assert!(
+            gh[0].detail.contains("missing")
+                && gh[0].detail.contains("unmanaged add gh --kind actions"),
+            "{}",
+            gh[0].detail
+        );
+    }
+
     #[test]
     fn doctor_warns_when_hook_files_are_missing() {
         let mut facts = Facts::complete();
@@ -1418,5 +1460,97 @@ fn the_host_tells_one_volume_from_another() {
     if cfg!(target_os = "linux") {
         let proc = std::path::Path::new("/proc");
         assert_eq!(HostDiskSpace.same_volume(&dir, proc), Some(false));
+    }
+}
+
+#[test]
+fn doctor_knows_a_system_unit_localrunner_did_not_install() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let found = |running: Option<bool>, login: bool| AutostartFound {
+        service: None,
+        login,
+        unit: Some(SystemUnit {
+            name: "al-localrunner-runner-box.service".into(),
+            running,
+            runtime: false,
+        }),
+        linger: None,
+        local_channel: false,
+    };
+    let c = autostart_check("box", &found(Some(true), false)).unwrap();
+    assert_eq!(c.status, Status::Ok, "{c:?}");
+    assert_eq!(
+        c.detail,
+        "system unit al-localrunner-runner-box.service (not installed by localrunner): starts \
+         after a reboot"
+    );
+    let c = autostart_check("box", &found(Some(false), false)).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(c.detail.contains("not running"), "{c:?}");
+    let c = autostart_check("box", &found(Some(true), true)).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert!(
+        c.detail.contains("al-localrunner-runner-box.service"),
+        "{c:?}"
+    );
+    assert!(c.detail.contains("autostart off runner box"), "{c:?}");
+    assert!(!c.detail.contains("--service"), "{c:?}");
+}
+
+#[test]
+fn doctor_warns_that_a_runtime_enabled_system_unit_does_not_survive_a_reboot() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let found = AutostartFound {
+        service: None,
+        login: false,
+        unit: Some(SystemUnit {
+            name: "al-localrunner-runner-box.service".into(),
+            running: Some(true),
+            runtime: true,
+        }),
+        linger: None,
+        local_channel: false,
+    };
+    let c = autostart_check("box", &found).unwrap();
+    assert_eq!(c.status, Status::Warn, "{c:?}");
+    assert_eq!(
+        c.detail,
+        "system unit al-localrunner-runner-box.service (not installed by localrunner) is enabled \
+         until the next reboot only (enabled-runtime) and does not start after one; to keep it: \
+         sudo systemctl enable al-localrunner-runner-box.service"
+    );
+}
+
+#[test]
+fn doctor_keeps_the_runtime_warning_beside_the_other_warnings_of_a_system_unit() {
+    use lr_cli::doctor::{autostart_check, AutostartFound};
+    use lr_cli::os_service::launch::SystemUnit;
+    let cases: [(bool, bool, &[&str]); 3] = [
+        (true, true, &["autostart off runner box"]),
+        (false, false, &["not running"]),
+        (false, true, &["autostart off runner box", "not running"]),
+    ];
+    for (running, login, others) in cases {
+        let found = AutostartFound {
+            service: None,
+            login,
+            unit: Some(SystemUnit {
+                name: "al-localrunner-runner-box.service".into(),
+                running: Some(running),
+                runtime: true,
+            }),
+            linger: None,
+            local_channel: false,
+        };
+        let c = autostart_check("box", &found).unwrap();
+        assert_eq!(c.status, Status::Warn, "{c:?}");
+        for part in others
+            .iter()
+            .chain(&["enabled-runtime", "sudo systemctl enable al-localrunner"])
+        {
+            assert!(c.detail.contains(part), "{part}: {c:?}");
+        }
     }
 }

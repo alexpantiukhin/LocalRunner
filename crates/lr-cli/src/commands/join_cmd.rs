@@ -42,6 +42,7 @@ pub fn pick_code(
 
 fn read_stdin_line(prompt: bool) -> Result<String, String> {
     use std::io::{BufRead, IsTerminal, Write};
+    let _pause = super::slow::pause();
     if prompt && std::io::stdin().is_terminal() {
         eprint!("join code: ");
         let _ = std::io::stderr().flush();

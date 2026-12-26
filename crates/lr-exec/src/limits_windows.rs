@@ -12,7 +12,8 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-pub(crate) fn apply(job: HANDLE, limits: &ResourceLimits) -> io::Result<()> {
+/// Sets the limits on `job`; the answer tells whether the CPU quota is in force.
+pub(crate) fn apply(job: HANDLE, limits: &ResourceLimits) -> io::Result<bool> {
     let enforcing = limits.mode != Enforce::Off;
     let mut flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
@@ -36,22 +37,23 @@ pub(crate) fn apply(job: HANDLE, limits: &ResourceLimits) -> io::Result<()> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    let mut capped = false;
     if let (true, Some(millis)) = (enforcing, limits.cpu_millis) {
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
         let mut rate: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = unsafe { zeroed() };
         rate.ControlFlags =
             JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
         rate.Anonymous.CpuRate = cpu_rate(millis, cpus);
-        unsafe {
+        capped = unsafe {
             SetInformationJobObject(
                 job,
                 JobObjectCpuRateControlInformation,
                 &rate as *const _ as *const _,
                 size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
-            );
-        }
+            )
+        } != 0;
     }
-    Ok(())
+    Ok(capped)
 }
 
 pub(crate) fn peak_job_mb(job: HANDLE) -> Option<u64> {

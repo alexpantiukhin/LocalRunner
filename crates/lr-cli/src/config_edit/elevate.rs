@@ -329,6 +329,7 @@ pub use windows::OutputChannel;
 #[cfg(windows)]
 mod windows {
     use super::{channel_pipes, child_args, elevated_command_line, new_channel, printable};
+    use crate::commands::slow;
     use crate::os_service::quote::windows_command_line;
     use crate::os_service::Os;
     use std::fs::File;
@@ -895,14 +896,17 @@ mod windows {
     pub(super) fn run_elevated(exe: &Path, args: &[String]) -> Result<i32, String> {
         let line = elevated_command_line(Os::Windows, exe, args);
         let channel = new_channel()?;
-        let output = OutputChannel::open(
-            &channel,
-            Box::new(std::io::stdout()),
-            Box::new(std::io::stderr()),
-        )?;
+        let output =
+            OutputChannel::open(&channel, Box::new(slow::stdout()), Box::new(slow::stderr()))?;
         let parameters = windows_command_line(&child_args(args, Some(&channel)));
-        match run_as_admin(exe, &parameters) {
-            Ok(process) => output.serve(process.0 as RawHandle),
+        let waiting = slow::step("waiting for the administrator prompt");
+        let started = run_as_admin(exe, &parameters);
+        drop(waiting);
+        match started {
+            Ok(process) => {
+                let _step = slow::step("running the command with administrator rights");
+                output.serve(process.0 as RawHandle)
+            }
             Err(Launch::Refused) => Err(format!(
                 "the administrator prompt was refused: run it by hand: {line}"
             )),
@@ -968,6 +972,7 @@ mod unix {
         if let Some(u) = user {
             sudo.args(["-u", u]);
         }
+        let _pause = crate::commands::slow::pause();
         match sudo.arg(exe).args(&marked).status() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(not_installed()),
             Err(e) => Err(format!("cannot start sudo ({e}): run it by hand: {line}")),

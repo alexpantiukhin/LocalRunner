@@ -143,6 +143,7 @@ impl<T> Entry<T> {
 type Entries<T> = BTreeMap<Question, Entry<T>>;
 
 struct Reads<T> {
+    stands: bool,
     entries: Arc<Mutex<Entries<T>>>,
     turn: AtomicU64,
     late: broadcast::Sender<String>,
@@ -168,9 +169,19 @@ fn make_room<T>(entries: &mut Entries<T>, asked: &Question) -> bool {
 impl<T: Send + Sync + 'static> Reads<T> {
     fn new(late: broadcast::Sender<String>) -> Reads<T> {
         Reads {
+            stands: false,
             entries: Arc::default(),
             turn: AtomicU64::new(0),
             late,
+        }
+    }
+
+    /// Reads whose last answer to a question stands for the current one while the question is
+    /// asked again, until an answer fails.
+    fn standing(late: broadcast::Sender<String>) -> Reads<T> {
+        Reads {
+            stands: true,
+            ..Reads::new(late)
         }
     }
 
@@ -217,9 +228,10 @@ impl<T: Send + Sync + 'static> Reads<T> {
         }
         entry.missed = true;
         entry.slow = true;
+        let stands = self.stands && entry.good.is_some() && entry.error.is_none();
         Got {
             value: entry.good.clone(),
-            missing: Some(Missing {
+            missing: (!stands).then(|| Missing {
                 note: entry.error.clone(),
                 running: true,
             }),
@@ -302,6 +314,7 @@ pub(crate) struct Desk {
     hub: Arc<dyn HubDial>,
     live: Reads<Live>,
     history: Reads<BrokerHistory>,
+    orders: Reads<BrokerHistory>,
     load: Reads<LoadView>,
     jobs: Reads<Option<Holding>>,
     fits: Reads<Vec<RunnerFit>>,
@@ -314,7 +327,8 @@ impl Desk {
         Desk {
             hub,
             live: Reads::new(late.clone()),
-            history: Reads::new(late.clone()),
+            history: Reads::standing(late.clone()),
+            orders: Reads::standing(late.clone()),
             load: Reads::new(late.clone()),
             jobs: Reads::new(late.clone()),
             fits: Reads::new(late.clone()),
@@ -445,6 +459,7 @@ impl Desk {
         let only = Some(broker).filter(|b| *b != "hub");
         self.live.outdate(only);
         self.history.outdate(only);
+        self.orders.outdate(only);
         self.fits.outdate(only);
     }
 }
@@ -457,10 +472,18 @@ pub(crate) struct DeskHistory<'a> {
 
 #[async_trait]
 impl HistoryReads for DeskHistory<'_> {
+    fn is_slow(&self, broker: &str) -> bool {
+        self.desk.is_slow(broker)
+    }
+
     async fn read(&self, held: Vec<BrokerHistory>, depth: Depth) -> Vec<Got<BrokerHistory>> {
         join_all(held.into_iter().map(|mut history| async move {
             let broker = history.name().to_string();
-            let question = format!("{} {depth:?}", history.read_so_far());
+            let question = format!("{} {depth:?}", history.question());
+            let reads = match history.asks_for_orders() {
+                true => &self.desk.orders,
+                false => &self.desk.history,
+            };
             let work = || -> Work<BrokerHistory> {
                 let hub = self.desk.hub.clone();
                 Box::pin(async move {
@@ -472,7 +495,6 @@ impl HistoryReads for DeskHistory<'_> {
                 })
             };
             let slow = self.desk.is_slow(&broker);
-            let reads = &self.desk.history;
             reads.ask(&broker, question, self.by, slow, work).await
         }))
         .await

@@ -11,6 +11,7 @@ pub(crate) struct Found {
     pub(crate) state: JobState,
     pub(crate) exit_code: Option<i32>,
     pub(crate) reason: Option<ReasonCode>,
+    pub(crate) cpu_held: Option<lr_core::CpuHeld>,
 }
 
 impl Engine {
@@ -74,6 +75,7 @@ impl Engine {
                             state: d.summary.state,
                             exit_code: d.summary.exit_code,
                             reason: d.summary.reason,
+                            cpu_held: d.summary.cpu_held,
                         });
                         break;
                     }
@@ -132,7 +134,13 @@ impl Engine {
         if found.state.is_final() {
             self.s.ledger().hold(job.clone(), gen, found.broker.clone());
             return self
-                .final_result(job, found.state, found.exit_code, found.reason)
+                .reported_result(
+                    job,
+                    found.state,
+                    found.exit_code,
+                    found.reason,
+                    found.cpu_held,
+                )
                 .await;
         }
         if let Err(e) = self.s.store.set_broker(job, Some(&found.broker)).await {

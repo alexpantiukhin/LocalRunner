@@ -23,6 +23,60 @@ pub struct ServiceInputs {
     pub configs: PathBuf,
     /// The OS user who installs: listed in `[[local_user]]`, a member of the socket group.
     pub user: String,
+    /// State directory of the installing installation, written into the service definition;
+    /// `None` names none.
+    pub owner: Option<PathBuf>,
+}
+
+/// The state directory the broker service definition names: the systemd unit, the launchd plist
+/// or the display name of the Windows service. `None` when it names none.
+pub fn definition_owner(os: Os, definition: &str) -> Option<String> {
+    let found = match os {
+        Os::Windows => definition
+            .strip_prefix(WINDOWS_DISPLAY_NAME)?
+            .strip_prefix(WINDOWS_OWNER)?
+            .strip_suffix(')')?
+            .to_string(),
+        Os::Linux => definition
+            .lines()
+            .find_map(|l| l.strip_prefix(UNIT_OWNER))?
+            .to_string(),
+        Os::MacOs => {
+            let after = definition.split_once(PLIST_OWNER)?.1;
+            let text = after.split_once("<string>")?.1.split_once("</string>")?.0;
+            text.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        }
+    };
+    Some(found).filter(|f| !f.is_empty())
+}
+
+/// Whether the broker service of `definition` belongs to another installation than the one in
+/// `state`; never when the definition cannot be read or names no installation.
+pub fn owned_by_another(os: Os, definition: Option<&str>, state: &Path) -> bool {
+    let norm = |p: &str| match os {
+        Os::Windows => p.replace('/', "\\").trim_end_matches('\\').to_lowercase(),
+        Os::Linux | Os::MacOs => p.trim_end_matches('/').to_string(),
+    };
+    definition
+        .and_then(|d| definition_owner(os, d))
+        .is_some_and(|owner| norm(&owner) != norm(&s(state)))
+}
+
+const WINDOWS_DISPLAY_NAME: &str = "Al.LocalRunner broker";
+const WINDOWS_OWNER: &str = " (installed from ";
+const WINDOWS_DISPLAY_NAME_LIMIT: usize = 256;
+const UNIT_OWNER: &str = "# LocalRunnerOwner=";
+const PLIST_OWNER: &str = "<key>LocalRunnerOwner</key>";
+
+fn windows_display_name(owner: Option<&Path>) -> String {
+    owner
+        .map(|dir| format!("{WINDOWS_DISPLAY_NAME}{WINDOWS_OWNER}{})", s(dir)))
+        .filter(|name| name.encode_utf16().count() <= WINDOWS_DISPLAY_NAME_LIMIT)
+        .unwrap_or_else(|| WINDOWS_DISPLAY_NAME.to_string())
 }
 
 fn s(p: &Path) -> String {
@@ -73,6 +127,7 @@ fn windows(i: &ServiceInputs) -> Vec<Action> {
     let name = service_name(i.os);
     let account = service_account(i.os);
     let bin_path = windows_command_line(&service_args(i));
+    let display_name = windows_display_name(i.owner.as_deref());
     let params = |verb: &str| -> Vec<String> {
         [
             verb,
@@ -84,7 +139,7 @@ fn windows(i: &ServiceInputs) -> Vec<Action> {
             "obj=",
             account,
             "DisplayName=",
-            "Al.LocalRunner broker",
+            &display_name,
         ]
         .map(String::from)
         .to_vec()
@@ -177,8 +232,13 @@ fn linux(i: &ServiceInputs) -> Vec<Action> {
     ];
     out.extend(configs(i));
     out.extend(chown_and_close(i, "0700"));
+    let owner = i
+        .owner
+        .as_deref()
+        .map(|dir| format!("{UNIT_OWNER}{}\n", s(dir)))
+        .unwrap_or_default();
     let unit = format!(
-        "[Unit]\nDescription=Al.LocalRunner pool broker\nAfter=network-online.target\n\
+        "[Unit]\n{owner}Description=Al.LocalRunner pool broker\nAfter=network-online.target\n\
          Wants=network-online.target\n\n[Service]\nType=simple\nUser={account}\nGroup={group}\n\
          ExecStart={}\nRuntimeDirectory=al-localrunner\nRuntimeDirectoryMode=0750\nUMask=0077\n\
          Restart=on-failure\nRestartSec=5\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n",
@@ -217,8 +277,13 @@ fn macos(i: &ServiceInputs) -> Vec<Action> {
     out.push(Action::CreateDir(ipc.clone()));
     out.extend(chown_and_close(i, "0710"));
     out.push(Action::run("chmod", &["0750", &s(&ipc)]));
+    let owner = i
+        .owner
+        .as_deref()
+        .map(|dir| format!("  {PLIST_OWNER}\n  <string>{}</string>\n", xml(&s(dir))))
+        .unwrap_or_default();
     let extra = format!(
-        "  <key>UserName</key>\n  <string>{}</string>\n  <key>GroupName</key>\n  \
+        "{owner}  <key>UserName</key>\n  <string>{}</string>\n  <key>GroupName</key>\n  \
          <string>{}</string>\n  <key>Umask</key>\n  <integer>63</integer>\n  \
          <key>KeepAlive</key>\n  <true/>\n  <key>ThrottleInterval</key>\n  <integer>5</integer>\n",
         xml(account),

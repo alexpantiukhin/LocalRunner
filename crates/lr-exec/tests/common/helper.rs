@@ -136,6 +136,15 @@ pub fn run_if_requested() {
             say(&format!("{role}-bye\n"));
             std::process::exit(0);
         }
+        #[cfg(windows)]
+        "deaf-once" => {
+            announce(&role);
+            await_soft(LIFETIME);
+            say(&format!("got-soft-{role}\n"));
+            await_soft(LIFETIME);
+            say(&format!("{role}-bye\n"));
+            std::process::exit(0);
+        }
         "tree" => {
             spawn_grandchild();
             announce(&role);
@@ -164,6 +173,10 @@ pub fn run_if_requested() {
         }
         "no-console-cancel" => super::no_console::run(false),
         "no-console-hosted" => super::no_console::run(true),
+        #[cfg(windows)]
+        "no-console-resend" => super::no_console::run_resend(),
+        #[cfg(windows)]
+        "no-console-own-exit" => super::no_console::run_own_exit(),
         "big" => {
             let mut out = std::io::stdout().lock();
             out.write_all(&[0xff, 0xfe]).unwrap();

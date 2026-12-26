@@ -9,14 +9,28 @@ use lr_abstractions::{
     GithubRunRow, JobFilter, JobKey, JobLogRow, JobRecord, JobRow, JobSpecRow, OrderRow, Stats,
     StatsQuery, StepRow,
 };
-use lr_core::{JobId, Timestamp};
+use lr_core::{CpuHeld, JobId, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 
 const JOB_COLUMNS: &str = "client_key, id, project, source, label, note, cwd, profile, \
     platform, runner_name, client_machine, client_label, os_user, secrets, \
     queued_at, started_at, finished_at, state, exit_code, cancelled_by, \
-    cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os";
+    cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, \
+    cpu_held_ms, cpu_run_ms, cpu_quota";
+
+fn cpu_held(r: &Row<'_>) -> rusqlite::Result<Option<CpuHeld>> {
+    let (held, run) = (col_opt_u64(r, 27)?, col_opt_u64(r, 28)?);
+    let cores: Option<f64> = r.get(29)?;
+    Ok(match (held, run, cores) {
+        (Some(held_ms), Some(run_ms), Some(cores)) => Some(CpuHeld {
+            held_ms,
+            run_ms,
+            cores: cores as f32,
+        }),
+        _ => None,
+    })
+}
 
 fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
     Ok(JobRow {
@@ -45,6 +59,7 @@ fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
         cancel_reason: r.get(20)?,
         peak_mem_mb: col_opt_u64(r, 21)?,
         peak_disk_mb: col_opt_u64(r, 22)?,
+        cpu_held: cpu_held(r)?,
         zone: r.get(23)?,
         priority: r.get(24)?,
         rule: r.get(25)?,
@@ -140,6 +155,11 @@ pub(crate) fn oldest_run_start(conn: &Connection) -> R<Option<Timestamp>> {
 }
 
 pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
+    let rows = job_rows(conn, filter)?;
+    rows.into_iter().map(|j| record(conn, j)).collect()
+}
+
+pub(crate) fn job_rows(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRow>> {
     let mut sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE 1 = 1");
     let mut args: Vec<Value> = Vec::new();
     let mut eq = |sql: &mut String, column: &str, value: Option<String>| {
@@ -164,6 +184,14 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
     );
     eq(&mut sql, "platform", filter.platform.clone());
     eq(&mut sql, "runner_name", filter.runner.clone());
+    if let Some(jobs) = &filter.jobs {
+        let ids: Vec<&str> = jobs.iter().map(|j| j.0.as_str()).collect();
+        args.push(Value::Text(serde_json::json!(ids).to_string()));
+        sql.push_str(&format!(
+            " AND id IN (SELECT value FROM json_each(?{}))",
+            args.len()
+        ));
+    }
     if let Some(since) = filter.since {
         args.push(Value::Integer(time(since)));
         sql.push_str(&format!(" AND queued_at >= ?{}", args.len()));
@@ -196,7 +224,7 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     };
-    let rows = if filter.by_finish {
+    if filter.by_finish {
         let mut rows = select(
             " AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC, client_key DESC",
             filter.limit,
@@ -208,14 +236,13 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
                 left,
             )?);
         }
-        rows
+        Ok(rows)
     } else {
         select(
             " ORDER BY queued_at DESC, client_key DESC, id DESC",
             filter.limit,
-        )?
-    };
-    rows.into_iter().map(|j| record(conn, j)).collect()
+        )
+    }
 }
 
 pub(crate) fn orders(conn: &Connection) -> R<Vec<OrderRow>> {

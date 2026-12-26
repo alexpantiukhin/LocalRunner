@@ -205,6 +205,7 @@ pub async fn until_end(client: IpcClient, job: &JobId, limit: Duration) -> Outco
                     state,
                     exit_code,
                     reason,
+                    ..
                 } if &j == job => return Ok((state, exit_code, reason)),
                 CliReply::Rejected { code, detail } => return Err((code, detail)),
                 CliReply::Error(e) => panic!("hub error {e:?}"),

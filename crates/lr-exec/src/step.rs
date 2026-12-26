@@ -15,6 +15,7 @@ const SAMPLE_EVERY: u32 = 12;
 const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 const KILL_LIMIT: Duration = Duration::from_secs(10);
+const RESEND_AFTER: Duration = Duration::from_millis(500);
 
 type Emit<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -66,6 +67,7 @@ impl<'a> Emitter<'a> {
 pub(crate) struct Finished {
     pub(crate) ended: Ended,
     pub(crate) soft_failed: bool,
+    pub(crate) grace_killed: bool,
     pub(crate) usage: Usage,
     pub(crate) exceeded: Option<Exceeded>,
 }
@@ -83,9 +85,11 @@ struct Run {
     killed: bool,
     killed_at: Option<Instant>,
     soft_failed: bool,
+    grace_killed: bool,
     deadline_done: bool,
     watching: Option<Stop>,
     grace: Option<Sleep>,
+    resend: Option<Sleep>,
     flush_until: Option<Instant>,
     drain_until: Option<Instant>,
     tree_empty: bool,
@@ -153,9 +157,11 @@ pub(crate) async fn supervise<'a>(
         killed: false,
         killed_at: None,
         soft_failed: false,
+        grace_killed: false,
         deadline_done: false,
         watching: Some(Stop::Cancel),
         grace: None,
+        resend: None,
         flush_until: None,
         drain_until: None,
         tree_empty: false,
@@ -194,6 +200,9 @@ pub(crate) async fn supervise<'a>(
                 run.deadline_done = true;
                 run.decide(Ended::Timeout);
                 run.bound_output();
+                if !run.tree_empty {
+                    watch.sample_cpu(&tree);
+                }
                 tree.kill();
                 run.mark_killed();
             }
@@ -205,14 +214,30 @@ pub(crate) async fn supervise<'a>(
                 if first && got == Stop::Cancel {
                     run.grace = Some(limits.clock.sleep(limits.grace));
                     run.soft_failed = !tree.soft_stop();
+                    if cfg!(windows) {
+                        run.resend = Some(limits.clock.sleep(RESEND_AFTER));
+                    }
                 } else if !run.killed {
+                    if !run.tree_empty {
+                        watch.sample_cpu(&tree);
+                    }
                     tree.kill();
                     run.mark_killed();
                 }
             }
             () = async { run.grace.as_mut().unwrap().await }, if run.grace.is_some() && !run.killed => {
+                run.grace_killed = !run.tree_empty && !tree.is_empty();
+                if !run.tree_empty {
+                    watch.sample_cpu(&tree);
+                }
                 tree.kill();
                 run.mark_killed();
+            }
+            () = async { run.resend.as_mut().unwrap().await }, if run.resend.is_some() && !run.killed => {
+                run.resend = None;
+                if !tree.is_empty() && tree.soft_stop() {
+                    run.soft_failed = false;
+                }
             }
             status = child.wait(), if !run.exited => {
                 run.exited = true;
@@ -304,6 +329,7 @@ pub(crate) async fn supervise<'a>(
                 if run.exited && !run.tree_empty {
                     run.tree_empty = tree.is_empty();
                     if run.tree_empty {
+                        watch.sample_cpu(&tree);
                         run.drain_until = Some(Instant::now() + DRAIN_LIMIT);
                     }
                 }
@@ -324,6 +350,7 @@ pub(crate) async fn supervise<'a>(
     Finished {
         ended: run.decided.unwrap_or(Ended::Cancelled),
         soft_failed: run.soft_failed,
+        grace_killed: run.grace_killed,
         usage: watch.usage(),
         exceeded,
     }

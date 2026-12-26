@@ -1,6 +1,6 @@
 use super::retry::{transient, Retry};
 use super::{Cancel, Engine, Job};
-use lr_abstractions::{Applied, OutboxKind, StoreError, Transition};
+use lr_abstractions::{Applied, OutboxKind, StoreError, Transition, Usage};
 use lr_core::{JobState, StepState, Timestamp};
 use lr_proto::{BrokerToHub, JobResult, QueueEvent, ReasonCode, Returned, StartedNotice};
 
@@ -184,6 +184,7 @@ impl Engine {
         t.exit_code = r.exit_code;
         t.peak_mem_mb = r.peak_mem_mb;
         t.peak_disk_mb = r.peak_disk_mb;
+        t.cpu_held = r.cpu_held;
         match &cancel {
             Some(c) => {
                 t.cancelled_by = c.actor();
@@ -214,8 +215,12 @@ impl Engine {
                     .await
             }
             Ok(Applied::Changed) => {
-                let peaks = (r.peak_mem_mb, r.peak_disk_mb);
-                self.finish_with_peaks(&job, r.state, r.exit_code, reason, r.detail.clone(), peaks)
+                let usage = Usage {
+                    peak_mem_mb: r.peak_mem_mb,
+                    peak_disk_mb: r.peak_disk_mb,
+                    cpu_held: r.cpu_held,
+                };
+                self.finish_with_usage(&job, r.state, r.exit_code, reason, r.detail.clone(), usage)
                     .await
             }
             Ok(Applied::Ignored) => {}

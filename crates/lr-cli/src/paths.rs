@@ -146,6 +146,21 @@ impl Layout {
         self.suffix.is_empty() && service_installed
     }
 
+    /// Whether the broker service this layout reaches (`service`) belongs to another
+    /// installation, as its `definition` tells. A link to the state directory is the same
+    /// installation as the directory.
+    pub fn broker_service_is_foreign(&self, service: bool, definition: Option<&str>) -> bool {
+        let os = crate::os_service::Os::current();
+        let state = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        let linked = || {
+            definition
+                .and_then(|d| crate::os_service::plans::definition_owner(os, d))
+                .and_then(|owner| std::fs::canonicalize(owner).ok())
+                .is_some_and(|owner| std::fs::canonicalize(&state).is_ok_and(|s| s == owner))
+        };
+        service && crate::os_service::plans::owned_by_another(os, definition, &state) && !linked()
+    }
+
     /// The layout from flags, then [`STATE_DIR_ENV`] and [`CONFIG_DIR_ENV`], then the default.
     pub fn resolve(state: Option<PathBuf>, config: Option<PathBuf>) -> Result<Layout, String> {
         let env = |name: &str| {

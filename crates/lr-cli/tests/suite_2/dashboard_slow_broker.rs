@@ -94,10 +94,29 @@ impl FakeHub {
             });
         }
         let runs = self.runs.lock().unwrap().get(&name).copied();
-        let reply = match (&read.request, runs) {
+        let mut reply = match (&read.request, runs) {
             (ReadRequest::HistoryDetails(filter), Some(runs)) => long_history(&name, runs, filter),
             _ => answer(&name, &read.request),
         };
+        if let (
+            ReadRequest::HistoryDetails(filter),
+            ReadReply::Details {
+                jobs,
+                total,
+                selected,
+                ..
+            },
+        ) = (&read.request, &mut reply)
+        {
+            if filter.search.is_some() || filter.jobs.is_some() {
+                let search = filter.search.as_ref();
+                jobs.retain(|d| search.is_none_or(|s| s.matches(&d.into())));
+                let listed = filter.jobs.as_ref();
+                jobs.retain(|d| listed.is_none_or(|ids| ids.contains(&d.summary.job)));
+                *total = Some(jobs.len() as u64);
+                *selected = true;
+            }
+        }
         CliReply::Read {
             broker: name,
             reply,
@@ -214,6 +233,7 @@ fn summary(job: String, state: JobState) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -232,6 +252,7 @@ fn long_history(name: &str, runs: u64, filter: &HistoryFilter) -> ReadReply {
         next: None,
         total: Some(runs),
         moved: Some(0),
+        selected: false,
     }
 }
 
@@ -278,12 +299,14 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
             next: None,
             total: Some(1),
             moved: Some(0),
+            selected: false,
         },
         ReadRequest::History(_) => ReadReply::History {
             jobs: Vec::new(),
             next: None,
             total: Some(0),
             moved: Some(0),
+            selected: false,
         },
         ReadRequest::Load(_) => ReadReply::Load(Box::new(LoadView {
             now: Timestamp(11_000),
@@ -492,16 +515,62 @@ async fn a_broker_that_falls_silent_keeps_its_last_rows_marked_until_it_answers(
     let old = |id: &str| (id.to_string(), true);
     let now = |id: &str| (id.to_string(), false);
     assert_eq!(ids(&next, false), [now("run-home"), old("run-office")]);
-    assert_eq!(ids(&next, true), [now("done-home"), old("done-office")]);
-    let paging = next.history_page.unwrap();
     assert_eq!(
-        (paging.total, paging.partial),
-        (1, true),
-        "only the broker that answered is counted"
+        ids(&next, true),
+        fresh(&["done-home", "done-office"]),
+        "the history it gave last stands while it is read again"
     );
+    let paging = next.history_page.unwrap();
+    assert_eq!((paging.total, paging.partial), (2, false));
+    assert!(next.history_silent.is_empty());
     assert_eq!(awaited(&next.queue_silent), [("office", true)]);
     let office = next.runners.iter().find(|r| r.broker == "office").unwrap();
     assert!(office.stale && office.pending && !office.runners.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_history_that_an_event_outdated_stands_while_it_is_read_again() {
+    let dir = TempDir::new("slow-broker-outdated");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let office = hub.hold("office");
+    let (first, _) = snap(&source, text("done")).await;
+    assert_eq!(awaited(&first.history_silent), [("office", true)]);
+    let changed = DashboardEvent {
+        broker: "office".into(),
+        event: QueueEvent::RunnerOnline { name: "r".into() },
+    };
+    hub.events.send(changed.clone()).unwrap();
+    assert_eq!(within("the event", events.next()).await, Some(changed));
+
+    office.send(true).unwrap();
+    late(&mut events).await;
+    late(&mut events).await;
+    let _office = hub.hold("office");
+    for _ in 0..2 {
+        let (next, _) = snap(&source, text("done")).await;
+        assert_eq!(ids(&next, true), fresh(&["done-home", "done-office"]));
+        assert!(next.history_silent.is_empty(), "{:?}", next.history_silent);
+        let paging = next.history_page.unwrap();
+        assert_eq!((paging.total, paging.partial), (2, false));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_search_is_never_answered_with_the_answer_to_another() {
+    let dir = TempDir::new("slow-broker-searches");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    let (first, _) = snap(&source, text("done-office")).await;
+    assert_eq!(ids(&first, true), fresh(&["done-office"]));
+    let _gates = (hub.hold("office"), hub.hold("home"));
+    let (other, _) = snap(&source, text("done-home")).await;
+    assert!(ids(&other, true).is_empty(), "{:?}", ids(&other, true));
+    assert_eq!(
+        awaited(&other.history_silent),
+        [("office", true), ("home", true)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -645,7 +714,7 @@ async fn the_verdicts_name_a_broker_that_gave_no_answer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn older_rows_of_a_silent_broker_take_no_place_on_a_page() {
+async fn older_rows_of_a_failing_broker_take_no_place_on_a_page() {
     let dir = TempDir::new("slow-broker-paging");
     let hub = FakeHub::new(&["office", "home"]);
     for name in ["office", "home"] {
@@ -653,8 +722,10 @@ async fn older_rows_of_a_silent_broker_take_no_place_on_a_page() {
     }
     let source = source(&hub, &dir);
     let mut pages = Vec::new();
-    for (held, offset) in [(false, 0), (true, 0), (true, 20)] {
-        let _gate = held.then(|| hub.hold("office"));
+    for (failing, offset) in [(false, 0), (true, 0), (true, 20)] {
+        if failing {
+            hub.refusing.lock().unwrap().insert("office".into());
+        }
         let window = HistoryWindow {
             offset,
             ..page(HistorySearch::default())
@@ -666,7 +737,7 @@ async fn older_rows_of_a_silent_broker_take_no_place_on_a_page() {
         let rows = ids(&snap, true);
         let of = |stale: bool| rows.iter().filter(|(_, s)| *s == stale).count();
         pages.push((paging.total, paging.partial, of(false), of(true)));
-        if held {
+        if failing {
             assert!(
                 rows.iter()
                     .all(|(id, stale)| *stale == id.contains("office")),

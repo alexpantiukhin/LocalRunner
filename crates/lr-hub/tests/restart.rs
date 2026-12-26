@@ -99,9 +99,7 @@ fn restored(job: &str, broker: Option<&str>) -> ActiveOrder {
     o
 }
 
-#[tokio::test]
-async fn restored_pending_cancel_is_not_cancelled_twice() {
-    let mut rig = Rig::new();
+async fn with_a_pending_cancel(rig: &Rig) -> JobId {
     let job = JobId("restored".into());
     let at = Timestamp(START);
     let store = rig.store.clone();
@@ -129,6 +127,27 @@ async fn restored_pending_cancel_is_not_cancelled_twice() {
         .push_outbox(&job, OutboxKind::Cancel, payload, at)
         .await
         .unwrap();
+    job
+}
+
+#[tokio::test]
+async fn an_upgrade_restart_leaves_a_cancelled_order_as_it_is() {
+    let mut rig = Rig::new();
+    let job = with_a_pending_cancel(&rig).await;
+    let local = rig.local_broker(Script::local_runner());
+    rig.upgrade.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.start();
+    until(&local, "pending cancel resent", || {
+        local.cancels().len() == 1
+    })
+    .await;
+    assert!(!rig.active(&job).await.unwrap().detached);
+}
+
+#[tokio::test]
+async fn restored_pending_cancel_is_not_cancelled_twice() {
+    let mut rig = Rig::new();
+    with_a_pending_cancel(&rig).await;
     let local = rig.local_broker(Script::local_runner());
     rig.inspector.remove(SENDER_PID);
     rig.start();

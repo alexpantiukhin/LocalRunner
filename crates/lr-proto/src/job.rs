@@ -391,6 +391,10 @@ pub struct JobResult {
     /// Peak size of the job's working and temporary directories in MB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_disk_mb: Option<u64>,
+    /// How long the job was at its CPU quota, when that was noticeable; hidden at `summary`, absent
+    /// from older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_held: Option<lr_core::CpuHeld>,
     /// Finish on the broker clock, set by the broker when it tells the hub; absent from a runner
     /// and from brokers of an earlier minor version.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,3 +1,4 @@
+use crate::cpu::CpuMeter;
 use crate::limits::{warn_line, Meter, Verdict};
 use crate::spawn::Tree;
 use lr_abstractions::{Exceeded, LimitedResource, ResourceLimits, Usage};
@@ -85,6 +86,8 @@ pub(crate) struct Watch {
     mem: Meter,
     disk: Meter,
     probe: DiskProbe,
+    cpu: CpuMeter,
+    started: Instant,
 }
 
 pub(crate) struct Sampled {
@@ -108,6 +111,11 @@ impl Watch {
                 limits.mode,
             ),
             probe: DiskProbe::new(&limits.disk_dirs),
+            cpu: CpuMeter::new(
+                limits,
+                std::thread::available_parallelism().map_or(1, |n| n.get()),
+            ),
+            started: Instant::now(),
         }
     }
 
@@ -115,6 +123,7 @@ impl Watch {
         Usage {
             peak_mem_mb: self.mem.peak(),
             peak_disk_mb: self.disk.peak(),
+            cpu_held: self.cpu.total(),
         }
     }
 
@@ -150,7 +159,14 @@ impl Watch {
     pub(crate) fn sample(&mut self, tree: &Tree) -> Sampled {
         let mem = tree.memory_mb();
         let disk = self.probe.poll();
+        self.sample_cpu(tree);
         self.feed(mem, disk)
+    }
+
+    /// Reads the CPU counter of `tree` outside the periodic sample: before the tree is killed
+    /// and once it is empty, so that the time since the last sample is not lost.
+    pub(crate) fn sample_cpu(&mut self, tree: &Tree) {
+        self.cpu.observe(self.started.elapsed(), tree.cpu_count());
     }
 }
 

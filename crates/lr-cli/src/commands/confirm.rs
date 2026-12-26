@@ -87,6 +87,7 @@ pub fn pick(
 }
 
 fn ask(prompt: &str, console: &mut Console<'_>) -> Result<String, String> {
+    let _pause = super::slow::pause();
     let _ = write!(console.out, "{prompt}");
     let _ = console.out.flush();
     let mut line = String::new();
@@ -100,7 +101,7 @@ fn ask(prompt: &str, console: &mut Console<'_>) -> Result<String, String> {
 /// The standard input and output of the process, for building a [`Console`].
 pub struct Stdio {
     input: std::io::BufReader<std::io::Stdin>,
-    out: std::io::Stdout,
+    out: super::slow::Aside<std::io::Stdout>,
 }
 
 impl Stdio {
@@ -110,7 +111,7 @@ impl Stdio {
     pub fn new() -> Stdio {
         Stdio {
             input: std::io::BufReader::new(std::io::stdin()),
-            out: std::io::stdout(),
+            out: super::slow::stdout(),
         }
     }
 

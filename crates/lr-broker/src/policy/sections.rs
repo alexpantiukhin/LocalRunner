@@ -79,8 +79,8 @@ fn runner_rules<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RunnerRule>, D::E
             return Err(bad("runner_order names no runner".into()));
         }
         rules.push(RunnerRule {
-            when: rule.when.into_condition().map_err(&bad)?,
-            runner_order: distinct_runners(rule.runner_order).map_err(&bad)?,
+            when: rule.when.into_condition().map_err(bad)?,
+            runner_order: distinct_runners(rule.runner_order).map_err(bad)?,
             name: rule.name,
         });
     }

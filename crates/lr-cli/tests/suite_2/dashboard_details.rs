@@ -85,6 +85,7 @@ fn summary(job: &str, state: JobState, mine: bool) -> JobSummary {
         github_run_url: mine.then(|| "https://github.com/acme/app/actions/runs/7".into()),
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -162,12 +163,14 @@ async fn snapshot(details: bool) -> DashboardSnapshot {
             next: None,
             total: None,
             moved: None,
+            selected: false,
         }),
         ReadRequest::History(_) => Some(ReadReply::History {
             jobs: vec![finished_detail().summary],
             next: None,
             total: None,
             moved: None,
+            selected: false,
         }),
         ReadRequest::Runners => Some(ReadReply::Runners {
             runners: vec![],

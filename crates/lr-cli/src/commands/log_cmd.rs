@@ -603,7 +603,7 @@ pub async fn log_on(
 pub async fn log(layout: &Layout, a: LogArgs) -> Result<i32, String> {
     let client = hub(layout).await?;
     let redactor = cli_redactor(layout);
-    let mut stdout = std::io::stdout();
+    let mut stdout = super::slow::stdout();
     let printed = log_on(&client, &a, &redactor, &mut |text| {
         let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();

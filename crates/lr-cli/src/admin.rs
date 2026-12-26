@@ -3,7 +3,7 @@
 //! local IPC from a kernel-identified OS user is refused before any command is read.
 
 use async_trait::async_trait;
-use lr_abstractions::{Frame, Listener, Peer, PeerAccess, Transport};
+use lr_abstractions::{Clock, Frame, Listener, Peer, PeerAccess, Transport};
 use lr_core::Endpoint;
 use lr_proto::{
     decode, receive, AdminReply, AdminRequest, IpcChannel, IpcOpen, IpcOpenReply, PeerKind,
@@ -11,8 +11,11 @@ use lr_proto::{
 };
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
+const FINISH_WITHIN: Duration = Duration::from_secs(5);
 
 /// What the admin channel does with a command of a local peer.
 #[async_trait]
@@ -21,15 +24,31 @@ pub trait AdminApi: Send + Sync {
     async fn handle(&self, peer: &Peer, req: AdminRequest) -> AdminReply;
 }
 
-/// Serves the admin channel on `listener` until it closes.
-pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>)
+/// Serves the admin channel on `listener` until it closes, then lets every connection send the
+/// reply it is working on, closes them and returns. A connection that has not ended within 5
+/// seconds of `clock`, a client that does not read its replies say, is dropped. Dropping the
+/// future cuts them all at once.
+pub async fn serve<L, A>(listener: Arc<L>, api: Arc<A>, clock: Arc<dyn Clock>)
 where
     L: Listener + ?Sized + 'static,
     A: AdminApi + ?Sized + 'static,
 {
+    let (stop, stopping) = watch::channel(());
+    let mut connections = JoinSet::new();
     while let Ok(t) = listener.accept().await {
-        let api = api.clone();
-        tokio::spawn(async move { connection(Arc::from(t), api).await });
+        while connections.try_join_next().is_some() {}
+        let (api, stopping) = (api.clone(), stopping.clone());
+        connections.spawn(async move { connection(Arc::from(t), api, stopping).await });
+    }
+    let _ = stop.send(());
+    let finished = async { while connections.join_next().await.is_some() {} };
+    let in_time = tokio::select! {
+        biased;
+        _ = finished => true,
+        _ = clock.sleep(FINISH_WITHIN) => false,
+    };
+    if !in_time {
+        connections.shutdown().await;
     }
 }
 
@@ -99,12 +118,28 @@ pub(crate) async fn open(t: &dyn Transport, channel: IpcChannel) -> bool {
     }
 }
 
-async fn connection<A: AdminApi + ?Sized>(t: Arc<dyn Transport>, api: Arc<A>) {
-    if !open(t.as_ref(), IpcChannel::Admin).await {
+async fn connection<A: AdminApi + ?Sized>(
+    t: Arc<dyn Transport>,
+    api: Arc<A>,
+    mut stopping: watch::Receiver<()>,
+) {
+    let opened = tokio::select! {
+        biased;
+        _ = stopping.changed() => false,
+        opened = open(t.as_ref(), IpcChannel::Admin) => opened,
+    };
+    if !opened {
+        t.close().await;
         return;
     }
     let peer = t.peer().clone();
-    while let Ok(frame) = t.recv().await {
+    loop {
+        let frame = tokio::select! {
+            biased;
+            _ = stopping.changed() => break,
+            frame = t.recv() => frame,
+        };
+        let Ok(frame) = frame else { break };
         let reply = match receive::<AdminRequest>(frame.as_bytes(), PeerKind::Ipc) {
             Ok(Received::Message(req)) => api.handle(&peer, req).await,
             Ok(Received::Ignored(kind)) => AdminReply::Failed {

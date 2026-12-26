@@ -199,6 +199,7 @@ pub fn result(job: &str, seq: u64, state: lr_core::JobState, exit: i32) -> Runne
         reason: None,
         detail: None,
         peak_disk_mb: None,
+        cpu_held: None,
         peak_mem_mb: None,
         finished_at: None,
     })

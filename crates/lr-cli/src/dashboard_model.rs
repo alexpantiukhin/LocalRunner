@@ -123,6 +123,7 @@ fn slot_summary(runner: &str, state: JobState, since: Timestamp) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
         zone: None,
@@ -171,6 +172,7 @@ pub(crate) struct BrokerPage {
     pub(crate) cards: Vec<JobDetail>,
     pub(crate) total: Option<u64>,
     pub(crate) moved: Option<u64>,
+    pub(crate) selected: bool,
 }
 
 pub(crate) async fn try_read_history(
@@ -181,15 +183,24 @@ pub(crate) async fn try_read_history(
     let details = read(client, broker, ReadRequest::HistoryDetails(filter.clone())).await;
     match details {
         Ok(ReadReply::Details {
-            jobs, total, moved, ..
+            jobs,
+            total,
+            moved,
+            selected,
+            ..
         }) => Ok(BrokerPage {
             cards: jobs,
             total,
             moved,
+            selected,
         }),
         _ => match read(client, broker, ReadRequest::History(filter)).await? {
             ReadReply::History {
-                jobs, total, moved, ..
+                jobs,
+                total,
+                moved,
+                selected,
+                ..
             } => Ok(BrokerPage {
                 cards: jobs
                     .into_iter()
@@ -197,6 +208,7 @@ pub(crate) async fn try_read_history(
                     .collect(),
                 total,
                 moved,
+                selected,
             }),
             other => Err(problem(broker, &other)),
         },

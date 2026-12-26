@@ -75,10 +75,17 @@ async fn cancel_sends_soft_signal_then_kills_after_grace_10s() {
     stop.stop_with_reason(Stop::Cancel, "bob at 12:00: stale");
     out.wait_for("got-soft-child").await;
     assert!(m1.exists());
-    assert_eq!(manual.sleepers(), 2, "the step deadline and the grace wait");
+    let resends = usize::from(cfg!(windows));
+    assert_eq!(
+        manual.sleepers(),
+        2 + resends,
+        "the step deadline, the grace and the Windows resend wait"
+    );
     assert!(!task.is_finished(), "killed before the grace");
     assert!(pid_alive(child) && pid_alive(grand));
-    manual.advance(Duration::from_millis(9_900));
+    manual.advance(Duration::from_millis(500));
+    assert_eq!(manual.sleepers(), 2, "the signal is resent at most once");
+    manual.advance(Duration::from_millis(9_400));
     assert_eq!(manual.sleepers(), 2, "the grace ended before 10 s");
     assert!(!task.is_finished(), "killed before the grace of 10 s");
     assert!(pid_alive(child) && pid_alive(grand));
@@ -95,6 +102,27 @@ async fn cancel_sends_soft_signal_then_kills_after_grace_10s() {
     let trailer = cancel_line("s", Timestamp(T0.0 + 10_000), Some("bob at 12:00: stale"));
     assert!(out.text().ends_with(&trailer), "{}", out.text());
     assert!(!out.text().contains(SOFT_STOP_NOT_DELIVERED));
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_misses_the_first_ctrl_break_ends_on_the_resend_after_500ms() {
+    let (manual, clock) = clock();
+    let cmd = helper_command(&Helper::new("deaf-once"));
+    let spec = job("d", 600, vec![step("s", &cmd, 300)]);
+    let (task, out, stop) = start(spec, clock);
+    let child = out.pid_of("child").await;
+    stop.stop(Stop::Cancel);
+    out.wait_for("got-soft-child").await;
+    assert_eq!(manual.sleepers(), 3, "deadline, grace and resend");
+    manual.advance(Duration::from_millis(499));
+    assert_eq!(manual.sleepers(), 3, "resent before 500 ms");
+    manual.advance(Duration::from_millis(1));
+    let outcome = finish(task).await;
+    assert_eq!(outcome.state, JobState::Cancelled);
+    assert_eq!(outcome.steps[0].state, StepState::Cancelled);
+    assert!(out.text().contains("child-bye"), "{}", out.text());
+    assert!(!pid_alive(child));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

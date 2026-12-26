@@ -1,9 +1,15 @@
+use super::records::plain;
 use super::value::parse_value;
 use toml_edit::{Decor, DocumentMut, Item, Key, Table, TableLike};
 
-/// A TOML document edited in place: comments, order and formatting survive a change.
+const BOM: char = '\u{feff}';
+
+/// A TOML document edited in place: comments, order, formatting, line endings and a byte order
+/// mark survive a change.
 pub struct ConfigDoc {
     doc: DocumentMut,
+    source: String,
+    unchanged: String,
 }
 
 fn split_key(key: &str) -> Result<Vec<String>, String> {
@@ -63,12 +69,29 @@ impl ConfigDoc {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| format!("invalid TOML: {e}"))?;
-        Ok(ConfigDoc { doc })
+        Ok(ConfigDoc {
+            unchanged: doc.to_string(),
+            source: text.to_string(),
+            doc,
+        })
     }
 
-    /// Renders the document back to text.
+    /// Renders the document back to text. A document without a change renders as the parsed text,
+    /// byte for byte; a changed one ends its lines as the first line of the parsed text does.
     pub fn render(&self) -> String {
-        self.doc.to_string()
+        let rendered = self.doc.to_string();
+        if rendered == self.unchanged {
+            return self.source.clone();
+        }
+        let mut text = rendered.replace("\r\n", "\n");
+        let first_line = self.source.split_inclusive('\n').next();
+        if first_line.is_some_and(|line| line.ends_with("\r\n")) {
+            text = text.replace('\n', "\r\n");
+        }
+        if self.source.starts_with(BOM) && !text.starts_with(BOM) {
+            text.insert(0, BOM);
+        }
+        text
     }
 
     /// The underlying document, for edits the typed methods do not cover.
@@ -110,9 +133,17 @@ impl ConfigDoc {
         let mut new = parse_value(value, existing.as_ref(), force_string)
             .map_err(|expected| format!("`{key}` expects {expected}, got `{value}`"))?;
         if let Some(old) = &existing {
+            if plain(old) == plain(&new) {
+                return Ok(());
+            }
             *new.decor_mut() = old.decor().clone();
         }
-        table.insert(last, Item::Value(new));
+        match table.get_mut(last) {
+            Some(item) => *item = Item::Value(new),
+            None => {
+                table.insert(last, Item::Value(new));
+            }
+        }
         Ok(())
     }
 

@@ -178,6 +178,12 @@ fn owner_env_wins_over_existing_variables() {
     assert!(env.contains(&("B".into(), "9".into())) && env.contains(&("C".into(), "3".into())));
 }
 
+const QUOTA: lr_core::CpuHeld = lr_core::CpuHeld {
+    held_ms: 4_600,
+    run_ms: 12_000,
+    cores: 2.0,
+};
+
 #[tokio::test]
 async fn limits_reach_the_process_runner_and_peaks_are_reported() {
     let rig = Rig::new();
@@ -188,6 +194,7 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
         JobScript::new(vec![StepScript::new(Duration::ZERO, 0)]).usage(Usage {
             peak_mem_mb: Some(3000),
             peak_disk_mb: Some(700),
+            cpu_held: Some(QUOTA),
         }),
     );
     let (_c, _h) = rig.start();
@@ -198,6 +205,7 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
     let r = result_of(&b.until_result().await);
     assert_eq!(r.state, JobState::Passed);
     assert_eq!((r.peak_mem_mb, r.peak_disk_mb), (Some(3000), Some(700)));
+    assert_eq!(r.cpu_held, Some(QUOTA));
     let l = &rig.process.runs()[0].limits;
     assert_eq!(l.mode, Enforce::Kill);
     assert_eq!(
@@ -205,6 +213,44 @@ async fn limits_reach_the_process_runner_and_peaks_are_reported() {
         (Some(5000), Some(1500), Some(2000))
     );
     assert_eq!(l.procs, Some(512));
+}
+
+async fn cpu_run(held_ms: u64) -> (lr_proto::JobResult, String) {
+    let rig = Rig::new();
+    rig.files.mkdir(Path::new("/w/tree"));
+    let done = StepScript::new(Duration::ZERO, 0).output(b"no newline");
+    rig.script(
+        "job-1",
+        JobScript::new(vec![done]).usage(Usage {
+            cpu_held: Some(lr_core::CpuHeld { held_ms, ..QUOTA }),
+            ..Usage::default()
+        }),
+    );
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, job(4000, 1000)).await;
+    let msgs = b.until_result().await;
+    (result_of(&msgs), chunks_text(&msgs))
+}
+
+#[tokio::test]
+async fn a_noticeable_time_at_the_cpu_quota_ends_the_log_with_one_line() {
+    let (result, text) = cpu_run(4_600).await;
+    assert_eq!(result.cpu_held, Some(QUOTA));
+    let (_, line) = text.split_once("no newline\n").expect(&text);
+    assert!(line.starts_with("localrunner: "), "{text}");
+    assert!(
+        line.contains("CPU quota (2 cores) for 4.6 s of 12 s"),
+        "{text}"
+    );
+    assert!(line.ends_with('\n') && line.lines().count() == 1, "{text}");
+}
+
+#[tokio::test]
+async fn a_time_below_the_threshold_is_neither_printed_nor_reported() {
+    let (result, text) = cpu_run(900).await;
+    assert_eq!(result.cpu_held, None);
+    assert!(!text.contains("CPU quota"), "{text}");
 }
 
 #[tokio::test]
@@ -279,6 +325,7 @@ async fn exceeded_job_fails_with_the_resource_reason() {
             .usage(Usage {
                 peak_mem_mb: Some(5200),
                 peak_disk_mb: None,
+                cpu_held: None,
             })
             .exceeded(Exceeded {
                 resource: LimitedResource::Memory,

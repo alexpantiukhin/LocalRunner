@@ -3,11 +3,10 @@
 
 use super::args::UpgradeArgs;
 use super::plugin_update::Selection;
-use super::progress::rewrite;
+use super::slow;
 use super::upgrade_cmd::{parse_version, Version};
 use crate::paths::Layout;
 use crate::release::{fetch_release_with, from_offline, latest_version, Fetch};
-use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -75,7 +74,7 @@ impl Progress {
         self.last = elapsed;
         let mb = |n: u64| n.div_ceil(1024 * 1024);
         let secs = elapsed.saturating_sub(self.began).as_secs_f64();
-        let rate = (secs > 0.0).then(|| done as f64 / secs);
+        let rate = (secs > 0.0).then_some(done as f64 / secs);
         let name = if self.in_place { "downloading" } else { name };
         let speed = rate.map_or(String::new(), |r| format!(", {:.1} MB/s", r / 1048576.0));
         Some(match total {
@@ -260,9 +259,14 @@ pub fn fetch_and_relaunch_with(
         let (binary, args) = match &args.offline {
             Some(source) => {
                 println!("verifying {}", source.display());
+                let checking = slow::step("verifying the release");
                 let binary = from_offline(keys, source, &dir)?;
+                drop(checking);
                 println!("the signature and the SHA-256 match");
-                let version = probe(&binary);
+                let version = {
+                    let _step = slow::step("reading the version of the release");
+                    probe(&binary)
+                };
                 if version.is_none() && args.plugins.is_some() {
                     return Err(format!(
                         "the version of the binary in {} cannot be read, so it is not known whether it takes `--plugins`: nothing changed; run without `--plugins`",
@@ -275,7 +279,10 @@ pub fn fetch_and_relaunch_with(
             None => {
                 let version = match &args.version {
                     Some(v) => v.trim_start_matches('v').to_string(),
-                    None => latest_version(fetch)?,
+                    None => {
+                        let _step = slow::step("asking GitHub for the latest release");
+                        latest_version(fetch)?
+                    }
                 };
                 let args = for_release(args, parse_version(&version).as_ref())?;
                 let binary = if version == env!("CARGO_PKG_VERSION") {
@@ -287,13 +294,13 @@ pub fn fetch_and_relaunch_with(
                     if !note.is_empty() {
                         println!("{note}");
                     }
-                    let terminal = std::io::stdout().is_terminal();
-                    let mut progress = if terminal {
+                    let live = slow::is_live();
+                    let mut progress = if live {
                         Progress::in_place()
                     } else {
                         Progress::default()
                     };
-                    let mut open = false;
+                    let step = slow::step(format!("downloading and verifying {version}"));
                     let began = std::time::Instant::now();
                     let fetched = fetch_release_with(
                         fetch,
@@ -305,21 +312,16 @@ pub fn fetch_and_relaunch_with(
                             else {
                                 return;
                             };
-                            if terminal {
-                                print!("{}", rewrite(&line));
-                                open = total != Some(done);
-                                if !open {
-                                    println!();
-                                }
-                            } else {
+                            let finished = total == Some(done);
+                            if !live || finished {
                                 println!("{line}");
                             }
-                            let _ = std::io::stdout().flush();
+                            if !live || !finished {
+                                slow::show(&line);
+                            }
                         },
                     );
-                    if open {
-                        println!();
-                    }
+                    drop(step);
                     let binary = fetched?;
                     println!("the signature and the SHA-256 match");
                     binary
@@ -344,8 +346,14 @@ fn this_binary_copy(dir: &Path) -> Result<PathBuf, String> {
     Ok(copy)
 }
 
-/// Runs `binary` with `argv` on this terminal and returns its exit code.
+/// Runs `binary` with `argv` on this terminal and returns its exit code. The first start of a
+/// new file may take seconds (a virus scanner reads it), so it is started once for its version
+/// under a step; the real run prints its own steps.
 pub fn spawn_inherited(binary: &Path, argv: &[String]) -> Result<i32, String> {
+    let starting = slow::step("starting the new version");
+    let _ = super::upgrade_cmd::installed_version(binary);
+    drop(starting);
+    let _pause = slow::pause();
     std::process::Command::new(binary)
         .args(argv)
         .status()

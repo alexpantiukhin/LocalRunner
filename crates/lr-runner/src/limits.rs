@@ -1,7 +1,7 @@
 use crate::hooks_config::DEFAULT_HEADROOM_PCT;
 use crate::settings::RunnerSettings;
 use lr_abstractions::{ceiling_rule, Enforce, Exceeded, LimitedResource, ResourceLimits};
-use lr_core::Requirements;
+use lr_core::{CpuHeld, Requirements};
 use lr_proto::{WireEnforce, WireLimits};
 use std::path::PathBuf;
 
@@ -85,6 +85,18 @@ pub(crate) fn exceeded_detail(e: &Exceeded, mode: Enforce) -> String {
         "declared {key} exceeded: declared {declared} MB, ceiling {} MB, peak {} MB{rule}; the peak is a lower bound: the job was {ended}; raise {key} in the profile",
         e.limit_mb, e.peak_mb
     )
+}
+
+/// The line at the end of the log of a job that was at its CPU quota for a noticeable time;
+/// `estimate` when the time comes from the CPU time used, not from the kernel's count.
+pub(crate) fn cpu_line(held: &CpuHeld, estimate: bool) -> String {
+    let span = held.span();
+    let what = if estimate {
+        format!("ran at its CPU quota {span} (an estimate)")
+    } else {
+        format!("held back by the CPU quota {span}")
+    };
+    format!("localrunner: {what}; raise cpu in the profile or lower the parallelism\n")
 }
 
 #[cfg(test)]
@@ -260,5 +272,22 @@ mod tests {
         };
         assert!(exceeded_detail(&d, Enforce::Kill)
             .starts_with("declared disk_mb exceeded: declared 5000"));
+    }
+
+    #[test]
+    fn the_cpu_line_says_what_the_os_knows() {
+        let held = CpuHeld {
+            held_ms: 12_000,
+            run_ms: 80_000,
+            cores: 6.0,
+        };
+        assert_eq!(
+            cpu_line(&held, false),
+            "localrunner: held back by the CPU quota (6 cores) for 12 s of 80 s; raise cpu in the profile or lower the parallelism\n"
+        );
+        assert_eq!(
+            cpu_line(&held, true),
+            "localrunner: ran at its CPU quota (6 cores) for 12 s of 80 s (an estimate); raise cpu in the profile or lower the parallelism\n"
+        );
     }
 }

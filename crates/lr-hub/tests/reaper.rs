@@ -5,10 +5,18 @@ use common::*;
 use lr_abstractions::ProcessRef;
 use lr_core::{JobId, JobState};
 use lr_proto::{CliReply, CliRequest, ReasonCode};
+use std::sync::atomic::Ordering;
 
 async fn two_jobs_one_running(rig: &mut Rig) -> (FakeBroker, JobId, JobId) {
+    let (local, queued, running, _) = two_jobs_of_a_hub(rig).await;
+    (local, queued, running)
+}
+
+async fn two_jobs_of_a_hub(
+    rig: &mut Rig,
+) -> (FakeBroker, JobId, JobId, tokio::task::JoinHandle<()>) {
     let local = rig.local_broker(Script::local_runner());
-    rig.start();
+    let hub = rig.start();
     let cli = rig.cli().await;
     let queued = cli.submit(submit("unit", None)).await;
     let running = cli.submit(submit("unit", None)).await;
@@ -16,7 +24,7 @@ async fn two_jobs_one_running(rig: &mut Rig) -> (FakeBroker, JobId, JobId) {
     settle().await;
     local.started(&running).await;
     settle().await;
-    (local, queued, running)
+    (local, queued, running, hub)
 }
 
 #[tokio::test]
@@ -187,6 +195,134 @@ async fn dead_sender_stays_active_until_the_confirmation_and_is_then_cancelled_a
         .cancels()
         .iter()
         .all(|c| c.code == ReasonCode::SenderGone));
+}
+
+#[tokio::test]
+async fn an_upgrade_restart_keeps_the_orders_whose_sender_ended_as_detached() {
+    let mut rig = Rig::new();
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.inspector.remove(SENDER_PID);
+    rig.upgrade.store(true, Ordering::SeqCst);
+    let hub = rig.restart(hub).await;
+    rig.upgrade.store(false, Ordering::SeqCst);
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    rig.step(20).await;
+    assert!(local.cancels().is_empty());
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
+    let log = rig.log_text();
+    assert!(log.contains("kept as detached"), "{log}");
+
+    let _hub = rig.restart(hub).await;
+    until(&local, "reconnected again", || local.hellos() == 3).await;
+    rig.step(20).await;
+    assert!(
+        local.cancels().is_empty(),
+        "a later restart without an upgrade cancels nothing either"
+    );
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
+}
+
+#[tokio::test]
+async fn a_restart_without_an_upgrade_cancels_the_orders_of_a_dead_sender() {
+    let mut rig = Rig::new();
+    let (local, _, _, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.inspector.remove(SENDER_PID);
+    let _hub = rig.restart(hub).await;
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    rig.step(2).await;
+    until(&local, "both cancelled", || local.cancels().len() == 2).await;
+    assert!(local
+        .cancels()
+        .iter()
+        .all(|c| c.code == ReasonCode::SenderGone));
+}
+
+#[tokio::test]
+async fn an_upgrade_restart_detaches_the_orders_of_a_living_sender_too() {
+    let mut rig = Rig::new();
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.upgrade.store(true, Ordering::SeqCst);
+    let _hub = rig.restart(hub).await;
+    rig.upgrade.store(false, Ordering::SeqCst);
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
+    rig.inspector.remove(SENDER_PID);
+    rig.step(20).await;
+    assert!(
+        local.cancels().is_empty(),
+        "the shell that called `run` ends after the restart"
+    );
+}
+
+async fn answers(rig: &Rig) -> bool {
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Jobs {
+        label: "agent".into(),
+        active: true,
+    })
+    .await;
+    matches!(cli.reply().await, CliReply::Jobs { jobs } if jobs.len() == 2)
+}
+
+#[tokio::test]
+async fn the_hub_works_while_detached_orders_cannot_be_stored_and_stores_them_later() {
+    let mut rig = Rig::new();
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.inspector.remove(SENDER_PID);
+    rig.upgrade.store(true, Ordering::SeqCst);
+    rig.store.fail("detach", usize::MAX);
+    let hub = rig.restart(hub).await;
+    rig.upgrade.store(false, Ordering::SeqCst);
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    assert!(answers(&rig).await);
+    rig.step(20).await;
+    assert!(answers(&rig).await);
+    assert!(local.cancels().is_empty(), "detached in memory");
+    for job in [&queued, &running] {
+        assert!(!rig.active(job).await.unwrap().detached, "{job}");
+    }
+    let log = rig.log_text();
+    let told = log.matches("detached order not stored").count();
+    assert_eq!(told, 2, "one line per order, not one per retry: {log}");
+
+    rig.store.fail("detach", 0);
+    rig.step(1).await;
+    for job in [&queued, &running] {
+        assert!(rig.active(job).await.unwrap().detached, "{job}");
+    }
+    let _hub = rig.restart(hub).await;
+    until(&local, "reconnected again", || local.hellos() == 3).await;
+    rig.step(20).await;
+    assert!(local.cancels().is_empty());
+}
+
+#[tokio::test]
+async fn an_order_that_ends_before_its_detaching_is_stored_is_forgotten() {
+    let mut rig = Rig::new();
+    let (local, queued, running, hub) = two_jobs_of_a_hub(&mut rig).await;
+    rig.upgrade.store(true, Ordering::SeqCst);
+    rig.store.fail("detach", usize::MAX);
+    let _hub = rig.restart(hub).await;
+    until(&local, "reconnected", || local.hellos() == 2).await;
+    settle().await;
+    local.result(&running, JobState::Passed, Some(0)).await;
+    settle().await;
+    assert!(rig.active(&running).await.is_none());
+    rig.store.fail("detach", 0);
+    rig.step(2).await;
+    assert!(rig.active(&queued).await.unwrap().detached);
+    let log = rig.log_text();
+    let stored = log
+        .matches("detached order stored after a failed write")
+        .count();
+    assert_eq!(stored, 1, "{log}");
+    assert_eq!(log.matches("detached order not stored").count(), 2, "{log}");
 }
 
 #[test]

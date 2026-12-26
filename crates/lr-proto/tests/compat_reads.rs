@@ -61,6 +61,7 @@ fn history_paging_fields_are_optional_on_the_wire() {
         next: None,
         total: None,
         moved: None,
+        selected: false,
     })
     .unwrap();
     assert!(v.get("total").is_none(), "{v}");
@@ -69,6 +70,7 @@ fn history_paging_fields_are_optional_on_the_wire() {
         next: None,
         total: Some(7),
         moved: None,
+        selected: false,
     })
     .unwrap();
     assert_eq!(v["total"], 7);
@@ -208,5 +210,67 @@ fn the_fields_about_moves_and_the_cancel_text_are_optional_on_the_wire() {
         assert_eq!(*moved, None, "an older broker does not count them");
         let v = serde_json::to_value(&reply).unwrap();
         assert!(v.get("moved").is_none(), "{v}");
+    }
+}
+
+#[test]
+fn the_text_search_of_the_history_leaves_the_profile_labels_out() {
+    let run: JobSummary = serde_json::from_value(json!({
+        "job": "j1", "client_label": "laptop", "state": "passed", "queued_at": 1,
+        "project": "acme/app", "labels": ["release"]
+    }))
+    .unwrap();
+    assert_eq!(run.labels, ["release"]);
+    let found = |text: &str| {
+        let search = HistorySelect {
+            text: Some(text.into()),
+            ..HistorySelect::default()
+        };
+        search.matches(&SearchedRun {
+            summary: &run,
+            source: None,
+            cwd: None,
+            note: None,
+            wait_reason: None,
+        })
+    };
+    assert_eq!((found("acme"), found("release")), (true, false));
+}
+
+#[test]
+fn the_search_of_the_history_and_its_echo_are_optional_on_the_wire() {
+    let older: HistoryFilter = serde_json::from_value(json!({"active_only": false})).unwrap();
+    assert_eq!((older.search, older.jobs), (None, None));
+    let v = serde_json::to_value(HistoryFilter::default()).unwrap();
+    assert!(v.get("search").is_none() && v.get("jobs").is_none(), "{v}");
+    let search = HistorySelect {
+        zone: Some("local".into()),
+        ..HistorySelect::default()
+    };
+    let v = serde_json::to_value(HistoryFilter {
+        search: Some(Box::new(search.clone())),
+        ..HistoryFilter::default()
+    })
+    .unwrap();
+    assert_eq!(v["search"], json!({"broker": "", "zone": "local"}));
+    let mut newer = v["search"].clone();
+    newer["from_a_newer_minor"] = json!(1);
+    assert_eq!(
+        serde_json::from_value::<HistorySelect>(newer).unwrap(),
+        search
+    );
+    for kind in ["history", "details"] {
+        let old = json!({"type": kind, "jobs": [], "next": null, "total": 7});
+        let mut reply: ReadReply = serde_json::from_value(old).unwrap();
+        let v = serde_json::to_value(&reply).unwrap();
+        assert!(v.get("selected").is_none(), "{v}");
+        let (ReadReply::History { selected, .. } | ReadReply::Details { selected, .. }) =
+            &mut reply
+        else {
+            panic!("{reply:?}")
+        };
+        assert!(!*selected, "an older broker does not narrow its answer");
+        *selected = true;
+        assert_eq!(serde_json::to_value(&reply).unwrap()["selected"], true);
     }
 }

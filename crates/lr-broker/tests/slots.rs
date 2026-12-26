@@ -183,6 +183,135 @@ fn explain_of(job: &str) -> ReadRequest {
     }
 }
 
+async fn refused_read(c: &mut Conn, request: ReadRequest) -> ProtocolError {
+    refused(c, &HubToBroker::Read(ReadCall { req: 1, request })).await
+}
+
+#[tokio::test]
+async fn a_slot_connection_reads_the_runners_and_the_status() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let mut hook = h.local_slot("alex").await;
+    let (runners, _) = listing(&mut hook).await;
+    let r1 = runners.iter().find(|r| r.name == "r1").expect("listed");
+    assert_eq!(r1.busy, Some(true));
+    let status = status_of(
+        hook.read(ReadRequest::Status(StatusFilter::default()))
+            .await,
+    );
+    assert_eq!(status.running.len(), 1);
+    assert_eq!(status.running[0].summary.job, JobId("j1".into()));
+    assert_eq!(status.running[0].summary.runner.as_deref(), Some("r1"));
+}
+
+#[tokio::test]
+async fn a_slot_connection_reads_nothing_but_runners_and_status() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let mut hook = h.local_slot("alex").await;
+    let log = ReadRequest::Log {
+        job: JobId("j1".into()),
+        step: None,
+        tail: None,
+        client: None,
+        follow: false,
+        small_frames: false,
+    };
+    for request in [log, ReadRequest::History(HistoryFilter::default())] {
+        let e = refused_read(&mut hook, request).await;
+        assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
+    }
+}
+
+const OF_ALEX: [&str; 9] = [
+    "\"j0\"",
+    "\"j1\"",
+    "\"j2\"",
+    "agent-1",
+    "owner/repo",
+    "/work/repo",
+    "/work/app",
+    "\"unit\"",
+    "\"why\"",
+];
+
+async fn others_hidden() -> (Harness, Conn, Conn) {
+    let h = Harness::start("[visibility]\nothers_orders = \"none\"\n");
+    let mut caps = linux();
+    caps.tags.insert("gpu".into());
+    caps.tags.insert("db".into());
+    let mut r = h.member_runner("r1", "10.0.0.7", caps).await;
+    let mut alex = h.local_hub("alex").await;
+    let mut tagged = req(512, 1, 600);
+    tagged.tags.insert("gpu".into());
+    tagged.exclusive.insert("db".into());
+    for job in ["j0", "j1", "j2"] {
+        alex.send(&order(job, tagged.clone())).await;
+        alex.accepted().await;
+        if job == "j0" {
+            r.assign().await;
+            r.send(&result("j0", 1, JobState::Passed, 0)).await;
+            r.acked(1).await;
+        }
+    }
+    assert_eq!(r.assign().await.job, JobId("j1".into()));
+    (h, r, alex)
+}
+
+fn recent_status() -> ReadRequest {
+    ReadRequest::Status(StatusFilter {
+        recent: Some(RecentFilter {
+            count: Some(10),
+            since: None,
+        }),
+        ..StatusFilter::default()
+    })
+}
+
+#[tokio::test]
+async fn a_slot_connection_shows_no_hidden_order_of_another_user_in_status() {
+    let (h, _r, _alex) = others_hidden().await;
+    let mut own = h.local_slot("alex").await;
+    let seen = status_of(own.read(recent_status()).await);
+    assert_eq!(
+        (seen.running.len(), seen.queue.len(), seen.recent.len()),
+        (1, 1, 1)
+    );
+
+    let mut bob = h.local_slot("bob").await;
+    let status = status_of(bob.read(recent_status()).await);
+    assert!(status.running.is_empty(), "{status:?}");
+    assert!(status.queue.is_empty(), "{status:?}");
+    assert!(status.recent.is_empty(), "{status:?}");
+    assert_eq!(status.queue_total, Some(0));
+    let text = serde_json::to_string(&status).unwrap();
+    for private in OF_ALEX {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_slot_connection_shows_a_busy_runner_and_its_pool_without_the_hidden_order() {
+    let (h, _r, _alex) = others_hidden().await;
+    let mut own = h.local_slot("alex").await;
+    let (runners, pools) = listing(&mut own).await;
+    assert_eq!(runners[0].held_tags[0].job, JobId("j1".into()));
+    assert_eq!(pools[0].held_tags[0].job, JobId("j1".into()));
+
+    let mut bob = h.local_slot("bob").await;
+    let (runners, pools) = listing(&mut bob).await;
+    assert_eq!(runners[0].busy, Some(true));
+    assert!(!runners[0].held_tags.is_empty(), "{runners:?}");
+    assert!(!pools[0].held_tags.is_empty(), "{pools:?}");
+    for held in runners[0].held_tags.iter().chain(&pools[0].held_tags) {
+        assert_eq!(held.job, JobId(String::new()), "{held:?}");
+    }
+    let text = serde_json::to_string(&(&runners, &pools)).unwrap();
+    for private in OF_ALEX {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn add_registers_and_the_runner_is_listed_as_unmanaged_unknown_until_a_hook_is_seen() {
     let h = Harness::start("");
@@ -1046,19 +1175,22 @@ async fn a_slot_only_connection_cannot_place_orders() {
     let mut hook = h.local_slot("alex").await;
     let e = refused(&mut hook, &order("j1", req(512, 1, 600))).await;
     assert_eq!(e.code, ProtocolErrorCode::Unauthorized);
-    let read = HubToBroker::Read(ReadCall {
-        req: 1,
-        request: ReadRequest::Runners,
-    });
-    assert_eq!(
-        refused(&mut hook, &read).await.code,
-        ProtocolErrorCode::Unauthorized
-    );
     assert!(h.job_row("local:alex", "j1").await.is_none());
     added(&mut hook, "ci", 3600).await;
     hook.send(&acquire("ci")).await;
     assert_eq!(granted(&mut hook).await.name, "ci");
     assert!(released(&mut hook, "ci").await);
+}
+
+#[tokio::test]
+async fn a_slot_only_hello_of_an_unlisted_user_is_refused() {
+    let h = Harness::start("");
+    let mut c = h.connect_local("mallory").await;
+    c.send(&slot_hello("mallory")).await;
+    match c.hub().await {
+        BrokerToHub::Error(e) => assert_eq!(e.code, ProtocolErrorCode::Unauthorized),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[tokio::test]

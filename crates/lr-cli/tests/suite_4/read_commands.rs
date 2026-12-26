@@ -56,6 +56,7 @@ fn summary(job: &str, queued: u64) -> JobSummary {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     }
@@ -224,6 +225,8 @@ fn history_flags_become_the_brokers_filter() {
             mine: false,
             kind: None,
             moved: Some(false),
+            search: None,
+            jobs: None,
         }
     );
     let Command::History(own) = parse(&["history"]) else {
@@ -1143,6 +1146,7 @@ fn a_record_moved_for_a_disk_retry_is_not_finished() {
         state: JobState::Failed,
         exit_code: None,
         reason: Some(lr_proto::ReasonCode::Moved),
+        cpu_held: None,
     };
     let waited = ended_json(&JobId("j2".into()), &ended);
     assert_eq!(waited["finished"], false, "wait --json: {waited}");

@@ -2,10 +2,11 @@
 //! the JSON carries its project, source and label (absent values are `null`).
 
 use super::history_cmd::{is_over, reason_text, show_lines, shown_state};
-use super::jobs::hub;
+use super::jobs::{hub, read_source, ReadSource};
 use super::log_cmd::cli_redactor;
 use super::timefmt::{format_ms, format_time, Recent};
 use super::SourceArg;
+use crate::broker_local::BrokerLink;
 use crate::ipc_client::IpcClient;
 use crate::needs_rows::mask_needs;
 use crate::paths::Layout;
@@ -1021,31 +1022,54 @@ pub fn number_hub_queue(
     }
 }
 
-/// `status`.
-pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result<i32, String> {
-    let StatusArgs {
-        project,
-        source,
-        label,
-        broker,
-        recent,
-    } = args;
-    let client = hub(layout).await?;
-    let filter = StatusFilter {
-        project,
-        source: source.map(|s| match s {
-            SourceArg::Session => WireSource::Session,
-            SourceArg::Github => WireSource::Github,
-        }),
-        label,
-        recent: recent.map(|r| r.filter(super::timefmt::now())),
-        ..StatusFilter::default()
+struct StatusRead {
+    views: Vec<(String, StatusView)>,
+    problems: Vec<String>,
+    down: Vec<(String, Option<Timestamp>)>,
+    remembered: Vec<lr_proto::HubOrder>,
+    per_runners: Vec<(String, Vec<RunnerInfo>)>,
+}
+
+async fn status_of_local_broker(
+    mut link: BrokerLink,
+    filter: &StatusFilter,
+) -> Result<StatusRead, String> {
+    let mut view = match link.read(ReadRequest::Status(filter.clone())).await? {
+        ReadReply::Status(v) => *v,
+        other => return Err(problem("local", &other)),
     };
+    if let Some(r) = &filter.recent {
+        clip_recent(&mut view, r);
+    }
+    let runners = link
+        .read(ReadRequest::Runners)
+        .await
+        .ok()
+        .and_then(runners_of);
+    link.close().await;
+    Ok(StatusRead {
+        views: vec![("local".to_string(), view)],
+        problems: Vec::new(),
+        down: Vec::new(),
+        remembered: Vec::new(),
+        per_runners: runners
+            .map(|r| ("local".to_string(), r))
+            .into_iter()
+            .collect(),
+    })
+}
+
+async fn status_of_hub(
+    client: &IpcClient,
+    broker: Option<&str>,
+    filter: &StatusFilter,
+    recent: bool,
+) -> Result<StatusRead, String> {
     let mut views = Vec::new();
     let mut problems = Vec::new();
     let mut down: Vec<(String, Option<Timestamp>)> = Vec::new();
-    for b in known_brokers(&client).await? {
-        if broker.as_deref().is_some_and(|w| w != b.name) {
+    for b in known_brokers(client).await? {
+        if broker.is_some_and(|w| w != b.name) {
             continue;
         }
         if !b.available {
@@ -1053,7 +1077,7 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
             down.push((b.name.clone(), b.since));
             continue;
         }
-        match read(&client, &b.name, ReadRequest::Status(filter.clone())).await {
+        match read(client, &b.name, ReadRequest::Status(filter.clone())).await {
             Ok(ReadReply::Status(v)) => {
                 let mut v = *v;
                 if let Some(r) = &filter.recent {
@@ -1065,9 +1089,9 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
             Err(e) => problems.push(e),
         }
     }
-    if recent.is_some() && broker.as_deref().is_none_or(|b| b == "hub") {
+    if recent && broker.is_none_or(|b| b == "hub") {
         let refused = refused_at_intake(
-            &client,
+            client,
             lr_proto::HistoryFilter {
                 label: filter.label.clone(),
                 project: filter.project.clone(),
@@ -1103,13 +1127,13 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
         || filter.label.is_some()
         || filter.source.is_some();
     let mut order: Vec<_> = if narrowed {
-        let live: Vec<String> = known_brokers(&client)
+        let live: Vec<String> = known_brokers(client)
             .await?
             .into_iter()
             .filter(|b| b.available)
             .map(|b| b.name)
             .collect();
-        crate::dashboard_model::whole_queue_keys(&client, &live).await
+        crate::dashboard_model::whole_queue_keys(client, &live).await
     } else {
         views
             .iter()
@@ -1127,26 +1151,67 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
     };
     order.sort();
     number_hub_queue(&mut views, &order);
-    add_typical_waits(&client, &mut views).await;
+    add_typical_waits(client, &mut views).await;
     let remembered = match down.is_empty() {
         true => Vec::new(),
-        false => crate::dashboard_model::hub_orders(&client).await,
+        false => crate::dashboard_model::hub_orders(client).await,
     };
     let mut per_runners = Vec::new();
     for (name, _) in &views {
-        if let Ok(reply) = read(&client, name, ReadRequest::Runners).await {
+        if let Ok(reply) = read(client, name, ReadRequest::Runners).await {
             if let Some(runners) = runners_of(reply) {
                 per_runners.push((name.clone(), runners));
             }
         }
     }
-    mask_status(&mut views, &cli_redactor(layout));
+    Ok(StatusRead {
+        views,
+        problems,
+        down,
+        remembered,
+        per_runners,
+    })
+}
+
+/// `status`.
+pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result<i32, String> {
+    let StatusArgs {
+        project,
+        source,
+        label,
+        broker,
+        recent,
+    } = args;
+    let filter = StatusFilter {
+        project,
+        source: source.map(|s| match s {
+            SourceArg::Session => WireSource::Session,
+            SourceArg::Github => WireSource::Github,
+        }),
+        label,
+        recent: recent.map(|r| r.filter(super::timefmt::now())),
+        ..StatusFilter::default()
+    };
+    let mut read = match read_source(layout, broker.as_deref()).await? {
+        ReadSource::Hub(client) => {
+            status_of_hub(&client, broker.as_deref(), &filter, recent.is_some()).await?
+        }
+        ReadSource::Broker(link) => status_of_local_broker(link, &filter).await?,
+    };
+    let StatusRead {
+        views,
+        problems,
+        down,
+        remembered,
+        per_runners,
+    } = &mut read;
+    mask_status(views, &cli_redactor(layout));
     let now = super::timefmt::now();
     let drift = crate::config_drift::lines(layout).await;
     if json_out {
-        let mut out = status_json(&views);
+        let mut out = status_json(views);
         add_ages(&mut out, now);
-        add_runners(&mut out, &per_runners);
+        add_runners(&mut out, per_runners);
         out["config_drift"] = json!(drift);
         if let Some(lock) = crate::upgrade_lock::live_here(layout) {
             out["upgrade"] = json!(crate::upgrade_lock::describe(&lock));
@@ -1173,35 +1238,35 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
             println!("{}", crate::upgrade_lock::describe(&lock));
         }
         let out = Out::detect();
-        for line in status_lines(&views, now, &out) {
+        for line in status_lines(views, now, &out) {
             println!("{line}");
         }
         if recent.is_some() {
-            for line in recent_lines_for(&views, &out) {
+            for line in recent_lines_for(views, &out) {
                 println!("{line}");
             }
         }
-        for (name, since) in &down {
-            for line in unknown_queue_lines(name, *since, &remembered) {
+        for (name, since) in down.iter() {
+            for line in unknown_queue_lines(name, *since, remembered) {
                 println!("{line}");
             }
         }
-        for line in runners_up_lines(&per_runners) {
+        for line in runners_up_lines(per_runners) {
             println!("{line}");
         }
-        for line in unmanaged_lines(&per_runners) {
+        for line in unmanaged_lines(per_runners) {
             println!("{line}");
         }
-        for line in not_serving_lines(&per_runners) {
+        for line in not_serving_lines(per_runners) {
             println!("{line}");
         }
-        for line in runner_note_lines(&per_runners) {
+        for line in runner_note_lines(per_runners) {
             println!("{line}");
         }
         for line in &drift {
             println!("warn: {line}");
         }
-        for p in &problems {
+        for p in problems.iter() {
             eprintln!("{p}");
         }
     }

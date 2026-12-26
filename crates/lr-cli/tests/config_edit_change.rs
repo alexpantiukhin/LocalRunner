@@ -1,6 +1,6 @@
 use lr_abstractions::fakes::ManualClock;
 use lr_cli::config_edit::{
-    backup_failure, needs_rights, plan, write, write_with_counter, Change, Target,
+    add_local_user, backup_failure, needs_rights, plan, write, write_with_counter, Change, Target,
 };
 use lr_cli::paths::Layout;
 use lr_core::Timestamp;
@@ -281,6 +281,108 @@ fn accepted_risks_is_set_as_a_top_level_array_and_an_unknown_risk_is_refused() {
         d.set("accepted_risks", "[\"anything\"]", false)
     })
     .is_err());
+}
+
+const RUNNER: &str =
+    "# ci\nname = 'ci'\n\n[env]\npath = \"/bin\" # tools\n\n[limits]\nmax_job_timeout_s = 3600\n";
+
+fn planned(name: &str, text: &str, edit: &[(&str, &str)]) -> Change {
+    let (layout, dir) = scratch(name);
+    std::fs::write(dir.join("runner.toml"), text).unwrap();
+    plan(&layout, &Target::Runner("ci".into()), |d| {
+        edit.iter()
+            .try_for_each(|(key, value)| d.set(key, value, false))
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_crlf_file_with_nothing_to_change_stays_byte_for_byte() {
+    let text = RUNNER.replace('\n', "\r\n");
+    let c = planned("crlfnoop", &text, &[]);
+    assert_eq!(c.after, text);
+    let c = planned("crlfsame", &text, &[("limits.max_job_timeout_s", "3600")]);
+    assert_eq!(c.after, text);
+}
+
+#[test]
+fn an_edit_of_a_crlf_file_leaves_no_bare_lf() {
+    let text = RUNNER.replace('\n', "\r\n");
+    let c = planned(
+        "crlfedit",
+        &text,
+        &[
+            ("limits.max_job_timeout_s", "60"),
+            ("allow_elevated", "true"),
+        ],
+    );
+    assert!(
+        c.after.contains("max_job_timeout_s = 60\r\n"),
+        "{:?}",
+        c.after
+    );
+    assert!(
+        c.after.contains("allow_elevated = true\r\n"),
+        "{:?}",
+        c.after
+    );
+    assert!(c.after.contains("# tools\r\n"), "{:?}", c.after);
+    assert_eq!(
+        c.after.matches('\n').count(),
+        c.after.matches("\r\n").count(),
+        "{:?}",
+        c.after
+    );
+    assert!(!c.after.contains("\r\r"), "{:?}", c.after);
+}
+
+#[test]
+fn an_edit_of_a_lf_file_stays_lf() {
+    let c = planned("lfedit", RUNNER, &[("limits.max_job_timeout_s", "60")]);
+    assert_eq!(c.after, RUNNER.replace("3600", "60"));
+}
+
+#[test]
+fn a_file_without_a_final_newline_stays_with_nothing_to_change() {
+    let text = RUNNER.trim_end();
+    let c = planned("nonewline", text, &[]);
+    assert_eq!(c.after, text);
+    assert_eq!(c.before, text);
+}
+
+#[test]
+fn a_bom_stays_with_and_without_a_change() {
+    let text = format!("\u{feff}{RUNNER}");
+    let c = planned("bomnoop", &text, &[]);
+    assert_eq!(c.after, text);
+    let c = planned("bomedit", &text, &[("limits.max_job_timeout_s", "60")]);
+    assert_eq!(c.after, text.replace("3600", "60"));
+}
+
+#[test]
+fn a_value_set_to_itself_keeps_its_spelling() {
+    let c = planned("samestring", RUNNER, &[("name", "ci")]);
+    assert_eq!(c.after, RUNNER);
+}
+
+#[test]
+fn a_changed_value_keeps_the_comment_above_its_key() {
+    let text = RUNNER.replace("max_job", "# seconds\nmax_job");
+    let c = planned("keycomment", &text, &[("limits.max_job_timeout_s", "60")]);
+    assert_eq!(c.after, text.replace("3600", "60"));
+}
+
+#[test]
+fn adding_a_listed_record_to_a_crlf_policy_is_a_noop() {
+    let (layout, dir) = scratch("crlfrecord");
+    let text = "# policy\r\n[[local_user]]\r\nname = \"bob\"\r\n";
+    std::fs::write(dir.join("policy.toml"), text).unwrap();
+    let c = plan(&layout, &Target::Broker, |d| {
+        add_local_user(d, "bob", None).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(c.after, text);
+    assert!(c.is_noop());
 }
 
 #[cfg(unix)]

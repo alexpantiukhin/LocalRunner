@@ -452,12 +452,34 @@ pub async fn up_with(
     within: Duration,
     start: Spawn<'_>,
 ) -> Result<i32, String> {
-    up_with_services(layout, role, within, start, true, || running_roles(layout)).await
+    up_with_services(layout, role, within, start, true, || running_roles(layout))
+        .await
+        .map(told)
+}
+
+/// The exit code of `up`, after the proot warning when it started a role.
+fn told(up: UpOutcome) -> i32 {
+    if up.started {
+        if let Some(warning) = proot_warning(|name| std::env::var(name).ok()) {
+            eprintln!("{warning}");
+        }
+    }
+    up.code
+}
+
+/// What one start of roles did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpOutcome {
+    /// The exit code.
+    pub code: i32,
+    /// Whether a role was started as a process.
+    pub started: bool,
 }
 
 /// [`up_with`]; a runner whose OS service is installed but does not run makes the exit code 1
 /// only when `stopped_service_fails` (`upgrade` names it itself and does not fail for it).
-/// `probe` tells which roles answer.
+/// `probe` tells which roles answer. The proot warning is left to the caller, which may start
+/// the roles one by one and warns once.
 pub async fn up_with_services<P, Fut>(
     layout: &Layout,
     role: Option<RoleArg>,
@@ -465,7 +487,7 @@ pub async fn up_with_services<P, Fut>(
     start: Spawn<'_>,
     stopped_service_fails: bool,
     probe: P,
-) -> Result<i32, String>
+) -> Result<UpOutcome, String>
 where
     P: Fn() -> Fut,
     Fut: std::future::Future<Output = RunningRoles>,
@@ -492,6 +514,7 @@ pub async fn up_selected(
         running_roles(layout)
     })
     .await
+    .map(told)
 }
 
 async fn up_probed<P, Fut>(
@@ -501,7 +524,7 @@ async fn up_probed<P, Fut>(
     start: Spawn<'_>,
     stopped_service_fails: bool,
     probe: P,
-) -> Result<i32, String>
+) -> Result<UpOutcome, String>
 where
     P: Fn() -> Fut,
     Fut: std::future::Future<Output = RunningRoles>,
@@ -511,7 +534,10 @@ where
             "{}: nothing is started; wait for it to finish (`localrunner status`) instead of running `up` again",
             crate::upgrade_lock::describe(&lock)
         );
-        return Ok(1);
+        return Ok(UpOutcome {
+            code: 1,
+            started: false,
+        });
     }
     if let Ok(me) = std::env::current_exe() {
         crate::os_service::remove_leftover(&me);
@@ -566,7 +592,10 @@ where
     }
     let mut plan = up_plan(layout, &roles, &planned);
     if plan.is_empty() {
-        return Ok(code);
+        return Ok(UpOutcome {
+            code,
+            started: false,
+        });
     }
     let mut warned = false;
     plan.retain(|argv| {
@@ -605,7 +634,10 @@ where
     for argv in &plan {
         if argv[0] == "hub" && planned_broker {
             let broker_started = started.iter().any(|a: &Vec<String>| a[0] == "broker");
-            let ready = broker_started && broker_ready(layout, within).await;
+            let ready = broker_started && {
+                let _step = super::slow::step("waiting for the broker to answer");
+                broker_ready(layout, within).await
+            };
             if !ready {
                 waited |= broker_started;
                 let why = match broker_started {
@@ -633,12 +665,14 @@ where
             }
         }
     }
+    let waiting = super::slow::step("waiting for the started roles to answer");
     let late = poll_until(
         || async { missing(&started, &probe().await) },
         |late: &Vec<String>| waited || late.is_empty(),
         within,
     )
     .await;
+    drop(waiting);
     for l in late {
         eprintln!(
             "{l}: does not answer yet; see logs/ in {} or run `localrunner {l}` in the foreground",
@@ -646,12 +680,10 @@ where
         );
         code = 1;
     }
-    if !started.is_empty() {
-        if let Some(warning) = proot_warning(|name| std::env::var(name).ok()) {
-            eprintln!("{warning}");
-        }
-    }
-    Ok(code)
+    Ok(UpOutcome {
+        code,
+        started: !started.is_empty(),
+    })
 }
 
 /// The warning for a start under `proot` (`proot-distro` on a phone sets `PD_CONTAINER` and

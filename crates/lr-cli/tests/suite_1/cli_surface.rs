@@ -119,6 +119,7 @@ fn wait_json_names_the_final_state_exit_code_and_reason() {
         state: JobState::Failed,
         exit_code: Some(3),
         reason: None,
+        cpu_held: None,
     };
     assert_eq!(
         ended_json(&job, &failed),
@@ -257,6 +258,7 @@ fn wait_json_codes_tell_a_job_that_did_not_pass_from_a_failed_wait() {
         state,
         exit_code,
         reason: None,
+        cpu_held: None,
     };
     assert_eq!(EXIT_WAIT_FAILED, 5);
     assert_eq!(end(JobState::Passed, Some(0)).json_code(), 0);
@@ -308,6 +310,7 @@ fn a_failed_wait_outranks_a_failed_job() {
         state: JobState::Failed,
         exit_code: Some(3),
         reason: None,
+        cpu_held: None,
     }));
     let lost = Ended::Lost {
         why: "closed".into(),

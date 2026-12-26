@@ -1,8 +1,8 @@
 use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
 use lr_cli::commands::down_cmd::{
-    down, down_with, exit_limit, runners_still_answering, service_state, wait_for_exit,
-    wait_for_hub_orders, ServiceState,
+    down, down_with, exit_limit, runners_still_answering, service_state, stop_targets,
+    wait_for_exit, wait_for_hub_orders, ServiceState, Target,
 };
 use lr_cli::commands::up_cmd::{service_broker, startable};
 use lr_cli::init::NodeRole;
@@ -498,6 +498,37 @@ async fn down_drain_wait_holds_the_hub_while_it_has_orders() {
         wait_for_hub_orders(&unknown, Duration::from_secs(5)).await,
         0
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_of_down_repeats_its_line_every_five_seconds_without_a_terminal() {
+    let roles = FakeRoles::new(false, 3);
+    *roles.jobs.lock().unwrap() = Some(Vec::new());
+    let runner = "r1".to_string();
+    wait_for_hub_orders(&roles, Duration::ZERO).await;
+    runners_still_answering(&roles, std::slice::from_ref(&runner), Duration::ZERO).await;
+    let targets = vec![Target::Runner(runner), Target::Broker];
+    stop_targets(targets, true, false, None, &roles, pending())
+        .await
+        .unwrap();
+    let waits: Vec<_> = std::mem::take(&mut *roles.steps.lock().unwrap())
+        .into_iter()
+        .filter(|t| t.name().starts_with("waiting for"))
+        .collect();
+    let names: Vec<&str> = waits.iter().map(|t| t.name()).collect();
+    for name in [
+        "waiting for the hub to finish its orders",
+        "waiting for r1 to exit",
+        "waiting for r1 to finish",
+    ] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    for mut wait in waits {
+        let seconds: Vec<u64> = (0..=12)
+            .filter(|s| wait.at(Duration::from_secs(*s), false).is_some())
+            .collect();
+        assert_eq!(seconds, [1, 6, 11], "{}", wait.name());
+    }
 }
 
 #[tokio::test(start_paused = true)]

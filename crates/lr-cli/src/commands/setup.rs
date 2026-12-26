@@ -205,7 +205,7 @@ fn confirmed(root: &Path, yes: bool) -> Result<bool, String> {
         yes,
         terminal,
         &mut std::io::stdin().lock(),
-        &mut std::io::stdout(),
+        &mut super::slow::stdout(),
     )
 }
 

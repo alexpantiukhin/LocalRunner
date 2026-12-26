@@ -198,7 +198,7 @@ pub fn retry_as_broker(
     };
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
-    let mut err = std::io::stderr();
+    let mut err = super::slow::stderr();
     match ask_for_rights_as(
         need,
         session,
@@ -291,7 +291,7 @@ pub fn run_with_rights_from(
 ) -> Result<i32, String> {
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
-    let mut err = std::io::stderr();
+    let mut err = super::slow::stderr();
     let outcome = ask_for_rights_consent(
         need,
         session,
@@ -318,7 +318,7 @@ pub fn offer(need: &Need<'_>, session: &Session, args: &[String]) -> Option<i32>
     let exe = this_binary().ok()?;
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
-    let mut err = std::io::stderr();
+    let mut err = super::slow::stderr();
     match ask_for_rights(
         need,
         session,

@@ -1,5 +1,6 @@
 use crate::common::TempDir;
 use async_trait::async_trait;
+use lr_abstractions::fakes::ManualClock;
 use lr_abstractions::{Listener, Peer};
 use lr_cli::admin::{serve, AdminApi};
 use lr_cli::commands::down_cmd::{drained, stop_broker};
@@ -8,6 +9,7 @@ use lr_cli::commands::snapshot_cmd::save;
 use lr_cli::commands::up_cmd::startable;
 use lr_cli::init::NodeRole;
 use lr_cli::paths::Layout;
+use lr_core::Timestamp;
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{AdminReply, AdminRequest};
 use std::sync::Arc;
@@ -51,7 +53,8 @@ async fn a_broker_that_stops_before_answering_counts_as_stopped() {
     let api = Arc::new(ExitsBeforeAnswering {
         asked: asked.clone(),
     });
-    let server = tokio::spawn(serve(listener, api));
+    let clock = Arc::new(ManualClock::new(Timestamp(1)));
+    let server = tokio::spawn(serve(listener, api, clock));
     let exit = tokio::spawn(async move {
         asked.notified().await;
         server.abort();
@@ -134,6 +137,7 @@ fn status_masks_the_last_lines_of_running_jobs() {
         github_run_url: None,
         peak_mem_mb: None,
         peak_disk_mb: None,
+        cpu_held: None,
         labels: Vec::new(),
         cancelled_by: None,
     };

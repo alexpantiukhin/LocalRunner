@@ -24,6 +24,7 @@ fn exceeded(job: &str, seq: u64) -> RunnerToBroker {
         peak_mem_mb: Some(900),
         finished_at: None,
         peak_disk_mb: Some(40),
+        cpu_held: None,
     })
 }
 
@@ -266,6 +267,54 @@ async fn peaks_of_a_passed_job_are_kept_and_a_job_without_them_has_none() {
     assert_eq!((a.peak_mem_mb, a.peak_disk_mb), (Some(300), Some(12)));
     let b = h.job_row("local:alex", "b").await.expect("b stored").job;
     assert_eq!((b.peak_mem_mb, b.peak_disk_mb), (None, None));
+}
+
+#[tokio::test]
+async fn the_time_at_the_cpu_quota_is_kept_told_to_the_hub_and_explained() {
+    let held = lr_core::CpuHeld {
+        held_ms: 4_600,
+        run_ms: 12_000,
+        cores: 6.0,
+    };
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    for (job, cpu_held) in [("a", Some(held)), ("b", None)] {
+        hub.send(&order(job, req(512, 1, 60))).await;
+        hub.accepted().await;
+        r.assign().await;
+        r.send(&started(job, 1)).await;
+        let mut end = result(job, 2, JobState::Passed, 0);
+        if let RunnerToBroker::JobResult(x) = &mut end {
+            x.cpu_held = cpu_held;
+        }
+        r.send(&end).await;
+        let rec = h.until_state("local:alex", job, JobState::Passed).await;
+        assert_eq!(rec.job.cpu_held, cpu_held);
+        let jobs = history(
+            hub.read(ReadRequest::History(HistoryFilter::default()))
+                .await,
+        );
+        let row = jobs.iter().find(|j| j.job.0 == job).expect("in history");
+        assert_eq!(row.cpu_held, cpu_held);
+        let hidden = lr_broker::api::mask_summary(row.clone(), lr_broker::api::Access::Summary);
+        assert_eq!(hidden.expect("a summary").cpu_held, None);
+        let explain = hub
+            .read(ReadRequest::Explain {
+                job: JobId(job.into()),
+                client: None,
+            })
+            .await;
+        let ReadReply::Explain { text, .. } = explain else {
+            panic!("expected an explanation, got {explain:?}");
+        };
+        assert_eq!(
+            text.contains("; at the CPU quota (6 cores) for 4.6 s of 12 s"),
+            cpu_held.is_some(),
+            "{text}"
+        );
+        assert_eq!(text.contains("CPU quota"), cpu_held.is_some(), "{text}");
+    }
 }
 
 #[tokio::test]

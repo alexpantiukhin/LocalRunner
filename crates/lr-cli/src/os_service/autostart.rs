@@ -29,6 +29,11 @@ impl Entry {
             Entry::Runner(Some(n)) => format!("runner-{n}"),
         }
     }
+
+    /// The systemd unit that starts the entry: `al-localrunner-<name>.service`.
+    pub fn unit(&self) -> String {
+        format!("al-localrunner-{}.service", self.name())
+    }
 }
 
 /// What `autostart on|off` needs for a hub or runner (spec 10: under the user who enables it).
@@ -127,8 +132,7 @@ pub fn task_xml(a: &AutostartInputs) -> String {
 /// The name of the systemd user unit that starts the role `argv` names (`hub run ...`,
 /// `runner run [--name N] ...`), as `autostart on` registers it.
 pub fn unit_for_argv(argv: &[String]) -> Option<String> {
-    let entry = entry_for_argv(argv)?;
-    Some(format!("al-localrunner-{}.service", entry.name()))
+    entry_for_argv(argv).map(|entry| entry.unit())
 }
 
 fn entry_for_argv(argv: &[String]) -> Option<Entry> {

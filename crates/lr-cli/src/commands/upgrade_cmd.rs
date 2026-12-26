@@ -5,10 +5,13 @@
 //! binary) when the user agreed to it, and starts the same roles again.
 
 use super::args::{RoleArg, UpgradeArgs};
-use super::confirm::{Console, Stdio};
+use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
-use super::up_cmd::{running_roles, starter, up_with, up_with_services, RunningRoles, Spawn};
+use super::slow::{step, Ticker};
+use super::up_cmd::{
+    proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
+};
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
@@ -16,6 +19,12 @@ use super::upgrade_pool::{
     asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
     Kind, LinkAnswer, PoolRunner, Reconnected,
 };
+use super::upgrade_settings::{
+    config_refusals, not_rewritten, rewrite, service_refusals, BrokerSettings, CheckedRoles,
+    Settings,
+};
+use crate::config_edit::{needs_rights, Change};
+use crate::init::NodeRole;
 use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
@@ -327,6 +336,10 @@ pub fn is_relay(args: &UpgradeArgs) -> bool {
 /// and the start of the roles, and what agrees to it.
 pub const BROKER_SERVICE_PLAN: &str = "the broker runs as an OS service with its own copy of the binary: while the roles are stopped this command updates it with `localrunner broker update-service` (administrator rights: a UAC prompt or sudo; `--yes` agrees to it, `--no-elevate` leaves it to you); the service restarts for a moment and the jobs on other machines go on";
 
+/// The line in place of everything about a broker service that is another installation's.
+pub const FOREIGN_BROKER_SERVICE: &str =
+    "a broker service of another installation exists; update it there";
+
 /// Whether `upgrade` ends with a look at the version of the broker service: only the process
 /// that replaced the binaries, after a real run, on a machine whose broker is a service.
 pub fn offers_service_update(relay: bool, dry_run: bool, broker_is_service: bool) -> bool {
@@ -414,10 +427,18 @@ pub async fn upgrade(
                 .into(),
         );
     }
+    let looking = step("reading the installed version");
     let old = installed_version(&installed);
+    drop(looking);
+    let looking = step("looking which roles run");
     let running = running_roles(layout).await;
+    drop(looking);
+    let looking = step("reading the running jobs");
     let jobs = activity(layout).await;
+    drop(looking);
+    let looking = step("reading the runners of the pool");
     let others = pool(layout).await;
+    drop(looking);
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
         layout,
@@ -510,7 +531,14 @@ impl Job<'_> {
         let protocol_changed = match verdict(self.old, self.new) {
             Verdict::UpToDate => {
                 println!("already up to date");
+                if self.foreign_broker_service(roles) {
+                    roles.say(FOREIGN_BROKER_SERVICE);
+                }
                 if !self.dry_run && self.service_update_agreed(roles, console) {
+                    let settings = service_refusals(roles, &self.new.text);
+                    if tell_refusals(roles, &settings) {
+                        return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
+                    }
                     update_service(roles, &installed).await;
                 }
                 return Ok(0);
@@ -524,12 +552,13 @@ impl Job<'_> {
             println!(
                 "warning: the major protocol version changes: upgrade the broker, the hubs and the runners of other machines in the same window"
             );
-            if roles.broker_is_service() {
+            if self.own_broker_service(roles) {
                 println!(
                     "the broker service keeps answering on the old protocol until it is updated: this command updates it while the roles are stopped with `localrunner broker update-service` (administrator rights), and the new hub and runners cannot use it before that"
                 );
             }
         }
+        let looking = roles.step(Ticker::new("reading the services of this machine"));
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let stop = stop_names(self.running, service);
@@ -546,8 +575,10 @@ impl Job<'_> {
         if self.running.runners.iter().all(|r| services.contains(r)) {
             again.retain(|r| *r != RoleArg::Runner);
         }
-        if self.running.broker && service {
-            println!("{BROKER_SERVICE_PLAN}");
+        if self.foreign_broker_service(roles) {
+            roles.say(FOREIGN_BROKER_SERVICE);
+        } else if self.running.broker && service {
+            roles.say(BROKER_SERVICE_PLAN);
         }
         for name in &services {
             roles.say(&crate::os_service::runner_service::upgrade_line(
@@ -555,6 +586,7 @@ impl Job<'_> {
                 name,
             ));
         }
+        drop(looking);
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&self.running.runners);
         for line in blocking.lines() {
@@ -582,25 +614,17 @@ impl Job<'_> {
         if dashboard_was_running {
             println!("dashboard: stops with the hub and starts again with a new link (the old link stops working)");
         }
-        let mut checked: std::collections::BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
-        checked.extend(self.running.runners.iter().cloned());
-        let broken: Vec<String> = checked
-            .iter()
-            .filter_map(|name| {
-                super::upgrade_pool::config_refusal(self.layout, name).map(|why| {
-                    format!(
-                        "runner {name}: version {} will not start it: {why}",
-                        self.new.text
-                    )
-                })
-            })
-            .collect();
-        if !broken.is_empty() {
-            for line in &broken {
-                println!("error: {line}");
-            }
-            return Err("a runner would not start on the new version; fix its configuration first: nothing replaced".into());
+        let settings = self.check_settings(roles);
+        if tell_refusals(roles, &settings) {
+            return Err(WOULD_NOT_START.into());
+        }
+        if let Some(change) = &settings.rewrite {
+            roles.say(&format!(
+                "hub policy: {} has keys version {} removed; while the hub is stopped this command puts the stages that do the same in their place and keeps a backup beside the file:",
+                change.path.display(),
+                self.new.text
+            ));
+            roles.say(change.diff().trim_end());
         }
         match stop.is_empty() {
             true => println!("no role of this installation runs"),
@@ -630,6 +654,11 @@ impl Job<'_> {
         else {
             return Ok(1);
         };
+        if let Some(change) = &settings.rewrite {
+            if !self.rewrite_agreed(change, console)? {
+                return Ok(1);
+            }
+        }
         if mode == Mode::Cancel {
             for line in self.activity.cancel_lines(&self.running.runners) {
                 roles.say(&line);
@@ -649,26 +678,49 @@ impl Job<'_> {
             }
             return Ok(1);
         }
-        let replaced = replace_binary(system, &copies).await;
+        let (replaced, rewrite) = match self.settings_after_wait(roles, &settings) {
+            Ok(rewrite) => {
+                let _step = roles.step(Ticker::new("replacing the binary"));
+                (replace_binary(system, &copies).await, rewrite)
+            }
+            Err(why) => (Err(why), None),
+        };
+        let new_starts = replaced.is_ok()
+            || installed_version(&installed).is_some_and(|v| v.text == self.new.text);
+        let policy_written = match &rewrite {
+            Some(change) if new_starts => write_policy(roles, change),
+            _ => true,
+        };
         if agreed && replaced.is_ok() {
             update_service(roles, &installed).await;
         }
-        let mut code = 0;
+        let mut code = i32::from(!policy_written);
+        let mut started_any = false;
         for role in again {
-            code = code.max(
-                up_with_services(
-                    self.layout,
-                    Some(role),
-                    STARTED_WITHIN,
-                    start,
-                    false,
-                    || roles.answering_roles(self.layout),
-                )
-                .await
-                .unwrap_or(1),
-            );
+            let _step = roles.step(Ticker::new(match role {
+                RoleArg::Broker => "starting the broker",
+                RoleArg::Hub => "starting the hub",
+                _ => "starting the runners",
+            }));
+            let up = up_with_services(
+                self.layout,
+                Some(role),
+                STARTED_WITHIN,
+                start,
+                false,
+                || roles.answering_roles(self.layout),
+            )
+            .await;
+            code = code.max(up.as_ref().map_or(1, |up| up.code));
+            started_any |= up.is_ok_and(|up| up.started);
         }
-        replaced?;
+        if started_any {
+            if let Some(warning) = proot_warning(|name| roles.env(name)) {
+                roles.say_err(&warning);
+            }
+        }
+        let starting =
+            dashboard_was_running.then(|| roles.step(Ticker::new("starting the dashboard")));
         let dashboard_line = match dashboard_was_running && !self.dry_run {
             false => None,
             true => Some(match roles.start_dashboard(&installed).await {
@@ -685,11 +737,21 @@ impl Job<'_> {
                 ),
             }),
         };
+        drop(starting);
         let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() {
             true => Vec::new(),
-            false => roles.start_runner_services(&names, &installed).await,
+            false => {
+                let _step = roles.step(Ticker::new("starting the runner services"));
+                roles.start_runner_services(&names, &installed).await
+            }
         };
+        if let Err(why) = replaced {
+            if let Some((_, line)) = dashboard_line {
+                roles.say(&line);
+            }
+            return Err(why);
+        }
         let left: std::collections::BTreeSet<String> = names
             .iter()
             .filter(|n| !started.contains(*n))
@@ -718,6 +780,15 @@ impl Job<'_> {
                 ),
             ),
         }
+        if !policy_written {
+            summary.line(
+                Level::Fail,
+                format!(
+                    "upgraded to {}, but the hub policy was not rewritten: see the lines about it above",
+                    self.new.text
+                ),
+            );
+        }
         for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
@@ -731,12 +802,15 @@ impl Job<'_> {
         if let Some((level, line)) = dashboard_line {
             summary.line(level, line);
         }
+        let checking = roles.step(Ticker::new("checking the job hooks"));
         let hooks = super::upgrade_hooks::refresh(
             os,
             &installed,
             &roles.unmanaged_runners(self.running.hub).await,
             &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+            self.running.hub,
         );
+        drop(checking);
         for (level, line) in hooks {
             summary.line(level, line);
         }
@@ -766,8 +840,85 @@ impl Job<'_> {
         Ok(code)
     }
 
+    fn check_settings(&self, roles: &dyn Roles) -> Settings {
+        let _step = roles.step(Ticker::new("checking the settings"));
+        let recorded = crate::init::roles(self.layout);
+        let broker = match roles.broker_is_service() {
+            true if self.foreign_broker_service(roles) => BrokerSettings::None,
+            true => BrokerSettings::Service,
+            false if self.running.broker || recorded.contains(&NodeRole::Broker) => {
+                BrokerSettings::Installation
+            }
+            false => BrokerSettings::None,
+        };
+        let mut runners: std::collections::BTreeSet<String> =
+            self.layout.runner_names().into_iter().collect();
+        runners.extend(self.running.runners.iter().cloned());
+        let checked = CheckedRoles {
+            hub: self.running.hub || recorded.contains(&NodeRole::Hub),
+            broker,
+            runners,
+        };
+        config_refusals(self.layout, roles, &checked, &self.new.text)
+    }
+
+    fn rewrite_agreed(&self, change: &Change, console: &mut Console<'_>) -> Result<bool, String> {
+        if needs_rights(&change.path) {
+            return Err(format!(
+                "this user cannot write beside {}, so the new hub would refuse it; change the file as shown first: nothing replaced",
+                change.path.display()
+            ));
+        }
+        let question = format!(
+            "rewrite {} as shown? The new hub does not start without it",
+            change.path.display()
+        );
+        proceed(
+            "upgrade rewrites the hub policy",
+            &question,
+            Strength::Normal,
+            self.yes,
+            console,
+        )
+    }
+
+    /// Checks every settings file again after the wait for the jobs, against `shown`, what the
+    /// user agreed to. The rewrite of the hub policy that is still needed; `None` also when the
+    /// user has moved the file to stages meanwhile.
+    fn settings_after_wait(
+        &self,
+        roles: &dyn Roles,
+        shown: &Settings,
+    ) -> Result<Option<Change>, String> {
+        let now = self.check_settings(roles);
+        if !now.refusals.is_empty() {
+            for line in &now.refusals {
+                roles.say(&format!("error: {line}"));
+            }
+            return Err(WOULD_NOT_START.into());
+        }
+        if now.rewrite.is_some() && now.rewrite != shown.rewrite {
+            return Err(format!(
+                "{} was changed after `upgrade` showed what it writes there: nothing replaced; run `upgrade` again",
+                self.layout.config_file("hub-policy.toml").display()
+            ));
+        }
+        Ok(now.rewrite)
+    }
+
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
-        roles.broker_is_service() && roles.agree_service_update(self.yes, console)
+        self.own_broker_service(roles) && roles.agree_service_update(self.yes, console)
+    }
+
+    fn own_broker_service(&self, roles: &dyn Roles) -> bool {
+        roles.broker_is_service() && !self.foreign_broker_service(roles)
+    }
+
+    fn foreign_broker_service(&self, roles: &dyn Roles) -> bool {
+        self.layout.broker_service_is_foreign(
+            roles.broker_is_service(),
+            roles.broker_service_definition().as_deref(),
+        )
     }
 
     /// Waits up to [`RECONNECT_WITHIN`] for the runners started again (all but `services`, the
@@ -789,6 +940,7 @@ impl Job<'_> {
         if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
+        let _step = roles.step(Ticker::new("waiting for the runners to reconnect"));
         if !self.running.hub {
             return self.ask_runners(roles, &names).await;
         }
@@ -919,6 +1071,10 @@ impl Job<'_> {
                 return Err("a runner could not be told to stop: nothing replaced".into());
             }
             let watching = mode == Mode::Wait && blocking.busy();
+            let waiting = roles.step(match watching {
+                true => Ticker::new("waiting for the running jobs"),
+                false => Ticker::new("waiting for the runners to stop"),
+            });
             let started = tokio::time::Instant::now();
             let (progress, first) = WaitProgress::start(blocking);
             if watching {
@@ -964,6 +1120,7 @@ impl Job<'_> {
             if watching && roles.is_live() {
                 roles.live_end();
             }
+            drop(waiting);
             match waited {
                 Waited::Gone => {
                     if watching && !self.jobs_ended(roles, blocking).await {
@@ -1015,7 +1172,40 @@ impl Job<'_> {
     }
 }
 
+const WOULD_NOT_START: &str =
+    "a role would not start on the new version; fix its configuration first: nothing replaced";
+
+fn tell_refusals(roles: &dyn Roles, settings: &Settings) -> bool {
+    if let Some(line) = &settings.unchecked {
+        roles.say(line);
+    }
+    for line in &settings.refusals {
+        roles.say(&format!("error: {line}"));
+    }
+    !settings.refusals.is_empty()
+}
+
+/// Writes the hub policy for the new hub; `false` when that failed, with the way out printed.
+fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
+    match rewrite(change) {
+        Ok(None) => true,
+        Ok(Some(backup)) => {
+            roles.say(&format!(
+                "hub policy: {} rewritten; the old file is kept as {}",
+                change.path.display(),
+                backup.display()
+            ));
+            true
+        }
+        Err(why) => {
+            roles.say_err(&not_rewritten(change, &why));
+            false
+        }
+    }
+}
+
 async fn update_service(roles: &dyn Roles, installed: &Path) {
+    let _step = roles.step(Ticker::new("updating the broker service"));
     if let Err(e) = roles.update_broker_service(installed).await {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
@@ -1036,6 +1226,7 @@ impl Job<'_> {
         roles: &dyn Roles,
         blocking: &super::upgrade_jobs::Activity,
     ) -> bool {
+        let _step = roles.step(Ticker::new("reading how the jobs ended"));
         let local = &self.running.runners;
         let deadline = tokio::time::Instant::now() + LISTED_AFTER_EXIT;
         let (left, readable) = loop {

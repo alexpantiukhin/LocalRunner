@@ -5,7 +5,9 @@ use super::slot::slot_name;
 use super::wire::log_pieces;
 use super::{Engine, Job};
 use crate::policy::CacheShare;
-use lr_abstractions::{Applied, Frame, Inbound, JobKey, Level, OutboxKind, StepUpdate, StoreError};
+use lr_abstractions::{
+    Applied, Frame, Inbound, JobKey, Level, OutboxKind, StepUpdate, StoreError, Usage,
+};
 use lr_core::{Assignment, JobId, JobState, RunningJob, Timestamp, Wait};
 use lr_proto::{
     receive, Ack, Assign, AssignSpec, BrokerToHub, BrokerToRunner, Chunk, JobResult, ProtocolError,
@@ -307,18 +309,18 @@ impl Engine {
         reason: Option<ReasonCode>,
         detail: Option<String>,
     ) {
-        self.finish_with_peaks(job, state, exit_code, reason, detail, (None, None))
+        self.finish_with_usage(job, state, exit_code, reason, detail, Usage::default())
             .await
     }
 
-    pub(crate) async fn finish_with_peaks(
+    pub(crate) async fn finish_with_usage(
         &mut self,
         job: &Job,
         state: JobState,
         exit_code: Option<i32>,
         reason: Option<ReasonCode>,
         detail: Option<String>,
-        peaks: (Option<u64>, Option<u64>),
+        usage: Usage,
     ) {
         let msg = BrokerToHub::JobResult(JobResult {
             job: job.key.job.clone(),
@@ -327,8 +329,9 @@ impl Engine {
             exit_code,
             reason: reason.clone(),
             detail,
-            peak_mem_mb: peaks.0,
-            peak_disk_mb: peaks.1,
+            peak_mem_mb: usage.peak_mem_mb,
+            peak_disk_mb: usage.peak_disk_mb,
+            cpu_held: usage.cpu_held,
             finished_at: Some(self.now()),
         });
         self.close_run(job, state, reason, &msg).await;

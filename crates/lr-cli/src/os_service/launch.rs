@@ -2,7 +2,7 @@
 //! service, or by hand. `upgrade` restarts a role the way it was started, so the service
 //! manager keeps owning it.
 
-use super::autostart::unit_for_argv;
+use super::autostart::{unit_for_argv, Entry};
 use super::Os;
 
 /// What starts a role.
@@ -18,10 +18,45 @@ pub enum LaunchMode {
     Manual,
 }
 
+/// An enabled system unit that starts the hub or a runner and that localrunner did not install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemUnit {
+    /// The unit's name.
+    pub name: String,
+    /// Whether it runs now, when the manager said.
+    pub running: Option<bool>,
+    /// Whether it is enabled until the next reboot only (`enabled-runtime`).
+    pub runtime: bool,
+}
+
+/// The system unit of `entry` that localrunner did not install: `None` when the entry's runner
+/// has its `managed` OS service, or no such unit is enabled.
+pub fn unmanaged_unit(
+    entry: &Entry,
+    managed: bool,
+    probe: &dyn ServiceProbe,
+) -> Option<SystemUnit> {
+    if managed {
+        return None;
+    }
+    let name = entry.unit();
+    let state = probe.system_unit_state(&name)?;
+    matches!(state.as_str(), "enabled" | "enabled-runtime").then(|| SystemUnit {
+        running: probe.system_unit_running(&name),
+        runtime: state == "enabled-runtime",
+        name,
+    })
+}
+
 /// Questions about the service managers of this machine.
 pub trait ServiceProbe {
     /// Whether the system manager has `unit` enabled.
     fn system_unit_enabled(&self, unit: &str) -> bool;
+    /// The enablement state the system manager gives `unit` (`enabled`, `static`, ...); `None`
+    /// when it does not say.
+    fn system_unit_state(&self, unit: &str) -> Option<String>;
+    /// Whether the system unit runs; `None` when the manager does not say.
+    fn system_unit_running(&self, unit: &str) -> Option<bool>;
     /// Whether the unit file of the user manager exists.
     fn user_unit_exists(&self, unit: &str) -> bool;
     /// Whether the Windows service `name` is installed.
@@ -146,6 +181,21 @@ impl ServiceProbe for SystemProbe {
         cfg!(target_os = "linux") && succeeded("systemctl", &["is-enabled", "--quiet", unit])
     }
 
+    fn system_unit_state(&self, unit: &str) -> Option<String> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let out = std::process::Command::new("systemctl")
+            .args(["is-enabled", unit])
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn system_unit_running(&self, unit: &str) -> Option<bool> {
+        super::state::named_service_running(Os::Linux, unit)
+    }
+
     fn user_unit_exists(&self, unit: &str) -> bool {
         super::home_dir().is_ok_and(|h| h.join(".config/systemd/user").join(unit).is_file())
     }
@@ -191,7 +241,10 @@ pub fn restart_system_unit(unit: &str, probe: &dyn ServiceProbe) -> std::io::Res
     );
     match plan {
         Restart::Run(argv) => {
+            let may_ask = argv[0] == "sudo" && argv.get(1).is_none_or(|a| a != "-n");
+            let pause = may_ask.then(crate::commands::slow::pause);
             let status = std::process::Command::new(&argv[0]).args(&argv[1..]).status()?;
+            drop(pause);
             if !status.success() {
                 return Err(std::io::Error::other(format!(
                     "`{}` failed",

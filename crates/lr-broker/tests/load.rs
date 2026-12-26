@@ -56,6 +56,7 @@ fn run(
             cancel_reason: None,
             peak_mem_mb: None,
             peak_disk_mb: None,
+            cpu_held: None,
             zone: None,
             priority: None,
             rule: None,

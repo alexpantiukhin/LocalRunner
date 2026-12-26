@@ -1,7 +1,7 @@
 use crate::common::TempDir;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
-use lr_cli::commands::jobs::submit_on;
+use lr_cli::commands::jobs::{follow, submit_on};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, JobId, JobState, Timestamp};
 use lr_obs::Redactor;
@@ -15,6 +15,7 @@ enum Then {
     Nothing,
     Output,
     Fail,
+    Vanish,
 }
 
 async fn fake_hub(then: Then) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) {
@@ -57,6 +58,7 @@ async fn fake_hub(then: Then) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) 
                     state: JobState::Failed,
                     exit_code: Some(3),
                     reason: None,
+                    cpu_held: None,
                 });
             }
             if then == Then::Fail {
@@ -68,6 +70,10 @@ async fn fake_hub(then: Then) -> (IpcClient, Seen, tokio::task::JoinHandle<()>) 
             }
             for r in replies {
                 hub.send(Frame::json(&r).unwrap()).await.unwrap();
+            }
+            if then == Then::Vanish {
+                hub.close().await;
+                return;
             }
         }
     });
@@ -251,6 +257,45 @@ async fn a_dry_run_that_reaches_a_hub_which_places_it_anyway_is_cancelled_and_re
             Some(CliRequest::Cancel(c)) if c.target == lr_proto::CancelTarget::Job(JobId("j-1".into()))
         ),
         "{frames:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_loses_the_hub_exits_3() {
+    let (client, _seen, _task) = fake_hub(Then::Vanish).await;
+    let code = submit_on(
+        client,
+        request(true),
+        false,
+        &Arc::new(Redactor::new(&[])),
+        &mut |_| {},
+    )
+    .await;
+    assert_eq!(code, Ok(3));
+}
+
+#[tokio::test]
+async fn following_a_job_whose_hub_goes_away_names_the_command_that_reads_the_result() {
+    let (client, _seen, task) = fake_hub(Then::Vanish).await;
+    let submit = CliRequest::Submit(request(true));
+    let submitted: CliReply = client.call(&submit).await.unwrap();
+    assert!(matches!(submitted, CliReply::Submitted { .. }));
+    task.await.unwrap();
+    let mut notes = Vec::new();
+    let code = follow(
+        &client,
+        &JobId("j-1".into()),
+        &Arc::new(Redactor::new(&[])),
+        &mut |_| {},
+        &mut |note| notes.push(note.to_string()),
+    )
+    .await;
+    assert_eq!(code, Ok(3));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("job j-1: the connection to the hub is lost")
+            && notes[0].contains("`localrunner wait j-1`"),
+        "{notes:?}"
     );
 }
 

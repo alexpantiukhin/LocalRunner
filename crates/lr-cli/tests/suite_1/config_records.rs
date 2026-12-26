@@ -1211,3 +1211,28 @@ strategy = "balanced"
     assert_eq!(rules[1], format!("[{zone}]"));
     assert!(rules[2].contains("jobs"), "{}", rules[2]);
 }
+
+#[test]
+fn the_comments_of_a_replaced_key_stay_above_the_stages() {
+    let old = r#"[brokers]
+# nearest last
+broker_zone_order = [
+  "remote", # the big one
+  "lan",
+  "local",
+] # asked for in May
+order = ["a"] # first
+"#;
+    let mut doc = lr_cli::config_edit::ConfigDoc::parse(old).unwrap();
+    lr_cli::config_edit::set_stages(&mut doc, Some("[]"), &[]).unwrap();
+    assert_eq!(
+        doc.render(),
+        r#"[brokers]
+order = ["a"] # first
+# nearest last
+# the big one
+# asked for in May
+stage = []
+"#
+    );
+}

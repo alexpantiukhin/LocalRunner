@@ -55,8 +55,9 @@ fn insert_job(tx: &Transaction<'_>, j: &lr_abstractions::JobRow) -> R<()> {
         "INSERT INTO job (client_key, id, project, source, label, note, cwd, profile, \
          platform, runner_name, client_machine, client_label, os_user, secrets, \
          queued_at, started_at, finished_at, state, exit_code, cancelled_by, \
-         cancel_reason, peak_mem_mb, peak_disk_mb) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,\
-         ?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+         cancel_reason, peak_mem_mb, peak_disk_mb, cpu_held_ms, cpu_run_ms, cpu_quota) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,\
+         ?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
         params![
             j.key.client,
             j.key.job.0,
@@ -80,7 +81,10 @@ fn insert_job(tx: &Transaction<'_>, j: &lr_abstractions::JobRow) -> R<()> {
             j.cancelled_by,
             j.cancel_reason,
             opt_int(j.peak_mem_mb),
-            opt_int(j.peak_disk_mb)
+            opt_int(j.peak_disk_mb),
+            opt_int(j.cpu_held.map(|h| h.held_ms)),
+            opt_int(j.cpu_held.map(|h| h.run_ms)),
+            j.cpu_held.map(|h| f64::from(h.cores))
         ],
     )?;
     Ok(())
@@ -313,6 +317,7 @@ pub(crate) fn transition(conn: &mut Connection, key: &JobKey, change: Transition
         } else {
             (None, None)
         };
+        let cpu = change.cpu_held.filter(|_| change.state.is_final());
         let cancel = if outlives_cancel(state, change.state) {
             "cancelled_by = ?7, cancel_reason = ?8"
         } else {
@@ -324,6 +329,9 @@ pub(crate) fn transition(conn: &mut Connection, key: &JobKey, change: Transition
                  finished_at = COALESCE(?5, finished_at), exit_code = COALESCE(?6, exit_code), \
                  peak_mem_mb = COALESCE(?9, peak_mem_mb), \
                  peak_disk_mb = COALESCE(?10, peak_disk_mb), \
+                 cpu_held_ms = COALESCE(?11, cpu_held_ms), \
+                 cpu_run_ms = COALESCE(?12, cpu_run_ms), \
+                 cpu_quota = COALESCE(?13, cpu_quota), \
                  {cancel} WHERE client_key = ?1 AND id = ?2"
             ),
             params![
@@ -336,7 +344,10 @@ pub(crate) fn transition(conn: &mut Connection, key: &JobKey, change: Transition
                 change.cancelled_by,
                 change.cancel_reason,
                 peak_mem,
-                peak_disk
+                peak_disk,
+                opt_int(cpu.map(|h| h.held_ms)),
+                opt_int(cpu.map(|h| h.run_ms)),
+                cpu.map(|h| f64::from(h.cores))
             ],
         )?;
         if change.state.is_final() {

@@ -61,6 +61,7 @@ pub(crate) struct Forward<'a> {
     pub(crate) reported: Mutex<HashSet<usize>>,
     pub(crate) disk_window: Mutex<(Option<usize>, String)>,
     pub(crate) disk_full: std::sync::atomic::AtomicBool,
+    pub(crate) line_open: std::sync::atomic::AtomicBool,
 }
 
 const DISK_FULL_MARKERS: [&str; 5] = [
@@ -83,6 +84,7 @@ impl<'a> Forward<'a> {
             reported: Mutex::new(HashSet::new()),
             disk_window: Mutex::new((None, String::new())),
             disk_full: std::sync::atomic::AtomicBool::new(false),
+            line_open: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -134,6 +136,10 @@ impl<'a> Forward<'a> {
 
     async fn chunks(&self, index: usize, text: &str) {
         self.watch_disk(index, text);
+        if !text.is_empty() {
+            self.line_open
+                .store(!text.ends_with('\n'), std::sync::atomic::Ordering::Relaxed);
+        }
         let step = self.ords.get(index).copied().flatten();
         for piece in split_text(text, CHUNK_TEXT_LIMIT) {
             let msg = RunnerToBroker::Chunk(Chunk {
@@ -144,6 +150,17 @@ impl<'a> Forward<'a> {
             });
             self.outbox.push_or_log(&self.job, &msg).await;
         }
+    }
+
+    /// Writes `text` as lines of its own after what the step `index` wrote.
+    pub(crate) async fn line(&self, index: usize, text: &str) {
+        let open = self.line_open.load(std::sync::atomic::Ordering::Relaxed);
+        let text = if open {
+            format!("\n{text}")
+        } else {
+            text.to_string()
+        };
+        self.chunks(index, &text).await;
     }
 
     async fn remember(&self, process: &ProcessRef) {
