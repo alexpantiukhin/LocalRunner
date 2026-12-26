@@ -614,6 +614,18 @@ fn a_list_that_fails_is_a_warning_with_the_commands_to_update_by_hand() {
             .unwrap_or_else(|| panic!("{lines:?}"));
         assert!(warning.contains(commands), "{warning}");
         assert!(warning.contains(&format!("--plugins {other}")), "{warning}");
+        let (assumed, config) = match agent {
+            "codex" => (
+                "the usual marketplace al-localrunner is assumed",
+                "~/.codex/config.toml",
+            ),
+            _ => (
+                "the usual marketplace al-localrunner and user scope are assumed",
+                "~/.claude/plugins/installed_plugins.json",
+            ),
+        };
+        assert!(warning.contains(assumed), "{warning}");
+        assert!(warning.contains(config), "{warning}");
     }
 }
 
