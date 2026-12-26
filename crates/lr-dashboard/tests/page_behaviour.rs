@@ -3748,7 +3748,7 @@ fn nothing_that_comes_and_goes_stands_above_a_grid_and_old_rows_are_only_grey() 
         let found = css.lines().find(|l| l.trim_start().starts_with(of));
         found.unwrap_or_else(|| panic!("no rule {of}"))
     };
-    assert!(rule(".await {").contains("width: 16em"));
+    assert!(rule(".await {").contains("flex: 1 1 12em; min-width: 0"));
     let stale = rule("tr.stale");
     assert!(stale.contains("opacity"), "{stale}");
     let italic = css.lines().filter(|l| l.contains("italic"));
