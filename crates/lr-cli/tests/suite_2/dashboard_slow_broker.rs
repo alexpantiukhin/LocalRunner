@@ -26,6 +26,7 @@ struct FakeHub {
     brokers: Vec<&'static str>,
     held: Mutex<BTreeMap<String, watch::Receiver<bool>>>,
     refusing: Mutex<BTreeSet<String>>,
+    down: Mutex<BTreeSet<String>>,
     hiding_cards: Mutex<BTreeSet<String>>,
     asked: Mutex<Vec<(String, ReadRequest)>>,
     runs: Mutex<BTreeMap<String, u64>>,
@@ -40,6 +41,7 @@ impl FakeHub {
             brokers: brokers.to_vec(),
             held: Mutex::default(),
             refusing: Mutex::default(),
+            down: Mutex::default(),
             hiding_cards: Mutex::default(),
             asked: Mutex::default(),
             runs: Mutex::default(),
@@ -64,7 +66,14 @@ impl FakeHub {
         let read = match req {
             CliRequest::Brokers => {
                 return CliReply::Brokers {
-                    brokers: self.brokers.iter().map(|b| broker(b)).collect(),
+                    brokers: self
+                        .brokers
+                        .iter()
+                        .map(|b| BrokerStatus {
+                            available: !self.down.lock().unwrap().contains(*b),
+                            ..broker(b)
+                        })
+                        .collect(),
                 }
             }
             CliRequest::Orders => {
@@ -598,6 +607,46 @@ async fn statistics_and_verdicts_of_a_recent_answer_are_not_awaited() {
     );
     assert!(old.without_load.is_empty(), "{:?}", old.without_load);
     assert_eq!(verdicts(&source, "run-home").await.0.pending, ["office"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_figures_of_a_broker_that_fails_or_goes_away_stay_as_old_ones() {
+    let dir = TempDir::new("slow-broker-gone");
+    let hub = FakeHub::new(&["office", "home"]);
+    let source = source(&hub, &dir);
+    let (load, _) = report(&source).await;
+    let same = |old: LoadReport, why: &str| {
+        assert_eq!(
+            (old.stale, old.without_load, old.pending),
+            (vec!["office".into()], vec!["office".into()], Vec::new()),
+            "{why}"
+        );
+        assert_eq!(old.brokers, load.brokers, "{why}");
+        assert_eq!(old.runners, load.runners, "{why}");
+    };
+    hub.refusing.lock().unwrap().insert("office".into());
+    same(report(&source).await.0, "its request fails");
+    same(report(&source).await.0, "and fails again");
+    hub.down.lock().unwrap().insert("office".into());
+    let asked = hub.asked_of("office");
+    same(report(&source).await.0, "the hub has no connection to it");
+    assert_eq!(hub.asked_of("office"), asked, "it is not asked");
+
+    hub.down.lock().unwrap().clear();
+    hub.refusing.lock().unwrap().clear();
+    let (back, _) = report(&source).await;
+    assert!(back.stale.is_empty() && back.without_load.is_empty());
+
+    hub.down.lock().unwrap().insert("home".into());
+    let other = LoadQuery {
+        period_s: 60,
+        ..LoadQuery::default()
+    };
+    let unseen = within("the statistics", source.load(other)).await.unwrap();
+    let unseen: LoadReport = serde_json::from_value(unseen).unwrap();
+    assert_eq!(unseen.without_load, ["home"]);
+    assert!(unseen.stale.is_empty(), "nothing is known of this period");
+    assert_eq!(unseen.brokers.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

@@ -334,6 +334,31 @@ fn a_broker_without_load_is_named_in_a_note() {
 }
 
 #[test]
+fn a_broker_that_failed_with_its_old_figures_shown_is_named_in_the_mark() {
+    let mut r = report();
+    r["without_load"] = json!(["old", "vps"]);
+    r["stale"] = json!(["vps"]);
+    let out = run_with(
+        LIVE,
+        &r,
+        r##"
+  press("g"); press("s"); await tick();
+  out.text = shown();
+  out.mark = ["ld-wait", "head-wait"].map(function (id) { return [$(id).textContent, $(id).title]; });
+"##,
+        "a_broker_that_failed_with_old_figures",
+    );
+    let shown = text(&out, "text");
+    assert!(shown.contains("No statistics from: old."), "{shown}");
+    assert!(shown.contains("vps (1 runner)"), "{shown}");
+    let mark = json!([
+        "no answer: vps",
+        "figures may be missing or out of date, no answer from: vps (its last figures are shown)"
+    ]);
+    assert_eq!(out["mark"], json!([mark, mark]), "{out}");
+}
+
+#[test]
 fn a_truncated_report_shows_its_note() {
     let mut r = report();
     r["truncated"] = json!(true);
