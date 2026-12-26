@@ -132,9 +132,8 @@ pub(crate) fn stop_note_text(job: &JobId, at: Timestamp) -> Vec<u8> {
     format!("{}\n{}", job.0, at.0).into_bytes()
 }
 
-async fn take_stop_note(shared: &Shared) -> Option<(JobId, Timestamp)> {
-    let path = shared.stop_note();
-    let bytes = match shared.deps.files.read(&path).await {
+async fn read_stop_note(shared: &Shared) -> Option<(JobId, Timestamp)> {
+    let bytes = match shared.deps.files.read(&shared.stop_note()).await {
         Ok(bytes) => bytes?,
         Err(e) => {
             shared.diag.event(
@@ -145,16 +144,19 @@ async fn take_stop_note(shared: &Shared) -> Option<(JobId, Timestamp)> {
             return None;
         }
     };
-    if let Err(e) = shared.deps.files.remove_file(&path).await {
+    let text = String::from_utf8_lossy(&bytes);
+    let (job, at) = text.split_once('\n')?;
+    Some((JobId(job.to_string()), Timestamp(at.trim().parse().ok()?)))
+}
+
+async fn remove_stop_note(shared: &Shared) {
+    if let Err(e) = shared.deps.files.remove_file(&shared.stop_note()).await {
         shared.diag.event(
             Level::Error,
             "stop request note not removed",
             &[("error", &e.to_string())],
         );
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let (job, at) = text.split_once('\n')?;
-    Some((JobId(job.to_string()), Timestamp(at.trim().parse().ok()?)))
 }
 
 fn restart_cause(shared: &Shared, marker: &Marker, note: Option<(JobId, Timestamp)>) -> String {
@@ -187,7 +189,7 @@ async fn kill_left(shared: &Shared, job: &JobId, process: &ProcessRef) {
 pub(crate) async fn recover(shared: &Shared) {
     let marker = shared.marker();
     shared.deps.process.sweep_orphans().await;
-    let note = take_stop_note(shared).await;
+    let note = read_stop_note(shared).await;
     match shared.deps.files.read(&marker).await {
         Ok(Some(bytes)) => {
             let left = parse_marker(&bytes);
@@ -198,6 +200,7 @@ pub(crate) async fn recover(shared: &Shared) {
             crate::hooks::run_cleanup(shared, &left.job, crate::hooks_config::CleanupOn::Killed)
                 .await;
             restarted(shared, left.job, &cause).await;
+            remove_stop_note(shared).await;
             if let Err(e) = shared.deps.files.remove_file(&marker).await {
                 shared.diag.event(
                     Level::Error,
@@ -206,7 +209,7 @@ pub(crate) async fn recover(shared: &Shared) {
                 );
             }
         }
-        Ok(None) => {}
+        Ok(None) => remove_stop_note(shared).await,
         Err(e) => shared.diag.event(
             Level::Error,
             "active job marker unreadable",

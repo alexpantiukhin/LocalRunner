@@ -1,6 +1,5 @@
 mod common;
 
-use std::sync::atomic::Ordering;
 use common::*;
 use lr_abstractions::fakes::{JobScript, StepScript, FAKE_STEP_PID};
 use lr_abstractions::{Clock, DEFAULT_CANCEL_GRACE};
@@ -10,6 +9,7 @@ use lr_proto::{
 };
 use lr_runner::AgentExit;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const SEC: Duration = Duration::from_secs(1);
