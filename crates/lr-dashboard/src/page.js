@@ -569,7 +569,7 @@
     markAwaited(mark, silent, "runners");
     if (c.fits === null) {
       var why = silent.length ? silentText(silent, "runners") : [noVerdicts(c.broker)];
-      pane.replaceChildren.apply(pane, [note].concat(why.map(function (t) { return el("p", { cls: "note", text: t }); })));
+      pane.replaceChildren.apply(pane, why.map(function (t) { return el("p", { cls: "note", text: t }); }));
       return;
     }
     var rows = c.fits.filter(function (f) { return !isUnmanaged(f.broker || c.broker, f.runner); }).map(function (f) {

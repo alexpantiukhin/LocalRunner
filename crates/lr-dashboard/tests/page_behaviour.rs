@@ -2051,7 +2051,7 @@ fn the_runners_tab_lists_fits_and_does_not_fit_with_reasons_and_states() {
   out.asking = $("card-runners").text();
   await tick();
   out.after = view();
-  out.note = $("card-runners").children[0].textContent;
+  out.note = $("card-runners").children[0].text();
   out.rows = verdicts();
   out.text = $("card-runners").text();
   out.url = explains();
