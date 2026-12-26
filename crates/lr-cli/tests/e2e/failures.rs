@@ -1,6 +1,9 @@
 use crate::common::TempDir;
 use crate::kit::{alive, Gate, Mode, Release};
 use crate::support::*;
+use lr_cli::commands::jobs::hub;
+use lr_cli::commands::view::find_job;
+use lr_cli::os_service::service_run::{serve_runner, ServiceEnd};
 use lr_cli::roles::{start_broker, start_hub, start_runners};
 use lr_core::JobState;
 use lr_proto::{QueueEvent, ReasonCode};
@@ -213,6 +216,49 @@ async fn timeout_kills_grandchildren() {
     assert!(ended.output.contains("child-started"), "{}", ended.output);
     child.gone("the child to be killed").await;
     grandchild.gone("the grandchild to be killed").await;
+
+    runner.stopped().await;
+    hub_role.stopped().await;
+    broker.stopped().await;
+    drop(release);
+    remove(dir).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runner_stopped_by_its_service_manager_names_the_stop_as_the_cause() {
+    let dir = TempDir::new("e2e-stop-cause");
+    let gate = Gate::new().await;
+    let release = Release::new(&[&gate]);
+    let layout = layout(&dir, "machine", "");
+    add_runner(&layout, "r1");
+    let broker = start_broker(&layout, false).await.expect("broker starts");
+    let hub_role = start_hub(&layout, false).await.expect("hub starts");
+    let repo = repo(&dir, &helper_profile("held", Mode::Wait, &gate, 120));
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = serve_runner(&layout, "r1", || {}, async {
+        let _ = stopped.await;
+    });
+    let (end, (client, job)) = tokio::join!(service, async {
+        runner_online(&layout, "r1").await;
+        let submitted = submit(&layout, &repo, "held", None).await;
+        gate.started("held", "child").await;
+        stop.send(()).expect("the service waits for the stop");
+        submitted
+    });
+    assert_eq!(end, ServiceEnd::Stopped);
+    let runner = start_runners(&layout, Some("r1"), 1, None, false)
+        .await
+        .expect("r1 starts again");
+
+    let ended = until_exit(client, &job, HANG).await;
+    assert_eq!(ended.reason, Some(ReasonCode::RunnerRestarted), "{ended:?}");
+    let reader = hub(&layout).await.expect("hub channel");
+    let (_, text, detail) = find_job(&reader, &job, None, None).await.expect("found");
+    reader.close().await;
+    assert!(text.contains("cause: stop_requested at "), "{text}");
+    let told = detail.and_then(|d| d.cancel_text).expect("a cause");
+    assert!(told.contains("cause: stop_requested at "), "{told}");
 
     runner.stopped().await;
     hub_role.stopped().await;

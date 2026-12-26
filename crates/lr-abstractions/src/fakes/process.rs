@@ -134,6 +134,7 @@ struct Calls {
     spawns: Vec<SpawnSpec>,
     kills: Vec<ProcessRef>,
     refused: Vec<String>,
+    boot_id: Option<String>,
     next_pid: u32,
 }
 
@@ -171,6 +172,11 @@ impl FakeProcessRunner {
     /// Makes every later `spawn` of `command` fail, as a program that cannot be started.
     pub fn refuse_spawn(&self, command: &str) {
         self.calls.lock().unwrap().refused.push(command.to_string());
+    }
+
+    /// Sets the id of the boot that `boot_id` reports.
+    pub fn set_boot_id(&self, id: &str) {
+        self.calls.lock().unwrap().boot_id = Some(id.to_string());
     }
 
     /// Every job spec passed to `run_job`, in call order.
@@ -238,6 +244,10 @@ impl FakeProcessRunner {
 
 #[async_trait]
 impl ProcessRunner for FakeProcessRunner {
+    fn boot_id(&self) -> Option<String> {
+        self.calls.lock().unwrap().boot_id.clone()
+    }
+
     async fn run_job(
         &self,
         spec: JobSpec,

@@ -139,6 +139,10 @@ impl AgentControl {
         let _ = self.tx.send(Control::CancelAndStop(reason)).await;
     }
 
+    /// Notes that the process of the runner was asked to stop, by a signal or its service
+    /// manager, so that the next start can say why a job that was running did not end.
+    pub async fn note_stop_request(&self) {}
+
     /// Replaces the settings of the runner (`reload`): jobs that run keep the settings they
     /// started with, the next job and the capabilities the broker sees follow the new ones. What
     /// identifies the runner and its processes (name, state directory, own process, disk ledger,

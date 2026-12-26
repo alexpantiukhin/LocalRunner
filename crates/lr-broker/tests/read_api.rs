@@ -1851,3 +1851,31 @@ async fn the_record_of_a_cancelled_order_carries_the_text_of_the_user() {
     assert_eq!(theirs.cancelled_by, None);
     assert_eq!(theirs.cancel_text, None, "hidden with the canceller");
 }
+
+#[tokio::test]
+async fn the_record_of_a_run_of_a_restarted_runner_carries_the_cause() {
+    let h = Harness::start("");
+    let (mut r, mut alex) = pool_with_jobs(&h).await;
+    let detail = "the runner restarted while the job ran; cause: machine_rebooted";
+    let mut ended = result("j1", 3, JobState::Failed, 0);
+    if let RunnerToBroker::JobResult(m) = &mut ended {
+        m.exit_code = None;
+        m.reason = Some(ReasonCode::RunnerRestarted);
+        m.detail = Some(detail.into());
+    }
+    r.send(&ended).await;
+    r.assign().await;
+    alex.sync().await;
+    let ReadReply::Job(shown) = alex.read(show("j1")).await else {
+        panic!("the record")
+    };
+    assert_eq!(shown.cancel_text.as_deref(), Some(detail));
+    let mut bob = h.local_hub("bob").await;
+    let ReadReply::Job(theirs) = bob.read(show("j1")).await else {
+        panic!("the record at summary visibility")
+    };
+    assert_eq!(
+        theirs.cancel_text, None,
+        "hidden with the other order fields"
+    );
+}

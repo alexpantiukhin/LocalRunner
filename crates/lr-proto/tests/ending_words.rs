@@ -166,3 +166,29 @@ fn the_reason_the_user_typed_is_in_the_words() {
         "cancelled by agent-1 (cancelled_by_user)"
     );
 }
+
+#[test]
+fn a_restarted_runner_names_the_cause_it_reported() {
+    let restarted = |text| {
+        ended_with(
+            JobState::Failed,
+            Some(ReasonCode::RunnerRestarted),
+            None,
+            text,
+        )
+        .unwrap()
+    };
+    let plain = "failed: runner restarted while the job was alive (runner_restarted)";
+    assert_eq!(
+        restarted(Some(
+            "the runner restarted while the job ran; cause: stop_requested at 2026-12-26T11:00:00.000Z"
+        )),
+        format!("{plain}; cause: stop_requested at 2026-12-26T11:00:00.000Z")
+    );
+    assert_eq!(
+        restarted(Some("the runner restarted while the job ran")),
+        plain,
+        "a runner of an older version reports no cause"
+    );
+    assert_eq!(restarted(None), plain);
+}

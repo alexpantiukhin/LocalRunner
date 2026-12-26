@@ -169,6 +169,128 @@ async fn runner_restart_reports_runner_restarted() {
     assert_eq!(rig.process.runs().len(), 1, "the job is not run again");
 }
 
+#[derive(Default)]
+struct Restart {
+    stop_noted: bool,
+    rebooted: bool,
+    marker_of_old_version: bool,
+    note_before_the_job: bool,
+}
+
+async fn detail_after_restart(how: Restart) -> (String, lr_core::Timestamp) {
+    let rig = Rig::new();
+    rig.process.set_boot_id("boot-a");
+    tree(&rig);
+    rig.script("job-1", JobScript::new(vec![StepScript::new(600 * SEC, 0)]));
+    let (control, h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    if how.note_before_the_job {
+        control.note_stop_request().await;
+    }
+    b.assign(
+        "job-1",
+        1,
+        worktree_spec("/w/tree", vec![step("b", "make", 600)], 600),
+    )
+    .await;
+    b.next_job_msg().await.unwrap();
+    rig.settle().await;
+    rig.advance(5 * SEC).await;
+    let stopped_at = rig.clock.now();
+    if how.stop_noted {
+        control.note_stop_request().await;
+    }
+    h.abort();
+    rig.settle().await;
+    rig.net.cut(BROKER);
+    if how.marker_of_old_version {
+        lr_abstractions::Files::write(
+            &rig.files,
+            &state_dir().join("active-job"),
+            b"job-1\n1000 1",
+        )
+        .await
+        .unwrap();
+    }
+    if how.rebooted || how.marker_of_old_version {
+        rig.process.set_boot_id("boot-b");
+    }
+    rig.advance(5 * SEC).await;
+    let (_c2, _h2) = rig.start();
+    let b2 = Broker::accept(&rig).await;
+    let r = result_of(&b2.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::RunnerRestarted));
+    (r.detail.unwrap(), stopped_at)
+}
+
+const RESTARTED: &str = "the runner restarted while the job ran; cause: ";
+
+#[tokio::test]
+async fn a_noted_stop_request_is_the_cause_of_the_restart_with_its_time() {
+    let (detail, at) = detail_after_restart(Restart {
+        stop_noted: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(
+        detail,
+        format!("{RESTARTED}stop_requested at {}", lr_core::rfc3339(at))
+    );
+}
+
+#[tokio::test]
+async fn a_new_boot_is_the_cause_of_the_restart() {
+    let (detail, _) = detail_after_restart(Restart {
+        rebooted: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(detail, format!("{RESTARTED}machine_rebooted"));
+}
+
+#[tokio::test]
+async fn a_reboot_after_a_stop_request_names_both() {
+    let (detail, at) = detail_after_restart(Restart {
+        stop_noted: true,
+        rebooted: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(
+        detail,
+        format!(
+            "{RESTARTED}machine_rebooted, stop requested at {}",
+            lr_core::rfc3339(at)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_restart_nothing_is_known_about_has_an_unknown_cause() {
+    let (detail, _) = detail_after_restart(Restart::default()).await;
+    assert_eq!(detail, format!("{RESTARTED}unknown"));
+}
+
+#[tokio::test]
+async fn a_marker_without_a_boot_id_gives_an_unknown_cause() {
+    let (detail, _) = detail_after_restart(Restart {
+        marker_of_old_version: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(detail, format!("{RESTARTED}unknown"));
+}
+
+#[tokio::test]
+async fn a_stop_request_without_a_job_is_not_kept() {
+    let (detail, _) = detail_after_restart(Restart {
+        note_before_the_job: true,
+        ..Restart::default()
+    })
+    .await;
+    assert_eq!(detail, format!("{RESTARTED}unknown"));
+}
+
 #[tokio::test]
 async fn heartbeat_every_15_seconds() {
     let rig = Rig::new();

@@ -439,6 +439,12 @@ pub trait ProcessRunner: Send + Sync {
     /// their root process (Linux: `lr-<pid>-<n>` cgroup scopes whose runner pid is gone).
     /// Nothing to do where the container dies with the runner (Windows Job Object).
     async fn sweep_orphans(&self) {}
+
+    /// An id of the current boot of the OS, the same until the machine starts again; `None`
+    /// where it cannot be read.
+    fn boot_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Whether a process recorded earlier still runs.
