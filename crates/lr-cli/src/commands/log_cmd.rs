@@ -11,10 +11,11 @@ use crate::ipc_client::IpcClient;
 use crate::needs_rows::masked_value;
 use crate::paths::Layout;
 use lr_core::JobId;
-use lr_obs::{LoggingConfig, Redactor};
+use lr_obs::{LoggingConfig, Redactor, MASK};
 use lr_proto::{CliRead, CliReply, CliRequest, JobSummary, ReadReply, ReadRequest};
 use regex::Regex;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -476,6 +477,17 @@ pub fn log_header(job: &JobId, profile: Option<&str>, args: &[(String, String)])
     format!("=== {} ===\n", parts.join(" | "))
 }
 
+fn name_masks(header: String, redactor: &Redactor, args: &[(String, String)]) -> String {
+    let names: BTreeSet<&str> = args
+        .iter()
+        .filter(|(n, v)| v == MASK && redactor.is_sensitive_field(n))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    names.into_iter().fold(header, |h, n| {
+        h.replace(&format!(" {n}={MASK}"), &format!(" {n}={MASK}(name: {n})"))
+    })
+}
+
 struct Described {
     profile: Option<String>,
     args: Vec<(String, String)>,
@@ -523,7 +535,8 @@ pub async fn log_on(
             .iter()
             .map(|(n, v)| (n.clone(), masked_value(redactor, n, v)))
             .collect();
-        redactor.redact_text(&log_header(&q.job, d.profile.as_deref(), &args))
+        let shown = redactor.redact_text(&log_header(&q.job, d.profile.as_deref(), &args));
+        name_masks(shown, redactor, &args)
     });
     let mut print = |text: &str| {
         let filtered;
