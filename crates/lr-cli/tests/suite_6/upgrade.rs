@@ -2930,12 +2930,12 @@ fn whole_node_case() -> Case {
 fn proot_warnings(o: &Outcome) -> usize {
     o.said_err
         .iter()
-        .filter(|l| l.contains("runs under proot"))
+        .filter(|l| *l == "the roles live as long as this proot session; if it was started to stay open, nothing has to be done")
         .count()
 }
 
 #[tokio::test(start_paused = true)]
-async fn upgrade_under_proot_warns_once_for_all_the_roles_it_starts() {
+async fn upgrade_under_proot_says_the_line_once_for_all_the_roles_it_starts() {
     let mut c = whole_node_case();
     c.env = vec![("PD_CONTAINER".to_string(), "proot-distro".to_string())];
     let o = run(c).await;

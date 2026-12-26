@@ -124,13 +124,13 @@ async fn up_starts_the_broker_the_hub_and_the_runner_as_separate_processes() {
 }
 
 #[test]
-fn up_under_proot_warns_that_the_roles_end_with_the_session() {
+fn up_under_proot_says_in_one_calm_line_how_long_the_roles_live() {
     use lr_cli::commands::up_cmd::proot_warning;
     let proot = |name: &str| (name == "PD_CONTAINER").then(|| "proot-distro".to_string());
-    let said = proot_warning(proot).expect("a warning under proot");
-    assert!(
-        said.contains("ends every process") && said.contains("exec sleep infinity"),
-        "{said}"
+    let said = proot_warning(proot).expect("a line under proot");
+    assert_eq!(
+        said,
+        "the roles live as long as this proot session; if it was started to stay open, nothing has to be done"
     );
     let by_container = |name: &str| (name == "container").then(|| "proot-distro".to_string());
     assert!(proot_warning(by_container).is_some());
