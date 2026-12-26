@@ -52,12 +52,13 @@ pub use process::{
 pub use secrets::{SecretError, SecretSource, SecretValue};
 pub use store::{
     outlives_cancel, ActiveOrder, Admission, Applied, BrokerLink, BrokerStore, CacheEntry,
-    CacheKey, ClientUsage, GithubRunRow, HubStore, Inbound, Intake, JobFilter, JobKey, JobLogRow,
-    JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow,
-    MemoryStats, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind, Placement, ProfileStats,
-    PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState, RunnerStore, ServiceRow,
-    ServiceState, SourceKind, Spread, Stats, StatsQuery, StepRow, StepStats, StepUpdate,
-    StoreError, Transition, UnmanagedRow, LOG_TRUNCATED_MARK,
+    CacheKey, ClientUsage, Ending, GithubRunRow, HubStore, Inbound, Intake, JobFilter, JobKey,
+    JobLogRow, JobPage, JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind,
+    MachineRow, MemoryStats, OrderRow, OutboxBacklog, OutboxEntry, OutboxKind, Placement,
+    ProfileStats, PruneLimits, PruneReport, ReserveRow, Revoked, RunnerRow, RunnerState,
+    RunnerStore, ServiceRow, ServiceState, SourceKind, Spread, Stats, StatsQuery, StepRow,
+    StepStats, StepUpdate, StoreError, Transition, UnmanagedRow, LOG_TRUNCATED_MARK, MOVED_CODE,
+    REJECTED_PREFIX, SLOT_MARK,
 };
 pub use transport::{
     Dialer, Frame, Listener, Peer, PeerAccess, Transport, TransportError, MAX_FRAME_BYTES,

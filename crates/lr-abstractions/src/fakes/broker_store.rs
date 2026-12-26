@@ -1,7 +1,7 @@
 use super::broker_jobs::BrokerState;
 use crate::store::{
-    compute_stats, Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobRecord,
-    JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow, OrderRow,
+    compute_stats, Admission, Applied, BrokerStore, Inbound, Intake, JobFilter, JobKey, JobPage,
+    JobRecord, JobRow, JobSpecRow, Join, JoinCodeRow, LogAppend, MachineKind, MachineRow, OrderRow,
     OutboxBacklog, OutboxEntry, OutboxKind, Placement, PruneLimits, PruneReport, ReserveRow,
     Revoked, RunnerRow, RunnerState, Stats, StatsQuery, StepUpdate, StoreError, Transition,
     UnmanagedRow,
@@ -213,6 +213,21 @@ impl BrokerStore for MemoryBrokerStore {
     async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError> {
         let records = self.lock().jobs(filter);
         Ok(records.into_iter().map(|r| r.job).collect())
+    }
+
+    async fn job_page(&self, filter: &JobFilter) -> Result<JobPage, StoreError> {
+        let state = self.lock();
+        let page = state.jobs(filter).into_iter().map(|r| r.job);
+        let all = state.jobs(&JobFilter {
+            offset: 0,
+            limit: None,
+            ..filter.clone()
+        });
+        Ok(JobPage {
+            rows: page.collect(),
+            total: all.len() as u64,
+            moved: all.iter().filter(|r| r.job.is_moved()).count() as u64,
+        })
     }
 
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError> {

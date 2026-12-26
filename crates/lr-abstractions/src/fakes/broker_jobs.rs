@@ -350,6 +350,7 @@ impl BrokerState {
                 }
             });
         }
+        out.drain(..filter.offset.min(out.len()));
         if let Some(limit) = filter.limit {
             out.truncate(limit);
         }

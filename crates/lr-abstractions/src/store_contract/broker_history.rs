@@ -2,7 +2,8 @@
 
 use super::fixtures::{at, intake};
 use crate::store::{
-    BrokerStore, JobFilter, JobKey, PruneLimits, StatsQuery, StepUpdate, Transition,
+    BrokerStore, Ending, JobFilter, JobKey, JobRecord, JobRow, PruneLimits, StatsQuery, StepUpdate,
+    Transition,
 };
 use lr_core::{JobState, StepState, Timestamp};
 
@@ -173,6 +174,155 @@ pub async fn rows_are_those_of_the_runs_in_the_same_order(store: &dyn BrokerStor
         ..JobFilter::default()
     };
     assert_eq!(store.job_rows(&limited).await.unwrap().len(), 2);
+}
+
+fn mixed_run(i: u64) -> JobRecord {
+    let ends = [
+        (JobState::Passed, None),
+        (JobState::Failed, Some("moved")),
+        (JobState::Cancelled, Some("moved: to vps")),
+        (JobState::Cancelled, Some("moved_on: by hand")),
+        (JobState::Cancelled, Some("rejected_quota: too many")),
+        (JobState::Cancelled, Some("rejected_")),
+        (JobState::Cancelled, Some("rejected_: nothing")),
+        (JobState::Failed, Some("rejected_quota")),
+        (JobState::Timeout, Some("moved")),
+        (JobState::Cancelled, None),
+        (JobState::Running, Some("moved")),
+        (JobState::Queued, None),
+    ];
+    let n = i as usize;
+    let id = match i % 5 {
+        0 => format!("box (slot @{i})"),
+        _ => format!("j{}", i / 2),
+    };
+    let made = intake(["c1", "c2", "c3"][n % 3], &id, "check", at(i * 7 % 11));
+    let (state, reason) = ends[n * 5 % ends.len()];
+    let job = JobRow {
+        state,
+        cancel_reason: reason.map(str::to_string),
+        finished_at: state.is_final().then(|| at(20 + i * 5 % 9)),
+        zone: [Some("lan"), Some("local"), None][n / 2 % 3].map(str::to_string),
+        ..made.job
+    };
+    JobRecord {
+        job,
+        steps: made.steps,
+        spec: made.spec,
+        github: made.github,
+        log: None,
+    }
+}
+
+/// A page is the part of the ordered selection that `offset` and `limit` name, across the end of
+/// the finished runs too, and its counts are those of the whole selection.
+pub async fn a_page_is_cut_and_counted_from_what_the_filter_selects(store: &dyn BrokerStore) {
+    for i in 0..60 {
+        store.record_slot_run(mixed_run(i)).await.unwrap();
+    }
+    let base = JobFilter::default;
+    let endings = [
+        Ending::Moved,
+        Ending::Rejected,
+        Ending::In(JobState::Failed),
+        Ending::In(JobState::Cancelled),
+        Ending::In(JobState::Timeout),
+    ];
+    let mut filters = vec![
+        base(),
+        JobFilter {
+            final_only: true,
+            ..base()
+        },
+        JobFilter {
+            active_only: true,
+            ..base()
+        },
+        JobFilter {
+            readable: Some("c2".into()),
+            ..base()
+        },
+        JobFilter {
+            readable: Some("c2".into()),
+            client: Some("c1".into()),
+            ..base()
+        },
+        JobFilter {
+            slots: Some(true),
+            ..base()
+        },
+        JobFilter {
+            slots: Some(false),
+            ..base()
+        },
+        JobFilter {
+            moved: Some(true),
+            ..base()
+        },
+        JobFilter {
+            moved: Some(false),
+            ..base()
+        },
+        JobFilter {
+            zone: Some("lan".into()),
+            ..base()
+        },
+        JobFilter {
+            ended_since: Some(at(24)),
+            ..base()
+        },
+        JobFilter {
+            ended_since: Some(at(3)),
+            final_only: true,
+            moved: Some(false),
+            ..base()
+        },
+    ];
+    filters.extend(endings.map(|e| JobFilter {
+        ending: Some(e),
+        ..base()
+    }));
+    for filter in filters.iter().flat_map(|f| {
+        [true, false].map(|by_finish| JobFilter {
+            by_finish,
+            ..f.clone()
+        })
+    }) {
+        let every = JobFilter {
+            by_finish: filter.by_finish,
+            ..base()
+        };
+        let mut want = store.job_rows(&every).await.unwrap();
+        assert_eq!(want.len(), 60);
+        want.retain(|row| filter.matches(row));
+        let moved = want.iter().filter(|row| row.is_moved()).count();
+        for (offset, limit) in [
+            (0, None),
+            (0, Some(4)),
+            (3, Some(4)),
+            (3, None),
+            (want.len().saturating_sub(8), Some(5)),
+            (48, Some(7)),
+            (0, Some(0)),
+            (usize::MAX, Some(usize::MAX)),
+        ] {
+            let page = JobFilter {
+                offset,
+                limit,
+                ..filter.clone()
+            };
+            let got = store.job_page(&page).await.unwrap();
+            let rows = want.iter().skip(offset).take(limit.unwrap_or(usize::MAX));
+            let rows: Vec<JobRow> = rows.cloned().collect();
+            assert_eq!(got.rows, rows, "{page:?}");
+            assert_eq!(store.job_rows(&page).await.unwrap(), rows, "{page:?}");
+            assert_eq!(
+                (got.total, got.moved),
+                (want.len() as u64, moved as u64),
+                "{page:?}"
+            );
+        }
+    }
 }
 
 /// The window filters keep the runs that were running at some moment of it: started at or before

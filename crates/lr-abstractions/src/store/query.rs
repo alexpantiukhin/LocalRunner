@@ -1,8 +1,19 @@
-use super::broker_rows::{JobRecord, JobRow, SourceKind};
+use super::broker_rows::{JobRecord, JobRow, SourceKind, SLOT_MARK};
 use lr_core::{JobId, JobState, StepState, Timestamp};
 use std::collections::BTreeMap;
 
-/// Filter of `history` (spec 8); every set field must match, `limit` caps the result.
+/// How a run ended, as the history tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// In this state, and neither moved nor rejected.
+    In(JobState),
+    /// Refused at intake.
+    Rejected,
+    /// Given back to the hub.
+    Moved,
+}
+
+/// Filter of `history` (spec 8); every set field must match, `offset` and `limit` cut the result.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobFilter {
     /// Client key.
@@ -31,6 +42,22 @@ pub struct JobFilter {
     pub ran_until: Option<Timestamp>,
     /// Only runs that are not final.
     pub active_only: bool,
+    /// Only runs that are final.
+    pub final_only: bool,
+    /// Only runs of this client key, whatever `client` names: what a reader may see.
+    pub readable: Option<String>,
+    /// Only holds of slots of unmanaged runners, or only orders.
+    pub slots: Option<bool>,
+    /// Only runs given back to the hub, or only the others.
+    pub moved: Option<bool>,
+    /// Only runs that ended so.
+    pub ending: Option<Ending>,
+    /// Zone the run was granted in, as it is stored.
+    pub zone: Option<String>,
+    /// Only runs that ended at or after this time ([`JobRow::ended_at`]).
+    pub ended_since: Option<Timestamp>,
+    /// Skips this many runs, in the order of the result.
+    pub offset: usize,
     /// Maximum number of runs, taken in the order of the result.
     pub limit: Option<usize>,
     /// Orders by finish time instead of queue time: the newest finished run first, ties by job
@@ -40,7 +67,7 @@ pub struct JobFilter {
 }
 
 impl JobFilter {
-    /// Whether `job` passes every set field except `limit`.
+    /// Whether `job` passes every set field except `offset` and `limit`.
     pub fn matches(&self, job: &JobRow) -> bool {
         fn eq<T: PartialEq>(want: &Option<T>, have: &T) -> bool {
             want.as_ref().is_none_or(|w| w == have)
@@ -71,7 +98,41 @@ impl JobFilter {
                 .ran_until
                 .is_none_or(|u| job.started_at.is_some_and(|s| s <= u))
             && (!self.active_only || !job.state.is_final())
+            && (!self.final_only || job.state.is_final())
+            && eq(&self.readable, &job.key.client)
+            && self
+                .slots
+                .is_none_or(|s| job.key.job.0.contains(SLOT_MARK) == s)
+            && self.moved.is_none_or(|m| job.is_moved() == m)
+            && self.ending.is_none_or(|e| e.matches(job))
+            && self
+                .zone
+                .as_ref()
+                .is_none_or(|z| job.zone.as_ref() == Some(z))
+            && self.ended_since.is_none_or(|s| job.ended_at() >= s)
     }
+}
+
+impl Ending {
+    fn matches(self, job: &JobRow) -> bool {
+        let moved = matches!(job.state, JobState::Cancelled | JobState::Failed) && job.is_moved();
+        match self {
+            Ending::In(state) => job.state == state && !moved && !job.is_rejected(),
+            Ending::Rejected => job.is_rejected(),
+            Ending::Moved => moved,
+        }
+    }
+}
+
+/// One page of the history with what the whole selection counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobPage {
+    /// The rows of the page.
+    pub rows: Vec<JobRow>,
+    /// How many runs the filter selects, with those outside the page.
+    pub total: u64,
+    /// How many of them were given back to the hub.
+    pub moved: u64,
 }
 
 /// Filter of `stats` (spec 8).

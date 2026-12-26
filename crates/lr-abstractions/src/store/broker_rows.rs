@@ -105,6 +105,41 @@ pub struct JobRow {
     pub runner_os: Option<String>,
 }
 
+/// The code in `cancel_reason` of a run the broker gave back to its hub.
+pub const MOVED_CODE: &str = "moved";
+
+/// What the code in `cancel_reason` of a refused order starts with.
+pub const REJECTED_PREFIX: &str = "rejected_";
+
+/// What the job id of the hold of a slot carries: `<runner> (slot @<start in ms>)`.
+pub const SLOT_MARK: &str = " (slot @";
+
+impl JobRow {
+    /// The code `cancel_reason` starts with (`code` or `code: text`).
+    pub fn reason_code(&self) -> Option<&str> {
+        self.cancel_reason.as_deref()?.split(": ").next()
+    }
+
+    /// Whether the broker gave the order back: it did not end here.
+    pub fn is_moved(&self) -> bool {
+        self.state.is_final() && self.reason_code() == Some(MOVED_CODE)
+    }
+
+    /// Whether the order was refused and never started.
+    pub fn is_rejected(&self) -> bool {
+        self.state == JobState::Cancelled
+            && self
+                .reason_code()
+                .and_then(|code| code.strip_prefix(REJECTED_PREFIX))
+                .is_some_and(|rest| !rest.is_empty())
+    }
+
+    /// When the run ended; the time it was queued when the end has no time.
+    pub fn ended_at(&self) -> Timestamp {
+        self.finished_at.unwrap_or(self.queued_at)
+    }
+}
+
 /// Where and why a run was granted, stored with the run by [`crate::BrokerStore::grant_with`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {

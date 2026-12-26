@@ -6,10 +6,10 @@ use crate::codec::{
 use crate::db::R;
 use lr_abstractions::store::compute_stats;
 use lr_abstractions::{
-    GithubRunRow, JobFilter, JobKey, JobLogRow, JobRecord, JobRow, JobSpecRow, OrderRow, Stats,
-    StatsQuery, StepRow,
+    Ending, GithubRunRow, JobFilter, JobKey, JobLogRow, JobPage, JobRecord, JobRow, JobSpecRow,
+    OrderRow, Stats, StatsQuery, StepRow, MOVED_CODE, REJECTED_PREFIX, SLOT_MARK,
 };
-use lr_core::{CpuHeld, JobId, Timestamp};
+use lr_core::{CpuHeld, JobId, JobState, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 
@@ -159,90 +159,186 @@ pub(crate) fn jobs(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRecord>> {
     rows.into_iter().map(|j| record(conn, j)).collect()
 }
 
-pub(crate) fn job_rows(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRow>> {
-    let mut sql = format!("SELECT {JOB_COLUMNS} FROM job WHERE 1 = 1");
-    let mut args: Vec<Value> = Vec::new();
-    let mut eq = |sql: &mut String, column: &str, value: Option<String>| {
-        if let Some(v) = value {
-            args.push(Value::Text(v));
-            sql.push_str(&format!(" AND {column} = ?{}", args.len()));
-        }
-    };
-    eq(&mut sql, "client_key", filter.client.clone());
-    eq(&mut sql, "project", filter.project.clone());
-    eq(
-        &mut sql,
-        "source",
-        filter.source.map(|s| s.text().to_string()),
+struct Selection {
+    sql: String,
+    args: Vec<Value>,
+}
+
+fn coded(code: &str) -> String {
+    format!(
+        "(cancel_reason = '{code}' OR substr(cancel_reason, 1, {0}) = '{code}: ')",
+        code.len() + 2
+    )
+}
+
+fn is_moved() -> String {
+    format!(
+        "(state IN {} AND COALESCE({}, 0))",
+        final_list(),
+        coded(MOVED_CODE)
+    )
+}
+
+fn is_rejected() -> String {
+    format!(
+        "(state = '{}' AND COALESCE(substr(cancel_reason, 1, {}) = '{REJECTED_PREFIX}' AND NOT {}, 0))",
+        JobState::Cancelled.text(),
+        REJECTED_PREFIX.len(),
+        coded(REJECTED_PREFIX)
+    )
+}
+
+fn ended_as(ending: Ending) -> String {
+    let moved = format!(
+        "(state IN ('{}', '{}') AND {})",
+        JobState::Cancelled.text(),
+        JobState::Failed.text(),
+        is_moved()
     );
-    eq(&mut sql, "label", filter.label.clone());
-    eq(&mut sql, "profile", filter.profile.clone());
-    eq(
-        &mut sql,
-        "state",
-        filter.state.map(|s| s.text().to_string()),
-    );
-    eq(&mut sql, "platform", filter.platform.clone());
-    eq(&mut sql, "runner_name", filter.runner.clone());
-    if let Some(jobs) = &filter.jobs {
-        let ids: Vec<&str> = jobs.iter().map(|j| j.0.as_str()).collect();
-        args.push(Value::Text(serde_json::json!(ids).to_string()));
-        sql.push_str(&format!(
-            " AND id IN (SELECT value FROM json_each(?{}))",
-            args.len()
-        ));
+    match ending {
+        Ending::In(state) => format!(
+            "state = '{}' AND NOT {moved} AND NOT {}",
+            state.text(),
+            is_rejected()
+        ),
+        Ending::Rejected => is_rejected(),
+        Ending::Moved => moved,
     }
-    if let Some(since) = filter.since {
-        args.push(Value::Integer(time(since)));
-        sql.push_str(&format!(" AND queued_at >= ?{}", args.len()));
-    }
-    if let Some(since) = filter.ran_since {
-        args.push(Value::Integer(time(since)));
-        sql.push_str(&format!(
-            " AND started_at IS NOT NULL AND (finished_at IS NULL OR finished_at >= ?{})",
-            args.len()
-        ));
-    }
-    if let Some(until) = filter.ran_until {
-        args.push(Value::Integer(time(until)));
-        sql.push_str(&format!(
-            " AND started_at IS NOT NULL AND started_at <= ?{}",
-            args.len()
-        ));
-    }
-    if filter.active_only {
-        sql.push_str(&format!(" AND state NOT IN {}", final_list()));
-    }
-    let select = |order: &str, limit: Option<usize>| -> R<Vec<_>> {
-        let mut sql = format!("{sql}{order}");
-        if let Some(limit) = limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+}
+
+impl Selection {
+    fn of(filter: &JobFilter) -> Selection {
+        let mut all = Selection {
+            sql: " FROM job WHERE 1 = 1".to_string(),
+            args: Vec::new(),
+        };
+        let text = |v: &Option<String>| v.clone().map(Value::Text);
+        let word = |v: Option<&'static str>| v.map(|v| Value::Text(v.to_string()));
+        let moment = |v: Option<Timestamp>| v.map(|v| Value::Integer(time(v)));
+        let ids = filter.jobs.as_ref().map(|jobs| {
+            let ids: Vec<&str> = jobs.iter().map(|j| j.0.as_str()).collect();
+            Value::Text(serde_json::json!(ids).to_string())
+        });
+        all.bind("client_key = ?", text(&filter.client));
+        all.bind("client_key = ?", text(&filter.readable));
+        all.bind("project = ?", text(&filter.project));
+        all.bind("source = ?", word(filter.source.map(|s| s.text())));
+        all.bind("label = ?", text(&filter.label));
+        all.bind("profile = ?", text(&filter.profile));
+        all.bind("state = ?", word(filter.state.map(|s| s.text())));
+        all.bind("platform = ?", text(&filter.platform));
+        all.bind("runner_name = ?", text(&filter.runner));
+        all.bind("zone = ?", text(&filter.zone));
+        all.bind("id IN (SELECT value FROM json_each(?))", ids);
+        all.bind("queued_at >= ?", moment(filter.since));
+        all.bind(
+            "started_at IS NOT NULL AND (finished_at IS NULL OR finished_at >= ?)",
+            moment(filter.ran_since),
+        );
+        all.bind(
+            "started_at IS NOT NULL AND started_at <= ?",
+            moment(filter.ran_until),
+        );
+        all.bind(
+            "COALESCE(finished_at, queued_at) >= ?",
+            moment(filter.ended_since),
+        );
+        let is = |wanted: bool| if wanted { "" } else { "NOT " };
+        if filter.active_only {
+            all.require(&format!("state NOT IN {}", final_list()));
         }
+        if filter.final_only {
+            all.require(&format!("+state IN {}", final_list()));
+        }
+        if let Some(slots) = filter.slots {
+            all.require(&format!("{}instr(id, '{SLOT_MARK}')", is(slots)));
+        }
+        if let Some(moved) = filter.moved {
+            all.require(&format!("{}{}", is(moved), is_moved()));
+        }
+        if let Some(ending) = filter.ending {
+            all.require(&ended_as(ending));
+        }
+        all
+    }
+
+    fn require(&mut self, condition: &str) {
+        self.sql.push_str(&format!(" AND {condition}"));
+    }
+
+    fn bind(&mut self, condition: &str, value: Option<Value>) {
+        if let Some(value) = value {
+            self.args.push(value);
+            let place = format!("?{}", self.args.len());
+            self.require(&condition.replace('?', &place));
+        }
+    }
+
+    fn rows(
+        &self,
+        conn: &Connection,
+        order: &str,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> R<Vec<JobRow>> {
+        let bound = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        let sql = format!(
+            "SELECT {JOB_COLUMNS}{}{order} LIMIT {} OFFSET {}",
+            self.sql,
+            limit.map_or(-1, bound),
+            bound(offset)
+        );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params_from_iter(args.iter()), job_row)?
+            .query_map(params_from_iter(self.args.iter()), job_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
-    };
-    if filter.by_finish {
-        let mut rows = select(
-            " AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC, client_key DESC",
-            filter.limit,
-        )?;
-        let left = filter.limit.map(|l| l.saturating_sub(rows.len()));
-        if left != Some(0) {
-            rows.extend(select(
-                " AND finished_at IS NULL ORDER BY queued_at DESC, id DESC, client_key DESC",
-                left,
-            )?);
-        }
-        Ok(rows)
-    } else {
-        select(
-            " ORDER BY queued_at DESC, client_key DESC, id DESC",
-            filter.limit,
-        )
     }
+
+    fn count(&self, conn: &Connection, what: &str) -> R<(u64, u64)> {
+        let sql = format!("SELECT COUNT(*), COUNT({what}){}", self.sql);
+        let args = params_from_iter(self.args.iter());
+        Ok(conn.query_row(&sql, args, |r| Ok((col_u64(r, 0)?, col_u64(r, 1)?)))?)
+    }
+}
+
+pub(crate) fn job_rows(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRow>> {
+    let all = Selection::of(filter);
+    if !filter.by_finish {
+        let order = " ORDER BY queued_at DESC, client_key DESC, id DESC";
+        return all.rows(conn, order, filter.offset, filter.limit);
+    }
+    let mut rows = all.rows(
+        conn,
+        " AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC, client_key DESC",
+        filter.offset,
+        filter.limit,
+    )?;
+    let left = filter.limit.map(|l| l.saturating_sub(rows.len()));
+    if left != Some(0) {
+        let finished = match filter.offset {
+            0 => 0,
+            _ => all.count(conn, "finished_at")?.1,
+        };
+        let passed = usize::try_from(finished).unwrap_or(usize::MAX);
+        rows.extend(all.rows(
+            conn,
+            " AND finished_at IS NULL ORDER BY queued_at DESC, id DESC, client_key DESC",
+            filter.offset.saturating_sub(passed),
+            left,
+        )?);
+    }
+    Ok(rows)
+}
+
+pub(crate) fn job_page(conn: &Connection, filter: &JobFilter) -> R<JobPage> {
+    let moved = format!("CASE WHEN {} THEN 1 END", is_moved());
+    let (total, moved) = Selection::of(filter).count(conn, &moved)?;
+    Ok(JobPage {
+        rows: job_rows(conn, filter)?,
+        total,
+        moved,
+    })
 }
 
 pub(crate) fn orders(conn: &Connection) -> R<Vec<OrderRow>> {

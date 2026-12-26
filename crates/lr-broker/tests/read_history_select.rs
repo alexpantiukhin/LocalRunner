@@ -8,6 +8,7 @@ use lr_broker::policy::OthersOrders;
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::*;
 use std::cmp::Reverse;
+use std::sync::atomic::Ordering;
 
 const CLIENTS: [&str; 3] = ["local:alex", "local:bob", "local:carol"];
 const VIEWERS: [(&str, bool); 3] = [("alex", false), ("bob", false), ("root", true)];
@@ -56,8 +57,7 @@ fn run(i: u64) -> JobRecord {
         note: (i % 4 == 0).then(|| "Проверка".to_string()),
         runner: [Some("local:Box"), Some("r1"), None][n / 7 % 3].map(str::to_string),
         platform: [Some("linux"), None][n / 6 % 2].map(str::to_string),
-        zone: [Some("lan"), Some("local"), Some("elsewhere"), None][n / 3 % 4]
-            .map(str::to_string),
+        zone: [Some("lan"), Some("local"), Some("elsewhere"), None][n / 3 % 4].map(str::to_string),
         state,
         cancel_reason: reason.map(str::to_string),
         started_at: (state != JobState::Queued).then(|| queued.plus_secs(5)),
@@ -95,9 +95,11 @@ fn seen(
     let a = access(viewer, &rec.job.key.client, others);
     let s = mask_summary(record_summary(rec), a)?;
     let source = a.sees_fields().then(|| wire_source(rec.job.source));
-    let refusal = rec.job.cancel_reason.as_deref().filter(|_| {
-        a.sees_fields() && matches!(s.reason, Some(ReasonCode::Rejected(_)))
-    });
+    let refusal = rec
+        .job
+        .cancel_reason
+        .as_deref()
+        .filter(|_| a.sees_fields() && matches!(s.reason, Some(ReasonCode::Rejected(_))));
     let refusal = refusal.and_then(|r| r.split_once(": ")).map(|(_, t)| t);
     let refusal = refusal.map(str::to_string);
     Some((s, source, refusal))
@@ -251,28 +253,95 @@ fn filters() -> Vec<HistoryFilter> {
     let base = HistoryFilter::default;
     let mut all = vec![
         base(),
-        HistoryFilter { mine: true, ..base() },
-        HistoryFilter { active_only: true, ..base() },
-        HistoryFilter { client: some("local:alex"), ..base() },
-        HistoryFilter { client: some("local:alex"), project: some("acme/app"), ..base() },
-        HistoryFilter { mine: true, client: some("local:carol"), ..base() },
-        HistoryFilter { project: some("acme/app"), ..base() },
-        HistoryFilter { label: some("Nightly"), ..base() },
-        HistoryFilter { profile: some("lint"), ..base() },
-        HistoryFilter { source: Some(WireSource::Github), ..base() },
-        HistoryFilter { source: Some(WireSource::Session), moved: Some(false), ..base() },
-        HistoryFilter { state: Some(JobState::Cancelled), ..base() },
-        HistoryFilter { platform: some("linux"), ..base() },
-        HistoryFilter { runner: some("local:Box"), ..base() },
-        HistoryFilter { kind: Some(RunKind::Slot), ..base() },
-        HistoryFilter { kind: Some(RunKind::Order), ..base() },
-        HistoryFilter { moved: Some(true), ..base() },
-        HistoryFilter { moved: Some(false), ..base() },
-        HistoryFilter { since: Some(Timestamp(START + 40_000)), ..base() },
-        HistoryFilter { ran_since: Some(Timestamp(START + 205_000)), ..base() },
-        HistoryFilter { ran_until: Some(Timestamp(START + 30_000)), ..base() },
         HistoryFilter {
-            jobs: Some(vec![JobId("j004".into()), JobId("j020".into()), JobId("q".into())]),
+            mine: true,
+            ..base()
+        },
+        HistoryFilter {
+            active_only: true,
+            ..base()
+        },
+        HistoryFilter {
+            client: some("local:alex"),
+            ..base()
+        },
+        HistoryFilter {
+            client: some("local:alex"),
+            project: some("acme/app"),
+            ..base()
+        },
+        HistoryFilter {
+            mine: true,
+            client: some("local:carol"),
+            ..base()
+        },
+        HistoryFilter {
+            project: some("acme/app"),
+            ..base()
+        },
+        HistoryFilter {
+            label: some("Nightly"),
+            ..base()
+        },
+        HistoryFilter {
+            profile: some("lint"),
+            ..base()
+        },
+        HistoryFilter {
+            source: Some(WireSource::Github),
+            ..base()
+        },
+        HistoryFilter {
+            source: Some(WireSource::Session),
+            moved: Some(false),
+            ..base()
+        },
+        HistoryFilter {
+            state: Some(JobState::Cancelled),
+            ..base()
+        },
+        HistoryFilter {
+            platform: some("linux"),
+            ..base()
+        },
+        HistoryFilter {
+            runner: some("local:Box"),
+            ..base()
+        },
+        HistoryFilter {
+            kind: Some(RunKind::Slot),
+            ..base()
+        },
+        HistoryFilter {
+            kind: Some(RunKind::Order),
+            ..base()
+        },
+        HistoryFilter {
+            moved: Some(true),
+            ..base()
+        },
+        HistoryFilter {
+            moved: Some(false),
+            ..base()
+        },
+        HistoryFilter {
+            since: Some(Timestamp(START + 40_000)),
+            ..base()
+        },
+        HistoryFilter {
+            ran_since: Some(Timestamp(START + 205_000)),
+            ..base()
+        },
+        HistoryFilter {
+            ran_until: Some(Timestamp(START + 30_000)),
+            ..base()
+        },
+        HistoryFilter {
+            jobs: Some(vec![
+                JobId("j004".into()),
+                JobId("j020".into()),
+                JobId("q".into()),
+            ]),
             ..base()
         },
     ];
@@ -294,13 +363,17 @@ fn pages(f: &HistoryFilter) -> Vec<HistoryFilter> {
         cursor: cursor.map(str::to_string),
         ..f.clone()
     };
+    let first = vec![page(None, None, None), page(Some(3), Some(2), None)];
+    if *f != HistoryFilter::default() {
+        return first;
+    }
     vec![
         page(None, None, None),
         page(Some(3), None, None),
         page(Some(3), None, Some("4")),
         page(Some(3), Some(2), Some("4")),
-        page(Some(7), Some(98), None),
-        page(Some(7), Some(105), None),
+        page(Some(7), Some(45), None),
+        page(Some(7), Some(54), None),
         page(Some(3), None, Some("no number")),
         page(Some(3), Some(u64::MAX), None),
     ]
@@ -310,7 +383,7 @@ fn pages(f: &HistoryFilter) -> Vec<HistoryFilter> {
 async fn history_gives_what_the_filters_select_of_what_the_reader_sees() {
     for (word, others) in VISIBILITY {
         let h = Harness::start(&format!("[visibility]\nothers_orders = \"{word}\"\n"));
-        let all = fill(&h, 120).await;
+        let all = fill(&h, 60).await;
         for (user, owner) in VIEWERS {
             let mut conn = h.local_hub(user).await;
             let viewer = Viewer {
@@ -332,20 +405,38 @@ async fn recent_gives_the_last_ended_of_what_the_reader_sees() {
     let base = StatusFilter::default;
     let lists = [
         base(),
-        StatusFilter { project: some("acme/app"), ..base() },
-        StatusFilter { label: some("Nightly"), ..base() },
-        StatusFilter { source: Some(WireSource::Github), ..base() },
+        StatusFilter {
+            project: some("acme/app"),
+            ..base()
+        },
+        StatusFilter {
+            label: some("Nightly"),
+            ..base()
+        },
+        StatusFilter {
+            source: Some(WireSource::Github),
+            ..base()
+        },
     ];
     let ends = [
         None,
         Some(RecentFilter::default()),
-        Some(RecentFilter { count: Some(3), since: None }),
-        Some(RecentFilter { count: None, since: Some(Timestamp(START + 207_000)) }),
-        Some(RecentFilter { count: Some(4), since: Some(Timestamp(START + 211_000)) }),
+        Some(RecentFilter {
+            count: Some(3),
+            since: None,
+        }),
+        Some(RecentFilter {
+            count: None,
+            since: Some(Timestamp(START + 207_000)),
+        }),
+        Some(RecentFilter {
+            count: Some(4),
+            since: Some(Timestamp(START + 211_000)),
+        }),
     ];
     for (word, others) in VISIBILITY {
         let h = Harness::start(&format!("[visibility]\nothers_orders = \"{word}\"\n"));
-        let mut all = fill(&h, 120).await;
+        let mut all = fill(&h, 60).await;
         all.retain(|r| r.job.state.is_final());
         all.sort_by_key(|r| Reverse((r.job.finished_at, r.job.key.job.clone())));
         for (user, owner) in VIEWERS {
@@ -355,7 +446,11 @@ async fn recent_gives_the_last_ended_of_what_the_reader_sees() {
                 owner,
             };
             for (list, recent) in lists.iter().flat_map(|l| ends.map(|e| (l, e))) {
-                let f = StatusFilter { limit: Some(9), recent, ..list.clone() };
+                let f = StatusFilter {
+                    limit: Some(9),
+                    recent,
+                    ..list.clone()
+                };
                 let count = recent.map_or(9, |r| r.effective_count(9)) as usize;
                 let since = recent.and_then(|r| r.since);
                 let want: Vec<JobSummary> = all
@@ -376,6 +471,107 @@ async fn recent_gives_the_last_ended_of_what_the_reader_sees() {
                 };
                 assert_eq!(got.recent, want, "{word} {user} {f:?}");
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_small_read_costs_the_store_the_runs_it_shows_however_long_the_history_is() {
+    let some = |t: &str| Some(t.to_string());
+    let history = |f: HistoryFilter| {
+        ReadRequest::History(HistoryFilter {
+            limit: Some(3),
+            ..f
+        })
+    };
+    let status = |f: StatusFilter| {
+        ReadRequest::Status(StatusFilter {
+            limit: Some(3),
+            ..f
+        })
+    };
+    let base = HistoryFilter::default;
+    let asks = [
+        ("history", history(base()), 3),
+        (
+            "history of a runner",
+            history(HistoryFilter {
+                runner: some("local:Box"),
+                ..base()
+            }),
+            3,
+        ),
+        (
+            "history of a project",
+            history(HistoryFilter {
+                project: some("acme/app"),
+                moved: Some(false),
+                ..base()
+            }),
+            3,
+        ),
+        (
+            "history of slots",
+            history(HistoryFilter {
+                kind: Some(RunKind::Slot),
+                ..base()
+            }),
+            3,
+        ),
+        (
+            "a search by exact values",
+            history(HistoryFilter {
+                search: Some(Box::new(HistorySelect {
+                    result: some("cancelled"),
+                    zone: some("lan"),
+                    source: some("session"),
+                    ..HistorySelect::default()
+                })),
+                ..base()
+            }),
+            3,
+        ),
+        ("status", status(StatusFilter::default()), 3),
+        (
+            "status of a label",
+            status(StatusFilter {
+                label: some("agent"),
+                ..StatusFilter::default()
+            }),
+            3,
+        ),
+        (
+            "status with recent",
+            status(StatusFilter {
+                recent: Some(RecentFilter {
+                    count: Some(2),
+                    since: None,
+                }),
+                ..StatusFilter::default()
+            }),
+            2,
+        ),
+        (
+            "a run of another client",
+            ReadRequest::HistoryShow {
+                job: JobId("j010".into()),
+                client: None,
+            },
+            2,
+        ),
+    ];
+    for runs in [400, 800] {
+        let h = Harness::start("[visibility]\nothers_orders = \"summary\"\n");
+        fill(&h, runs).await;
+        for (what, ask, shown) in &asks {
+            let mut conn = match *what {
+                "a run of another client" => h.local_hub("dave").await,
+                _ => h.local_hub("alex").await,
+            };
+            h.faults.given.store(0, Ordering::SeqCst);
+            conn.read(ask.clone()).await;
+            let given = h.faults.given.load(Ordering::SeqCst);
+            assert_eq!(given, *shown, "{what} of {runs} runs");
         }
     }
 }

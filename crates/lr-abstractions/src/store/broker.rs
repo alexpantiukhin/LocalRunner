@@ -3,7 +3,7 @@ use super::broker_rows::{
     LogAppend, MachineRow, OrderRow, Placement, PruneLimits, PruneReport, ReserveRow, Revoked,
     RunnerRow, RunnerState, StepUpdate, Transition, UnmanagedRow,
 };
-use super::query::{JobFilter, Stats, StatsQuery};
+use super::query::{JobFilter, JobPage, Stats, StatsQuery};
 use super::{OutboxBacklog, OutboxEntry, OutboxKind, StoreError};
 use async_trait::async_trait;
 use lr_core::{JobId, Timestamp};
@@ -127,13 +127,17 @@ pub trait BrokerStore: Send + Sync {
     async fn job(&self, key: &JobKey) -> Result<Option<JobRecord>, StoreError>;
 
     /// Runs matching `filter`, newest `queued_at` first (newest finished first with
-    /// [`JobFilter::by_finish`]); `limit` keeps the first runs of that order.
+    /// [`JobFilter::by_finish`]); `offset` and `limit` cut a part out of that order.
     async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>, StoreError>;
 
     /// The rows of the runs [`BrokerStore::jobs`] gives for `filter`, in the same order, without
     /// their steps, spec, GitHub run and log: for a read that looks through the whole history and
     /// loads only what it shows.
     async fn job_rows(&self, filter: &JobFilter) -> Result<Vec<JobRow>, StoreError>;
+
+    /// The rows [`BrokerStore::job_rows`] gives for `filter`, with the counts of everything the
+    /// filter selects. The store reads only the rows of the page and counts the others in place.
+    async fn job_page(&self, filter: &JobFilter) -> Result<JobPage, StoreError>;
 
     /// The smallest start time of the stored runs; `None` when no stored run has started.
     async fn oldest_run_start(&self) -> Result<Option<Timestamp>, StoreError>;
