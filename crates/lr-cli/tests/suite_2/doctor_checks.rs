@@ -1154,7 +1154,7 @@ mod unmanaged_doctor {
         assert!(!d.contains("too old"), "{d}");
     }
 
-    const WAITED: &str = "slot acquire gh: localrunner: waiting for the pool of gh: place 1 of 1 in the queue of this machine's broker, waited 0s; held by: ci/job-1";
+    const WAITED: &str = "localrunner: waiting for the pool of gh: place 1 of 1 in the queue of this machine's broker, waited 0s; held by: ci/job-1";
 
     #[test]
     fn doctor_does_not_warn_about_a_hook_log_of_wait_lines_only() {
@@ -1167,7 +1167,7 @@ mod unmanaged_doctor {
 
     #[test]
     fn doctor_quotes_a_failure_that_wait_lines_surround() {
-        let failed = "slot release gh: the broker cannot be reached: refused";
+        let failed = "the broker cannot be reached: refused; the job starts without a slot";
         let mut facts = Facts::complete();
         facts.log = vec![
             line(3_000_000, WAITED),
