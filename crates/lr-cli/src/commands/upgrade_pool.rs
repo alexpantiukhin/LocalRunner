@@ -155,8 +155,9 @@ fn unreported_plan_lines(pool: &[PoolRunner]) -> Vec<String> {
     if silent.is_empty() {
         return Vec::new();
     }
-    let mut out =
-        vec!["runners that do not report the names of secrets and variables (upgrade them):".into()];
+    let mut out = vec![
+        "runners that do not report the names of secrets and variables (upgrade them):".into(),
+    ];
     out.extend(super::upgrade_jobs::listed(&silent));
     out.push("  orders that need them are not checked against these runners".into());
     out
