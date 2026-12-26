@@ -1183,6 +1183,29 @@ mod unmanaged_doctor {
     }
 
     #[test]
+    fn doctor_quotes_a_failure_that_repeats_the_wait_message() {
+        let failed = format!("the broker denied the slot: {WAITED}; the job starts without a slot");
+        let mut facts = Facts::complete();
+        facts.log = vec![line(1_000_000, &failed)];
+        let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Warn, "{found:?}");
+        assert!(found[0].detail.contains(&failed), "{found:?}");
+    }
+
+    #[test]
+    fn the_host_keeps_a_failure_that_more_than_a_mebibyte_of_wait_lines_follows() {
+        use lr_cli::doctor::HostHookFacts;
+        let dir = crate::common::TempDir::new("hook-log-waits");
+        let log = dir.path().join("localrunner-hook.log");
+        let failed = line(2_000_000, "the broker cannot be reached: refused");
+        let waits = format!("{}\n", line(1_000_000, WAITED)).repeat(8000);
+        assert!(waits.len() > 1024 * 1024);
+        std::fs::write(&log, format!("{failed}\n{waits}")).unwrap();
+        assert_eq!(HostHookFacts::default().log_lines(&log).unwrap(), [failed]);
+    }
+
+    #[test]
     fn doctor_warns_when_the_hook_log_cannot_be_read() {
         let mut facts = Facts::complete();
         facts.log_error = Some(std::io::ErrorKind::PermissionDenied);
