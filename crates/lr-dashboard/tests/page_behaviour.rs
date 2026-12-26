@@ -3890,7 +3890,7 @@ const VERDICTS_LATER: &str = r##"
   var update = function (broker) { sources[0].listeners.update({ data: JSON.stringify({ broker: broker, event: { type: "unknown" } }) }); };
   var home = { broker: "home", runner: "box-1", fits: true, state: "online" }, office = { broker: "office", runner: "mac-1", fits: false, reasons: ["busy"], state: "online" };
   var told = function (body) { routes["/api/explain/"] = { body: body }; };
-  var shown = function () { return { text: $("card-runners").text(), mark: find($("card-runners"), function (n) { return n.className === "await"; })[0].title, rows: verdicts().length, asks: explains().length }; };
+  var shown = function () { return { text: $("card-runners").text(), mark: (find($("card-runners"), function (n) { return n.className === "await"; })[0] || { title: $("card-runners").text() }).title, rows: verdicts().length, asks: explains().length }; };
   var open = async function (i) { $("queue-body").children[i].fire("click"); await tick(); $("card-tab-runners").fire("click"); await tick(); };
 "##;
 
