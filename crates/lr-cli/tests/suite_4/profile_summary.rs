@@ -831,3 +831,15 @@ fn without_a_name_or_verbose_a_profile_takes_one_line_and_no_secret_details() {
         );
     }
 }
+
+#[tokio::test]
+async fn profile_check_json_does_not_say_which_verdicts_are_of_unmanaged_registrations() {
+    let (client, _) = fake_hub(&["home"], Box::new(|_, _| vec![slot("hook")])).await;
+    let list = hub_fits(&client, &parse_profiles(UNIT).unwrap(), &Shape::default())
+        .await
+        .unwrap();
+    let v = serde_json::to_value(&list).unwrap();
+    let verdict = &v[0]["brokers"][0]["fits"][0];
+    assert_eq!(verdict["runner"], "hook");
+    assert!(verdict.get("unmanaged").is_none(), "{verdict}");
+}

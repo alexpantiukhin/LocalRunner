@@ -2541,6 +2541,18 @@ async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
 }
 
 #[tokio::test]
+async fn the_name_appended_to_a_mask_is_masked_too() {
+    let redactor = Arc::new(lr_obs::Redactor::new(&[]));
+    redactor.protect("name: token");
+    let detail = record(&[], &[("token", "abc def")]);
+    let printed = printed_log_with(redactor, detail, &[]).await;
+    assert_eq!(
+        printed,
+        "=== job j1 | profile unit | args token=***(***) ===\n=== step build ===\nb1\n"
+    );
+}
+
+#[tokio::test]
 async fn the_header_without_arguments_or_record() {
     let job = JobId("j1".into());
     assert_eq!(
