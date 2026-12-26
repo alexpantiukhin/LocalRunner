@@ -107,7 +107,7 @@ pub fn compose_note(files: &[PathBuf]) -> String {
     }
     let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
     format!(
-        "  --compose edits the image tag in place in {}; the release is downloaded and verified first because the new binary does the work",
+        "  --compose edits the image tag in place in {}\n  the release is downloaded and verified first: the new binary does the work",
         list.join(", ")
     )
 }

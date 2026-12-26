@@ -332,9 +332,25 @@ pub fn is_relay(args: &UpgradeArgs) -> bool {
         .is_ok_and(|exe| super::upgrade_fetch::is_installed(&exe, &dir.join(binary_name())))
 }
 
-/// The plan's line about a broker that runs as an OS service: the step between the replacement
-/// and the start of the roles, and what agrees to it.
-pub const BROKER_SERVICE_PLAN: &str = "the broker runs as an OS service with its own copy of the binary: while the roles are stopped this command updates it with `localrunner broker update-service` (administrator rights: a UAC prompt or sudo; `--yes` agrees to it, `--no-elevate` leaves it to you); the service restarts for a moment and the jobs on other machines go on";
+/// The plan's lines about a broker that runs as an OS service: the step between the replacement
+/// and the start of the roles. `yes` (nobody is asked) and `no_elevate` (the step is left to the
+/// user) change them.
+pub fn broker_service_plan(yes: bool, no_elevate: bool) -> Vec<String> {
+    if no_elevate {
+        return vec![
+            "broker service: not updated; run `localrunner broker update-service` yourself".into(),
+        ];
+    }
+    let mut out = vec![
+        "broker service: updated while the roles are stopped".to_string(),
+        "  needs administrator rights (UAC or sudo)".into(),
+    ];
+    if !yes {
+        out.push("  you are asked before it".into());
+    }
+    out.push("  jobs on other machines go on".into());
+    out
+}
 
 /// The line in place of everything about a broker service that is another installation's.
 pub const FOREIGN_BROKER_SERVICE: &str =
@@ -469,6 +485,7 @@ pub async fn upgrade(
         cancel,
         dry_run,
         wait_timeout,
+        no_elevate,
     };
     job.run(&roles, system, &start, &mut console, async {
         let _ = tokio::signal::ctrl_c().await;
@@ -507,6 +524,8 @@ pub struct Job<'a> {
     pub dry_run: bool,
     /// With running jobs: stop waiting after this long; nothing is replaced then.
     pub wait_timeout: Option<Duration>,
+    /// `--no-elevate`: a step that needs administrator rights is left to the user.
+    pub no_elevate: bool,
 }
 
 impl Job<'_> {
@@ -549,12 +568,11 @@ impl Job<'_> {
             Verdict::Upgrade { protocol_changed } => protocol_changed,
         };
         if protocol_changed {
-            println!(
-                "warning: the major protocol version changes: upgrade the broker, the hubs and the runners of other machines in the same window"
-            );
+            println!("warning: the major protocol version changes");
+            println!("  upgrade the brokers, hubs and runners of other machines in the same window");
             if self.own_broker_service(roles) {
                 println!(
-                    "the broker service keeps answering on the old protocol until it is updated: this command updates it while the roles are stopped with `localrunner broker update-service` (administrator rights), and the new hub and runners cannot use it before that"
+                    "  the broker service speaks the old protocol until `localrunner broker update-service` runs"
                 );
             }
         }
@@ -578,18 +596,21 @@ impl Job<'_> {
         if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
         } else if self.running.broker && service {
-            roles.say(BROKER_SERVICE_PLAN);
+            for line in broker_service_plan(self.yes, self.no_elevate) {
+                roles.say(&line);
+            }
         }
         for name in &services {
             roles.say(&crate::os_service::runner_service::upgrade_line(
                 crate::os_service::Os::current(),
                 name,
+                self.no_elevate,
             ));
         }
         drop(looking);
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&self.running.runners);
-        for line in blocking.lines() {
+        for line in blocking.lines(self.cancel, self.wait_timeout.is_some()) {
             println!("{line}");
         }
         for line in self.activity.elsewhere_lines(&self.running.runners) {
@@ -620,10 +641,12 @@ impl Job<'_> {
         }
         if let Some(change) = &settings.rewrite {
             roles.say(&format!(
-                "hub policy: {} has keys version {} removed; while the hub is stopped this command puts the stages that do the same in their place and keeps a backup beside the file:",
+                "hub policy: {} has keys version {} removed",
                 change.path.display(),
                 self.new.text
             ));
+            roles.say("  while the hub is stopped this command puts the stages that do the same there");
+            roles.say("  a backup stays beside the file; the change:");
             roles.say(change.diff().trim_end());
         }
         match stop.is_empty() {

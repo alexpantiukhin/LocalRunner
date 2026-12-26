@@ -832,6 +832,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         | Command::Run { .. }
         | Command::Wait { .. }
         | Command::Slot { .. }
+        | Command::Upgrade(_)
         | Command::Dashboard {
             foreground: true, ..
         }
@@ -912,7 +913,6 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         },
         Command::Init { .. } => "init: preparing this node",
         Command::Install { .. } => "install: installing localrunner",
-        Command::Upgrade(_) => "upgrade: upgrading this node",
         Command::Uninstall { .. } => "uninstall: removing localrunner",
         Command::Autostart { switch, .. } => match switch {
             Switch::On => "autostart on: turning the autostart on",

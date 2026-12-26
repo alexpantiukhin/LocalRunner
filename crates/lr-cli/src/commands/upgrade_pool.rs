@@ -141,10 +141,13 @@ pub fn unreported_names_lines(pool: &[PoolRunner]) -> Vec<String> {
     if silent.is_empty() {
         return Vec::new();
     }
-    vec![format!(
-        "runners that do not report the names of secrets and variables, so an order that needs them is not checked against them (upgrade them): {}",
-        silent.join(", ")
-    )]
+    vec![
+        format!(
+            "runners that do not report the names of secrets and variables: {}",
+            silent.join(", ")
+        ),
+        "  orders that need them are not checked against these runners; upgrade them".into(),
+    ]
 }
 
 /// The plan's lines about the other runners that are not on `new`, the version being installed:

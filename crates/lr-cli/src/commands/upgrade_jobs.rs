@@ -119,21 +119,19 @@ impl Activity {
     }
 
     /// The lines for running jobs that this upgrade does not stop; none when there are none.
-    /// The first names them, then one line per job says what stopping the hub does to it.
+    /// They name the jobs and then say what stopping the hub does to them.
     pub fn elsewhere_lines(&self, local: &BTreeSet<String>) -> Vec<String> {
         let (_, elsewhere) = self.split(local);
         if elsewhere.is_empty() {
             return Vec::new();
         }
+        let ids: Vec<String> = elsewhere.iter().map(|j| j.job.clone()).collect();
         let mut out = vec![format!(
-            "running on runners this upgrade does not stop (not waited for): {}",
-            elsewhere
-                .iter()
-                .map(|j| j.job.clone())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "running on other runners: {} (not waited for)",
+            ids.len()
         )];
-        out.extend(elsewhere.iter().map(|j| hub_stop_effect(&j.job)));
+        out.extend(listed(&ids));
+        out.extend(hub_stop_effect());
         out
     }
 
@@ -160,22 +158,37 @@ impl Activity {
         }
     }
 
-    /// The lines shown before the question.
-    pub fn lines(&self) -> Vec<String> {
+    /// The lines shown before the question; `cancel` and `timed` say whether `--cancel` and
+    /// `--wait-timeout` were given.
+    pub fn lines(&self, cancel: bool, timed: bool) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(note) = &self.note {
             out.push(note.clone());
         }
         if self.busy() {
-            out.push(format!("running jobs: {}", self.running.len()));
+            let fate = match cancel {
+                true => "cancels",
+                false => "waits for",
+            };
+            out.push(format!(
+                "running jobs: {} (the upgrade {fate} them)",
+                self.running.len()
+            ));
             out.extend(self.running.iter().map(|l| format!("  {l}")));
+            if !cancel {
+                let give_up = match timed {
+                    true => "",
+                    false => ", --wait-timeout <time> gives up",
+                };
+                out.push(format!("  --cancel cancels them{give_up}"));
+            }
         }
         if !self.queued.is_empty() {
             out.push(format!(
-                "waiting orders: {} (they stay queued; a stopping runner takes none): {}",
-                self.queued.len(),
-                self.queued.join(", ")
+                "waiting orders: {} (stay queued)",
+                self.queued.len()
             ));
+            out.extend(listed(&self.queued));
         }
         if out.is_empty() {
             out.push("no job runs or waits".into());
@@ -184,14 +197,42 @@ impl Activity {
     }
 }
 
-/// What stopping the hub does to the running job `job` that the upgrade does not stop: nothing
-/// is cancelled and the job keeps running, detached by the restarted hub; only the command that
-/// waits on it ends (exit 3).
-pub fn hub_stop_effect(job: &str) -> String {
-    format!(
-        "  {job}: stopping the hub does not cancel it, the job keeps running at its broker; a `run` or `submit --wait` on it ends with exit 3 (a `wait` when the hub is away for more than {} s), and `localrunner wait {job}` reads its result once the hub is back; the upgrade detaches it, so the end of the process that sent it no longer cancels it (a hub absent longer than `[orphans] absent_after_min` leaves the waiting orders to the policy)",
-        super::jobs::RECONNECT_WITHIN.as_secs()
-    )
+/// What stopping the hub does to the running jobs that the upgrade does not stop: nothing is
+/// cancelled and they keep running, detached by the restarted hub; only a command that waits on
+/// one ends (exit 3).
+pub fn hub_stop_effect() -> Vec<String> {
+    vec![
+        "  stopping the hub does not cancel them: they keep running at their brokers".into(),
+        format!(
+            "  `run` or `submit --wait` on them ends with exit 3 (`wait` too, after {} s without the hub)",
+            super::jobs::RECONNECT_WITHIN.as_secs()
+        ),
+        "  `localrunner wait <job>` reads the result once the hub is back".into(),
+        "  the upgrade detaches them: the end of the process that sent them no longer cancels them"
+            .into(),
+        "  a hub absent longer than `[orphans] absent_after_min` leaves waiting orders to the policy"
+            .into(),
+    ]
+}
+
+/// `ids` as indented lines of at most 100 columns.
+fn listed(ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        match out.last_mut() {
+            Some(line) if line.len() + id.len() + 2 <= 100 => {
+                line.push_str(", ");
+                line.push_str(id);
+            }
+            last => {
+                if let Some(line) = last {
+                    line.push(',');
+                }
+                out.push(format!("  {id}"));
+            }
+        }
+    }
+    out
 }
 
 /// The activity of a node without a hub, from what its runners report: `(name, job)` for each
