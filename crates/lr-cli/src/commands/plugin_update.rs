@@ -299,8 +299,9 @@ fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
         }
         Listing::Excluded => format!("note  plugins in {name}: skipped (not in --plugins)"),
         Listing::Failed(why) => format!(
-            "warn  plugins in {name}: failed: {why}; update by hand: {}, or skip {name} with `--plugins {}`",
+            "warn  plugins in {name}: failed: {why}; update by hand: {} ({}), or skip {name} with `--plugins {}`",
             by_hand(agent),
+            assumed(agent),
             agent.other().program()
         ),
         Listing::Found(found) if found.is_empty() => {
@@ -327,6 +328,17 @@ fn by_hand(agent: Agent) -> String {
     };
     let commands: Vec<String> = update_steps(&copy).iter().map(Step::line).collect();
     commands.join(" && ")
+}
+
+fn assumed(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => {
+            "the usual marketplace al-localrunner and user scope are assumed; check the localrunner@ entry, its scope and project in ~/.claude/plugins/installed_plugins.json"
+        }
+        Agent::Codex => {
+            "the usual marketplace al-localrunner is assumed; check the localrunner@ entry in ~/.codex/config.toml"
+        }
+    }
 }
 
 /// One line for the plan of `upgrade`.
