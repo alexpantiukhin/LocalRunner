@@ -60,8 +60,10 @@ pub fn owner_of(
     })
 }
 
+/// The owner of the state directory `root` when this process runs as root for that user;
+/// `None` for any other process, for the broker service's directory and on Windows.
 #[cfg(unix)]
-fn installation_owner(root: &Path) -> Option<Owner> {
+pub fn installation_owner(root: &Path) -> Option<Owner> {
     use std::os::unix::fs::MetadataExt;
     let process = unsafe { libc::geteuid() };
     if process != 0 || root == service_root() {
@@ -71,8 +73,10 @@ fn installation_owner(root: &Path) -> Option<Owner> {
     owner_of(process, dir, lr_net::account_of_uid)
 }
 
+/// The owner of the state directory `root` when this process runs as root for that user;
+/// `None` on Windows.
 #[cfg(not(unix))]
-fn installation_owner(_root: &Path) -> Option<Owner> {
+pub fn installation_owner(_root: &Path) -> Option<Owner> {
     None
 }
 
@@ -148,11 +152,18 @@ pub fn writable_or(preferred: PathBuf, fallback: PathBuf) -> PathBuf {
 
 impl Layout {
     /// A layout over explicit directories. The default directory of the user and the service
-    /// directory use the fixed IPC names, so a hub finds the broker service by them. For root
-    /// the user is the owner of `root`, not root itself (see [`Owner`]).
+    /// directory use the fixed IPC names, so a hub finds the broker service by them.
     pub fn new(root: PathBuf, config: PathBuf) -> Layout {
-        let owner = installation_owner(&root);
-        Layout::owned_by(root, config, owner)
+        Layout::owned_by(root, config, None)
+    }
+
+    /// This installation as its user `owner` sees it, for a process that runs as root for that
+    /// user (see [`installation_owner`]); `None`: as the user of this process sees it.
+    pub fn of_owner(&self, owner: Option<Owner>) -> Layout {
+        Layout {
+            job_root: self.job_root.clone(),
+            ..Layout::owned_by(self.root.clone(), self.config.clone(), owner)
+        }
     }
 
     /// [`Layout::new`] for the installation of `owner`; `None`: of the user of this process.

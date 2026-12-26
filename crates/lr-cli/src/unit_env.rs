@@ -192,7 +192,9 @@ pub async fn process_variables(layout: &Layout, name: &str) -> Option<BTreeSet<S
     }
 }
 
-fn service_runs(name: &str) -> bool {
+/// Whether an OS service that starts runner `name` runs on this machine: the one localrunner
+/// installed or an enabled system unit of the same name.
+pub fn service_runs(name: &str) -> bool {
     use crate::os_service::autostart::Entry;
     use crate::os_service::launch::{unmanaged_unit, SystemProbe};
     use crate::os_service::{runner_service, Os};
@@ -217,10 +219,15 @@ pub fn env_without_process(
     }
 }
 
-/// The [`RunnerEnv`] of runner `name`.
-pub async fn runner_env(layout: &Layout, name: &str) -> RunnerEnv {
+/// The [`RunnerEnv`] of runner `name`; `service_runs` tells whether its OS service runs and is
+/// asked only when the process does not answer.
+pub async fn runner_env(
+    layout: &Layout,
+    name: &str,
+    service_runs: impl FnOnce() -> bool,
+) -> RunnerEnv {
     match process_variables(layout, name).await {
         Some(names) => RunnerEnv::Process(names),
-        None => env_without_process(service_runs(name), runner_unit_environment(layout, name)),
+        None => env_without_process(service_runs(), runner_unit_environment(layout, name)),
     }
 }

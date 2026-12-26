@@ -3,6 +3,7 @@
 //! with their programs, and the reachability and certificate of every joined broker.
 
 use crate::build::{BROKER_FILE, KEY_FILE};
+use crate::commands::upgrade_hooks::{HostServices, NodeServices};
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
@@ -330,7 +331,13 @@ pub fn runner_allows_same_user(layout: &Layout, name: &str) -> bool {
         .is_some_and(|text| crate::runner_config::allows_same_user_as_broker(&text))
 }
 
-fn same_user(layout: &Layout, out: &mut Vec<Check>) {
+/// The verdict of [`same_user_verdict`] for each runner of `layout`, judged for the user of the
+/// installation; nothing when its broker is the OS service.
+pub fn same_user_checks(layout: &Layout, services: &dyn NodeServices) -> Vec<Check> {
+    let mut out = Vec::new();
+    if layout.broker_is_service_with(services.broker_installed()) {
+        return out;
+    }
     for name in layout.runner_names() {
         let label = format!("runner {name} and broker user");
         let Ok(text) = crate::runner_file::text_in_use(layout, &name) else {
@@ -348,6 +355,7 @@ fn same_user(layout: &Layout, out: &mut Vec<Check>) {
             Err(refusal) => out.push(check(label, Status::Fail, refusal)),
         }
     }
+    out
 }
 
 /// One `warn` per secret of runner `name` whose source gives no value now (an `env:` variable
@@ -396,7 +404,9 @@ pub fn secret_checks_for(
         .collect()
 }
 
-async fn runners(layout: &Layout, out: &mut Vec<Check>) {
+/// The checks of the settings, programs and secrets of each runner of `layout`.
+pub async fn runner_checks(layout: &Layout, services: &dyn NodeServices) -> Vec<Check> {
+    let mut out = Vec::new();
     let host = crate::host::resources();
     for name in layout.runner_names() {
         let dir = layout.runner_dir(&name);
@@ -413,7 +423,9 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
             Ok(mut cfg) => {
                 let problems = cfg.check_programs();
                 let env_notes = cfg.env_notes(cfg!(windows), |n| std::env::var(n).ok());
-                let env = crate::unit_env::runner_env(layout, &name).await;
+                let env =
+                    crate::unit_env::runner_env(layout, &name, || services.runner_runs(&name))
+                        .await;
                 let secrets = secret_checks_for(&name, &cfg.secrets, &env);
                 if problems.is_empty()
                     && cfg.warnings.is_empty()
@@ -439,6 +451,7 @@ async fn runners(layout: &Layout, out: &mut Vec<Check>) {
             }
         }
     }
+    out
 }
 
 /// How runner autostart is set up for one runner.
@@ -1151,8 +1164,12 @@ fn hook_findings(
 
 /// The hook checks of the unmanaged runners stored in the `broker.db` of the broker of `layout`,
 /// for a node whose hub does not answer.
-fn unmanaged_database_checks(layout: &Layout, facts: &dyn HookFacts) -> Vec<Check> {
-    let found = match crate::commands::upgrade_hooks::from_layout_db(layout) {
+pub fn hub_silent_checks(
+    layout: &Layout,
+    services: &dyn NodeServices,
+    facts: &dyn HookFacts,
+) -> Vec<Check> {
+    let found = match crate::commands::upgrade_hooks::from_layout_db(layout, services) {
         Ok(found) => found,
         Err(why) => {
             return vec![check(
@@ -1289,7 +1306,11 @@ pub fn broker_root(layout: &Layout) -> PathBuf {
 async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
     let Ok(client) = crate::commands::jobs::hub(layout).await else {
         let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
-        out.extend(unmanaged_database_checks(layout, &HostHookFacts { flags }));
+        out.extend(hub_silent_checks(
+            layout,
+            &HostServices,
+            &HostHookFacts { flags },
+        ));
         return;
     };
     if let Ok((per, problems)) = crate::commands::read_cmd::fetch_runners(&client, None).await {
@@ -1324,8 +1345,8 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     let mut out = Vec::new();
     basics(layout, elevated, &mut out);
     policy(layout, &mut out).await;
-    runners(layout, &mut out).await;
-    same_user(layout, &mut out);
+    out.extend(runner_checks(layout, &HostServices).await);
+    out.extend(same_user_checks(layout, &HostServices));
     autostart(layout, &mut out);
     brokers(layout, &mut out).await;
     runner_versions(layout, &mut out).await;
@@ -1354,9 +1375,11 @@ pub fn report_lines(all: &[Check], out: &Out) -> Vec<String> {
     report.lines(out)
 }
 
-/// `doctor [--json]`: exit code 1 when a check failed.
+/// `doctor [--json]`: exit code 1 when a check failed. Run by root on the state directory of
+/// another user, it checks the installation as that user sees it.
 pub async fn run(layout: &Layout, json: bool) -> Result<i32, String> {
-    let all = checks(layout).await;
+    let layout = layout.of_owner(crate::paths::installation_owner(&layout.root));
+    let all = checks(&layout).await;
     if json {
         println!(
             "{}",

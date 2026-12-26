@@ -834,7 +834,7 @@ impl Job<'_> {
             os,
             &installed,
             &roles.unmanaged_runners(self.running.hub).await,
-            &HookFlags::of_layout(self.layout, self.layout.default_root().as_deref()),
+            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
             self.running.hub,
         );
         drop(checking);

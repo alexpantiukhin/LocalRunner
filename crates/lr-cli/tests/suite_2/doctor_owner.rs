@@ -138,10 +138,7 @@ fn an_installation_without_a_role_beside_the_service_of_another_has_no_hooks_to_
     );
     std::fs::remove_file(layout.root.join("hub.db")).unwrap();
     std::fs::create_dir_all(layout.runner_dir("r1")).unwrap();
-    assert_eq!(
-        root_of(&layout, true, Some(&foreign)),
-        Some(service_root())
-    );
+    assert_eq!(root_of(&layout, true, Some(&foreign)), Some(service_root()));
 }
 
 #[cfg(unix)]
@@ -310,7 +307,7 @@ async fn doctor_reports_no_unset_secret_for_a_runner_whose_service_runs() {
     std::fs::write(
         runner.join("runner.toml"),
         format!(
-            "mem_mb = 1024\ncpu = 1\n{}\n[secret.token]\nenv = \"LR_SURELY_UNSET_VARIABLE\"\n",
+            "mem_mb = 1024\ncpu = 1\n{}\n[secret.token]\nfrom = \"env:LR_SURELY_UNSET_VARIABLE\"\n",
             crate::common::env_path_toml()
         ),
     )
