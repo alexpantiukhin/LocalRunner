@@ -1,14 +1,17 @@
 use async_trait::async_trait;
 use lr_abstractions::console::{self, OemDecoder};
 use lr_abstractions::{Clock, OutputStream};
-use std::collections::HashMap;
+use lr_core::Timestamp;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 /// How long a line without its end waits for it where the whole line decides its encoding.
 pub(crate) const FLUSH_AFTER: Duration = Duration::from_millis(300);
+/// The longest unfinished line that is held.
+const MAX_HELD: usize = 64 * 1024;
 
 /// Takes the decoded text of a step.
 #[async_trait]
@@ -16,16 +19,16 @@ pub(crate) trait TextSink: Sync {
     async fn send(&self, index: usize, text: &str);
 }
 
-/// The output of one step as text. A line that is not UTF-8 is read in the OEM code page where
-/// there is one. A line without its end is passed on at once, except an unfinished character.
-pub(crate) struct LineStream {
+/// One stream of a step as text. With an OEM code page a line is decided as a whole, so it is
+/// held until its end or a forced [`LineStream::flush`]; without one it is passed on at once.
+struct LineStream {
     held: Vec<u8>,
     oem: OemDecoder,
     oem_line: bool,
 }
 
 impl LineStream {
-    pub(crate) fn new(oem: OemDecoder) -> LineStream {
+    fn new(oem: OemDecoder) -> LineStream {
         LineStream {
             held: Vec::new(),
             oem,
@@ -33,37 +36,61 @@ impl LineStream {
         }
     }
 
-    pub(crate) fn feed(&mut self, data: &[u8]) -> String {
+    fn feed(&mut self, data: &[u8]) -> String {
         self.held.extend_from_slice(data);
-        let buf = std::mem::take(&mut self.held);
         let mut out = String::new();
-        let Some(oem) = self.oem.map(|o| o.decode) else {
-            self.utf8(&buf, &mut out);
+        let Some(oem) = self.oem else {
+            self.utf8(&mut out);
             return out;
         };
-        for piece in buf.split_inclusive(|&b| b == b'\n' || b == b'\r') {
-            let ended = piece.ends_with(b"\n") || piece.ends_with(b"\r");
-            if self.oem_line {
-                out.push_str(&oem(piece));
-            } else if ended {
-                out.push_str(&console::decode_line(piece, oem));
-            } else {
-                match std::str::from_utf8(piece) {
-                    Err(e) if e.error_len().is_some() => {
-                        out.push_str(&oem(piece));
-                        self.oem_line = true;
-                    }
-                    _ => self.utf8(piece, &mut out),
+        if let Some(end) = self.held.iter().rposition(|&b| is_line_end(b)) {
+            let rest = self.held.split_off(end + 1);
+            for line in self.held.split_inclusive(|&b| is_line_end(b)) {
+                if self.oem_line {
+                    out.push_str(&(oem.decode)(line));
+                    self.oem_line = false;
+                } else {
+                    out.push_str(&console::decode_line(line, oem.decode));
                 }
             }
-            if ended {
-                self.oem_line = false;
-            }
+            self.held = rest;
+        }
+        if self.held.len() > MAX_HELD {
+            out.push_str(&self.flush());
         }
         out
     }
 
-    fn utf8(&mut self, mut rest: &[u8], out: &mut String) {
+    /// Passes on what an unfinished line holds, except an unfinished character.
+    fn flush(&mut self) -> String {
+        let mut out = String::new();
+        let Some(oem) = self.oem else {
+            return out;
+        };
+        let invalid = matches!(std::str::from_utf8(&self.held), Err(e) if e.error_len().is_some());
+        if self.oem_line || invalid {
+            let mut whole = 0;
+            while let Some(&b) = self.held.get(whole) {
+                let next = whole + if (oem.is_lead_byte)(b) { 2 } else { 1 };
+                if next > self.held.len() {
+                    break;
+                }
+                whole = next;
+            }
+            if whole > 0 {
+                out = (oem.decode)(&self.held[..whole]);
+                self.held.drain(..whole);
+                self.oem_line = true;
+            }
+        } else {
+            self.utf8(&mut out);
+        }
+        out
+    }
+
+    fn utf8(&mut self, out: &mut String) {
+        let buf = std::mem::take(&mut self.held);
+        let mut rest: &[u8] = &buf;
         loop {
             match std::str::from_utf8(rest) {
                 Ok(s) => {
@@ -88,61 +115,162 @@ impl LineStream {
         }
     }
 
-    pub(crate) fn finish(&mut self) -> String {
+    fn finish(&mut self) -> String {
         let tail = std::mem::take(&mut self.held);
-        self.oem_line = false;
+        let oem_line = std::mem::take(&mut self.oem_line);
         match self.oem {
+            Some(oem) if oem_line => (oem.decode)(&tail),
             Some(oem) => console::decode_line(&tail, oem.decode),
             None => String::from_utf8_lossy(&tail).into_owned(),
         }
     }
 }
 
-/// The decoded output of the steps of a job.
+fn is_line_end(byte: u8) -> bool {
+    byte == b'\n' || byte == b'\r'
+}
+
+struct Source {
+    line: LineStream,
+    flush_at: Option<Timestamp>,
+}
+
+#[derive(Default)]
+struct Sources {
+    held: BTreeMap<(usize, OutputStream), Source>,
+    open: bool,
+}
+
+impl Sources {
+    async fn send(&mut self, index: usize, text: &str, sink: &dyn TextSink) {
+        if !text.is_empty() {
+            self.open = !text.ends_with('\n');
+            sink.send(index, text).await;
+        }
+    }
+
+    async fn flush(&mut self, index: usize, due: Option<Timestamp>, sink: &dyn TextSink) {
+        let keys: Vec<_> = self
+            .held
+            .iter()
+            .filter(|((i, _), s)| {
+                *i == index && due.is_none_or(|now| s.flush_at.is_some_and(|at| at <= now))
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in keys {
+            let Some(source) = self.held.get_mut(&key) else {
+                continue;
+            };
+            source.flush_at = None;
+            let text = source.line.flush();
+            self.send(index, &text, sink).await;
+        }
+    }
+}
+
+/// The decoded output of the steps of a job, each stream of a step apart.
 pub(crate) struct Lines {
+    clock: Arc<dyn Clock>,
     oem: OemDecoder,
-    streams: Mutex<HashMap<usize, LineStream>>,
+    sources: Mutex<Sources>,
+    armed: Notify,
 }
 
 impl Lines {
-    pub(crate) fn new(_clock: Arc<dyn Clock>, oem: OemDecoder) -> Lines {
+    pub(crate) fn new(clock: Arc<dyn Clock>, oem: OemDecoder) -> Lines {
         Lines {
+            clock,
             oem,
-            streams: Mutex::new(HashMap::new()),
+            sources: Mutex::new(Sources::default()),
+            armed: Notify::new(),
         }
     }
 
     pub(crate) async fn output(
         &self,
         index: usize,
-        _stream: OutputStream,
+        stream: OutputStream,
         data: &[u8],
         sink: &dyn TextSink,
     ) {
-        let text = self
-            .streams
-            .lock()
-            .await
-            .entry(index)
-            .or_insert_with(|| LineStream::new(self.oem))
-            .feed(data);
-        if !text.is_empty() {
-            sink.send(index, &text).await;
+        let mut sources = self.sources.lock().await;
+        if stream == OutputStream::Note {
+            sources.flush(index, None, sink).await;
+            let mut text = String::from_utf8_lossy(data).into_owned();
+            if sources.open && !text.starts_with('\n') {
+                text.insert(0, '\n');
+            }
+            sources.send(index, &text, sink).await;
+            return;
         }
+        let source = sources
+            .held
+            .entry((index, stream))
+            .or_insert_with(|| Source {
+                line: LineStream::new(self.oem),
+                flush_at: None,
+            });
+        let text = source.line.feed(data);
+        if self.oem.is_none() || source.line.held.is_empty() {
+            source.flush_at = None;
+        } else if source.flush_at.is_none() || text.ends_with(['\n', '\r']) {
+            source.flush_at = Some(self.clock.now().plus_millis(FLUSH_AFTER.as_millis() as u64));
+            self.armed.notify_one();
+        }
+        sources.send(index, &text, sink).await;
     }
 
     pub(crate) async fn finish(&self, index: usize, sink: &dyn TextSink) {
-        let text = match self.streams.lock().await.get_mut(&index) {
-            Some(s) => s.finish(),
-            None => return,
-        };
-        if !text.is_empty() {
-            sink.send(index, &text).await;
+        let mut sources = self.sources.lock().await;
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            let Some(mut source) = sources.held.remove(&(index, stream)) else {
+                continue;
+            };
+            let text = source.line.finish();
+            sources.send(index, &text, sink).await;
         }
     }
 
-    pub(crate) async fn drive<T>(&self, main: impl Future<Output = T>, _sink: &dyn TextSink) -> T {
-        main.await
+    /// Runs `main`, which writes output here, and passes on in time the lines that wait for
+    /// their end.
+    pub(crate) async fn drive<T>(&self, main: impl Future<Output = T>, sink: &dyn TextSink) -> T {
+        let done = Notify::new();
+        let main = async {
+            let out = main.await;
+            done.notify_one();
+            out
+        };
+        tokio::join!(main, self.flush_in_time(&done, sink)).0
+    }
+
+    async fn flush_in_time(&self, done: &Notify, sink: &dyn TextSink) {
+        loop {
+            let next = {
+                let sources = self.sources.lock().await;
+                sources
+                    .held
+                    .iter()
+                    .filter_map(|((index, _), s)| Some((s.flush_at?, *index)))
+                    .min()
+            };
+            let Some((at, index)) = next else {
+                tokio::select! {
+                    () = done.notified() => return,
+                    () = self.armed.notified() => continue,
+                }
+            };
+            tokio::select! {
+                () = done.notified() => return,
+                () = self.clock.sleep_until(at) => {}
+            }
+            let now = self.clock.now();
+            self.sources
+                .lock()
+                .await
+                .flush(index, Some(now), sink)
+                .await;
+        }
     }
 }
 

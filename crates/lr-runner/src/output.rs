@@ -1,7 +1,7 @@
 use crate::agent::Shared;
 use crate::background::marker_text;
-use crate::outbox::Outbox;
 use crate::lines::{Lines, TextSink};
+use crate::outbox::Outbox;
 use async_trait::async_trait;
 use lr_abstractions::console;
 use lr_abstractions::{JobEvent, JobOutcome, JobOutput, Level, ProcessRef, StepOutcome};

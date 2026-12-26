@@ -1,7 +1,8 @@
 use crate::clock::Clock;
 use crate::process::{
-    mask_secrets, Exceeded, JobEvent, OutputStream, JobOutcome, JobOutput, JobSpec, Liveness, ProcessError,
-    ProcessInspector, ProcessRef, ProcessRunner, SpawnSpec, StepOutcome, Stop, StopSignal, Usage,
+    mask_secrets, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, Liveness, OutputStream,
+    ProcessError, ProcessInspector, ProcessRef, ProcessRunner, SpawnSpec, StepOutcome, Stop,
+    StopSignal, Usage,
 };
 use async_trait::async_trait;
 use lr_core::{JobId, JobState, StepState};

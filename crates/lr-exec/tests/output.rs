@@ -121,8 +121,14 @@ async fn the_events_name_the_stream_they_come_from() {
             .collect()
     };
     let (stdout, stderr) = (of(OutputStream::Stdout), of(OutputStream::Stderr));
-    assert!(stdout.contains("out2") && !stdout.contains("err"), "{stdout}");
-    assert!(stderr.contains("err2") && !stderr.contains("out"), "{stderr}");
+    assert!(
+        stdout.contains("out2") && !stdout.contains("err"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("err2") && !stderr.contains("out"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

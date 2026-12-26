@@ -3,8 +3,7 @@ use crate::hooks_config::{apply_owner_env, CleanupHook, CleanupOn};
 use crate::output::Forward;
 use crate::prepare::{job_env, job_label};
 use lr_abstractions::{
-    stop_signal, JobEvent, JobOutput, JobSpec, JobStep, Level, OutputStream,
-    DEFAULT_CANCEL_GRACE,
+    stop_signal, JobEvent, JobOutput, JobSpec, JobStep, Level, OutputStream, DEFAULT_CANCEL_GRACE,
 };
 use lr_core::{JobId, JobState, StepSpec};
 

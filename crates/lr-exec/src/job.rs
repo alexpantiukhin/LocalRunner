@@ -3,8 +3,8 @@ use crate::log::{cancel_line, header_line, SOFT_STOP_NOT_DELIVERED};
 use crate::spawn::{spawn_step, Launch};
 use crate::step::{supervise, Emitter, Ended, Limits};
 use lr_abstractions::{
-    mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, OutputStream, JobSpec, JobStep, ProcessRef,
-    SecretValue, StepOutcome, StopSignal, Usage,
+    mask_secrets, Clock, Exceeded, JobEvent, JobOutcome, JobOutput, JobSpec, JobStep, OutputStream,
+    ProcessRef, SecretValue, StepOutcome, StopSignal, Usage,
 };
 use lr_core::{CpuHeld, JobState, StepState};
 use std::time::Duration;
