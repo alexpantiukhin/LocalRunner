@@ -61,7 +61,7 @@ fn run(i: u64) -> JobRecord {
         project: ["acme/app", "acme/Web"][n / 3 % 2].into(),
         label: ["Nightly", "agent"][n / 5 % 2].into(),
         source: [SourceKind::Session, SourceKind::Github][n / 4 % 2],
-        note: (i % 4 == 0).then(|| "Проверка".to_string()),
+        note: i.is_multiple_of(4).then(|| "Проверка".to_string()),
         runner: [Some("local:Box"), Some("r1"), None][n / 7 % 3].map(str::to_string),
         platform: [Some("linux"), None][n / 6 % 2].map(str::to_string),
         zone: [Some("lan"), Some("local"), Some("elsewhere"), None][n / 3 % 4].map(str::to_string),
