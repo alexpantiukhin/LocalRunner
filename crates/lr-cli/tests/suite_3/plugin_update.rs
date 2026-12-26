@@ -619,7 +619,11 @@ fn a_list_that_fails_is_a_warning_with_the_commands_to_update_by_hand() {
 
 #[test]
 fn an_agent_that_the_selection_excludes_is_not_asked() {
-    for (words, excluded) in [("claude", "codex"), ("codex", "claude"), ("project", "codex")] {
+    for (words, excluded) in [
+        ("claude", "codex"),
+        ("codex", "claude"),
+        ("project", "codex"),
+    ] {
         let fake = fresh();
         let lines = quiet(&fake, Some(&Selection::parse(words).unwrap()), None);
         assert!(
