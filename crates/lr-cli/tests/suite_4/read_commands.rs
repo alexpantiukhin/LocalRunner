@@ -2511,7 +2511,7 @@ async fn the_header_masks_secrets_and_stays_one_line() {
     let printed = printed_log(record(&[], &bound), &[]).await;
     assert_eq!(
         printed,
-        "=== job j1 | profile unit | args token=*** password=*** note=a b ===\n=== step build ===\nb1\n"
+        "=== job j1 | profile unit | args token=***(name: token) password=***(name: password) note=a b ===\n=== step build ===\nb1\n"
     );
     let json = printed_log(record(&[], &bound), &["--json"]).await;
     let last: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
@@ -2534,7 +2534,7 @@ async fn a_registered_secret_in_any_part_of_the_header_is_masked() {
     let printed = printed_log_with(redactor, detail, &[]).await;
     assert_eq!(
         printed,
-        "=== job j1 | profile *** | args ***=v token=*** ===\n=== step build ===\nb1\n"
+        "=== job j1 | profile *** | args ***=v token=***(name: token) ===\n=== step build ===\nb1\n"
     );
 }
 
