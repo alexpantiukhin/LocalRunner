@@ -224,7 +224,7 @@ pub(crate) async fn on_assign(s: &mut Session<'_>, mut a: Assign) {
         .files
         .write(
             &shared.marker(),
-            &crate::background::marker_text(&a.job, None),
+            &crate::background::marker_text(&a.job, None, shared.deps.process.boot_id().as_deref()),
         )
         .await
     {

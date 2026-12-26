@@ -75,8 +75,15 @@ async fn lost_killer<T>(shared: &Shared) -> T {
     }
 }
 
-/// The active job marker: the job id, then `pid start` of the root of its running step.
-pub(crate) fn marker_text(job: &JobId, process: Option<&ProcessRef>) -> Vec<u8> {
+const BOOT_LINE: &str = "boot ";
+
+/// The active job marker: the job id, then `pid start` of the root of its running step, then the
+/// id of the boot it was written in, where the OS tells it.
+pub(crate) fn marker_text(
+    job: &JobId,
+    process: Option<&ProcessRef>,
+    boot: Option<&str>,
+) -> Vec<u8> {
     let mut text = job.0.clone();
     if let Some(ProcessRef {
         pid,
@@ -85,21 +92,86 @@ pub(crate) fn marker_text(job: &JobId, process: Option<&ProcessRef>) -> Vec<u8> 
     {
         text.push_str(&format!("\n{pid} {start}"));
     }
+    if let Some(boot) = boot {
+        text.push_str(&format!("\n{BOOT_LINE}{boot}"));
+    }
     text.into_bytes()
 }
 
-fn parse_marker(bytes: &[u8]) -> (JobId, Option<ProcessRef>) {
+struct Marker {
+    job: JobId,
+    process: Option<ProcessRef>,
+    boot: Option<String>,
+}
+
+fn parse_marker(bytes: &[u8]) -> Marker {
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.lines();
     let job = JobId(lines.next().unwrap_or_default().trim().to_string());
-    let process = lines.next().and_then(|l| {
-        let (pid, start) = l.trim().split_once(' ')?;
-        Some(ProcessRef {
-            pid: pid.parse().ok()?,
-            start: Some(start.parse().ok()?),
-        })
-    });
-    (job, process)
+    let mut process = None;
+    let mut boot = None;
+    for line in lines.map(str::trim) {
+        if let Some(id) = line.strip_prefix(BOOT_LINE) {
+            boot = Some(id.to_string());
+        } else if let Some((pid, start)) = line.split_once(' ') {
+            process = pid
+                .parse()
+                .ok()
+                .zip(start.parse().ok())
+                .map(|(pid, start)| ProcessRef {
+                    pid,
+                    start: Some(start),
+                });
+        }
+    }
+    Marker { job, process, boot }
+}
+
+/// The note of a stop request: the job that ran and the time, in milliseconds.
+pub(crate) fn stop_note_text(job: &JobId, at: Timestamp) -> Vec<u8> {
+    format!("{}\n{}", job.0, at.0).into_bytes()
+}
+
+async fn take_stop_note(shared: &Shared) -> Option<(JobId, Timestamp)> {
+    let path = shared.stop_note();
+    let bytes = match shared.deps.files.read(&path).await {
+        Ok(bytes) => bytes?,
+        Err(e) => {
+            shared.diag.event(
+                Level::Error,
+                "stop request note unreadable",
+                &[("error", &e.to_string())],
+            );
+            return None;
+        }
+    };
+    if let Err(e) = shared.deps.files.remove_file(&path).await {
+        shared.diag.event(
+            Level::Error,
+            "stop request note not removed",
+            &[("error", &e.to_string())],
+        );
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let (job, at) = text.split_once('\n')?;
+    Some((JobId(job.to_string()), Timestamp(at.trim().parse().ok()?)))
+}
+
+fn restart_cause(shared: &Shared, marker: &Marker, note: Option<(JobId, Timestamp)>) -> String {
+    let rebooted = marker
+        .boot
+        .as_ref()
+        .zip(shared.deps.process.boot_id())
+        .is_some_and(|(then, now)| *then != now);
+    let stop = note
+        .filter(|(job, _)| *job == marker.job)
+        .map(|(_, at)| lr_core::rfc3339(at));
+    match (rebooted, stop) {
+        (true, Some(at)) => format!("machine_rebooted, stop requested at {at}"),
+        (true, None) => "machine_rebooted".into(),
+        (false, Some(at)) => format!("stop_requested at {at}"),
+        (false, None) => "unknown".into(),
+    }
 }
 
 async fn kill_left(shared: &Shared, job: &JobId, process: &ProcessRef) {
@@ -115,14 +187,17 @@ async fn kill_left(shared: &Shared, job: &JobId, process: &ProcessRef) {
 pub(crate) async fn recover(shared: &Shared) {
     let marker = shared.marker();
     shared.deps.process.sweep_orphans().await;
+    let note = take_stop_note(shared).await;
     match shared.deps.files.read(&marker).await {
         Ok(Some(bytes)) => {
-            let (job, process) = parse_marker(&bytes);
-            if let Some(process) = &process {
-                kill_left(shared, &job, process).await;
+            let left = parse_marker(&bytes);
+            if let Some(process) = &left.process {
+                kill_left(shared, &left.job, process).await;
             }
-            crate::hooks::run_cleanup(shared, &job, crate::hooks_config::CleanupOn::Killed).await;
-            restarted(shared, job).await;
+            let cause = restart_cause(shared, &left, note);
+            crate::hooks::run_cleanup(shared, &left.job, crate::hooks_config::CleanupOn::Killed)
+                .await;
+            restarted(shared, left.job, &cause).await;
             if let Err(e) = shared.deps.files.remove_file(&marker).await {
                 shared.diag.event(
                     Level::Error,
@@ -157,7 +232,7 @@ pub(crate) async fn recover(shared: &Shared) {
     shared.sweep().await;
 }
 
-async fn restarted(shared: &Shared, job: JobId) {
+async fn restarted(shared: &Shared, job: JobId, cause: &str) {
     let pending = match shared.deps.store.pending_outbox().await {
         Ok(p) => p,
         Err(e) => {
@@ -178,7 +253,7 @@ async fn restarted(shared: &Shared, job: JobId) {
     shared.diag.event(
         Level::Warn,
         "runner restarted while a job ran",
-        &[("job", &job.0)],
+        &[("job", &job.0), ("cause", cause)],
     );
     let msg = RunnerToBroker::JobResult(JobResult {
         job: job.clone(),
@@ -186,7 +261,9 @@ async fn restarted(shared: &Shared, job: JobId) {
         state: JobState::Failed,
         exit_code: None,
         reason: Some(ReasonCode::RunnerRestarted),
-        detail: Some("the runner restarted while the job ran".into()),
+        detail: Some(format!(
+            "the runner restarted while the job ran; cause: {cause}"
+        )),
         peak_disk_mb: None,
         cpu_held: None,
         peak_mem_mb: None,

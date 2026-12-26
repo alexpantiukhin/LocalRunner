@@ -148,10 +148,15 @@ pub(crate) fn rejection_text(row: &JobRow) -> Option<String> {
     text.split_once(": ").map(|(_, d)| d.to_string())
 }
 
-/// The text the user gave with a cancel (`cancelled_by_user: text`).
-fn user_cancel_text(row: &JobRow) -> Option<String> {
+/// The text the user gave with a cancel (`cancelled_by_user: text`) or the runner told about its
+/// restart (`runner_restarted: text`).
+fn stored_text(row: &JobRow) -> Option<String> {
     let (code, text) = row.cancel_reason.as_deref()?.split_once(": ")?;
-    (reason_of(Some(code)) == Some(ReasonCode::CancelledByUser)).then(|| text.to_string())
+    matches!(
+        reason_of(Some(code)),
+        Some(ReasonCode::CancelledByUser | ReasonCode::RunnerRestarted)
+    )
+    .then(|| text.to_string())
 }
 
 /// The sentence about the peaks of a finished run, `None` when the runner reported none.
@@ -303,7 +308,7 @@ pub fn detail_of(rec: &JobRecord, wait_reason: Option<String>) -> JobDetail {
         secrets: row.secrets.clone(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         wait_reason,
-        cancel_text: user_cancel_text(row),
+        cancel_text: stored_text(row),
         needs: stored_needs(rec),
     }
 }

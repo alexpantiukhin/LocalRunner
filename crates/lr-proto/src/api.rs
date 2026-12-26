@@ -407,7 +407,8 @@ pub struct JobDetail {
     pub secrets: Vec<String>,
     /// Who cancelled it, as in [`JobSummary::cancelled_by`]; absent when not known.
     pub cancelled_by: Option<String>,
-    /// The free text the user gave with the cancel; absent without one, for a reader who does
+    /// The free text the user gave with the cancel or, for a run that ended `runner_restarted`,
+    /// what the runner told about it, with the cause; absent without one, for a reader who does
     /// not see the order fields, and from an older broker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_text: Option<String>,

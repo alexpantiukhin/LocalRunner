@@ -28,6 +28,15 @@ pub fn ending_words(detail: &JobDetail) -> Option<String> {
         }
         (JobState::Cancelled, _) => "cancelled",
         (JobState::Cancelling, _) => "being cancelled",
+        (JobState::Failed, Some(code @ ReasonCode::RunnerRestarted)) => {
+            let cause = detail
+                .cancel_text
+                .as_deref()
+                .and_then(|t| t.split_once("; "))
+                .map(|(_, cause)| format!("; {cause}"))
+                .unwrap_or_default();
+            return Some(format!("{}{cause}", ended("failed", code)));
+        }
         (JobState::Passed, _) => return reason.map(|code| ended("passed", code)),
         (JobState::Failed, _) => return reason.map(|code| ended("failed", code)),
         (JobState::Timeout, _) => return reason.map(|code| ended("timeout", code)),

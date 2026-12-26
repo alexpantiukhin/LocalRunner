@@ -22,14 +22,18 @@ async fn terminated() {
     std::future::pending().await
 }
 
-async fn until_interrupted(running: Running) -> Result<i32, String> {
+async fn until_interrupted(mut running: Running) -> Result<i32, String> {
+    let request = running.stop_request();
     let ended = tokio::select! {
         exits = running.wait() => Some(exits),
         _ = tokio::signal::ctrl_c() => None,
         _ = terminated() => None,
     };
     match ended {
-        None => Ok(0),
+        None => {
+            request.received().await;
+            Ok(0)
+        }
         Some(exits) => {
             let refused = exits.iter().any(|e| matches!(e, AgentExit::Refused(_)));
             for e in exits {

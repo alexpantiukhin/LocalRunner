@@ -118,7 +118,8 @@ impl<'a> Forward<'a> {
 
     async fn remember(&self, process: &ProcessRef) {
         let marker = self.shared.marker();
-        let text = marker_text(&self.job, Some(process));
+        let boot = self.shared.deps.process.boot_id();
+        let text = marker_text(&self.job, Some(process), boot.as_deref());
         if let Err(e) = self.shared.deps.files.write(&marker, &text).await {
             self.shared.diag.event(
                 Level::Error,

@@ -141,7 +141,20 @@ impl AgentControl {
 
     /// Notes that the process of the runner was asked to stop, by a signal or its service
     /// manager, so that the next start can say why a job that was running did not end.
-    pub async fn note_stop_request(&self) {}
+    pub async fn note_stop_request(&self) {
+        let shared = &self.shared;
+        let Some(job) = shared.state().job.as_ref().map(|c| c.job.clone()) else {
+            return;
+        };
+        let text = crate::background::stop_note_text(&job, shared.now());
+        if let Err(e) = shared.deps.files.write(&shared.stop_note(), &text).await {
+            shared.diag.event(
+                Level::Error,
+                "stop request not noted",
+                &[("job", &job.0), ("error", &e.to_string())],
+            );
+        }
+    }
 
     /// Replaces the settings of the runner (`reload`): jobs that run keep the settings they
     /// started with, the next job and the capabilities the broker sees follow the new ones. What
@@ -312,6 +325,10 @@ impl Shared {
 
     pub(crate) fn marker(&self) -> PathBuf {
         self.fixed.state_dir.join("active-job")
+    }
+
+    pub(crate) fn stop_note(&self) -> PathBuf {
+        self.fixed.state_dir.join("stop-requested")
     }
 
     pub(crate) fn workspace(&self) -> WorkspaceLayout {

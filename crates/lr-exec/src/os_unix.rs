@@ -2,6 +2,40 @@ use crate::boot::may_kill_left_group;
 use crate::probe::Probe;
 use std::collections::HashMap;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn boot_id() -> Option<String> {
+    let mut id = [0u8; 64];
+    let mut len = id.len();
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            id.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    let text = std::ffi::CStr::from_bytes_until_nul(&id)
+        .ok()?
+        .to_str()
+        .ok()?;
+    Some(text.to_string()).filter(|id| !id.is_empty())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+pub(crate) fn boot_id() -> Option<String> {
+    None
+}
+
 #[cfg(target_os = "linux")]
 fn in_scope() -> bool {
     matches!(

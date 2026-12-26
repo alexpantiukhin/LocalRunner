@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Notify};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 /// A role running in this process.
 pub struct Running {
@@ -28,6 +28,7 @@ pub struct Running {
     /// Names of the started runners (empty for hub and broker).
     pub runners: Vec<String>,
     exits: Vec<JoinHandle<AgentExit>>,
+    agents: Vec<lr_runner::AgentControl>,
     stop_signal: Option<Arc<Notify>>,
     listeners: Vec<Arc<IpcListener>>,
     events: Option<BusEvents>,
@@ -35,7 +36,34 @@ pub struct Running {
     released: Vec<build::Released>,
 }
 
+/// The runners of a [`Running`], kept apart from it for when its process is asked to stop.
+pub struct StopRequest {
+    agents: Vec<lr_runner::AgentControl>,
+    tasks: Vec<AbortHandle>,
+}
+
+impl StopRequest {
+    /// Has each runner note the request, so that its next start names it as the cause of a job
+    /// that did not end, and ends the runners.
+    pub async fn received(self) {
+        for agent in &self.agents {
+            agent.note_stop_request().await;
+        }
+        for task in self.tasks {
+            task.abort();
+        }
+    }
+}
+
 impl Running {
+    /// What to do when the process of these roles is asked to stop.
+    pub fn stop_request(&mut self) -> StopRequest {
+        StopRequest {
+            agents: std::mem::take(&mut self.agents),
+            tasks: self.exits.iter().map(JoinHandle::abort_handle).collect(),
+        }
+    }
+
     /// Subscribes to the broker's bus events (an order queued, a runner online after its hello)
     /// from now on, for callers that wait on what the broker did: subscribe before the action.
     /// `None` for a hub or runners.
@@ -182,6 +210,7 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
         tls: Some(parts.tls),
         runners: Vec::new(),
         exits: Vec::new(),
+        agents: Vec::new(),
         stop_signal: Some(stop),
         listeners,
         events: Some(events),
@@ -211,6 +240,7 @@ pub async fn start_hub_timed(
         tls: None,
         runners: Vec::new(),
         exits: Vec::new(),
+        agents: Vec::new(),
         stop_signal: None,
         listeners: vec![parts.ipc],
         events: None,
@@ -269,6 +299,7 @@ pub async fn start_runners(
         tls: None,
         runners: Vec::new(),
         exits: Vec::new(),
+        agents: Vec::new(),
         stop_signal: None,
         listeners: Vec::new(),
         events: None,
@@ -297,6 +328,7 @@ pub async fn start_runners(
             reload,
             parts.reload.clone(),
         )));
+        running.agents.push(parts.agent.control());
         running.exits.push(tokio::spawn(parts.agent.run()));
         running.loggers.push(parts.logger);
         running.runners.push(n);

@@ -343,10 +343,10 @@ async fn every_line_of_a_multi_line_command_runs() {
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_boot_of_the_machine_has_an_id_that_stays() {
-    let first = ExecRunner::new(Arc::new(SystemClock)).boot_id();
+    let first = ExecRunner::new(clock().1).boot_id();
     assert!(
         first.as_deref().is_some_and(|id| !id.is_empty()),
         "{first:?}"
     );
-    assert_eq!(first, ExecRunner::new(Arc::new(SystemClock)).boot_id());
+    assert_eq!(first, ExecRunner::new(clock().1).boot_id());
 }
