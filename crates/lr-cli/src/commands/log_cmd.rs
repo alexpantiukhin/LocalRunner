@@ -536,7 +536,7 @@ pub async fn log_on(
             .map(|(n, v)| (n.clone(), masked_value(redactor, n, v)))
             .collect();
         let shown = redactor.redact_text(&log_header(&q.job, d.profile.as_deref(), &args));
-        name_masks(shown, redactor, &args)
+        redactor.redact_job_text(&name_masks(shown, redactor, &args))
     });
     let mut print = |text: &str| {
         let filtered;

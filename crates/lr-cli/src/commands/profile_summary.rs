@@ -577,7 +577,18 @@ pub struct BrokerFits {
     /// The broker.
     pub broker: String,
     /// The verdict of each of its runners, as the Runners tab of a job card lists them.
+    #[serde(serialize_with = "without_slot_marks")]
     pub fits: Vec<RunnerFit>,
+}
+
+fn without_slot_marks<S: serde::Serializer>(
+    fits: &[RunnerFit],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(fits.iter().map(|f| RunnerFit {
+        unmanaged: false,
+        ..f.clone()
+    }))
 }
 
 /// What the runners of the hub say about one profile.
