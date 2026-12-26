@@ -105,10 +105,12 @@ pub fn compose_note(files: &[PathBuf]) -> String {
     if files.is_empty() {
         return String::new();
     }
-    let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    let list: String = files
+        .iter()
+        .map(|f| format!("\n    {}", f.display()))
+        .collect();
     format!(
-        "  --compose edits the image tag in place in {}\n  the release is downloaded and verified first: the new binary does the work",
-        list.join(", ")
+        "  --compose edits the image tag in place in:{list}\n  the release is downloaded and verified first: the new binary does the work"
     )
 }
 

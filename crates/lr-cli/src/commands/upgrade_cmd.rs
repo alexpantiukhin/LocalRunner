@@ -612,7 +612,7 @@ impl Job<'_> {
         drop(looking);
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&self.running.runners);
-        for line in blocking.lines(self.cancel, self.wait_timeout.is_some()) {
+        for line in blocking.lines(self.cancel, self.yes, self.wait_timeout.is_some()) {
             println!("{line}");
         }
         for line in self.activity.elsewhere_lines(&self.running.runners) {

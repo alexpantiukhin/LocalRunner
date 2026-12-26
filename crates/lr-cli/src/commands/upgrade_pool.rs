@@ -133,21 +133,33 @@ fn describe(r: &PoolRunner) -> String {
 /// (a version before 0.18.0, or none): orders that need them are not matched against those
 /// runners. Empty when every online runner reports them.
 pub fn unreported_names_lines(pool: &[PoolRunner]) -> Vec<String> {
-    let silent: Vec<&str> = pool
-        .iter()
-        .filter(|r| r.online && !r.version.as_deref().is_some_and(lr_proto::reports_names))
-        .map(|r| r.name.as_str())
-        .collect();
+    let silent = unreported_names(pool);
     if silent.is_empty() {
         return Vec::new();
     }
-    vec![
-        format!(
-            "runners that do not report the names of secrets and variables: {}",
-            silent.join(", ")
-        ),
-        "  orders that need them are not checked against these runners; upgrade them".into(),
-    ]
+    vec![format!(
+        "runners that do not report the names of secrets and variables, so an order that needs them is not checked against them (upgrade them): {}",
+        silent.join(", ")
+    )]
+}
+
+fn unreported_names(pool: &[PoolRunner]) -> Vec<String> {
+    pool.iter()
+        .filter(|r| r.online && !r.version.as_deref().is_some_and(lr_proto::reports_names))
+        .map(|r| r.name.clone())
+        .collect()
+}
+
+fn unreported_plan_lines(pool: &[PoolRunner]) -> Vec<String> {
+    let silent = unreported_names(pool);
+    if silent.is_empty() {
+        return Vec::new();
+    }
+    let mut out =
+        vec!["runners that do not report the names of secrets and variables (upgrade them):".into()];
+    out.extend(super::upgrade_jobs::listed(&silent));
+    out.push("  orders that need them are not checked against these runners".into());
+    out
 }
 
 /// The plan's lines about the other runners that are not on `new`, the version being installed:
@@ -161,7 +173,7 @@ pub fn plan_lines(pool: &[PoolRunner], new: &str) -> Vec<String> {
         "other runners of the pool (not touched; each machine runs its own `localrunner upgrade` to {new}):"
     )];
     out.extend(behind.iter().map(describe));
-    out.extend(unreported_names_lines(&behind));
+    out.extend(unreported_plan_lines(&behind));
     out
 }
 

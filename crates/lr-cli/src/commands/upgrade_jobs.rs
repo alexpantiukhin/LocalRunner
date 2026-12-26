@@ -158,22 +158,21 @@ impl Activity {
         }
     }
 
-    /// The lines shown before the question; `cancel` and `timed` say whether `--cancel` and
-    /// `--wait-timeout` were given.
-    pub fn lines(&self, cancel: bool, timed: bool) -> Vec<String> {
+    /// The lines shown before the question; `cancel`, `yes` and `timed` say whether `--cancel`,
+    /// `--yes` and `--wait-timeout` were given. Without `--cancel` and `--yes` the user still
+    /// chooses, so the wait is not presented as decided.
+    pub fn lines(&self, cancel: bool, yes: bool, timed: bool) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(note) = &self.note {
             out.push(note.clone());
         }
         if self.busy() {
-            let fate = match cancel {
-                true => "cancels",
-                false => "waits for",
+            let fate = match (cancel, yes) {
+                (true, _) => "the upgrade cancels them",
+                (false, true) => "the upgrade waits for them",
+                (false, false) => "you choose: wait for them or cancel them",
             };
-            out.push(format!(
-                "running jobs: {} (the upgrade {fate} them)",
-                self.running.len()
-            ));
+            out.push(format!("running jobs: {} ({fate})", self.running.len()));
             out.extend(self.running.iter().map(|l| format!("  {l}")));
             if !cancel {
                 let give_up = match timed {
@@ -216,7 +215,7 @@ pub fn hub_stop_effect() -> Vec<String> {
 }
 
 /// `ids` as indented lines of at most 100 columns.
-fn listed(ids: &[String]) -> Vec<String> {
+pub(super) fn listed(ids: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in ids {
         match out.last_mut() {
