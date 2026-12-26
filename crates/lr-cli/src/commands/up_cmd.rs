@@ -457,7 +457,7 @@ pub async fn up_with(
         .map(told)
 }
 
-/// The exit code of `up`, after the proot warning when it started a role.
+/// The exit code of `up`, after the proot line when it started a role.
 fn told(up: UpOutcome) -> i32 {
     if up.started {
         if let Some(warning) = proot_warning(|name| std::env::var(name).ok()) {
@@ -478,7 +478,7 @@ pub struct UpOutcome {
 
 /// [`up_with`]; a runner whose OS service is installed but does not run makes the exit code 1
 /// only when `stopped_service_fails` (`upgrade` names it itself and does not fail for it).
-/// `probe` tells which roles answer. The proot warning is left to the caller, which may start
+/// `probe` tells which roles answer. The proot line is left to the caller, which may start
 /// the roles one by one and warns once.
 pub async fn up_with_services<P, Fut>(
     layout: &Layout,
@@ -686,14 +686,14 @@ where
     })
 }
 
-/// The warning for a start under `proot` (`proot-distro` on a phone sets `PD_CONTAINER` and
-/// `container`): proot is run with `--kill-on-exit`, so the roles started from this shell end
-/// with the session, although `up` printed that they started. `env` reads a variable.
+/// The line for a start under `proot` (`proot-distro` on a phone sets `PD_CONTAINER` and
+/// `container`): proot ends its processes with the session, so the roles live as long as it does.
+/// `env` reads a variable.
 pub fn proot_warning(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let under_proot = env("PD_CONTAINER").is_some_and(|v| !v.is_empty())
         || env("container").is_some_and(|v| v.contains("proot"));
     under_proot.then(|| {
-        "warning: this shell runs under proot, which ends every process it started when the session ends: the roles above stop with it. To keep them, start `localrunner up` from a session that stays open, for example: setsid proot-distro login <distro> -- bash -lc 'localrunner up; exec sleep infinity' &"
+        "the roles live as long as this proot session; if it was started to stay open, nothing has to be done"
             .to_string()
     })
 }
