@@ -392,7 +392,7 @@ impl Engine {
                 final_only: true,
                 ended_since: wanted.since,
                 limit: Some(usize::try_from(count).unwrap_or(usize::MAX)),
-                by_finish: true,
+                by_end: true,
                 ..JobFilter::default()
             },
         );

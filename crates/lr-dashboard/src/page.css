@@ -28,6 +28,8 @@ button:disabled { color: var(--muted); opacity: .6; cursor: default; }
 .grow { flex: 1; }
 .note { margin: 0; padding: 8px 12px; color: var(--warn); }
 .await { flex: 1 1 12em; min-width: 0; min-height: 1.4em; margin-left: auto; align-self: center; text-align: right; color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.await:not(:empty) { cursor: pointer; }
+.await.open::after { content: attr(title); display: block; position: fixed; left: 12px; right: 12px; z-index: 9; margin-top: 4px; padding: 8px 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 #head-wait { display: none; }
 .conn { color: var(--muted); }
 .conn.live { color: var(--ok); }

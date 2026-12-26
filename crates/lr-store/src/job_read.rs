@@ -302,8 +302,27 @@ impl Selection {
     }
 }
 
+fn rows_by_end(conn: &Connection, all: &Selection, filter: &JobFilter) -> R<Vec<JobRow>> {
+    let reach = filter.limit.map(|l| l.saturating_add(filter.offset));
+    let mut rows = Vec::new();
+    for (which, end) in [("NOT NULL", "finished_at"), ("NULL", "queued_at")] {
+        let order = format!(
+            " AND finished_at IS {which} \
+             ORDER BY {end} DESC, id DESC, queued_at DESC, client_key DESC"
+        );
+        rows.extend(all.rows(conn, &order, 0, reach)?);
+    }
+    rows.sort_by(|a, b| b.end_order().cmp(&a.end_order()));
+    rows.drain(..filter.offset.min(rows.len()));
+    rows.truncate(filter.limit.unwrap_or(usize::MAX));
+    Ok(rows)
+}
+
 pub(crate) fn job_rows(conn: &Connection, filter: &JobFilter) -> R<Vec<JobRow>> {
     let all = Selection::of(filter);
+    if filter.by_end {
+        return rows_by_end(conn, &all, filter);
+    }
     if !filter.by_finish {
         let order = " ORDER BY queued_at DESC, client_key DESC, id DESC";
         return all.rows(conn, order, filter.offset, filter.limit);

@@ -138,6 +138,12 @@ impl JobRow {
     pub fn ended_at(&self) -> Timestamp {
         self.finished_at.unwrap_or(self.queued_at)
     }
+
+    /// What [`crate::JobFilter::by_end`] orders by, the greatest first.
+    pub fn end_order(&self) -> (Timestamp, &str, Timestamp, &str) {
+        let (job, client) = (&self.key.job.0, &self.key.client);
+        (self.ended_at(), job, self.queued_at, client)
+    }
 }
 
 /// Where and why a run was granted, stored with the run by [`crate::BrokerStore::grant_with`].

@@ -350,6 +350,9 @@ impl BrokerState {
                 }
             });
         }
+        if filter.by_end {
+            out.sort_by(|a, b| b.job.end_order().cmp(&a.job.end_order()));
+        }
         out.drain(..filter.offset.min(out.len()));
         if let Some(limit) = filter.limit {
             out.truncate(limit);

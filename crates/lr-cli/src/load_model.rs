@@ -217,7 +217,8 @@ pub(crate) async fn read_load(
 
 /// The load of `brokers` (only `query.broker` when set) of the last `query.period_s` seconds, as
 /// far as they answer by `by`. A broker that does not know the request or fails, and one that is
-/// not available, goes to `without_load`; one whose answer is still awaited goes to `pending`.
+/// not available, goes to `without_load`; one whose answer is still awaited goes to `pending`, and
+/// to `stale` too when the report has the figures of its older answer.
 pub(crate) async fn build_load(
     desk: &Desk,
     brokers: Vec<BrokerStatus>,
@@ -246,12 +247,21 @@ pub(crate) async fn build_load(
         }
     }))
     .await;
-    let (mut views, mut without_load, mut pending) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut views, mut without_load) = (Vec::new(), Vec::new());
+    let (mut pending, mut stale) = (Vec::new(), Vec::new());
     for (name, got) in answers {
         match got {
             Some(Got {
-                missing: Some(m), ..
-            }) if m.running => pending.push(name),
+                value,
+                missing: Some(m),
+                ..
+            }) if m.running => {
+                if let Some(view) = value {
+                    stale.push(name.clone());
+                    views.push((name.clone(), LoadView::clone(&view)));
+                }
+                pending.push(name);
+            }
             Some(Got {
                 value: Some(view),
                 missing: None,
@@ -262,6 +272,7 @@ pub(crate) async fn build_load(
     }
     LoadReport {
         pending,
+        stale,
         ..load_report(views, without_load, taken_at)
     }
 }

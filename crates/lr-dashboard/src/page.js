@@ -562,7 +562,7 @@
   }
   var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
   function renderFits(c) {
-    var pane = $("card-runners"), mark = el("span", { cls: "await", role: "status" });
+    var pane = $("card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
     var note = el("div", { cls: "bar" }, [el("span", { cls: "rn-warn", text: "The runners of every broker, as they are now." }), mark]);
     if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
     var silent = c.pending.map(function (b) { return { broker: b, pending: true }; }).concat(c.unanswered.map(function (b) { return { broker: b, note: "it did not answer" }; }));
@@ -972,6 +972,14 @@
     var waited = names(true), lost = names(false);
     mark.textContent = [waited && "waiting: " + waited, lost && "no answer: " + lost].filter(Boolean).join(" · ");
     mark.title = silentText(silent, what).join(" · ");
+    mark.tabIndex = mark.textContent ? 0 : -1;
+    if (!mark.textContent) mark.classList.remove("open");
+  }
+  function tappable(mark) {
+    var flip = function () { mark.classList.toggle("open", !!mark.textContent && !mark.classList.contains("open")); };
+    mark.addEventListener("click", flip);
+    mark.addEventListener("keydown", function (e) { if (e.key === "Enter") flip(); });
+    return mark;
   }
   function showAwaited(ids, silent, what) { ids.forEach(function (id) { markAwaited($(id), silent, what); }); }
   function renderQueueNote() {
@@ -1346,6 +1354,7 @@
   $("card-cancel").addEventListener("click", function () { if (S.open) askCancel([S.open]); });
   $("cancel-no").addEventListener("click", function () { $("cancel-dialog").close(); });
   $("cancel-yes").addEventListener("click", doCancel);
+  ["f-wait", "ld-wait", "head-wait"].forEach(function (id) { tappable($(id)); });
   $("help").addEventListener("click", function () { $("help-dialog").showModal(); });
   $("help-close").addEventListener("click", function () { $("help-dialog").close(); });
   $("log-search").addEventListener("input", showLog);

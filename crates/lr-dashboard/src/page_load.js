@@ -20,13 +20,16 @@ var LRLoad = (function () {
   function gb(mb) { return (Math.round(mb / 102.4) / 10) + " GB"; }
   function share(part, all) { return all ? Math.round(100 * part / all) : 0; }
   function hint(text) { return el("p", { cls: "hint", text: text }); }
-  function block(name, title, kids) {
-    return el("div", { cls: "group ld-block", "data-block": name }, [el("h3", { text: title })].concat(kids));
+  function isOld(report, broker) { return (report.stale || []).indexOf(broker) >= 0; }
+  function anyOld(report) { return !!(report.stale || []).length; }
+  function rowOld(report, r, group) { return group === "client" ? anyOld(report) : isOld(report, group === "broker" ? r.name : r.broker); }
+  function block(name, title, kids, old) {
+    return el("div", { cls: "group ld-block" + (old ? " stale" : ""), "data-block": name }, [el("h3", { text: title })].concat(kids));
   }
   function table(head, rows) {
     return el("div", { cls: "scroll" }, [el("table", { cls: "ld-table" }, [
       el("thead", {}, [el("tr", {}, head.map(function (h) { return el("th", { text: h }); }))]),
-      el("tbody", {}, rows.map(function (r) { return el("tr", {}, r.map(function (v, i) { return el("td", { "data-label": head[i], text: v == null ? "" : String(v) }); })); }))
+      el("tbody", {}, rows.map(function (r) { return el("tr", r.stale ? { cls: "stale" } : {}, r.map(function (v, i) { return el("td", { "data-label": head[i], text: v == null ? "" : String(v) }); })); }))
     ])]);
   }
   function title(r, group) {
@@ -36,14 +39,15 @@ var LRLoad = (function () {
   function loadBlock(report, rows, view) {
     var metric = view.group === "broker" || view.metric !== "fill" ? view.metric : "busy";
     var head = TITLES[metric] + " by " + view.group + " — " + view.span;
-    var kids = [];
+    var kids = [], merged = view.group === "client" && anyOld(report);
+    var old = function (r) { return !merged && rowOld(report, r, view.group); };
     if (!rows.length) {
       kids.push(el("p", { text: "Nothing for this filter." }));
     } else if (metric === "fill") {
       var items = [];
       rows.forEach(function (r) {
-        items.push({ k: r.name + " · memory", v: r.mem_fill_bp || 0, cls: "m", t: r.mem_fill_bp == null ? "—" : Math.round(r.mem_fill_bp / 100) + "% of " + gb(r.mem_mb) + " on average" });
-        items.push({ k: r.name + " · CPU", v: r.cpu_fill_bp || 0, cls: "m", t: r.cpu_fill_bp == null ? "—" : Math.round(r.cpu_fill_bp / 100) + "% of " + r.cpu + " cores on average" });
+        items.push({ stale: old(r), k: r.name + " · memory", v: r.mem_fill_bp || 0, cls: "m", t: r.mem_fill_bp == null ? "—" : Math.round(r.mem_fill_bp / 100) + "% of " + gb(r.mem_mb) + " on average" });
+        items.push({ stale: old(r), k: r.name + " · CPU", v: r.cpu_fill_bp || 0, cls: "m", t: r.cpu_fill_bp == null ? "—" : Math.round(r.cpu_fill_bp / 100) + "% of " + r.cpu + " cores on average" });
       });
       kids.push(el("div", { cls: "scroll" }, [LRCharts.bars(head, items, 10000, true)]));
     } else {
@@ -52,7 +56,7 @@ var LRLoad = (function () {
       var top = Math.max.apply(null, rows.map(function (r) { return r[key] || 0; }).concat([1]));
       var item = function (r, k) {
         var v = r[key] || 0;
-        return { k: k, v: v, cls: "m", t: metric === "runs" ? v + " runs · " + share(v, all) + "%" : dur(v) + " · " + share(v, all) + "% of all busy time" };
+        return { stale: old(r), k: k, v: v, cls: "m", t: metric === "runs" ? v + " runs · " + share(v, all) + "%" : dur(v) + " · " + share(v, all) + "% of all busy time" };
       };
       if (view.group !== "broker") {
         kids.push(el("div", { cls: "scroll" }, [LRCharts.bars(head, rows.map(function (r) { return item(r, title(r, view.group)); }), top, true)]));
@@ -73,7 +77,7 @@ var LRLoad = (function () {
       }
     }
     if (view.group === "broker") kids.push(hint((metric === "fill" ? "" : "Click a broker to see its runners. ") + "Resource fill (memory, CPU) is shown for brokers only: a runner takes one order at a time, so its fill says nothing; the broker pool does."));
-    return block("group", head, kids);
+    return block("group", head, kids, merged);
   }
   function waitRow(name, s) { return [name, s.count].concat(STATS.map(function (k) { return dur(s[k]); })); }
   function hubBlock(report) {
@@ -83,7 +87,7 @@ var LRLoad = (function () {
     return block("hub", "Hub: waiting in the queue", [
       hint("Waiting belongs to the hub, not to a runner: an order waits for any suitable runner, so it is not split by runner or broker."),
       rows.length ? table(["wait", "orders"].concat(STATS), rows) : el("p", { text: "No order waited in this period." })
-    ]);
+    ], anyOld(report));
   }
   var MEASURES = [
     ["Run time", "run_ms", dur],
@@ -93,21 +97,27 @@ var LRLoad = (function () {
     ["Peak memory measured, MB", "peak_mem_mb", String],
     ["Peak vs requested memory, %", "peak_vs_req_pct", String]
   ];
-  function jobsBlock(rows, view) {
-    var kids = [];
+  function jobsBlock(report, rows, view) {
+    var kids = [], merged = view.group === "client" && anyOld(report);
     rows.forEach(function (r) {
-      kids.push(el("h4", { text: title(r, view.group) + " — " + r.runs + (r.runs === 1 ? " job" : " jobs") }));
-      kids.push(table([""].concat(STATS), MEASURES.map(function (m) {
+      var own = [];
+      own.push(el("h4", { text: title(r, view.group) + " — " + r.runs + (r.runs === 1 ? " job" : " jobs") }));
+      own.push(table([""].concat(STATS), MEASURES.map(function (m) {
         var s = r[m[1]];
         return [m[0]].concat(STATS.map(function (k) { return s ? m[2](s[k]) : "—"; }));
       })));
+      kids.push(!merged && rowOld(report, r, view.group) ? el("div", { cls: "stale" }, own) : el("div", {}, own));
     });
     if (!rows.length) kids.push(el("p", { text: "Nothing for this filter." }));
     kids.push(hint("avg is pulled by outliers, so median and p95 stand next to it. Requested = what the order declares (memory, CPU, timeout); peak = measured on the runner. One table per group chosen above."));
-    return block("jobs", "Jobs: run time and requested resources", kids);
+    return block("jobs", "Jobs: run time and requested resources", kids, merged);
+  }
+  function line(report, r, cells) {
+    cells.stale = isOld(report, r.broker);
+    return cells;
   }
   function lostBlock(report) {
-    var rows = (report.runners || []).map(function (r) { return [r.name, r.broker || "", r.lost || 0]; });
+    var rows = (report.runners || []).map(function (r) { return line(report, r, [r.name, r.broker || "", r.lost || 0]); });
     return block("lost", "Lost runs (the runner disappeared during the run)", [
       rows.length ? table(["runner", "broker", "lost runs"], rows) : el("p", { text: "No runner in this report." })
     ]);
@@ -117,7 +127,7 @@ var LRLoad = (function () {
     if (!rows.length) return null;
     return block("why", "Why the skew: orders that fit only one runner", [
       table(["runner", "broker", "fit only this runner", "could go to any runner"],
-        rows.map(function (r) { return [r.name, r.broker || "", r.only_here, r.any || 0]; })),
+        rows.map(function (r) { return line(report, r, [r.name, r.broker || "", r.only_here, r.any || 0]); })),
       hint("An order that fits only one runner waits for that runner, however free the others " +
         "are; an order that could go to any runner goes to the first free one."),
       hint("The verdict is computed from the stored requirements of the orders against the " +
@@ -129,13 +139,13 @@ var LRLoad = (function () {
   function rejectedBlock(report) {
     if (!report.rejected) return null;
     var hubNote = hint("Refusals made by the hub itself are not counted here.");
-    if (!report.rejected.length) return block("rejected", "Rejected orders", [el("p", { text: "No order was rejected by a broker in this period." }), hubNote]);
+    if (!report.rejected.length) return block("rejected", "Rejected orders", [el("p", { text: "No order was rejected by a broker in this period." }), hubNote], anyOld(report));
     return block("rejected", "Rejected orders", [
       table(["reason", "orders", "example", "clients"],
         report.rejected.map(function (r) { return [r.code, r.orders, r.example || "", (r.clients || []).join(", ")]; })),
       hint("Orders a broker refused at intake. They never ran, so they are in no other figure on this tab."),
       hubNote
-    ]);
+    ], anyOld(report));
   }
   /**
    * Draws the blocks of the Stats tab into `root` from `report` (the JSON of a load report) as
@@ -144,7 +154,8 @@ var LRLoad = (function () {
    * carries `only_here`, and the `rejected` block when the report has no `rejected`, as from
    * older brokers), `open` (the brokers expanded into their runners),
    * `runner` (the runner filter; the rejected block is then one line saying to clear it)
-   * and `toggle` (called with a broker name when its row is clicked).
+   * and `toggle` (called with a broker name when its row is clicked). The figures of the brokers
+   * in `report.stale` are grey, and so are the blocks that merge them with others.
    */
   function render(root, report, ask) {
     var rows = report[ask.group + "s"] || [], kids = [];
@@ -152,7 +163,7 @@ var LRLoad = (function () {
     if (report.truncated) kids.push(el("p", { cls: "note", text: "The broker holds more runs than were counted; the oldest are left out." }));
     kids.push(loadBlock(report, rows, ask));
     if (ask.show.hub) kids.push(hubBlock(report));
-    if (ask.show.jobs) kids.push(jobsBlock(rows, ask));
+    if (ask.show.jobs) kids.push(jobsBlock(report, rows, ask));
     if (ask.show.lost) kids.push(lostBlock(report));
     if (ask.show.why) { var why = whyBlock(report); if (why) kids.push(why); }
     if (ask.show.rejected) {

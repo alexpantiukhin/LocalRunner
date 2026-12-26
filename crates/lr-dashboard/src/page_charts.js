@@ -20,11 +20,12 @@ var LRCharts = (function () {
     var g = svg("svg", { "class": "chart", width: w, height: h, viewBox: "0 0 " + w + " " + h, role: "img", "aria-label": title });
     if (!bare) g.appendChild(svg("text", { x: 0, y: 12, text: title }));
     items.forEach(function (it, i) {
-      var y = y0 + i * step, by = stack ? y + 15 : y;
-      g.appendChild(svg("rect", { "class": "bg", x: lw, y: by, width: bw, height: 12 }));
-      g.appendChild(svg("rect", { "class": it.cls, x: lw, y: by, width: Math.round(bw * Math.min(it.v || 0, max) / max), height: 12 }));
-      g.appendChild(label(0, y + 10, it.k, stack ? 46 : 24));
-      g.appendChild(label(stack ? 0 : lw + bw + 6, stack ? y + 39 : y + 10, it.t, stack ? 50 : 44));
+      var y = y0 + i * step, by = stack ? y + 15 : y, row = it.stale ? svg("g", { "class": "stale" }) : g;
+      if (it.stale) g.appendChild(row);
+      row.appendChild(svg("rect", { "class": "bg", x: lw, y: by, width: bw, height: 12 }));
+      row.appendChild(svg("rect", { "class": it.cls, x: lw, y: by, width: Math.round(bw * Math.min(it.v || 0, max) / max), height: 12 }));
+      row.appendChild(label(0, y + 10, it.k, stack ? 46 : 24));
+      row.appendChild(label(stack ? 0 : lw + bw + 6, stack ? y + 39 : y + 10, it.t, stack ? 50 : 44));
     });
     return g;
   }
