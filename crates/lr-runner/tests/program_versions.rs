@@ -142,7 +142,7 @@ async fn programs_without_a_version_leave_the_path_alone() {
     let mut rig = Rig::new();
     declare(&mut rig, "tool", &[(Some(&tool), None)]);
     declare(&mut rig, "named", &[(None, Some("2"))]);
-    let result = run(&rig, asking(&["tool", "named@2", "undeclared"])).await;
+    let result = run(&rig, asking(&["tool", "named@2"])).await;
     assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
     assert_eq!(path_of(&rig.process.runs()[0].env), base(&rig));
 }
@@ -201,4 +201,47 @@ async fn the_runner_announces_the_versions_of_its_entries() {
     let caps = rig.settings.capabilities(None);
     assert_eq!(caps.program_versions.len(), 1);
     assert_eq!(caps.program_versions["tool"], ["0.5.0", "0.6.0"]);
+}
+
+#[tokio::test]
+async fn a_requirement_without_a_version_of_an_absent_program_fails_the_job() {
+    let rig = Rig::new();
+    let result = run(&rig, asking(&["tool"])).await;
+    assert_eq!(result.state, JobState::Failed);
+    assert_eq!(result.detail.as_deref(), Some("tool not found"));
+    assert!(rig.process.runs().is_empty());
+}
+
+#[tokio::test]
+async fn a_dir_that_shadows_a_versioned_program_without_a_path_fails_the_job() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    let shadow = dirs.program("chosen", "named");
+    let named = dirs.program("system", "named");
+    let mut rig = Rig::new();
+    rig.settings.path = Some(named.parent().unwrap().display().to_string());
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(None, Some("2"))]);
+    let result = run(&rig, asking(&["tool", "named@2"])).await;
+    assert_eq!(result.state, JobState::Failed);
+    let detail = result.detail.unwrap().to_lowercase();
+    for path in [shadow, named] {
+        let path = path.display().to_string().to_lowercase();
+        assert!(detail.contains(&path), "{detail}");
+    }
+    assert!(rig.process.runs().is_empty());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn names_resolve_with_the_pathext_of_the_job_environment() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("a", "tool").with_extension("lrx");
+    std::fs::write(&tool, "").unwrap();
+    std::fs::remove_file(tool.with_extension("exe")).unwrap();
+    let mut rig = Rig::new();
+    rig.settings.job_env.insert("PATHEXT".into(), ".LRX".into());
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    let result = run(&rig, asking(&["tool"])).await;
+    assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
 }

@@ -730,3 +730,40 @@ fn wrong_program_entries_are_refused_by_name() {
     assert!(e.contains("tool"), "{e}");
     assert!(refused("[programs]\ntool = []\n").contains("tool"));
 }
+
+#[test]
+fn the_check_of_a_versioned_entry_finds_that_version_first() {
+    let dir = common::TempDir::new("versions-check");
+    let tool = |sub: &str, code: u8| {
+        let sub = dir.path().join(sub);
+        std::fs::create_dir_all(&sub).unwrap();
+        let (file, text) = if cfg!(windows) {
+            ("lrtool.cmd", format!("@exit /b {code}\r\n"))
+        } else {
+            ("lrtool", format!("#!/bin/sh\nexit {code}\n"))
+        };
+        let path = sub.join(file);
+        std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let (old, new) = (tool("old", 3), tool("new", 0));
+    let search = std::env::join_paths(
+        std::iter::once(old.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let text = format!(
+        "[programs]\nlrtool = {{ path = {}, version = \"2\", check = \"lrtool\" }}\n\
+         [env]\npath = {}\n",
+        toml::Value::String(new.display().to_string()),
+        toml::Value::String(search.into_string().unwrap()),
+    );
+    let mut c = parse(&text, None);
+    let problems = c.check_programs();
+    assert!(problems.is_empty(), "{problems:?}");
+}

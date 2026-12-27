@@ -128,3 +128,31 @@ pub(crate) fn apply_job_path(env: &mut Vec<(String, String)>, path: Option<&str>
         env.push(("PATH".to_string(), path.to_string()));
     }
 }
+
+/// The `PATHEXT` a job with the environment `env` sees: its own, else the runner's.
+fn pathext_of(_env: &[(String, String)]) -> String {
+    String::new()
+}
+
+fn with_extensions(name: &str, _pathext: &str) -> Vec<String> {
+    vec![name.to_string()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pathext_of_the_job_environment_wins() {
+        let env = [("PathExt".to_string(), ".LRX;.CMD".to_string())];
+        assert_eq!(pathext_of(&env), ".LRX;.CMD");
+    }
+
+    #[test]
+    fn a_name_is_tried_with_each_extension_of_the_list() {
+        assert_eq!(
+            with_extensions("tool", ".LRX;;.CMD"),
+            ["tool.lrx", "tool.cmd"]
+        );
+    }
+}
