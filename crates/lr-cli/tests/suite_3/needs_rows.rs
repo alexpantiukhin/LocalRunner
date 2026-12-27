@@ -134,3 +134,13 @@ fn arguments_with_a_sensitive_name_are_masked_before_they_are_shown() {
     let rows = needs_rows(&n);
     assert_eq!(row(&rows, "args").value, "ref=feat/android, token=***");
 }
+
+#[test]
+fn a_program_requirement_is_shown_as_written() {
+    let mut n = needs();
+    n.requirements.programs = vec![Program {
+        name: "tool>=1.2".into(),
+        check: None,
+    }];
+    assert_eq!(row(&needs_rows(&n), "programs").value, "tool>=1.2");
+}

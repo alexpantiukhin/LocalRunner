@@ -1055,3 +1055,89 @@ async fn allow_same_user_as_broker_prints_the_widens_line() {
     .await;
     assert!(!off.out.contains("widens privileges"), "{}", off.out);
 }
+
+const PROGRAM: &str = "mem_mb = 1024\ncpu = 1\n\n[env]\npath = \"/bin\"\n\n[limits]\nmax_job_timeout_s = 3600\n\n[programs]\ntool = {}\n";
+
+async fn apply(layout: &Layout, args: EditArgs) -> Run {
+    let roles = FakeControl::new(false, true);
+    let elevator = FakeElevator::new(Ok(0));
+    run(layout, args, false, &roles, &elevator).await
+}
+
+fn unset(key: &str) -> EditArgs {
+    EditArgs {
+        edit: Edit::Unset { key: key.into() },
+        ..set(r1(), key, "")
+    }
+}
+
+#[tokio::test]
+async fn the_version_of_a_single_entry_is_set_read_and_unset_as_a_string() {
+    let dir = TempDir::new("config-program-version");
+    let layout = runner_layout(&dir, PROGRAM);
+    for version in ["0.6", "2", "1.2.3"] {
+        let r = apply(&layout, set(r1(), "programs.tool.version", version)).await;
+        assert_eq!(r.code, Ok(0), "{version}: {} {}", r.out, r.err);
+        assert_eq!(
+            get(&layout, &r1(), "programs.tool.version").unwrap(),
+            format!("\"{version}\"")
+        );
+    }
+    let r = apply(&layout, unset("programs.tool.version")).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(get(&layout, &r1(), "programs.tool.version").is_err());
+}
+
+#[tokio::test]
+async fn a_list_of_entries_is_read_and_replaced_only_as_a_whole() {
+    let dir = TempDir::new("config-program-list");
+    let layout = runner_layout(&dir, PROGRAM);
+    let at = |v: &str| {
+        let path = dir.path().join(v).join("tool");
+        format!("{{ path = '{}', version = \"{v}\" }}", path.display())
+    };
+    let list = format!("[{}, {}]", at("0.5"), at("0.6"));
+    let r = apply(&layout, set(r1(), "programs.tool", &list)).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let shown = get(&layout, &r1(), "programs.tool").unwrap();
+    assert!(shown.contains("0.5") && shown.contains("0.6"), "{shown}");
+
+    let tables = list_as_tables(&dir);
+    std::fs::write(runner_file(&layout), &tables).unwrap();
+    let shown = get(&layout, &r1(), "programs.tool").unwrap();
+    assert!(shown.contains("0.5") && shown.contains("0.6"), "{shown}");
+    for refused in [
+        get(&layout, &r1(), "programs.tool.version").unwrap_err(),
+        apply(&layout, set(r1(), "programs.tool.version", "1"))
+            .await
+            .code
+            .unwrap_err(),
+        apply(&layout, unset("programs.tool.version"))
+            .await
+            .code
+            .unwrap_err(),
+    ] {
+        assert!(refused.contains("as a whole"), "{refused}");
+    }
+    let r = apply(&layout, set(r1(), "programs.tool", &format!("[{}]", at("0.7")))).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let shown = get(&layout, &r1(), "programs.tool").unwrap();
+    assert!(shown.contains("0.7") && !shown.contains("0.5"), "{shown}");
+
+    std::fs::write(runner_file(&layout), &tables).unwrap();
+    let r = apply(&layout, unset("programs.tool")).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    assert!(get(&layout, &r1(), "programs.tool").is_err());
+}
+
+fn list_as_tables(dir: &TempDir) -> String {
+    let mut text = PROGRAM.replace("\n[programs]\ntool = {}\n", "");
+    for v in ["0.5", "0.6"] {
+        let path = dir.path().join(v).join("tool");
+        text.push_str(&format!(
+            "\n[[programs.tool]]\npath = '{}'\nversion = \"{v}\"\n",
+            path.display()
+        ));
+    }
+    text
+}

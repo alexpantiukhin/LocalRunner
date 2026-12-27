@@ -147,3 +147,13 @@ fn an_argument_with_a_sensitive_name_is_not_printed_back() {
     assert_eq!(shown.args, [("token".to_string(), "***".to_string())]);
     assert_eq!(shown.steps[0].command, "deploy --with '***'");
 }
+
+#[test]
+fn the_claims_line_shows_the_program_requirement_as_written() {
+    let mut r = requirements();
+    r.programs = vec![lr_core::Program {
+        name: "tool@0.6".into(),
+        check: None,
+    }];
+    assert!(claims_line(&r).contains("programs tool@0.6;"));
+}

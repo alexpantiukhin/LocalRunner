@@ -1609,3 +1609,14 @@ fn doctor_keeps_the_runtime_warning_beside_the_other_warnings_of_a_system_unit()
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_names_the_version_that_did_not_pass() {
+    let extra = "programs = { tool = { version = \"0.5.0\", check = \"exit 1\" } }\n";
+    let (_dir, layout) = broker_and_runner_with("doctor-version", OTHER_USER, extra);
+    let all = checks_with(&layout, false).await;
+    assert!(
+        all.iter().any(|c| c.detail.contains("program tool 0.5.0:")),
+        "{all:?}"
+    );
+}
