@@ -36,6 +36,20 @@ fn windows_names(name: &str, pathext: &str) -> Vec<String> {
     }
 }
 
+/// Whether the shell would run `path`: a file, on Unix one with an execute permission.
+fn is_program(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
 /// Where `name` would be found in `search` (a `PATH` value).
 pub fn find_in_path(name: &str, search: &str) -> Option<PathBuf> {
     find_in_job_path(name, search, &[])
@@ -50,7 +64,7 @@ pub fn find_in_job_path(name: &str, search: &str, env: &[(String, String)]) -> O
     };
     std::env::split_paths(search)
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .find(|p| p.is_file())
+        .find(|p| is_program(p))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -83,8 +97,8 @@ fn by_program(programs: &[Program]) -> Vec<(Vec<&str>, Vec<ProgramReq>)> {
 
 /// The `PATH` of a job asking for `programs`: the directories of the chosen entries that have a
 /// path and a version, in the order asked, before `[env] path`; `None` when there are none.
-/// No added directory may change the file of another requested name: what `[env] path` gives, or
-/// the declared path. The error says why the job cannot get what it asks for.
+/// No added directory may change the file of another requested name: what `[env] path` gives, or,
+/// when it gives nothing, the declared path. The error says why the job cannot get what it asks for.
 pub(crate) fn job_path(
     settings: &RunnerSettings,
     programs: &[Program],
@@ -138,17 +152,21 @@ pub(crate) fn job_path(
             continue;
         };
         let usual = find_in_job_path(&name, base, &env);
-        let mut own = usual.as_deref().into_iter().chain(declared);
-        if own.clone().any(|p| same_path(p, &found)) {
-            continue;
-        }
-        if let Some(wanted) = own.next() {
-            return Err(shadowed(&name, &found, wanted));
+        if let Some(wanted) = usual.as_deref().or(declared) {
+            if !same_path(wanted, &found) {
+                return Err(shadowed(&name, &found, wanted));
+            }
         }
     }
     dirs.extend(std::env::split_paths(base));
     let path = joined(&dirs)?;
     for (name, wanted) in chosen {
+        if !is_program(wanted) {
+            return Err(format!(
+                "program {name}: the chosen {} is not an executable file",
+                wanted.display()
+            ));
+        }
         match find_in_job_path(&name, &path, &env) {
             Some(found) if same_path(&found, wanted) => {}
             Some(found) => return Err(shadowed(&name, &found, wanted)),
