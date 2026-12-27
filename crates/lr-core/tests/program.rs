@@ -128,7 +128,7 @@ fn runner_with(versions: &[&str]) -> Capabilities {
 fn needing(programs: &[&str]) -> Requirements {
     let list: Vec<String> = programs.iter().map(|p| format!("\"{p}\"")).collect();
     let text = format!(
-        "[profile.p]\nzones = [\"remote\"]\ncommand = \"x\"\ntimeout_s = 9\nprograms = [{}]\n",
+        "[profile.p]\nzones = [\"local\"]\ncommand = \"x\"\ntimeout_s = 9\nprograms = [{}]\n",
         list.join(", ")
     );
     let profile = parse_profiles(&text).unwrap().remove(0);
@@ -217,7 +217,7 @@ fn a_variant_filter_matches_by_version() {
 fn a_variant_gate_refuses_a_runner_without_the_version() {
     let mut order = req(1, 1, 1);
     order.variant_gate.insert(
-        Zone::Remote,
+        Zone::Local,
         vec![VariantWhen {
             programs: vec!["tool@0.6".into()],
             ..Default::default()
@@ -229,7 +229,7 @@ fn a_variant_gate_refuses_a_runner_without_the_version() {
 
 #[test]
 fn an_invalid_requirement_is_a_profile_error_naming_the_value() {
-    let base = "[profile.p]\nzones = [\"remote\"]\ncommand = \"x\"\ntimeout_s = 9\n";
+    let base = "[profile.p]\nzones = [\"local\"]\ncommand = \"x\"\ntimeout_s = 9\n";
     for (extra, field) in [
         ("programs = [\"tool@x\"]\n", "programs"),
         ("programs = [{ name = \"tool@x\" }]\n", "programs"),
