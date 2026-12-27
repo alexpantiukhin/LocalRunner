@@ -197,8 +197,13 @@ pub(crate) async fn recover(shared: &Shared) {
                 kill_left(shared, &left.job, process).await;
             }
             let cause = restart_cause(shared, &left, note);
-            crate::hooks::run_cleanup(shared, &left.job, crate::hooks_config::CleanupOn::Killed)
-                .await;
+            crate::hooks::run_cleanup(
+                shared,
+                &left.job,
+                crate::hooks_config::CleanupOn::Killed,
+                None,
+            )
+            .await;
             restarted(shared, left.job, &cause).await;
             remove_stop_note(shared).await;
             if let Err(e) = shared.deps.files.remove_file(&marker).await {

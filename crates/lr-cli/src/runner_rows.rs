@@ -7,7 +7,7 @@ use crate::commands::timefmt::format_time;
 use lr_core::{JobId, JobState};
 use lr_proto::{
     CardRow, CardTone, JobSummary, RunnerInfo, ServiceState, UnmanagedInfo, UnmanagedKind,
-    UnmanagedState, WireServiceStatus,
+    UnmanagedState, WireCapabilities, WireServiceStatus,
 };
 use std::collections::BTreeSet;
 
@@ -59,6 +59,24 @@ fn listed(items: &BTreeSet<String>) -> String {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The programs of a runner, each with its versions in the order of the runner:
+/// `git; tool 0.5.0, 0.6.0`. Without any version they are joined by `separator`.
+pub fn programs_text(caps: &WireCapabilities, separator: &str) -> String {
+    let mut versioned = false;
+    let entries: Vec<String> = caps
+        .programs
+        .iter()
+        .map(|name| match caps.program_versions.get(name) {
+            Some(versions) if !versions.is_empty() => {
+                versioned = true;
+                format!("{name} {}", versions.join(", "))
+            }
+            _ => name.clone(),
+        })
+        .collect();
+    entries.join(if versioned { "; " } else { separator })
 }
 
 fn gb(mb: u64) -> u64 {
@@ -311,7 +329,7 @@ pub fn runner_rows(r: &RunnerInfo, jobs: &[RunnerJob]) -> Vec<CardRow> {
             "programs",
             format!(
                 "{} (only the programs declared in [programs] are listed)",
-                listed(&c.programs)
+                programs_text(c, ", ")
             ),
             CardTone::Plain,
         );

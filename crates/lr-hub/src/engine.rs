@@ -825,6 +825,7 @@ mod tests {
                 cpu: 8,
                 disk_mb: 100_000,
                 programs: Default::default(),
+                program_versions: Default::default(),
                 tags: Default::default(),
                 max_job_timeout_s: None,
                 services: Default::default(),

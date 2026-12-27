@@ -3,7 +3,11 @@
 //! secret sources.
 
 use lr_broker::policy::HostResources;
-use lr_runner::{RunnerSettings, SettingsError};
+use lr_core::Version;
+use lr_runner::{ProgramEntry, RunnerSettings, SettingsError};
+
+use lr_runner::find_in_job_path;
+pub use lr_runner::find_in_path;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +27,80 @@ pub struct ProgramSpec {
     pub check: Option<String>,
     /// Seconds the check may take.
     pub check_timeout_s: Option<u64>,
+    /// The version the owner states: one to four numbers separated by dots.
+    pub version: Option<String>,
+}
+
+fn program_specs(name: &str, value: &toml::Value) -> Result<Vec<ProgramSpec>, SettingsError> {
+    let refused = |why: String| SettingsError(format!("[programs] {name}: {why}"));
+    if name.contains(['@', '>', '=']) {
+        return Err(refused("a program name must not contain @, > or =".into()));
+    }
+    let tables = match value {
+        toml::Value::Array(list) => list.clone(),
+        one => vec![one.clone()],
+    };
+    if tables.is_empty() {
+        return Err(refused("the list of entries is empty".into()));
+    }
+    let specs = tables
+        .into_iter()
+        .map(|t| {
+            t.try_into::<ProgramSpec>()
+                .map_err(|e| refused(e.message().to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut versions: Vec<Version> = Vec::new();
+    for spec in &specs {
+        if specs.len() > 1 && (spec.path.is_none() || spec.version.is_none()) {
+            return Err(refused(
+                "each of several entries needs both path and version".into(),
+            ));
+        }
+        let Some(text) = &spec.version else {
+            continue;
+        };
+        let version = Version::parse(text).ok_or_else(|| {
+            refused(format!(
+                "version \"{text}\" is not one to four numbers separated by dots"
+            ))
+        })?;
+        if versions.contains(&version) {
+            return Err(refused(format!("version {text} is declared twice")));
+        }
+        versions.push(version);
+        if let Some(path) = &spec.path {
+            check_program_file(name, path).map_err(refused)?;
+        }
+    }
+    Ok(specs)
+}
+
+/// The file of a versioned entry is found by the program's name once its directory is in
+/// `PATH`.
+fn check_program_file(name: &str, path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "path {} of a versioned entry must be absolute",
+            path.display()
+        ));
+    }
+    let is_name = |part: Option<&std::ffi::OsStr>| {
+        part.and_then(|p| p.to_str()).is_some_and(|p| {
+            if cfg!(windows) {
+                p.eq_ignore_ascii_case(name)
+            } else {
+                p == name
+            }
+        })
+    };
+    if is_name(path.file_stem()) || is_name(path.file_name()) {
+        return Ok(());
+    }
+    Err(format!(
+        "the file of path {} must be named {name}",
+        path.display()
+    ))
 }
 
 /// Where a secret comes from (`[secret.NAME] from = "..."`).
@@ -53,7 +131,7 @@ struct Extra {
     #[serde(default)]
     allow_same_user_as_broker: bool,
     #[serde(default)]
-    programs: BTreeMap<String, ProgramSpec>,
+    programs: BTreeMap<String, toml::Value>,
     #[serde(default)]
     secret: BTreeMap<String, SecretEntry>,
 }
@@ -69,8 +147,8 @@ pub struct RunnerConfig {
     /// `allow_same_user_as_broker = true`: the owner accepts the risk of running next to the
     /// broker of the same OS user while it admits other clients (spec 3.12).
     pub allow_same_user_as_broker: bool,
-    /// `[programs]` as written.
-    pub programs: BTreeMap<String, ProgramSpec>,
+    /// `[programs]` as written: the entries of each program in their order.
+    pub programs: BTreeMap<String, Vec<ProgramSpec>>,
     /// `[secret.*]` sources.
     pub secrets: BTreeMap<String, SecretFrom>,
     /// Keys and sections of the file that nothing reads (usually a misspelling).
@@ -135,6 +213,11 @@ impl RunnerConfig {
             .or(extra.name)
             .unwrap_or_else(|| default_name.to_string());
         check_runner_name(&chosen).map_err(SettingsError)?;
+        let programs = extra
+            .programs
+            .iter()
+            .map(|(n, value)| Ok((n.clone(), program_specs(n, value)?)))
+            .collect::<Result<BTreeMap<String, Vec<ProgramSpec>>, SettingsError>>()?;
         if extra.mem_mb == Some(0) || extra.cpu == Some(0) {
             return Err(SettingsError("mem_mb and cpu must be above 0".into()));
         }
@@ -180,7 +263,7 @@ impl RunnerConfig {
             settings,
             allow_elevated: extra.allow_elevated,
             allow_same_user_as_broker: extra.allow_same_user_as_broker,
-            programs: extra.programs,
+            programs,
             secrets,
             warnings,
         })
@@ -218,22 +301,37 @@ impl RunnerConfig {
     }
 
     /// Runs the `[programs]` lookups and checks in the `PATH` jobs get (`[env] path`) and keeps
-    /// only the programs that passed; returns one line per program that failed. A program with a
+    /// only the entries that passed; returns one line per entry that failed. A program with a
     /// `check` and no `path` is not looked up by name: the exit code of the check decides.
     pub fn check_programs(&mut self) -> Vec<String> {
         let search = self.settings.path.clone();
         let env = self.settings.base_env();
         let mut problems = Vec::new();
         self.settings.programs.clear();
+        self.settings.program_entries.clear();
         self.settings.programs_missing.clear();
-        for (name, spec) in &self.programs {
-            match check_program(name, spec, search.as_deref(), &env) {
-                Ok(()) => {
-                    self.settings.programs.insert(name.clone());
-                }
-                Err(why) => {
-                    self.settings.programs_missing.insert(name.clone());
-                    problems.push(format!("program {name}: {why}"));
+        for (name, specs) in &self.programs {
+            for spec in specs {
+                match check_program(name, spec, search.as_deref(), &env) {
+                    Ok(()) => {
+                        self.settings.programs.insert(name.clone());
+                        self.settings
+                            .program_entries
+                            .entry(name.clone())
+                            .or_default()
+                            .push(ProgramEntry {
+                                path: spec.path.clone(),
+                                version: spec.version.clone(),
+                            });
+                    }
+                    Err(why) => {
+                        let shown = match &spec.version {
+                            Some(version) => format!("{name} {version}"),
+                            None => name.clone(),
+                        };
+                        problems.push(format!("program {shown}: {why}"));
+                        self.settings.programs_missing.insert(shown);
+                    }
                 }
             }
         }
@@ -333,23 +431,25 @@ fn declared(key: &str, value: Option<u64>, host: u64) -> Result<u64, SettingsErr
     }
 }
 
-fn executable_names(name: &str) -> Vec<String> {
-    if cfg!(windows) && Path::new(name).extension().is_none() {
-        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
-        exts.split(';')
-            .filter(|e| !e.is_empty())
-            .map(|e| format!("{name}{}", e.to_ascii_lowercase()))
-            .collect()
-    } else {
-        vec![name.to_string()]
+/// The environment of the check of `spec`: that of jobs, and for a versioned entry with a path
+/// its directory first in `PATH`, as a job that gets this version has it.
+fn check_env(
+    spec: &ProgramSpec,
+    env: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = env.to_vec();
+    let dir = spec.path.as_deref().and_then(Path::parent);
+    let (Some(dir), Some(_)) = (dir, &spec.version) else {
+        return Ok(env);
+    };
+    if let Some((_, path)) = env.iter_mut().find(|(n, _)| n == "PATH") {
+        let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(path.as_str()));
+        *path = std::env::join_paths(dirs)
+            .map_err(|e| format!("the PATH of the check cannot be built: {e}"))?
+            .to_string_lossy()
+            .into_owned();
     }
-}
-
-/// Where `name` would be found in `search` (a `PATH` value).
-pub fn find_in_path(name: &str, search: &str) -> Option<PathBuf> {
-    std::env::split_paths(search)
-        .flat_map(|dir| executable_names(name).into_iter().map(move |n| dir.join(n)))
-        .find(|p| p.is_file())
+    Ok(env)
 }
 
 fn check_program(
@@ -366,7 +466,7 @@ fn check_program(
             return Err("not looked up: runner.toml has no [env] path, the PATH of jobs".into())
         }
         (None, Some(search)) => {
-            find_in_path(name, search).ok_or_else(|| "not found in PATH".to_string())?;
+            find_in_job_path(name, search, env).ok_or_else(|| "not found in PATH".to_string())?;
         }
     }
     let Some(check) = &spec.check else {
@@ -377,6 +477,7 @@ fn check_program(
             .unwrap_or(DEFAULT_CHECK_TIMEOUT_S)
             .max(1),
     );
+    let env = &check_env(spec, env)?;
     let os = lr_exec::os_env(env);
     let mut cmd = if cfg!(windows) {
         let shell = os

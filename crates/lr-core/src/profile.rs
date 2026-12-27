@@ -1,6 +1,7 @@
 use crate::error::ProfileError;
 use crate::model::{StepState, Zone};
 use crate::profile_args::ArgSpec;
+use crate::program::meets;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,7 +93,7 @@ pub struct VariantWhen {
     /// Tags the runner declares.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Programs the runner declares.
+    /// Programs the runner declares, each a name with an optional version constraint.
     #[serde(default)]
     pub programs: Vec<String>,
     /// Names of the runner.
@@ -109,6 +110,7 @@ impl VariantWhen {
         platforms: &BTreeSet<String>,
         tags: &BTreeSet<String>,
         programs: &BTreeSet<String>,
+        versions: &BTreeMap<String, Vec<String>>,
     ) -> bool {
         let any = |wanted: &[String], have: &BTreeSet<String>| {
             wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
@@ -116,7 +118,8 @@ impl VariantWhen {
         (self.zones.is_empty() || self.zones.contains(&zone))
             && any(&self.os, platforms)
             && any(&self.tags, tags)
-            && any(&self.programs, programs)
+            && (self.programs.is_empty()
+                || self.programs.iter().any(|w| meets(w, programs, versions)))
     }
 
     /// Whether every runner this filter matches is matched by `other` too; a key left out
@@ -152,6 +155,7 @@ impl VariantWhen {
         platforms: &BTreeSet<String>,
         tags: &BTreeSet<String>,
         programs: &BTreeSet<String>,
+        versions: &BTreeMap<String, Vec<String>>,
         runner: &str,
     ) -> bool {
         let any = |wanted: &[String], have: &BTreeSet<String>| {
@@ -160,7 +164,8 @@ impl VariantWhen {
         (self.zones.is_empty() || self.zones.contains(&zone))
             && any(&self.os, platforms)
             && any(&self.tags, tags)
-            && any(&self.programs, programs)
+            && (self.programs.is_empty()
+                || self.programs.iter().any(|w| meets(w, programs, versions)))
             && (self.runners.is_empty() || self.runners.iter().any(|r| r == runner))
     }
 }

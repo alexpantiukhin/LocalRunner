@@ -10,7 +10,7 @@ use crate::broker_local::BrokerLink;
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
-use crate::runner_rows::{runner_jobs, runner_rows, RunnerJob};
+use crate::runner_rows::{programs_text, runner_jobs, runner_rows, RunnerJob};
 use lr_abstractions::ceiling_rule;
 use lr_core::JobId;
 use lr_proto::{
@@ -684,7 +684,10 @@ pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
             ready_cell(r),
         ];
         if wide {
-            row.push(Cell::plain(listed(c.programs.iter())));
+            row.push(Cell::plain(match programs_text(c, ",") {
+                text if text.is_empty() => "-".into(),
+                text => text,
+            }));
             row.push(Cell::plain(c.enforcement.as_deref().unwrap_or("unknown")));
             row.push(match (c.cache_used_mb, c.cache_max_mb) {
                 (Some(used), Some(max)) => Cell::plain(format!("{used}/{max} MB")),

@@ -61,7 +61,8 @@ CREATE TABLE runner (
     enforcement   TEXT,
     version       TEXT,
     environment   TEXT,
-    os            TEXT
+    os            TEXT,
+    program_versions TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE job (

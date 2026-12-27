@@ -60,6 +60,7 @@ impl Engine {
             cpu: pool.cpu,
             disk_mb: row.free_disk_mb,
             programs: row.programs.clone(),
+            program_versions: row.program_versions.clone(),
             tags: row.tags.clone(),
             max_job_timeout_s: row.max_timeout_s,
             services: row

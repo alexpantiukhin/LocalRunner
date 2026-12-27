@@ -37,6 +37,7 @@ fn runner() -> RunnerInfo {
             version: Some(env!("CARGO_PKG_VERSION").into()),
             enforce_limit: true,
             programs_missing: BTreeSet::new(),
+            program_versions: Default::default(),
             environment: None,
             os: Some("Windows 11".into()),
             secrets: BTreeMap::from([
@@ -328,5 +329,40 @@ fn a_runner_that_reports_no_names_says_so_and_a_current_one_says_nothing() {
     assert_eq!(
         row(&rows, "names of secrets and variables").value,
         "not reported by this runner: upgrade it"
+    );
+}
+
+fn versioned() -> RunnerInfo {
+    let mut r = runner();
+    r.caps.programs = set(&["git", "tool"]);
+    r.caps.program_versions = BTreeMap::from([(
+        "tool".to_string(),
+        vec!["0.5.0".to_string(), "0.6.0".to_string()],
+    )]);
+    r
+}
+
+#[test]
+fn the_programs_row_shows_the_versions_in_the_order_of_the_runner() {
+    let programs = &row(&runner_rows(&versioned(), &[]), "programs")
+        .value
+        .clone();
+    assert!(
+        programs.starts_with("git; tool 0.5.0, 0.6.0 ("),
+        "{programs}"
+    );
+}
+
+#[test]
+fn the_wide_table_and_the_json_show_the_versions() {
+    let r = versioned();
+    let table = lr_cli::commands::read_cmd::runner_table(&[&r], true)
+        .lines(&Out::plain())
+        .join("\n");
+    assert!(table.contains("git; tool 0.5.0, 0.6.0"), "{table}");
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(
+        json["caps"]["program_versions"]["tool"],
+        serde_json::json!(["0.5.0", "0.6.0"])
     );
 }

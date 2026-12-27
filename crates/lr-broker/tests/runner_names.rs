@@ -12,6 +12,7 @@ async fn stored_runner(h: &Harness, name: &str) {
         .upsert_runner(RunnerRow {
             name: name.into(),
             machine_name: name.into(),
+            program_versions: Default::default(),
             programs: BTreeSet::new(),
             platforms: BTreeSet::from(["linux".to_string()]),
             tags: BTreeSet::new(),

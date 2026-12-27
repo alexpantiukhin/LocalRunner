@@ -16,6 +16,7 @@ pub mod profile;
 mod profile_args;
 mod profile_bind;
 mod profile_parse;
+pub mod program;
 pub mod queue;
 pub mod ranking;
 pub mod requirements;
@@ -55,6 +56,7 @@ pub use profile_bind::{arg_use, bind_args, bound_values, preview_args, ArgUse};
 pub use profile_parse::{
     field_since, ignored_sections, parse_profile_file, parse_profiles, BrokenProfile, ProfileFile,
 };
+pub use program::{choose, Constraint, ProgramReq, Version};
 pub use queue::{
     Assignment, ClientView, Declared, GroupUsage, Order, QueueEntry, Reservation, RunnerView,
     RunningJob, ServeLog, SLOT_PREFIX,

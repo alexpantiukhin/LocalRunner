@@ -71,6 +71,7 @@ pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
         version: None,
         enforce_limit: false,
         programs_missing: Default::default(),
+        program_versions: Default::default(),
     }
 }
 

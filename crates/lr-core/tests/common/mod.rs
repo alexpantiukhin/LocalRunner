@@ -115,6 +115,7 @@ pub fn caps() -> Capabilities {
         services: BTreeMap::new(),
         zone: Zone::Remote,
         machine: None,
+        program_versions: Default::default(),
         accept: Accept::default(),
         commands: BTreeSet::new(),
         secrets: None,

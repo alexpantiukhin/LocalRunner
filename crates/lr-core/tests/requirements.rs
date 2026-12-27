@@ -24,6 +24,7 @@ fn runner() -> Capabilities {
         services: BTreeMap::new(),
         zone: Zone::Local,
         machine: None,
+        program_versions: Default::default(),
         accept: Accept::default(),
         commands: BTreeSet::new(),
         secrets: None,
@@ -202,9 +203,13 @@ fn missing_program_reports_which() {
     assert_eq!(
         err.reasons,
         [
-            MismatchReason::Program { name: "adb".into() },
             MismatchReason::Program {
-                name: "xcrun".into()
+                name: "adb".into(),
+                versions: None
+            },
+            MismatchReason::Program {
+                name: "xcrun".into(),
+                versions: None
             }
         ]
     );
@@ -282,7 +287,8 @@ programs = [\"nope\"]
                 available: 16384
             },
             MismatchReason::Program {
-                name: "nope".into()
+                name: "nope".into(),
+                versions: None
             },
             MismatchReason::Timeout {
                 needed: 9999,

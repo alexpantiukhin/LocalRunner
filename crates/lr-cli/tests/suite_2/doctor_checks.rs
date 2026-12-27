@@ -471,6 +471,7 @@ fn runners_on_another_version_are_named_per_broker() {
             version: version.map(str::to_string),
             enforce_limit: false,
             programs_missing: Default::default(),
+            program_versions: Default::default(),
         },
         last_seen: Some(Timestamp(1)),
         free_mem_mb: 0,
@@ -538,6 +539,7 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
             version: None,
             enforce_limit: false,
             programs_missing: missing.iter().map(|m| m.to_string()).collect(),
+            program_versions: Default::default(),
         },
         last_seen: Some(Timestamp(1)),
         free_mem_mb: 0,
@@ -782,6 +784,7 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
             version: None,
             enforce_limit: false,
             programs_missing: Default::default(),
+            program_versions: Default::default(),
         },
         last_seen: None,
         free_mem_mb: 0,
@@ -970,6 +973,7 @@ mod unmanaged_doctor {
                 version: None,
                 enforce_limit: false,
                 programs_missing: Default::default(),
+                program_versions: Default::default(),
             },
             last_seen: None,
             free_mem_mb: 0,
@@ -1604,4 +1608,15 @@ fn doctor_keeps_the_runtime_warning_beside_the_other_warnings_of_a_system_unit()
             assert!(c.detail.contains(part), "{part}: {c:?}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_names_the_version_that_did_not_pass() {
+    let extra = "programs = { tool = { version = \"0.5.0\", check = \"exit 1\" } }\n";
+    let (_dir, layout) = broker_and_runner_with("doctor-version", OTHER_USER, extra);
+    let all = checks_with(&layout, false).await;
+    assert!(
+        all.iter().any(|c| c.detail.contains("program tool 0.5.0:")),
+        "{all:?}"
+    );
 }

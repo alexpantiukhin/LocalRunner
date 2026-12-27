@@ -131,6 +131,7 @@ fn capabilities_convert_without_loss() {
         ]),
         zone: Zone::Lan,
         machine: Some(lr_core::MachineRef("m".into())),
+        program_versions: Default::default(),
         accept: Accept {
             min_mem_mb: Some(4096),
             min_free_disk_mb: None,
@@ -145,6 +146,22 @@ fn capabilities_convert_without_loss() {
     let json = serde_json::to_vec(&wire).unwrap();
     let back: WireCapabilities = serde_json::from_slice(&json).unwrap();
     assert_eq!(back.into_capabilities(Zone::Lan), caps);
+}
+
+#[test]
+fn capabilities_carry_program_versions_and_read_without_them() {
+    let mut wire = caps();
+    let old = serde_json::to_value(&wire).unwrap();
+    assert!(old.get("program_versions").is_none());
+    let read: WireCapabilities = serde_json::from_value(old).unwrap();
+    assert!(read.program_versions.is_empty());
+    wire.program_versions = BTreeMap::from([("git".into(), vec!["2.45.1".into(), "2.9".into()])]);
+    let json = serde_json::to_vec(&wire).unwrap();
+    let back: WireCapabilities = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        back.into_capabilities(Zone::Lan).program_versions,
+        wire.program_versions
+    );
 }
 
 #[test]

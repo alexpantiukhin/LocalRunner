@@ -4,7 +4,7 @@ use common::harness::*;
 use lr_abstractions::MachineKind;
 use lr_core::{JobState, StepSpec, Zone};
 use lr_proto::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const NETWORK: &str = "[networks]\nhome = [\"10.0.0.0/24\"]\n";
 const POLICY: &str =
@@ -202,6 +202,31 @@ async fn the_first_variant_whose_filter_the_runner_matches_gives_the_steps() {
     hub.accepted().await;
     let assign = runner.assign().await;
     assert_eq!(assign.spec.steps, vec![step("linux-steps")]);
+}
+
+#[tokio::test]
+async fn a_variant_is_chosen_by_the_program_version_the_runner_declares() {
+    let h = Harness::start(POLICY);
+    let caps = WireCapabilities {
+        programs: BTreeSet::from(["tool".to_string()]),
+        program_versions: BTreeMap::from([("tool".to_string(), vec!["0.5.0".to_string()])]),
+        ..linux()
+    };
+    let mut runner = h.member_runner("other", "10.0.0.8", caps).await;
+    let mut hub = h.member_hub("hub", "dev", "10.0.0.5").await;
+    let by_program = |name: &str, wanted: &str| {
+        let mut v = variant(name, &[], name);
+        v.when.programs = vec![wanted.to_string()];
+        v
+    };
+    hub.send(&variant_order(
+        "a",
+        vec![by_program("new", "tool@0.6"), by_program("old", "tool@0.5")],
+    ))
+    .await;
+    hub.accepted().await;
+    let assign = runner.assign().await;
+    assert_eq!(assign.spec.steps, vec![step("old")]);
 }
 
 #[tokio::test]

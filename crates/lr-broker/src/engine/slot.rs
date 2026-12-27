@@ -105,6 +105,7 @@ fn virtual_caps(mem_mb: u64, cpu: u32) -> WireCapabilities {
         cpu,
         disk_mb: 0,
         programs: BTreeSet::new(),
+        program_versions: BTreeMap::new(),
         tags: BTreeSet::new(),
         max_job_timeout_s: None,
         services: BTreeMap::new(),

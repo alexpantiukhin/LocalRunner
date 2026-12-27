@@ -633,3 +633,137 @@ fn min_free_gb_is_a_known_cache_key() {
     let table: toml::Table = toml::from_str("[cache]\nmin_free_gb = 5\n").unwrap();
     assert!(lr_cli::runner_keys::unknown_keys(&table).is_empty());
 }
+
+fn versioned(name: &str) -> (common::TempDir, String, String) {
+    let dir = common::TempDir::new(name);
+    let file = if cfg!(windows) { "tool.exe" } else { "tool" };
+    let entry = |sub: &str| {
+        let sub = dir.path().join(sub);
+        std::fs::create_dir_all(&sub).unwrap();
+        let path = sub.join(file);
+        std::fs::write(&path, "").unwrap();
+        toml::Value::String(path.display().to_string()).to_string()
+    };
+    let (old, new) = (entry("old"), entry("new"));
+    (dir, old, new)
+}
+
+fn refused(text: &str) -> String {
+    RunnerConfig::parse(&with_path(text), None, "h", PathBuf::new(), HOST)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn several_versions_of_a_program_are_offered_in_their_order() {
+    let (_dir, old, new) = versioned("versions-offered");
+    let text = format!(
+        "[programs]\nplain = {{ version = \"2.45.1\", check = \"exit 0\" }}\n\
+         [[programs.tool]]\npath = {old}\nversion = \"0.5.0\"\n\
+         [[programs.tool]]\npath = {new}\nversion = \"0.6.0\"\n{}",
+        common::env_path_toml()
+    );
+    let mut c = parse(&text, None);
+    let problems = c.check_programs();
+    assert!(problems.is_empty(), "{problems:?}");
+    let caps = c.settings.capabilities(None);
+    assert_eq!(caps.program_versions["tool"], ["0.5.0", "0.6.0"]);
+    assert_eq!(caps.program_versions["plain"], ["2.45.1"]);
+    assert!(caps.programs.contains("tool"));
+}
+
+#[test]
+fn a_version_that_fails_its_check_is_not_offered() {
+    let (_dir, old, new) = versioned("versions-failed");
+    let text = format!(
+        "[[programs.tool]]\npath = {old}\nversion = \"0.5.0\"\ncheck = \"exit 3\"\n\
+         [[programs.tool]]\npath = {new}\nversion = \"0.6.0\"\n{}",
+        common::env_path_toml()
+    );
+    let mut c = parse(&text, None);
+    let problems = c.check_programs();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("program tool 0.5.0: "),
+        "{problems:?}"
+    );
+    let caps = c.settings.capabilities(None);
+    assert_eq!(caps.program_versions["tool"], ["0.6.0"]);
+    assert!(caps.programs.contains("tool"));
+    assert_eq!(
+        caps.programs_missing.iter().collect::<Vec<_>>(),
+        ["tool 0.5.0"]
+    );
+}
+
+#[test]
+fn wrong_program_entries_are_refused_by_name() {
+    let (_dir, old, new) = versioned("versions-refused");
+    let two = |a: &str, b: &str| format!("[[programs.tool]]\n{a}\n[[programs.tool]]\n{b}\n");
+    let full = |path: &str, v: &str| format!("path = {path}\nversion = \"{v}\"");
+    for bad in ["x", "1.2.3.4.5", "1.x", ""] {
+        let e = refused(&format!("[programs]\ntool = {{ version = \"{bad}\" }}\n"));
+        assert!(e.contains("tool") && e.contains("version"), "{bad}: {e}");
+    }
+    for name in ["a@1", "a>b", "a=b"] {
+        let e = refused(&format!("[programs]\n\"{name}\" = {{}}\n"));
+        assert!(e.contains(name), "{e}");
+    }
+    let e = refused(&two(&full(&old, "1"), "version = \"2\""));
+    assert!(e.contains("tool") && e.contains("path"), "{e}");
+    let e = refused(&two(&full(&old, "1"), &format!("path = {new}")));
+    assert!(e.contains("tool") && e.contains("version"), "{e}");
+    let e = refused(&two(&full(&old, "0.6"), &full(&new, "0.6.0")));
+    assert!(e.contains("twice"), "{e}");
+    let e = refused(&format!(
+        "[programs]\nother = {{ {} }}\n",
+        full(&old, "1").replace('\n', ", ")
+    ));
+    assert!(e.contains("other") && e.contains("tool"), "{e}");
+    let e = refused("[programs]\ntool = { path = \"tool\", version = \"1\" }\n");
+    assert!(e.contains("absolute"), "{e}");
+    let e = refused("[programs]\ntool = { verison = \"1\" }\n");
+    assert!(e.contains("verison"), "{e}");
+    let e = refused("[[programs.tool]]\nverison = \"1\"\n");
+    assert!(e.contains("verison"), "{e}");
+    let e = refused("[programs]\ntool = \"1\"\n");
+    assert!(e.contains("tool"), "{e}");
+    assert!(refused("[programs]\ntool = []\n").contains("tool"));
+}
+
+#[test]
+fn the_check_of_a_versioned_entry_finds_that_version_first() {
+    let dir = common::TempDir::new("versions-check");
+    let tool = |sub: &str, code: u8| {
+        let sub = dir.path().join(sub);
+        std::fs::create_dir_all(&sub).unwrap();
+        let (file, text) = if cfg!(windows) {
+            ("lrtool.cmd", format!("@exit /b {code}\r\n"))
+        } else {
+            ("lrtool", format!("#!/bin/sh\nexit {code}\n"))
+        };
+        let path = sub.join(file);
+        std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let (old, new) = (tool("old", 3), tool("new", 0));
+    let search = std::env::join_paths(
+        std::iter::once(old.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let text = format!(
+        "[programs]\nlrtool = {{ path = {}, version = \"2\", check = \"lrtool\" }}\n\
+         [env]\npath = {}\n",
+        toml::Value::String(new.display().to_string()),
+        toml::Value::String(search.into_string().unwrap()),
+    );
+    let mut c = parse(&text, None);
+    let problems = c.check_programs();
+    assert!(problems.is_empty(), "{problems:?}");
+}

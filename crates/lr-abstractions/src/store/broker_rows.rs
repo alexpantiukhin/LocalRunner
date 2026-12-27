@@ -499,6 +499,8 @@ pub struct RunnerRow {
     pub machine_name: String,
     /// Programs found and checked.
     pub programs: BTreeSet<String>,
+    /// Versions of the programs that declare one, in the order of the runner.
+    pub program_versions: BTreeMap<String, Vec<String>>,
     /// Platform labels.
     pub platforms: BTreeSet<String>,
     /// Tags.

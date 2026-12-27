@@ -116,6 +116,7 @@ pub(crate) fn row_of(name: &str, owner: &str, wire: &WireCapabilities, at: Times
         name: name.to_string(),
         machine_name: owner.to_string(),
         programs: wire.programs.clone(),
+        program_versions: wire.program_versions.clone(),
         platforms: wire.platforms.clone(),
         tags: wire.tags.clone(),
         max_timeout_s: wire.max_job_timeout_s,

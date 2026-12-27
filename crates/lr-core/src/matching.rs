@@ -1,4 +1,5 @@
 use crate::model::Zone;
+use crate::program::unmet;
 use crate::requirements::{MachineRef, Requirements};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -35,6 +36,9 @@ pub struct Capabilities {
     pub disk_mb: u64,
     /// Programs found (and checked) on the runner.
     pub programs: BTreeSet<String>,
+    /// Versions of the programs that declare one, in the order of the runner; a program
+    /// without versions is not a key.
+    pub program_versions: BTreeMap<String, Vec<String>>,
     /// Declared tags.
     pub tags: BTreeSet<String>,
     /// `max_job_timeout_s`; `None` means no ceiling.
@@ -87,10 +91,12 @@ pub enum MismatchReason {
         /// Free MB.
         available: u64,
     },
-    /// A program is missing.
+    /// A program is missing or no version of it fits.
     Program {
-        /// Program name.
+        /// The requirements on the program as written, comma separated.
         name: String,
+        /// The versions the runner has; `None` when it does not have the program at all.
+        versions: Option<Vec<String>>,
     },
     /// A tag is not declared.
     Tag {
@@ -178,7 +184,18 @@ impl fmt::Display for MismatchReason {
             Self::Disk { needed, available } => {
                 write!(f, "needs {needed} MB of disk, {available} free")
             }
-            Self::Program { name } => write!(f, "{name} not found"),
+            Self::Program {
+                name,
+                versions: None,
+            } => write!(f, "{name} not found"),
+            Self::Program {
+                name,
+                versions: Some(has),
+            } if has.is_empty() => write!(f, "needs {name}, runner has no version"),
+            Self::Program {
+                name,
+                versions: Some(has),
+            } => write!(f, "needs {name}, runner has {}", has.join(", ")),
             Self::Tag { name } => write!(f, "tag {name} is not declared"),
             Self::Timeout { needed, ceiling } => {
                 write!(
@@ -287,12 +304,9 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch
             available: caps.disk_mb,
         });
     }
-    for program in &req.programs {
-        if !caps.programs.contains(&program.name) {
-            reasons.push(MismatchReason::Program {
-                name: program.name.clone(),
-            });
-        }
+    let wanted = req.programs.iter().map(|p| p.name.as_str());
+    for (name, versions) in unmet(wanted, &caps.programs, &caps.program_versions) {
+        reasons.push(MismatchReason::Program { name, versions });
     }
     for tag in req.tags.union(&req.exclusive) {
         if !caps.tags.contains(tag) {
@@ -346,10 +360,15 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch
         }
     }
     if let Some(filters) = req.variant_gate.get(&caps.zone) {
-        if !filters
-            .iter()
-            .any(|w| w.fits(caps.zone, &caps.platforms, &caps.tags, &caps.programs))
-        {
+        if !filters.iter().any(|w| {
+            w.fits(
+                caps.zone,
+                &caps.platforms,
+                &caps.tags,
+                &caps.programs,
+                &caps.program_versions,
+            )
+        }) {
             reasons.push(MismatchReason::Variant { zone: caps.zone });
         }
     }

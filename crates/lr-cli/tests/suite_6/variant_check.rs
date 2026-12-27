@@ -12,6 +12,7 @@ fn linux_runner() -> RunnerFacts {
         platforms: set(&["linux"]),
         tags: set(&["cargo"]),
         programs: set(&["git"]),
+        program_versions: Default::default(),
     }
 }
 
@@ -77,6 +78,37 @@ fn disjoint_variants_that_all_have_a_runner_give_no_warning() {
         platforms: set(&["windows"]),
         tags: BTreeSet::new(),
         programs: BTreeSet::new(),
+        program_versions: Default::default(),
     };
     assert!(variant_warnings(&p, &[linux_runner(), windows]).is_empty());
+}
+
+#[test]
+fn the_versions_of_runner_toml_decide_whether_a_variant_matches_here() {
+    let dir = crate::common::TempDir::new("variant-versions");
+    let layout = lr_cli::paths::Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let runner = layout.runner_dir("r1");
+    std::fs::create_dir_all(&runner).unwrap();
+    std::fs::write(
+        runner.join("runner.toml"),
+        format!(
+            "mem_mb = 1024\ncpu = 1\n{}\n[programs]\ntool = {{ version = \"0.6.2\" }}\n",
+            crate::common::env_path_toml()
+        ),
+    )
+    .unwrap();
+    let facts = lr_cli::commands::variant_check::local_facts(&layout);
+    let warnings = |wanted: &str| {
+        let p = profile(&format!(
+            "[profile.p.variant.v]\ncommand = \"a\"\nwhen = {{ programs = [\"{wanted}\"] }}\n"
+        ));
+        variant_warnings(&p, &facts)
+    };
+    assert_eq!(facts.len(), 1);
+    assert!(
+        warnings("tool@0.6").is_empty(),
+        "{:?}",
+        warnings("tool@0.6")
+    );
+    assert!(!warnings("tool@0.7").is_empty());
 }

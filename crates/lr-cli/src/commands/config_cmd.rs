@@ -179,8 +179,12 @@ fn read(layout: &Layout, target: &Target) -> Result<(std::path::PathBuf, Option<
 pub fn get(layout: &Layout, target: &Target, key: &str) -> Result<String, String> {
     let (path, text) = read(layout, target)?;
     let text = text.unwrap_or_default();
-    if let Some(value) = ConfigDoc::parse(&text)?.get(key) {
+    let doc = ConfigDoc::parse(&text)?;
+    if let Some(value) = doc.get(key) {
         return Ok(value);
+    }
+    if let Some(refused) = doc.inside_program_list(key) {
+        return Err(refused);
     }
     let table = text
         .parse::<toml::Table>()
