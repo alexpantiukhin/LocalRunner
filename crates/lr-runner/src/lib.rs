@@ -42,6 +42,6 @@ pub use service_config::{
     Lifetime, Reuse, ServiceSpec, DEFAULT_READY_TIMEOUT_S, DEFAULT_RESTARTS, DEFAULT_STOP_TIMEOUT_S,
 };
 pub use settings::{
-    Retention, RunnerSettings, SettingsError, DEFAULT_LOST_KILL_S, MAX_HEARTBEAT_S, MAX_LOST_KILL_S,
+    ProgramEntry, Retention, RunnerSettings, SettingsError, DEFAULT_LOST_KILL_S, MAX_HEARTBEAT_S, MAX_LOST_KILL_S,
 };
 pub use source::{plan_source, SourcePlan, WorkspaceLayout};

@@ -63,6 +63,15 @@ fn with_tool_bins(path: &str, dir: &std::path::Path) -> String {
     out
 }
 
+/// One usable `[programs]` entry: a program that passed its lookup and check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramEntry {
+    /// The executable the owner named.
+    pub path: Option<PathBuf>,
+    /// The version the owner wrote.
+    pub version: Option<String>,
+}
+
 /// The owner's settings of one runner (`runner.toml`, spec 3.10) plus the machine facts the
 /// assembly detects (memory, CPU, disk, programs found, environment whitelist values).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +89,8 @@ pub struct RunnerSettings {
     pub tags: BTreeSet<String>,
     /// Programs found and checked.
     pub programs: BTreeSet<String>,
+    /// The usable entries of each program, in the order of `runner.toml`; set by the assembly.
+    pub program_entries: BTreeMap<String, Vec<ProgramEntry>>,
     /// Memory capacity in MB.
     pub mem_mb: u64,
     /// CPU capacity.
@@ -248,6 +259,7 @@ impl RunnerSettings {
             platforms: BTreeSet::new(),
             tags: BTreeSet::new(),
             programs: BTreeSet::new(),
+            program_entries: BTreeMap::new(),
             mem_mb: 0,
             cpu: 0,
             disk_mb: 0,
