@@ -1,6 +1,6 @@
 use super::records::plain;
 use super::value::parse_value;
-use toml_edit::{Decor, DocumentMut, Item, Key, Table, TableLike};
+use toml_edit::{Decor, DocumentMut, Item, Key, Table, TableLike, Value};
 
 const BOM: char = '\u{feff}';
 
