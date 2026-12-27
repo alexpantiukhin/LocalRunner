@@ -101,6 +101,7 @@ pub fn caps() -> WireCapabilities {
         version: None,
         enforce_limit: false,
         programs_missing: Default::default(),
+        program_versions: Default::default(),
     }
 }
 

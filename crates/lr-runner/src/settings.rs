@@ -416,6 +416,7 @@ impl RunnerSettings {
             cpu: self.cpu,
             disk_mb: self.disk_mb,
             programs: self.programs.clone(),
+            program_versions: Default::default(),
             tags: self.tags.clone(),
             max_job_timeout_s: self.max_job_timeout_s,
             services: self

@@ -1623,6 +1623,7 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         version: version.map(String::from),
         enforce_limit: false,
         programs_missing: Default::default(),
+        program_versions: Default::default(),
     };
     lr_proto::RunnerInfo {
         zone: None,

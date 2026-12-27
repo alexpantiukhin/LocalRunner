@@ -80,7 +80,7 @@ pub fn variant_warnings(profile: &Profile, runners: &[RunnerFacts]) -> Vec<Strin
         }
         let any = runners.iter().any(|r| {
             v.when
-                .matches(Zone::Local, &r.platforms, &r.tags, &r.programs, &r.name)
+                .matches(Zone::Local, &r.platforms, &r.tags, &r.programs, &Default::default(), &r.name)
         });
         if !any {
             out.push(format!(

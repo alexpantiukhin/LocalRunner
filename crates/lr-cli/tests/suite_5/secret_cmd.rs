@@ -374,6 +374,7 @@ fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
             version: None,
             enforce_limit: false,
             programs_missing: Default::default(),
+            program_versions: Default::default(),
         },
         last_seen: None,
         free_mem_mb: 0,

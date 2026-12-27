@@ -120,6 +120,10 @@ pub fn runner(name: &str, machine_name: &str) -> RunnerRow {
         name: name.to_string(),
         machine_name: machine_name.to_string(),
         programs: BTreeSet::from(["git".to_string()]),
+        program_versions: BTreeMap::from([(
+            "git".to_string(),
+            vec!["2.45.1".to_string(), "2.9".to_string()],
+        )]),
         platforms: BTreeSet::from(["linux".to_string()]),
         tags: BTreeSet::new(),
         max_timeout_s: Some(3600),

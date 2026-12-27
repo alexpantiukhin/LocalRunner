@@ -83,6 +83,10 @@ pub struct WireCapabilities {
     pub disk_mb: u64,
     /// Programs found and checked.
     pub programs: BTreeSet<String>,
+    /// Versions of the programs that declare one, in the order of the runner; absent from
+    /// runners of an earlier minor version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub program_versions: BTreeMap<String, Vec<String>>,
     /// Declared tags.
     pub tags: BTreeSet<String>,
     /// `max_job_timeout_s`, `None` for no ceiling.
@@ -158,6 +162,7 @@ impl From<&Capabilities> for WireCapabilities {
             cpu: c.cpu,
             disk_mb: c.disk_mb,
             programs: c.programs.clone(),
+            program_versions: c.program_versions.clone(),
             tags: c.tags.clone(),
             max_job_timeout_s: c.max_job_timeout_s,
             services: c
@@ -201,6 +206,7 @@ impl WireCapabilities {
             cpu: self.cpu,
             disk_mb: self.disk_mb,
             programs: self.programs,
+            program_versions: self.program_versions,
             tags: self.tags,
             max_job_timeout_s: self.max_job_timeout_s,
             services: self

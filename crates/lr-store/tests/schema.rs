@@ -670,8 +670,7 @@ async fn a_version_12_file_gets_the_cpu_quota_columns_and_keeps_its_jobs() {
     conn.execute_batch("PRAGMA user_version = 12;").unwrap();
     drop(conn);
     let store = SqliteBrokerStore::open(&path).unwrap();
-    assert_eq!(schema::BROKER.version, 13);
-    assert_eq!(version_of(&path), 13);
+    assert_eq!(version_of(&path), schema::BROKER.version);
     let record = store.job(&key).await.unwrap().unwrap();
     assert_eq!(record.job.cpu_held, None);
     assert_eq!(record.job.project, "owner/repo");
@@ -707,4 +706,29 @@ fn a_version_8_file_gets_the_environment_and_os_columns_of_its_runners() {
         "{runner_columns:?}"
     );
     assert!(path.with_file_name("broker.db.bak-8").is_file());
+}
+
+#[tokio::test]
+async fn a_version_13_file_gets_the_program_versions_column_of_its_runners() {
+    use lr_abstractions::BrokerStore;
+    let d = common::dir();
+    let path = d.path().join("broker.db");
+    SqliteBrokerStore::open(&path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         ALTER TABLE runner DROP COLUMN program_versions;
+         INSERT INTO runner (name, machine_name, programs, platforms, tags, cache_max_mb,
+             cache_used_mb, free_disk_mb, services, state)
+           VALUES ('r1', 'box', '[\"git\"]', '[]', '[]', 0, 0, 0, '{}', 'offline');
+         PRAGMA user_version = 13;",
+    )
+    .unwrap();
+    drop(conn);
+    let store = SqliteBrokerStore::open(&path).unwrap();
+    assert_eq!(version_of(&path), 14);
+    let runners = store.runners().await.unwrap();
+    assert_eq!(runners[0].name, "r1");
+    assert!(runners[0].program_versions.is_empty());
+    assert!(path.with_file_name("broker.db.bak-13").is_file());
 }

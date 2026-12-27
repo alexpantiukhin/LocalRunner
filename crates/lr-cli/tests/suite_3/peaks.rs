@@ -215,6 +215,7 @@ fn runners_list_shows_enforcement() {
         version: None,
         enforce_limit: false,
         programs_missing: Default::default(),
+        program_versions: Default::default(),
     };
     let runner = |name: &str, enforcement: Option<&str>| RunnerInfo {
         zone: None,

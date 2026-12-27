@@ -366,6 +366,10 @@ pub async fn runner_needs_machine_and_unique_name(store: &dyn BrokerStore) {
     update.cache_used_mb = 99;
     store.upsert_runner(update).await.unwrap();
     assert_eq!(store.runners().await.unwrap()[0].cache_used_mb, 99);
+    assert_eq!(
+        store.runners().await.unwrap()[0].program_versions,
+        runner("light", "box1").program_versions
+    );
     assert!(matches!(
         store.upsert_runner(runner("light", "box2")).await,
         Err(StoreError::Duplicate(_))

@@ -190,6 +190,7 @@ impl Engine {
                         &slot.wire.platforms,
                         &slot.wire.tags,
                         &slot.wire.programs,
+                        &slot.wire.program_versions,
                         &a.runner,
                     )
                 })

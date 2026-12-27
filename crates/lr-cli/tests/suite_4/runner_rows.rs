@@ -37,6 +37,7 @@ fn runner() -> RunnerInfo {
             version: Some(env!("CARGO_PKG_VERSION").into()),
             enforce_limit: true,
             programs_missing: BTreeSet::new(),
+            program_versions: Default::default(),
             environment: None,
             os: Some("Windows 11".into()),
             secrets: BTreeMap::from([

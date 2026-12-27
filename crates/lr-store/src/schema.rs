@@ -32,11 +32,12 @@ pub struct Schema {
 pub static BROKER: Schema = Schema {
     name: "broker.db",
     application_id: 0x4c52_4231,
-    version: 13,
+    version: 14,
     create: include_str!("sql/broker.sql"),
     migrations: &[
         broker_v2, broker_v3, broker_v4, broker_v5, broker_v6, broker_v7, broker_v8, broker_v9,
         broker_v10, broker_v11, broker_v12, broker_v13,
+        broker_v14,
     ],
 };
 
@@ -173,6 +174,15 @@ fn broker_v13(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         if !has_column(tx, "job", column)? {
             tx.execute_batch(&format!("ALTER TABLE job ADD COLUMN {column} {kind};"))?;
         }
+    }
+    Ok(())
+}
+
+fn broker_v14(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    if !has_column(tx, "runner", "program_versions")? {
+        tx.execute_batch(
+            "ALTER TABLE runner ADD COLUMN program_versions TEXT NOT NULL DEFAULT '{}';",
+        )?;
     }
     Ok(())
 }

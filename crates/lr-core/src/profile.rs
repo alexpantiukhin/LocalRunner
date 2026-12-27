@@ -109,6 +109,7 @@ impl VariantWhen {
         platforms: &BTreeSet<String>,
         tags: &BTreeSet<String>,
         programs: &BTreeSet<String>,
+        _versions: &BTreeMap<String, Vec<String>>,
     ) -> bool {
         let any = |wanted: &[String], have: &BTreeSet<String>| {
             wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
@@ -152,6 +153,7 @@ impl VariantWhen {
         platforms: &BTreeSet<String>,
         tags: &BTreeSet<String>,
         programs: &BTreeSet<String>,
+        _versions: &BTreeMap<String, Vec<String>>,
         runner: &str,
     ) -> bool {
         let any = |wanted: &[String], have: &BTreeSet<String>| {

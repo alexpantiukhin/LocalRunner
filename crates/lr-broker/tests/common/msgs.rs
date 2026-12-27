@@ -72,6 +72,7 @@ pub fn caps(platforms: &[&str], mem_mb: u64, cpu: u32) -> WireCapabilities {
         version: None,
         enforce_limit: false,
         programs_missing: Default::default(),
+        program_versions: Default::default(),
     }
 }
 
