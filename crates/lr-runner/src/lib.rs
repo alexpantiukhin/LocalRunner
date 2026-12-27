@@ -39,7 +39,7 @@ pub use hooks_config::{
     MAX_CLEANUP_TIMEOUT_S,
 };
 pub use prepare::secret_var;
-pub use program_path::find_in_path;
+pub use program_path::{find_in_job_path, find_in_path};
 pub use service_config::{
     Lifetime, Reuse, ServiceSpec, DEFAULT_READY_TIMEOUT_S, DEFAULT_RESTARTS, DEFAULT_STOP_TIMEOUT_S,
 };

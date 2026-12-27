@@ -6,6 +6,7 @@ use lr_broker::policy::HostResources;
 use lr_core::Version;
 use lr_runner::{ProgramEntry, RunnerSettings, SettingsError};
 
+use lr_runner::find_in_job_path;
 pub use lr_runner::find_in_path;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -430,6 +431,27 @@ fn declared(key: &str, value: Option<u64>, host: u64) -> Result<u64, SettingsErr
     }
 }
 
+/// The environment of the check of `spec`: that of jobs, and for a versioned entry with a path
+/// its directory first in `PATH`, as a job that gets this version has it.
+fn check_env(
+    spec: &ProgramSpec,
+    env: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let mut env = env.to_vec();
+    let dir = spec.path.as_deref().and_then(Path::parent);
+    let (Some(dir), Some(_)) = (dir, &spec.version) else {
+        return Ok(env);
+    };
+    if let Some((_, path)) = env.iter_mut().find(|(n, _)| n == "PATH") {
+        let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(path.as_str()));
+        *path = std::env::join_paths(dirs)
+            .map_err(|e| format!("the PATH of the check cannot be built: {e}"))?
+            .to_string_lossy()
+            .into_owned();
+    }
+    Ok(env)
+}
+
 fn check_program(
     name: &str,
     spec: &ProgramSpec,
@@ -444,7 +466,7 @@ fn check_program(
             return Err("not looked up: runner.toml has no [env] path, the PATH of jobs".into())
         }
         (None, Some(search)) => {
-            find_in_path(name, search).ok_or_else(|| "not found in PATH".to_string())?;
+            find_in_job_path(name, search, env).ok_or_else(|| "not found in PATH".to_string())?;
         }
     }
     let Some(check) = &spec.check else {
@@ -455,6 +477,7 @@ fn check_program(
             .unwrap_or(DEFAULT_CHECK_TIMEOUT_S)
             .max(1),
     );
+    let env = &check_env(spec, env)?;
     let os = lr_exec::os_env(env);
     let mut cmd = if cfg!(windows) {
         let shell = os
