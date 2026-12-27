@@ -28,8 +28,20 @@ impl Dirs {
         };
         let path = dir.join(file);
         std::fs::write(&path, "").unwrap();
+        executable(&path, true);
         path
     }
+}
+
+fn executable(path: &Path, yes: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if yes { 0o755 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, yes);
 }
 
 impl Drop for Dirs {
@@ -292,4 +304,47 @@ async fn an_added_dir_that_holds_the_declared_program_itself_is_no_shadow() {
     declare(&mut rig, "named", &[(Some(&named), None)]);
     let result = run(&rig, asking(&["tool", "named"])).await;
     assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chosen_file_that_cannot_be_executed_fails_the_job() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    executable(&tool, false);
+    let mut rig = Rig::new();
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    let result = run(&rig, asking(&["tool"])).await;
+    assert_eq!(result.state, JobState::Failed);
+    let detail = result.detail.unwrap();
+    assert!(detail.contains("not an executable file"), "{detail}");
+    assert!(rig.process.runs().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_executed_shadows_nothing() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    executable(&dirs.program("chosen", "named"), false);
+    let named = dirs.program("system", "named");
+    let mut rig = Rig::new();
+    rig.settings.path = Some(named.parent().unwrap().display().to_string());
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(None, None)]);
+    let result = run(&rig, asking(&["tool", "named"])).await;
+    assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
+}
+
+#[tokio::test]
+async fn an_added_dir_may_not_swap_what_env_path_gives_for_the_declared_path() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    let declared = dirs.program("chosen", "named");
+    let usual = dirs.program("system", "named");
+    let mut rig = Rig::new();
+    rig.settings.path = Some(usual.parent().unwrap().display().to_string());
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(Some(&declared), None)]);
+    shadowed(&rig, &["tool", "named"], [declared, usual]).await;
 }
