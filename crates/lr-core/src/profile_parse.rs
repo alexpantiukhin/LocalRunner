@@ -1,12 +1,12 @@
 use crate::error::ProfileError;
 use crate::key_order::KeyOrder;
 use crate::model::Zone;
-use crate::program::ProgramReq;
 use crate::profile::{
     single_step, PlatformOverride, Profile, ProfileVariant, Program, StepSpec, VariantWhen,
     ZoneSteps,
 };
 use crate::profile_args::{build_args, RawArg};
+use crate::program::ProgramReq;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

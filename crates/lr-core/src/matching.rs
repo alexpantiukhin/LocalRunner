@@ -360,18 +360,15 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch
         }
     }
     if let Some(filters) = req.variant_gate.get(&caps.zone) {
-        if !filters
-            .iter()
-            .any(|w| {
-                w.fits(
-                    caps.zone,
-                    &caps.platforms,
-                    &caps.tags,
-                    &caps.programs,
-                    &caps.program_versions,
-                )
-            })
-        {
+        if !filters.iter().any(|w| {
+            w.fits(
+                caps.zone,
+                &caps.platforms,
+                &caps.tags,
+                &caps.programs,
+                &caps.program_versions,
+            )
+        }) {
             reasons.push(MismatchReason::Variant { zone: caps.zone });
         }
     }

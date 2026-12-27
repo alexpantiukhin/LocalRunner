@@ -25,20 +25,47 @@ fn pick(wanted: &[&str], have: &[&str]) -> Option<usize> {
 fn requirements_parse_into_name_and_constraint() {
     for (text, name, constraint) in [
         ("git", "git", Constraint::Any),
-        ("test-budget@0.6", "test-budget", Constraint::Prefix(v("0.6"))),
-        ("test-budget>=0.6.1", "test-budget", Constraint::AtLeast(v("0.6.1"))),
+        (
+            "test-budget@0.6",
+            "test-budget",
+            Constraint::Prefix(v("0.6")),
+        ),
+        (
+            "test-budget>=0.6.1",
+            "test-budget",
+            Constraint::AtLeast(v("0.6.1")),
+        ),
         ("a@1.2.3.4", "a", Constraint::Prefix(v("1.2.3.4"))),
     ] {
         let parsed = r(text);
-        assert_eq!((parsed.name.as_str(), parsed.constraint), (name, constraint), "{text}");
+        assert_eq!(
+            (parsed.name.as_str(), parsed.constraint),
+            (name, constraint),
+            "{text}"
+        );
     }
 }
 
 #[test]
 fn invalid_requirements_are_refused() {
     for text in [
-        "", "@1", ">=1", "a@", "a>=", "a@1.", "a@.1", "a@1.2.3.4.5", "a@1.x", "a@+1", "a>1",
-        "a=1", "a<=1", "a@1@2", "a >=1", "a@ 1", "a@99999999999999999999",
+        "",
+        "@1",
+        ">=1",
+        "a@",
+        "a>=",
+        "a@1.",
+        "a@.1",
+        "a@1.2.3.4.5",
+        "a@1.x",
+        "a@+1",
+        "a>1",
+        "a=1",
+        "a<=1",
+        "a@1@2",
+        "a >=1",
+        "a@ 1",
+        "a@99999999999999999999",
     ] {
         assert!(ProgramReq::parse(text).is_err(), "{text:?}");
     }
@@ -87,10 +114,13 @@ fn two_requirements_on_one_program_need_one_version() {
 
 fn runner_with(versions: &[&str]) -> Capabilities {
     let mut c = caps();
+    c.zone = Zone::Local;
     c.programs = set(&["tool", "git"]);
     if !versions.is_empty() {
-        c.program_versions =
-            BTreeMap::from([("tool".into(), versions.iter().map(|s| s.to_string()).collect())]);
+        c.program_versions = BTreeMap::from([(
+            "tool".into(),
+            versions.iter().map(|s| s.to_string()).collect(),
+        )]);
     }
     c
 }
@@ -114,11 +144,7 @@ fn refusal(runner: &Capabilities, programs: &[&str]) -> String {
 #[test]
 fn a_runner_is_matched_by_the_versions_it_declares() {
     let runner = runner_with(&["0.5.0", "0.6.0"]);
-    for wanted in [
-        vec!["tool"],
-        vec!["tool@0.6"],
-        vec!["tool>=0.5.1", "git"],
-    ] {
+    for wanted in [vec!["tool"], vec!["tool@0.6"], vec!["tool>=0.5.1", "git"]] {
         assert!(satisfies(&runner, &needing(&wanted)).is_ok(), "{wanted:?}");
     }
 }
@@ -130,7 +156,10 @@ fn the_mismatch_names_the_requirement_and_the_versions_of_the_runner() {
         "needs tool@0.6, runner has 0.5.0"
     );
     assert_eq!(
-        refusal(&runner_with(&["0.5.0", "0.6.0"]), &["tool@0.5", "tool>=0.6"]),
+        refusal(
+            &runner_with(&["0.5.0", "0.6.0"]),
+            &["tool@0.5", "tool>=0.6"]
+        ),
         "needs tool@0.5, tool>=0.6, runner has 0.5.0, 0.6.0"
     );
     assert_eq!(
@@ -164,7 +193,12 @@ fn a_variant_filter_matches_by_version() {
             programs: wanted.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        let args = (&runner.platforms, &runner.tags, &runner.programs, &runner.program_versions);
+        let args = (
+            &runner.platforms,
+            &runner.tags,
+            &runner.programs,
+            &runner.program_versions,
+        );
         let fits = when.fits(Zone::Remote, args.0, args.1, args.2, args.3);
         assert_eq!(
             when.matches(Zone::Remote, args.0, args.1, args.2, args.3, "r"),
@@ -204,7 +238,9 @@ fn an_invalid_requirement_is_a_profile_error_naming_the_value() {
             "variant.a.when.programs",
         ),
     ] {
-        let err = parse_profiles(&format!("{base}{extra}")).unwrap_err().to_string();
+        let err = parse_profiles(&format!("{base}{extra}"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("tool@x") && err.contains(field), "{err}");
     }
 }

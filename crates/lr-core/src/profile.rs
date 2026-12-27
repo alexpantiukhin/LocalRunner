@@ -1,7 +1,7 @@
-use crate::program::meets;
 use crate::error::ProfileError;
 use crate::model::{StepState, Zone};
 use crate::profile_args::ArgSpec;
+use crate::program::meets;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

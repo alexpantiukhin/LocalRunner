@@ -628,13 +628,55 @@ fn a_variant_matches_when_every_key_has_one_of_its_values() {
     let p = &parse_profiles(VARIANTS).unwrap()[0];
     let w = &p.variants[0].when;
     let none = set(&[]);
-    assert!(w.matches(Zone::Remote, &set(&["linux"]), &none, &none, &Default::default(), "a"));
-    assert!(w.matches(Zone::Lan, &set(&["macos"]), &none, &none, &Default::default(), "a"));
-    assert!(!w.matches(Zone::Remote, &set(&["windows"]), &none, &none, &Default::default(), "a"));
-    assert!(!w.matches(Zone::Local, &set(&["linux"]), &none, &none, &Default::default(), "a"));
+    assert!(w.matches(
+        Zone::Remote,
+        &set(&["linux"]),
+        &none,
+        &none,
+        &Default::default(),
+        "a"
+    ));
+    assert!(w.matches(
+        Zone::Lan,
+        &set(&["macos"]),
+        &none,
+        &none,
+        &Default::default(),
+        "a"
+    ));
+    assert!(!w.matches(
+        Zone::Remote,
+        &set(&["windows"]),
+        &none,
+        &none,
+        &Default::default(),
+        "a"
+    ));
+    assert!(!w.matches(
+        Zone::Local,
+        &set(&["linux"]),
+        &none,
+        &none,
+        &Default::default(),
+        "a"
+    ));
     let w2 = &p.variants[1].when;
-    assert!(w2.matches(Zone::Remote, &set(&["windows"]), &none, &none, &Default::default(), "box"));
-    assert!(!w2.matches(Zone::Remote, &set(&["windows"]), &none, &none, &Default::default(), "other"));
+    assert!(w2.matches(
+        Zone::Remote,
+        &set(&["windows"]),
+        &none,
+        &none,
+        &Default::default(),
+        "box"
+    ));
+    assert!(!w2.matches(
+        Zone::Remote,
+        &set(&["windows"]),
+        &none,
+        &none,
+        &Default::default(),
+        "other"
+    ));
 }
 
 #[test]
