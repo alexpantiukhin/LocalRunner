@@ -23,10 +23,16 @@ fn with_extensions(name: &str, pathext: &str) -> Vec<String> {
 
 /// The file names Windows tries for `name`.
 fn windows_names(name: &str, pathext: &str) -> Vec<String> {
-    if Path::new(name).extension().is_none() {
-        with_extensions(name, pathext)
-    } else {
+    let listed = Path::new(name).extension().is_some_and(|own| {
+        pathext
+            .split(';')
+            .filter_map(|e| e.strip_prefix('.'))
+            .any(|e| own.eq_ignore_ascii_case(e))
+    });
+    if listed {
         vec![name.to_string()]
+    } else {
+        with_extensions(name, pathext)
     }
 }
 
@@ -77,13 +83,14 @@ fn by_program(programs: &[Program]) -> Vec<(Vec<&str>, Vec<ProgramReq>)> {
 
 /// The `PATH` of a job asking for `programs`: the directories of the chosen entries that have a
 /// path and a version, in the order asked, before `[env] path`; `None` when there are none.
-/// A chosen version without a path stays the file `[env] path` gives. The error says why the job cannot get what it asks for.
+/// No added directory may change the file of another requested name: what `[env] path` gives, or
+/// the declared path. The error says why the job cannot get what it asks for.
 pub(crate) fn job_path(
     settings: &RunnerSettings,
     programs: &[Program],
 ) -> Result<Option<String>, String> {
     let mut chosen: Vec<(String, &Path)> = Vec::new();
-    let mut pathless: Vec<String> = Vec::new();
+    let mut others: Vec<(String, Option<&Path>)> = Vec::new();
     for (texts, reqs) in by_program(programs) {
         let name = &reqs[0].name;
         let present = settings.programs.contains(name);
@@ -102,12 +109,11 @@ pub(crate) fn job_path(
             }
             .to_string());
         };
-        if let Some(entry) = entries.and_then(|e| e.get(index)) {
-            match (&entry.path, &entry.version) {
-                (Some(path), Some(_)) => chosen.push((name.clone(), path)),
-                (None, Some(_)) => pathless.push(name.clone()),
-                _ => {}
-            }
+        let entry = entries.and_then(|e| e.get(index));
+        let declared_path = entry.and_then(|e| e.path.as_deref());
+        match (declared_path, entry.and_then(|e| e.version.as_ref())) {
+            (Some(path), Some(_)) => chosen.push((name.clone(), path)),
+            _ => others.push((name.clone(), declared_path)),
         }
     }
     if chosen.is_empty() {
@@ -115,35 +121,37 @@ pub(crate) fn job_path(
     }
     let env = settings.base_env();
     let base = settings.path.as_deref().unwrap_or_default();
-    let mut expected: Vec<(String, PathBuf)> = pathless
-        .into_iter()
-        .filter_map(|name| {
-            let found = find_in_job_path(&name, base, &env)?;
-            Some((name, found))
-        })
-        .collect();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for dir in chosen.iter().filter_map(|(_, p)| p.parent()) {
         if !dirs.iter().any(|d| d == dir) {
             dirs.push(dir.to_path_buf());
         }
     }
+    let joined = |dirs: &[PathBuf]| {
+        std::env::join_paths(dirs)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| format!("the PATH of the job cannot be built: {e}"))
+    };
+    let added = joined(&dirs)?;
+    for (name, declared) in others {
+        let Some(found) = find_in_job_path(&name, &added, &env) else {
+            continue;
+        };
+        let usual = find_in_job_path(&name, base, &env);
+        let mut own = usual.as_deref().into_iter().chain(declared);
+        if own.clone().any(|p| same_path(p, &found)) {
+            continue;
+        }
+        if let Some(wanted) = own.next() {
+            return Err(shadowed(&name, &found, wanted));
+        }
+    }
     dirs.extend(std::env::split_paths(base));
-    let path = std::env::join_paths(dirs)
-        .map_err(|e| format!("the PATH of the job cannot be built: {e}"))?
-        .to_string_lossy()
-        .into_owned();
-    expected.extend(chosen.into_iter().map(|(n, p)| (n, p.to_path_buf())));
-    for (name, wanted) in &expected {
-        match find_in_job_path(name, &path, &env) {
+    let path = joined(&dirs)?;
+    for (name, wanted) in chosen {
+        match find_in_job_path(&name, &path, &env) {
             Some(found) if same_path(&found, wanted) => {}
-            Some(found) => {
-                return Err(format!(
-                    "program {name}: the PATH of the job finds {} before the chosen {}",
-                    found.display(),
-                    wanted.display()
-                ))
-            }
+            Some(found) => return Err(shadowed(&name, &found, wanted)),
             None => {
                 return Err(format!(
                     "program {name}: the chosen {} is not found by name in the PATH of the job",
@@ -153,6 +161,14 @@ pub(crate) fn job_path(
         }
     }
     Ok(Some(path))
+}
+
+fn shadowed(name: &str, found: &Path, wanted: &Path) -> String {
+    format!(
+        "program {name}: the PATH of the job finds {} before the chosen {}",
+        found.display(),
+        wanted.display()
+    )
 }
 
 /// Replaces the `PATH` of a job's environment when the job has one of its own.
