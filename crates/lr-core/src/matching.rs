@@ -1,4 +1,5 @@
 use crate::model::Zone;
+use crate::program::unmet;
 use crate::requirements::{MachineRef, Requirements};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -303,13 +304,9 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch
             available: caps.disk_mb,
         });
     }
-    for program in &req.programs {
-        if !caps.programs.contains(&program.name) {
-            reasons.push(MismatchReason::Program {
-                name: program.name.clone(),
-                versions: None,
-            });
-        }
+    let wanted = req.programs.iter().map(|p| p.name.as_str());
+    for (name, versions) in unmet(wanted, &caps.programs, &caps.program_versions) {
+        reasons.push(MismatchReason::Program { name, versions });
     }
     for tag in req.tags.union(&req.exclusive) {
         if !caps.tags.contains(tag) {

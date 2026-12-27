@@ -1,6 +1,7 @@
 use crate::error::ProfileError;
 use crate::key_order::KeyOrder;
 use crate::model::Zone;
+use crate::program::ProgramReq;
 use crate::profile::{
     single_step, PlatformOverride, Profile, ProfileVariant, Program, StepSpec, VariantWhen,
     ZoneSteps,
@@ -420,7 +421,11 @@ fn build_profile_variants(
             zones,
             os: w.os.unwrap_or_default(),
             tags: w.tags.unwrap_or_default(),
-            programs: w.programs.unwrap_or_default(),
+            programs: program_names(
+                profile,
+                &format!("{field}.when.programs"),
+                w.programs.unwrap_or_default(),
+            )?,
             runners: w.runner.unwrap_or_default(),
         };
         let (steps, from_command) = match (v.command, v.steps) {
@@ -592,12 +597,7 @@ fn build(
         mem_mb: needs.mem_mb,
         cpu: needs.cpu,
         disk_mb: needs.disk_mb,
-        programs: needs
-            .programs
-            .unwrap_or_default()
-            .into_iter()
-            .map(program)
-            .collect(),
+        programs: build_programs(&name, needs.programs.unwrap_or_default())?,
         tags: needs.tags.unwrap_or_default(),
         exclusive: needs.exclusive.unwrap_or_default(),
         cache: needs.cache.unwrap_or_default(),
@@ -705,6 +705,27 @@ fn steps_mismatch(variant: &str, who: &str, found: &[StepSpec], expected: &[Step
         list(found),
         list(expected)
     )
+}
+
+fn program_names(
+    profile: &str,
+    field: &str,
+    names: Vec<String>,
+) -> Result<Vec<String>, ProfileError> {
+    for name in &names {
+        ProgramReq::parse(name).map_err(|r| ProfileError::invalid(profile, field, r))?;
+    }
+    Ok(names)
+}
+
+fn build_programs(profile: &str, raw: Vec<RawProgram>) -> Result<Vec<Program>, ProfileError> {
+    let programs: Vec<Program> = raw.into_iter().map(program).collect();
+    program_names(
+        profile,
+        "programs",
+        programs.iter().map(|p| p.name.clone()).collect(),
+    )?;
+    Ok(programs)
 }
 
 fn program(raw: RawProgram) -> Program {
