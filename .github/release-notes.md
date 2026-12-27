@@ -1,7 +1,5 @@
-**Breaking:** job output masks only the values of declared secrets. Nothing is guessed from field names or value shapes any more, so a secret that a job prints without declaring it is visible, and `[redact] fields` no longer applies to job output. Declare everything secret as a secret; values of `[job_env]` are not masked.
+**New:** a profile can ask for a program version: `name@0.6` (any 0.6.x), `name>=0.6`, or just `name` (the first one the runner lists). A runner registers a version for a program, or several `path` + `version` entries, and the chosen one is put first in the job `PATH`. Set them in `runner.toml` or with `localrunner config set`; `runners`, the dashboard and refusal reasons show the versions.
 
-**New:** `explain` and `history show` say why a runner restarted under a job (a stop request, a reboot or unknown); step output written in the Windows OEM code page is readable; `doctor` run with `sudo` or elevated checks the installation of its owner, job hooks included.
+**Changed:** a job asking for a program its runner no longer declares is refused at start; on Unix a file without the execute permission is not counted as a found program.
 
-**Changed:** `profile check` prints one line per profile (the full report: a profile name or `--verbose`); the `upgrade` plan is short lines that follow its flags; a silent `plugin list` of an agent is given up after 15 s with the manual commands; the dashboard reads history much faster, marks a slow broker in a place of its own and greys old rows; `doctor` no longer warns about queue waiting lines; the proot warning is one line.
-
-**Upgrade:** the protocol is unchanged, so 0.36.0 machines keep working next to 0.37.0 ones. Update the plugin of your agent to 0.37.0.
+**Upgrade:** the protocol is unchanged, so 0.37.0 machines keep working next to 0.38.0 ones. Version requirements need the hub, the broker and the runner on 0.38.0; an older broker refuses such an order. The broker database moves to schema 14: a 0.37.0 broker does not open it, a rollback needs `broker.db.bak-13`. Update the plugin of your agent to 0.38.0.
