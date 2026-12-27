@@ -4,6 +4,7 @@ use crate::hooks_config::CleanupOn;
 use crate::prepare::{
     apply_job_home, apply_job_temp, job_env, job_temp, resolve_commands, step_secrets, Prepared,
 };
+use crate::program_path::{apply_job_path, job_path};
 use crate::run::run_phases;
 use lr_abstractions::{stop_signal, Level, Stop, StoreError};
 use lr_core::{JobId, JobState, StepState};
@@ -357,7 +358,15 @@ async fn execute(shared: &Shared, a: Assign, signal: lr_abstractions::StopSignal
         );
     }
     let mut held = Vec::new();
-    let f = match step_secrets(shared, &a.spec).await {
+    let (path, refused) = match job_path(&shared.job_settings(), &a.spec.requirements.programs) {
+        Ok(path) => (path, None),
+        Err(detail) => (None, Some(Final::failed(detail))),
+    };
+    let admitted = match refused {
+        Some(f) => Err(f),
+        None => step_secrets(shared, &a.spec).await,
+    };
+    let f = match admitted {
         Err(f) => {
             skip_steps(shared, &job, &a.spec.steps, 0).await;
             f
@@ -372,6 +381,7 @@ async fn execute(shared: &Shared, a: Assign, signal: lr_abstractions::StopSignal
                 }
                 Ok(()) => {
                     let mut env = job_env(shared, &job);
+                    apply_job_path(&mut env, path.as_deref());
                     let temp = job_temp(shared, &job);
                     apply_job_temp(&mut env, &temp);
                     if shared.job_settings().job_home {
@@ -410,7 +420,8 @@ async fn execute(shared: &Shared, a: Assign, signal: lr_abstractions::StopSignal
         },
         None => f,
     };
-    crate::hooks::run_cleanup(shared, &job, CleanupOn::of(f.state, f.reason.as_ref())).await;
+    let how = CleanupOn::of(f.state, f.reason.as_ref());
+    crate::hooks::run_cleanup(shared, &job, how, path.as_deref()).await;
     if f.reason == Some(ReasonCode::DiskInsufficient) {
         shared.sweep_after_disk_failure().await;
     }

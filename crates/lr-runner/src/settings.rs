@@ -428,7 +428,16 @@ impl RunnerSettings {
             cpu: self.cpu,
             disk_mb: self.disk_mb,
             programs: self.programs.clone(),
-            program_versions: Default::default(),
+            program_versions: self
+                .program_entries
+                .iter()
+                .map(|(name, entries)| {
+                    let versions: Vec<String> =
+                        entries.iter().filter_map(|e| e.version.clone()).collect();
+                    (name.clone(), versions)
+                })
+                .filter(|(_, versions)| !versions.is_empty())
+                .collect(),
             tags: self.tags.clone(),
             max_job_timeout_s: self.max_job_timeout_s,
             services: self

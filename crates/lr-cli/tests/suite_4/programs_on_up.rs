@@ -2,9 +2,9 @@ use crate::common::hub_events::{until_hub, HANG};
 use crate::common::TempDir;
 use lr_cli::commands::jobs::hub;
 use lr_cli::commands::view::{known_brokers, read};
-use lr_core::JobState;
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners};
+use lr_core::JobState;
 use lr_proto::{CliReply, CliRequest, ReadReply, ReadRequest, SubmitRequest};
 use std::collections::BTreeSet;
 

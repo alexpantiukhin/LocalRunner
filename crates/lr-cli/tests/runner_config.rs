@@ -683,7 +683,10 @@ fn a_version_that_fails_its_check_is_not_offered() {
     let mut c = parse(&text, None);
     let problems = c.check_programs();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].starts_with("program tool 0.5.0: "), "{problems:?}");
+    assert!(
+        problems[0].starts_with("program tool 0.5.0: "),
+        "{problems:?}"
+    );
     let caps = c.settings.capabilities(None);
     assert_eq!(caps.program_versions["tool"], ["0.6.0"]);
     assert!(caps.programs.contains("tool"));
@@ -712,7 +715,10 @@ fn wrong_program_entries_are_refused_by_name() {
     assert!(e.contains("tool") && e.contains("version"), "{e}");
     let e = refused(&two(&full(&old, "0.6"), &full(&new, "0.6.0")));
     assert!(e.contains("twice"), "{e}");
-    let e = refused(&format!("[programs]\nother = {{ {} }}\n", full(&old, "1").replace('\n', ", ")));
+    let e = refused(&format!(
+        "[programs]\nother = {{ {} }}\n",
+        full(&old, "1").replace('\n', ", ")
+    ));
     assert!(e.contains("other") && e.contains("tool"), "{e}");
     let e = refused("[programs]\ntool = { path = \"tool\", version = \"1\" }\n");
     assert!(e.contains("absolute"), "{e}");

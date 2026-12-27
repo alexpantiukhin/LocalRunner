@@ -192,7 +192,11 @@ async fn a_dir_that_shadows_another_program_fails_the_job_naming_both() {
 #[tokio::test]
 async fn the_runner_announces_the_versions_of_its_entries() {
     let mut rig = Rig::new();
-    declare(&mut rig, "tool", &[(None, Some("0.5.0")), (None, Some("0.6.0"))]);
+    declare(
+        &mut rig,
+        "tool",
+        &[(None, Some("0.5.0")), (None, Some("0.6.0"))],
+    );
     declare(&mut rig, "plain", &[(None, None)]);
     let caps = rig.settings.capabilities(None);
     assert_eq!(caps.program_versions.len(), 1);

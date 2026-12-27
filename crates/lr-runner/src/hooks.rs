@@ -2,6 +2,7 @@ use crate::agent::Shared;
 use crate::hooks_config::{apply_owner_env, CleanupHook, CleanupOn};
 use crate::output::Forward;
 use crate::prepare::{job_env, job_label};
+use crate::program_path::apply_job_path;
 use lr_abstractions::{
     stop_signal, JobEvent, JobOutput, JobSpec, JobStep, Level, OutputStream, DEFAULT_CANCEL_GRACE,
 };
@@ -78,13 +79,14 @@ async fn run_hook(shared: &Shared, job: &JobId, hook: &CleanupHook, vars: &[(Str
 
 /// Runs the `[[cleanup]]` hooks that apply to `how` the job ended, one after another, each as
 /// a short job of its own; a failing hook only logs a warning and never changes the result.
-pub(crate) async fn run_cleanup(shared: &Shared, job: &JobId, how: CleanupOn) {
+pub(crate) async fn run_cleanup(shared: &Shared, job: &JobId, how: CleanupOn, path: Option<&str>) {
     let settings = shared.job_settings();
     let hooks = &settings.cleanup;
     if hooks.iter().all(|h| !h.on.contains(&how)) {
         return;
     }
     let mut vars = job_env(shared, job);
+    apply_job_path(&mut vars, path);
     if !vars.iter().any(|(n, _)| n == "LOCALRUNNER_JOB_LABEL") {
         vars.push(("LOCALRUNNER_JOB_LABEL".to_string(), job_label(job)));
     }
