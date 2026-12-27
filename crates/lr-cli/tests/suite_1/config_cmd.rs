@@ -1119,7 +1119,11 @@ async fn a_list_of_entries_is_read_and_replaced_only_as_a_whole() {
     ] {
         assert!(refused.contains("as a whole"), "{refused}");
     }
-    let r = apply(&layout, set(r1(), "programs.tool", &format!("[{}]", at("0.7")))).await;
+    let r = apply(
+        &layout,
+        set(r1(), "programs.tool", &format!("[{}]", at("0.7"))),
+    )
+    .await;
     assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
     let shown = get(&layout, &r1(), "programs.tool").unwrap();
     assert!(shown.contains("0.7") && !shown.contains("0.5"), "{shown}");

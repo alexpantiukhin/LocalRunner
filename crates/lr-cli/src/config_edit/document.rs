@@ -134,8 +134,8 @@ impl ConfigDoc {
             return Err(refused);
         }
         let program_entry = path.len() == 2 && path[0] == "programs";
-        let force_string =
-            force_string || matches!(path.as_slice(), [s, _, k] if s == "programs" && k == "version");
+        let force_string = force_string
+            || matches!(path.as_slice(), [s, _, k] if s == "programs" && k == "version");
         let (last, parents) = path
             .split_last()
             .ok_or_else(|| format!("empty key `{key}`"))?;

@@ -344,8 +344,13 @@ fn versioned() -> RunnerInfo {
 
 #[test]
 fn the_programs_row_shows_the_versions_in_the_order_of_the_runner() {
-    let programs = &row(&runner_rows(&versioned(), &[]), "programs").value.clone();
-    assert!(programs.starts_with("git; tool 0.5.0, 0.6.0 ("), "{programs}");
+    let programs = &row(&runner_rows(&versioned(), &[]), "programs")
+        .value
+        .clone();
+    assert!(
+        programs.starts_with("git; tool 0.5.0, 0.6.0 ("),
+        "{programs}"
+    );
 }
 
 #[test]

@@ -105,6 +105,10 @@ fn the_versions_of_runner_toml_decide_whether_a_variant_matches_here() {
         variant_warnings(&p, &facts)
     };
     assert_eq!(facts.len(), 1);
-    assert!(warnings("tool@0.6").is_empty(), "{:?}", warnings("tool@0.6"));
+    assert!(
+        warnings("tool@0.6").is_empty(),
+        "{:?}",
+        warnings("tool@0.6")
+    );
     assert!(!warnings("tool@0.7").is_empty());
 }
