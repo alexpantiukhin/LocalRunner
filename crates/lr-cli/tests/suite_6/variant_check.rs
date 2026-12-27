@@ -12,6 +12,7 @@ fn linux_runner() -> RunnerFacts {
         platforms: set(&["linux"]),
         tags: set(&["cargo"]),
         programs: set(&["git"]),
+        program_versions: Default::default(),
     }
 }
 
@@ -77,6 +78,7 @@ fn disjoint_variants_that_all_have_a_runner_give_no_warning() {
         platforms: set(&["windows"]),
         tags: BTreeSet::new(),
         programs: BTreeSet::new(),
+        program_versions: Default::default(),
     };
     assert!(variant_warnings(&p, &[linux_runner(), windows]).is_empty());
 }

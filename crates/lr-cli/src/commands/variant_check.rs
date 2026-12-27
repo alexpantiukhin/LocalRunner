@@ -2,7 +2,7 @@
 
 use crate::paths::Layout;
 use lr_core::{Profile, Zone};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a runner of this installation declares, as far as variant filters look at it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct RunnerFacts {
     pub tags: BTreeSet<String>,
     /// The programs its `runner.toml` declares.
     pub programs: BTreeSet<String>,
+    /// The versions `runner.toml` states, in the order of its entries.
+    pub program_versions: BTreeMap<String, Vec<String>>,
 }
 
 /// The runners of this installation with what they declare; one whose file does not read is
@@ -40,6 +42,15 @@ pub fn local_facts(layout: &Layout) -> Vec<RunnerFacts> {
                 platforms: cfg.settings.platforms.clone(),
                 tags: cfg.settings.tags.clone(),
                 programs: cfg.programs.keys().cloned().collect(),
+                program_versions: cfg
+                    .programs
+                    .iter()
+                    .map(|(name, specs)| {
+                        let versions = specs.iter().filter_map(|s| s.version.clone());
+                        (name.clone(), versions.collect())
+                    })
+                    .filter(|(_, versions): &(String, Vec<String>)| !versions.is_empty())
+                    .collect(),
             })
         })
         .collect()
@@ -84,7 +95,7 @@ pub fn variant_warnings(profile: &Profile, runners: &[RunnerFacts]) -> Vec<Strin
                 &r.platforms,
                 &r.tags,
                 &r.programs,
-                &Default::default(),
+                &r.program_versions,
                 &r.name,
             )
         });

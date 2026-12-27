@@ -17,6 +17,10 @@ fn split_key(key: &str) -> Result<Vec<String>, String> {
     Ok(keys.iter().map(|k| k.get().to_string()).collect())
 }
 
+fn is_list(item: &Item) -> bool {
+    item.is_array_of_tables() || item.as_value().is_some_and(|v| v.is_array())
+}
+
 fn find<'a>(table: &'a dyn TableLike, path: &[String]) -> Option<&'a Item> {
     let (first, rest) = path.split_first()?;
     let item = table.get(first)?;
@@ -99,6 +103,21 @@ impl ConfigDoc {
         &mut self.doc
     }
 
+    /// Why `key` cannot be read or changed: it lies inside a list of program entries, which
+    /// is read and replaced only as a whole.
+    pub(crate) fn inside_program_list(&self, key: &str) -> Option<String> {
+        let path = split_key(key).ok()?;
+        let [section, name, _, ..] = path.as_slice() else {
+            return None;
+        };
+        let item = find(self.doc.as_table(), &path[..2])?;
+        (section == "programs" && is_list(item)).then(|| {
+            format!(
+                "`programs.{name}` is a list of entries: it is read and replaced only as a whole (`programs.{name}`)"
+            )
+        })
+    }
+
     /// The TOML text of the value at the dotted `key`, or `None` when absent or not a value.
     pub fn get(&self, key: &str) -> Option<String> {
         let path = split_key(key).ok()?;
@@ -111,6 +130,12 @@ impl ConfigDoc {
     /// Sets the value at the dotted `key`, creating missing tables.
     pub fn set(&mut self, key: &str, value: &str, force_string: bool) -> Result<(), String> {
         let path = split_key(key)?;
+        if let Some(refused) = self.inside_program_list(key) {
+            return Err(refused);
+        }
+        let program_entry = path.len() == 2 && path[0] == "programs";
+        let force_string =
+            force_string || matches!(path.as_slice(), [s, _, k] if s == "programs" && k == "version");
         let (last, parents) = path
             .split_last()
             .ok_or_else(|| format!("empty key `{key}`"))?;
@@ -125,6 +150,15 @@ impl ConfigDoc {
                 .get_mut(segment)
                 .and_then(Item::as_table_like_mut)
                 .ok_or_else(|| format!("`{segment}` in `{key}` is not a table"))?;
+        }
+        if program_entry {
+            let whole = value.trim().parse::<Value>().ok();
+            let list = table.get(last).is_some_and(Item::is_array_of_tables);
+            if let Some(new) = whole.filter(|v| v.is_array() || (list && v.is_inline_table())) {
+                table.remove(last);
+                table.insert(last, Item::Value(new));
+                return Ok(());
+            }
         }
         if table.get(last).is_some_and(|i| !i.is_value()) {
             return Err(format!("`{key}` is a table, not a value"));
@@ -150,6 +184,9 @@ impl ConfigDoc {
     /// Removes the key and the tables it leaves empty, except a table with a comment of its own. True when something was removed.
     pub fn unset(&mut self, key: &str) -> Result<bool, String> {
         let path = split_key(key)?;
+        if let Some(refused) = self.inside_program_list(key) {
+            return Err(refused);
+        }
         Ok(remove(self.doc.as_table_mut(), &path))
     }
 }
