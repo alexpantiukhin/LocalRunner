@@ -21,6 +21,15 @@ fn with_extensions(name: &str, pathext: &str) -> Vec<String> {
         .collect()
 }
 
+/// The file names Windows tries for `name`.
+fn windows_names(name: &str, pathext: &str) -> Vec<String> {
+    if Path::new(name).extension().is_none() {
+        with_extensions(name, pathext)
+    } else {
+        vec![name.to_string()]
+    }
+}
+
 /// Where `name` would be found in `search` (a `PATH` value).
 pub fn find_in_path(name: &str, search: &str) -> Option<PathBuf> {
     find_in_job_path(name, search, &[])
@@ -28,8 +37,8 @@ pub fn find_in_path(name: &str, search: &str) -> Option<PathBuf> {
 
 /// [`find_in_path`] as a job with the environment `env` finds it: on Windows with its `PATHEXT`.
 pub fn find_in_job_path(name: &str, search: &str, env: &[(String, String)]) -> Option<PathBuf> {
-    let names = if cfg!(windows) && Path::new(name).extension().is_none() {
-        with_extensions(name, &pathext_of(env))
+    let names = if cfg!(windows) {
+        windows_names(name, &pathext_of(env))
     } else {
         vec![name.to_string()]
     };
@@ -170,5 +179,12 @@ mod tests {
             with_extensions("tool", ".LRX;;.CMD"),
             ["tool.lrx", "tool.cmd"]
         );
+    }
+
+    #[test]
+    fn a_dot_in_a_name_is_an_extension_only_when_pathext_lists_it() {
+        assert_eq!(windows_names("tool.v2", ".EXE"), ["tool.v2.exe"]);
+        assert_eq!(windows_names("tool.Exe", ".CMD;.EXE"), ["tool.Exe"]);
+        assert_eq!(windows_names("tool", ".EXE"), ["tool.exe"]);
     }
 }

@@ -245,3 +245,51 @@ async fn names_resolve_with_the_pathext_of_the_job_environment() {
     let result = run(&rig, asking(&["tool"])).await;
     assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
 }
+
+async fn shadowed(rig: &Rig, programs: &[&str], paths: [PathBuf; 2]) {
+    let result = run(rig, asking(programs)).await;
+    assert_eq!(result.state, JobState::Failed);
+    let detail = result.detail.unwrap().to_lowercase();
+    for path in paths {
+        let path = path.display().to_string().to_lowercase();
+        assert!(detail.contains(&path), "{detail}");
+    }
+    assert!(rig.process.runs().is_empty());
+}
+
+#[tokio::test]
+async fn a_dir_that_shadows_a_program_without_a_version_fails_the_job() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    let shadow = dirs.program("chosen", "named");
+    let named = dirs.program("system", "named");
+    let mut rig = Rig::new();
+    rig.settings.path = Some(named.parent().unwrap().display().to_string());
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(None, None)]);
+    shadowed(&rig, &["tool", "named"], [shadow, named]).await;
+}
+
+#[tokio::test]
+async fn a_dir_that_shadows_the_declared_path_of_a_program_fails_the_job() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    let shadow = dirs.program("chosen", "named");
+    let named = dirs.program("elsewhere", "named");
+    let mut rig = Rig::new();
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(Some(&named), None)]);
+    shadowed(&rig, &["tool", "named"], [shadow, named]).await;
+}
+
+#[tokio::test]
+async fn an_added_dir_that_holds_the_declared_program_itself_is_no_shadow() {
+    let dirs = Dirs::new();
+    let tool = dirs.program("chosen", "tool");
+    let named = dirs.program("chosen", "named");
+    let mut rig = Rig::new();
+    declare(&mut rig, "tool", &[(Some(&tool), Some("1"))]);
+    declare(&mut rig, "named", &[(Some(&named), None)]);
+    let result = run(&rig, asking(&["tool", "named"])).await;
+    assert_eq!(result.state, JobState::Passed, "{:?}", result.detail);
+}
