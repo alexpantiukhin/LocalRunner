@@ -528,7 +528,7 @@ pub fn add_advice(
     let command = add_command(os, exe, name, dir, ttl_s, flags, other);
     match other.and_then(|o| o.copy.as_ref().map(|c| (&o.user, c))) {
         Some((user, copy)) => format!(
-            "first update {}, the copy of {user}, which cannot run {}, then run: {command}",
+            "first update {}, the copy of {user}, which may be unable to run {}, then run: {command}",
             copy.display(),
             exe.display()
         ),
@@ -548,14 +548,34 @@ pub struct Access {
 }
 
 /// Whether the user `uid` can certainly run the binary whose path has the components `path`
-/// (the file and every directory above it).
+/// (the file and every directory above it). The groups of the user are not looked up, so a
+/// file of another user needs both the group and the other execute bit, and no list.
 pub fn certainly_runs(uid: u32, path: &[Access]) -> bool {
-    path.iter()
-        .all(|a| a.mode & if a.owner == uid { 0o100 } else { 0o001 } != 0)
+    path.iter().all(|a| {
+        let needed = if a.owner == uid { 0o100 } else { 0o011 };
+        !a.acl && a.mode & needed == needed
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn has_access_list(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    let name = b"system.posix_acl_access\0";
+    let size =
+        unsafe { libc::getxattr(path.as_ptr(), name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    size >= 0
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn has_access_list(_path: &Path) -> bool {
+    false
 }
 
 /// The user, other than the one of this process, that owns the hook files of the runner
-/// directory `dir`, with their own copy of `localrunner` when they cannot run `exe`: the one the
+/// directory `dir`, with their own copy of `localrunner` unless they certainly run `exe`: the one the
 /// hooks call (`hooks_exe`), else the one in their home. `None` on Windows.
 #[cfg(unix)]
 pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
@@ -569,10 +589,19 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         return None;
     }
     let (user, home) = lr_net::account_of_uid(uid)?;
-    let runs = exe.ancestors().all(|path| match std::fs::metadata(path) {
-        Ok(m) => m.mode() & if m.uid() == uid { 0o100 } else { 0o001 } != 0,
-        Err(_) => path.as_os_str().is_empty(),
-    });
+    let chain: Option<Vec<Access>> = exe
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            let m = std::fs::metadata(path).ok()?;
+            Some(Access {
+                owner: m.uid(),
+                mode: m.mode(),
+                acl: has_access_list(path),
+            })
+        })
+        .collect();
+    let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
     let copy = (!runs).then(|| {
         hooks_exe
             .filter(|h| *h != exe)

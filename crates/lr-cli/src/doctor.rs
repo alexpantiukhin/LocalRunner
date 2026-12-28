@@ -1194,8 +1194,8 @@ fn hook_findings(
 
 /// The hook checks of the unmanaged runners stored in the `broker.db` of the broker of `layout`,
 /// for a node whose hub does not answer. With administrator rights (`elevated`) on a node with a
-/// broker service, an installation without a role checks the database of the service, and when
-/// there is nothing to check a line says why.
+/// broker service, the database of the service is checked too, also for an installation without a
+/// role or with a broker of its own, and when there is nothing to check a line says why.
 pub fn hub_silent_checks(
     layout: &Layout,
     services: &dyn NodeServices,
@@ -1203,12 +1203,39 @@ pub fn hub_silent_checks(
     elevated: bool,
 ) -> Vec<Check> {
     let node = elevated && services.broker_installed();
-    let Some(root) = hooks_root(layout, services).or_else(|| node.then(|| services.broker_root()))
-    else {
-        return Vec::new();
-    };
-    let summary = |status, detail: String| vec![check("unmanaged runners", status, detail)];
-    let found = match from_db(&root) {
+    let own = hooks_root(layout, services);
+    let service = node.then(|| services.broker_root());
+    let mut out = Vec::new();
+    if let Some(root) = &own {
+        out.extend(database_checks(root, facts, facts.flags(), elevated));
+    }
+    if let Some(root) = &service {
+        if own.as_ref() != Some(root) {
+            let flags = HookFlags::default();
+            out.extend(database_checks(root, facts, flags, elevated));
+        }
+        if out.is_empty() {
+            let db = root.join("broker.db");
+            let detail = match db.exists() {
+                true => format!("none registered in {}", db.display()),
+                false => format!("none to check: no broker.db in {}", root.display()),
+            };
+            out.push(check("unmanaged runners", Status::Ok, detail));
+        }
+    }
+    out
+}
+
+/// The hook checks of the registrations of the `broker.db` in `root`; `flags` are the directory
+/// flags of a runner whose hooks tell none.
+fn database_checks(
+    root: &Path,
+    facts: &dyn HookFacts,
+    flags: HookFlags,
+    elevated: bool,
+) -> Vec<Check> {
+    let found = match from_db(root) {
+        Ok(found) => found,
         Err(why) => {
             let next = match elevated {
                 true => "check that file",
@@ -1216,34 +1243,19 @@ pub fn hub_silent_checks(
                     "run `localrunner doctor` as an administrator (`localrunner doctor --elevate`)"
                 }
             };
-            return summary(
+            return vec![check(
+                "unmanaged runners",
                 Status::Warn,
                 format!("the job hooks of unmanaged runners were not checked ({why}); {next}"),
-            );
+            )];
         }
-        Ok(found) if found.is_empty() && node => {
-            let db = root.join("broker.db");
-            let detail = match db.exists() {
-                true => format!("none registered in {}", db.display()),
-                false => format!("none to check: no broker.db in {}", root.display()),
-            };
-            return summary(Status::Ok, detail);
-        }
-        Ok(found) => found,
     };
     let mut out = Vec::new();
     for r in found {
         let label = format!("unmanaged runner {}", r.name);
         let dir = Path::new(&r.dir);
         let read = |path: &Path| facts.read(path);
-        let review = review_hooks(
-            facts.os(),
-            dir,
-            &facts.exe(),
-            &r.name,
-            &facts.flags(),
-            &read,
-        );
+        let review = review_hooks(facts.os(), dir, &facts.exe(), &r.name, &flags, &read);
         let other = facts.other_owner(dir, hooks_binary(&review.state));
         let fix = add_advice(
             facts.os(),
@@ -1277,7 +1289,8 @@ fn hooks_binary(state: &HookState) -> Option<&Path> {
 
 /// The checks of what the hub listed; `listed` is `None` when no hub answered and `Err` when
 /// the hub did not list the runners. With administrator rights (`elevated`) the database of the
-/// broker service is also checked when the hub lists no broker of this node.
+/// broker service is also checked when the hub lists no broker of this node, or when the listed
+/// one is a broker of this installation beside the service.
 pub async fn hub_runner_checks(
     layout: &Layout,
     services: &dyn NodeServices,
@@ -1289,22 +1302,28 @@ pub async fn hub_runner_checks(
         None => hub_silent_checks(layout, services, facts, elevated),
         Some(Err(why)) => {
             let mut found = hub_silent_checks(layout, services, facts, elevated);
-            if found.is_empty() {
-                found.push(check(
-                    "unmanaged runners",
-                    Status::Warn,
-                    format!(
-                        "the job hooks of unmanaged runners were not checked: the hub did not list the runners ({why})"
-                    ),
-                ));
-            }
+            let lost = match found.is_empty() {
+                true => "the job hooks of unmanaged runners were not checked: ",
+                false => "",
+            };
+            found.push(check(
+                "unmanaged runners",
+                Status::Warn,
+                format!("{lost}the hub did not list the runners ({why})"),
+            ));
             found
         }
         Some(Ok((per, problems))) => {
             let here = per.iter().any(|(broker, _)| broker == lr_hub::LOCAL_BROKER);
             let mut out = runner_listing_checks(layout, per, &problems).await;
-            if !here && elevated && services.broker_installed() {
-                out.extend(hub_silent_checks(layout, services, facts, elevated));
+            if elevated && services.broker_installed() {
+                if !here {
+                    out.extend(hub_silent_checks(layout, services, facts, elevated));
+                } else if !layout.broker_is_service_with(true) {
+                    let root = services.broker_root();
+                    let flags = HookFlags::default();
+                    out.extend(database_checks(&root, facts, flags, elevated));
+                }
             }
             out
         }
