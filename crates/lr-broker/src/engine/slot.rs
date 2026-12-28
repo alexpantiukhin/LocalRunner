@@ -45,10 +45,15 @@ pub(crate) struct SlotHolder {
     pub(crate) client: ClientView,
     pub(crate) queued_at: Timestamp,
     pub(crate) priority: Option<i64>,
-    /// The connections whose requests the grant answered and that did not withdraw since.
+}
+
+/// The connections a held slot was granted to since the broker started: by the grant itself or by
+/// an acquire of the slot while it was held.
+#[derive(Default)]
+pub(crate) struct SlotRecipients {
+    /// Those that did not withdraw since.
     pub(crate) granted: Vec<ConnId>,
-    /// The connections of the grant that withdrew while others remained: a repeated release of
-    /// theirs changes nothing.
+    /// Those that withdrew while others remained: a repeated release of theirs changes nothing.
     pub(crate) withdrawn: Vec<ConnId>,
 }
 
@@ -333,6 +338,7 @@ impl Engine {
             return;
         };
         let holder = self.slot_holders.remove(name);
+        self.slot_recipients.remove(name);
         let ended = if lapsed { row.expires_at } else { self.now() };
         let (client, queued_at, priority) = match holder {
             Some(h) => (h.client, h.queued_at, h.priority),
@@ -484,27 +490,26 @@ impl Engine {
     /// remain: a hook that gives up as the grant arrives does not take the slot from them, however
     /// often it says so.
     fn leave_shared_grant(&mut self, conn: ConnId, name: &str) -> bool {
-        let Some(holder) = self.slot_holders.get_mut(name) else {
+        let Some(to) = self.slot_recipients.get_mut(name) else {
             return false;
         };
-        if holder.withdrawn.contains(&conn) {
+        if to.withdrawn.contains(&conn) {
             return true;
         }
-        if holder.granted.len() < 2 || !holder.granted.contains(&conn) {
+        if to.granted.len() < 2 || !to.granted.contains(&conn) {
             return false;
         }
-        holder.granted.retain(|c| *c != conn);
-        holder.withdrawn.push(conn);
+        to.granted.retain(|c| *c != conn);
+        to.withdrawn.push(conn);
         true
     }
 
-    /// Counts `conn` among the holders of the slot of `name` again when it had withdrawn.
-    fn rejoin_grant(&mut self, conn: ConnId, name: &str) {
-        if let Some(holder) = self.slot_holders.get_mut(name) {
-            if holder.withdrawn.contains(&conn) {
-                holder.withdrawn.retain(|c| *c != conn);
-                holder.granted.push(conn);
-            }
+    /// Counts `conn` among the recipients of the held slot of `name`, also when it had withdrawn.
+    fn join_grant(&mut self, conn: ConnId, name: &str) {
+        let to = self.slot_recipients.entry(name.to_string()).or_default();
+        to.withdrawn.retain(|c| *c != conn);
+        if !to.granted.contains(&conn) {
+            to.granted.push(conn);
         }
     }
 
@@ -556,7 +561,7 @@ impl Engine {
             row.expires_at = now.plus_secs(ttl_s);
             return match self.reserve_put(row.clone()).await {
                 Ok(()) => {
-                    self.rejoin_grant(conn, name);
+                    self.join_grant(conn, name);
                     self.send(
                         conn,
                         &BrokerToHub::SlotGranted(SlotGranted {
@@ -694,8 +699,6 @@ impl Engine {
                     client: view,
                     queued_at: since,
                     priority,
-                    granted: granted.clone(),
-                    withdrawn: Vec::new(),
                 },
             );
         }
@@ -705,6 +708,7 @@ impl Engine {
         self.diag(Level::Info, "slot granted", &[("runner", name)]);
         self.unmanaged_changed(name);
         for conn in granted {
+            self.join_grant(conn, name);
             self.send(
                 conn,
                 &BrokerToHub::SlotGranted(SlotGranted {
