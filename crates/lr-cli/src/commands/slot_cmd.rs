@@ -610,7 +610,8 @@ pub async fn release_with(clock: &dyn Clock, layout: &Layout, name: &str, log: &
     release_as(clock, layout, name, log, None).await
 }
 
-/// [`release_with`] for the job `job`: only what that job asked for ends.
+/// [`release_with`] for the job `job`: what that job and older ones asked for ends, never what a
+/// newer job asked for.
 pub async fn release_as(
     clock: &dyn Clock,
     layout: &Layout,

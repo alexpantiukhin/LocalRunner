@@ -207,8 +207,9 @@ pub struct SlotWaiting {
 pub struct SlotRelease {
     /// Name of the unmanaged runner.
     pub name: String,
-    /// The job that ends, as its `SlotAcquire` named it: only the requests and the hold of that job
-    /// end, and those that name none. Absent, all requests of the name and its hold end.
+    /// The job that ends, as its `SlotAcquire` named it: the requests and the hold of that job end
+    /// and those that arrived before it, never those of a newer job. Absent, all requests of the
+    /// name and its hold end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
 }
