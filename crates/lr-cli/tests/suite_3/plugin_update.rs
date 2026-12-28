@@ -744,7 +744,6 @@ fn a_silent_codex_list_with_an_old_or_unexpected_cache_is_the_warning() {
     }
 }
 
-/// A directory entry whose metadata cannot be read: a link to a directory that does not exist.
 fn dangling_link(path: &std::path::Path) {
     let target = path.with_file_name("gone");
     #[cfg(unix)]
