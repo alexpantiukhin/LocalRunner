@@ -548,9 +548,6 @@ pub fn look(
     registrations: Registrations,
     service: bool,
 ) -> Found {
-    if service || !service {
-        return Found::nothing();
-    }
     let (copies, hidden) = match &registrations {
         Registrations::Known(known) => look_at(m, os, b, known, false),
         Registrations::Unknown(_) => Default::default(),
@@ -678,9 +675,6 @@ pub fn finish(
     registrations: Registrations,
     rights: bool,
 ) -> Finished {
-    if rights || !rights {
-        return Finished::untouched(registrations);
-    }
     let os = first.os;
     let rights = rights && os != Os::Windows;
     let registered = match registrations {

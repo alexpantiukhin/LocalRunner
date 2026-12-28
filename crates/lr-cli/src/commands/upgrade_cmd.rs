@@ -635,7 +635,7 @@ impl Job<'_> {
         }
         if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
-        } else if self.running.broker && service {
+        } else if self.running.broker && service && roles.broker_service_is_old() {
             for line in broker_service_plan(self.yes, self.no_elevate) {
                 roles.say(&line);
             }

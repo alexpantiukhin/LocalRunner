@@ -193,6 +193,12 @@ fn on(node: Node, registrations: Registrations, mut c: Case) -> (Arc<Node>, Case
     (node, c)
 }
 
+fn node_case() -> Case {
+    let mut c = whole_node_case();
+    c.running = running(true, false, &["r1"]);
+    c
+}
+
 fn current_case() -> Case {
     let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.running = running(true, false, &["r1"]);
@@ -221,7 +227,7 @@ async fn the_copy_of_another_user_is_updated_as_that_user_with_its_hooks() {
     node.put(CI_BIN, CI, OLD);
     let gh = node.runner("gh", CI, CI_BIN, true);
     let gh2 = node.runner("gh2", CI, CI_BIN, false);
-    let (node, c) = on(node, Registrations::Known(vec![gh, gh2]), hub_case());
+    let (node, c) = on(node, Registrations::Known(vec![gh, gh2]), node_case());
     let o = run(c).await;
     let said = said(&o);
     assert_eq!(o.result, Ok(0), "{said}");
@@ -274,7 +280,7 @@ async fn without_the_rights_every_outdated_copy_is_named_with_its_command_and_no
     );
     let gh = node.runner("gh", CI, CI_BIN, false);
     let dev = node.runner("dev", DEV, dev_bin, false);
-    let mut c = hub_case();
+    let mut c = node_case();
     c.agrees = false;
     let (node, c) = on(node, Registrations::Known(vec![gh, dev]), c);
     let o = run(c).await;
@@ -299,7 +305,7 @@ async fn a_refused_sudo_leaves_the_copy_and_ends_with_code_2() {
     node.refused = true;
     node.put(CI_BIN, CI, OLD);
     let gh = node.runner("gh", CI, CI_BIN, false);
-    let (node, c) = on(node, Registrations::Known(vec![gh]), hub_case());
+    let (node, c) = on(node, Registrations::Known(vec![gh]), node_case());
     let o = run(c).await;
     assert_eq!(o.result, Ok(2));
     assert_eq!(node.text(CI_BIN), OLD);
@@ -317,7 +323,7 @@ async fn a_runner_whose_directory_is_closed_is_looked_up_with_the_rights() {
         node.closed = vec!["/srv/gh", "/home/ci"];
         node.put(CI_BIN, CI, OLD);
         let gh = node.runner("gh", CI, CI_BIN, false);
-        let mut c = hub_case();
+        let mut c = node_case();
         c.agrees = agrees;
         c.broker_service = true;
         c.service_old = false;
@@ -344,7 +350,7 @@ async fn an_unreadable_database_of_the_broker_service_is_read_with_the_rights() 
         let mut node = Node::new();
         node.put(CI_BIN, CI, OLD);
         node.registered = Some(vec![node.runner("gh", CI, CI_BIN, false)]);
-        let mut c = hub_case();
+        let mut c = node_case();
         c.agrees = agrees;
         c.broker_service = service;
         c.service_old = false;
@@ -409,7 +415,7 @@ async fn a_current_or_newer_copy_is_listed_and_asks_for_nothing() {
         let node = Node::new();
         node.put(CI_BIN, CI, text);
         let gh = node.runner("gh", CI, CI_BIN, false);
-        let (node, c) = on(node, Registrations::Known(vec![gh]), hub_case());
+        let (node, c) = on(node, Registrations::Known(vec![gh]), node_case());
         let o = run(c).await;
         assert_eq!(o.result, Ok(0), "{}", said(&o));
         assert_eq!(node.text(CI_BIN), text);
@@ -427,7 +433,7 @@ async fn a_binary_that_is_not_the_runner_users_own_is_never_replaced() {
     node.put(mine, ALEX, OLD);
     let gh = node.runner("gh", CI, shared, false);
     let gh2 = node.runner("gh2", CI, mine, false);
-    let (node, c) = on(node, Registrations::Known(vec![gh, gh2]), hub_case());
+    let (node, c) = on(node, Registrations::Known(vec![gh, gh2]), node_case());
     let o = run(c).await;
     let said = said(&o);
     assert_eq!(o.result, Ok(2), "{said}");
@@ -445,7 +451,7 @@ async fn a_binary_that_is_not_the_runner_users_own_is_never_replaced() {
 
 #[tokio::test(start_paused = true)]
 async fn a_dry_run_lists_the_copies_and_changes_nothing() {
-    for (node, mut c) in [(Node::new(), hub_case()), (current_node(), current_case())] {
+    for (node, mut c) in [(Node::new(), node_case()), (current_node(), current_case())] {
         node.put(CI_BIN, CI, OLD);
         let gh = node.runner("gh", CI, CI_BIN, false);
         c.dry_run = true;
