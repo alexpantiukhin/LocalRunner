@@ -585,8 +585,9 @@ async fn work_past_its_limit_is_stopped_and_its_own_result_is_used() {
         stopped.recv().unwrap();
         "what was done"
     };
-    let bound = Duration::from_secs(60);
-    let done = within_or_stopped(Duration::ZERO, bound, work, || stop.send(()).unwrap()).await;
+    let ends_by_itself = Duration::MAX;
+    let stop = || stop.send(()).unwrap();
+    let done = within_or_stopped(Duration::ZERO, ends_by_itself, work, stop).await;
     assert_eq!(done, (Some("what was done"), true));
 }
 
