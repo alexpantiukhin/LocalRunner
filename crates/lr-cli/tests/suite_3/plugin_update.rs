@@ -762,10 +762,7 @@ fn dangling_link(path: &std::path::Path) {
 
 #[test]
 fn a_cache_entry_that_cannot_be_read_hides_the_current_copies() {
-    for parent in [
-        "plugins/cache",
-        "plugins/cache/al-localrunner/localrunner",
-    ] {
+    for parent in ["plugins/cache", "plugins/cache/al-localrunner/localrunner"] {
         let home = TempDir::new("codex-home");
         std::fs::create_dir_all(
             home.path()
