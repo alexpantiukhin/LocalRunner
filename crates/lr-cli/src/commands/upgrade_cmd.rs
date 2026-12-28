@@ -33,6 +33,7 @@ use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ const JOBS_REFRESH: Duration = Duration::from_secs(5);
 /// reports; longer than a heartbeat.
 pub const RECONNECT_WITHIN: Duration = Duration::from_secs(60);
 const RECONNECT_POLL: Duration = Duration::from_millis(200);
+const LAST_READ_WITHIN: Duration = Duration::from_secs(5);
 
 /// Printed with the plan: the old file is renamed, not overwritten.
 pub const KEEP_OLD_NOTE: &str =
@@ -790,8 +792,15 @@ impl Job<'_> {
         let waiting = (self.running.runners.iter().any(|r| !left.contains(r))
             || self.running.hub && self.pool.iter().any(|r| r.online))
         .then(|| roles.step(Ticker::new("waiting for the runners to reconnect")));
-        let ((restarted, listed), (others, unread)) =
-            tokio::join!(self.reconnects(roles, &left), self.pool_again(roles));
+        let local_back = AtomicBool::new(false);
+        let ((restarted, listed), (others, unread)) = tokio::join!(
+            async {
+                let seen = self.reconnects(roles, &left).await;
+                local_back.store(true, Ordering::Relaxed);
+                seen
+            },
+            self.pool_again(roles, &local_back)
+        );
         drop(waiting);
         let os = crate::os_service::Os::current();
         let mut summary = Report::new();
@@ -1020,12 +1029,17 @@ impl Job<'_> {
     }
 
     /// Reads the other runners of the pool again from the running hub, waiting up to
-    /// [`RECONNECT_WITHIN`] for those that were online before to be online again. A fresh row
-    /// replaces the old one of the same runner. The second list holds the runners that did not
-    /// come back; the first is the pool without them.
-    async fn pool_again(&self, roles: &dyn Roles) -> (Vec<PoolRunner>, Vec<PoolRunner>) {
+    /// [`RECONNECT_WITHIN`] for those that were online before to be online again, and reading
+    /// once more after `local_back` says the wait for the runners of this installation is over.
+    /// A fresh row replaces the old one of the same runner. The second list holds the runners
+    /// that did not come back; the first is the pool without them.
+    async fn pool_again(
+        &self,
+        roles: &dyn Roles,
+        local_back: &AtomicBool,
+    ) -> (Vec<PoolRunner>, Vec<PoolRunner>) {
         let mut pool = self.pool.to_vec();
-        if !self.running.hub || pool.is_empty() {
+        if !self.running.hub {
             return (pool, Vec::new());
         }
         let mut own = self.layout.runner_names();
@@ -1037,7 +1051,15 @@ impl Job<'_> {
             .cloned()
             .collect();
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
-        while let Ok(fresh) = tokio::time::timeout_at(until, roles.pool_after_restart()).await {
+        loop {
+            let last = local_back.load(Ordering::Relaxed);
+            let by = match last {
+                true => until.max(tokio::time::Instant::now() + LAST_READ_WITHIN),
+                false => until,
+            };
+            let Ok(fresh) = tokio::time::timeout_at(by, roles.pool_after_restart()).await else {
+                break;
+            };
             for row in fresh.into_iter().filter(|r| other(r)) {
                 if row.online {
                     awaited.retain(|r| !same_runner(r, &row));
@@ -1047,7 +1069,7 @@ impl Job<'_> {
                     None => pool.push(row),
                 }
             }
-            if awaited.is_empty() || tokio::time::Instant::now() >= until {
+            if last && (awaited.is_empty() || tokio::time::Instant::now() >= until) {
                 break;
             }
             tokio::time::sleep(RECONNECT_POLL).await;
