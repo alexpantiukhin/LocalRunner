@@ -872,7 +872,7 @@ mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
     use lr_cli::unmanaged_hooks::{
-        certainly_runs, hook_texts, owner_of, Access, Account, HookFlags, OtherOwner,
+        certainly_runs, hook_owner, hook_texts, Access, Account, HookFlags, OtherOwner,
     };
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
@@ -1172,7 +1172,7 @@ mod unmanaged_doctor {
 
     #[test]
     fn an_owner_without_an_account_gets_no_command_to_run_as_oneself() {
-        let owner = owner_of(1234, None, Path::new(EXE), false, None);
+        let owner = hook_owner(1234, None, Path::new(EXE), false, None);
         assert_eq!(owner.account, Account::Uid(1234));
         assert_eq!(owner.copy, None);
         let mut facts = Facts::complete();

@@ -636,12 +636,12 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         })
         .collect();
     let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
-    Some(owner_of(uid, account, exe, runs, hooks_exe))
+    Some(hook_owner(uid, account, exe, runs, hooks_exe))
 }
 
 /// The owner `uid` of hook files, from its passwd entry `account` (login name and home) and from
 /// whether it certainly runs `exe` (`runs`).
-pub fn owner_of(
+pub fn hook_owner(
     uid: u32,
     account: Option<(String, PathBuf)>,
     exe: &Path,
