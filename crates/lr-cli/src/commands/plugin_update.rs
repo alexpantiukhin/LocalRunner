@@ -109,6 +109,14 @@ pub trait Agents {
 pub struct OsAgents;
 
 impl Agents for OsAgents {
+    fn codex_cache(&self) -> Option<Vec<String>> {
+        let home = match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => crate::os_service::home_dir().ok()?.join(".codex"),
+        };
+        codex_cache_versions(&home)
+    }
+
     fn present(&self, program: &str) -> bool {
         let search = std::env::var("PATH").unwrap_or_default();
         crate::runner_config::find_in_path(program, &search).is_some()
@@ -145,8 +153,43 @@ impl Agents for OsAgents {
 /// The highest `localrunner` version each marketplace has in the plugin cache under
 /// `codex_home` (`plugins/cache/<marketplace>/localrunner/<version>`); `None` when there is no
 /// copy, a directory cannot be read or a version directory is not named by a version.
-pub fn codex_cache_versions(_codex_home: &std::path::Path) -> Option<Vec<String>> {
-    None
+pub fn codex_cache_versions(codex_home: &std::path::Path) -> Option<Vec<String>> {
+    let mut highest = Vec::new();
+    for market in subdirectories(&codex_home.join("plugins").join("cache"))? {
+        let plugin = market.join("localrunner");
+        if !plugin.try_exists().ok()? {
+            continue;
+        }
+        let versions = subdirectories(&plugin)?
+            .iter()
+            .map(|dir| super::upgrade_cmd::parse_version(dir.file_name()?.to_str()?))
+            .collect::<Option<Vec<_>>>()?;
+        highest.push(versions.into_iter().max_by_key(|v| v.number)?);
+    }
+    highest.sort_by_key(|v| v.number);
+    (!highest.is_empty()).then(|| highest.into_iter().map(|v| v.text).collect())
+}
+
+fn subdirectories(dir: &std::path::Path) -> Option<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            found.push(path);
+        }
+    }
+    Some(found)
+}
+
+/// The versions in the plugin cache of Codex when none of them is older than `new`.
+fn current_in_cache(agents: &dyn Agents, new: &str) -> Option<Vec<String>> {
+    use super::upgrade_cmd::parse_version;
+    let new = parse_version(new)?;
+    let cached = agents.codex_cache()?;
+    cached
+        .iter()
+        .all(|v| parse_version(v).is_some_and(|v| v.number >= new.number))
+        .then_some(cached)
 }
 
 /// The `localrunner` plugins in `claude plugin list --json`; an error when the answer is not a
@@ -304,8 +347,16 @@ pub fn detect(agents: &dyn Agents) -> Vec<Installed> {
     copies(&survey(agents, None))
 }
 
-fn agent_line(agent: Agent, listing: &Listing, new: &str) -> Option<String> {
+fn agent_line(agents: &dyn Agents, agent: Agent, listing: &Listing, new: &str) -> Option<String> {
     let name = agent.program();
+    if agent == Agent::Codex && matches!(listing, Listing::Failed(_)) {
+        if let Some(versions) = current_in_cache(agents, new) {
+            return Some(format!(
+                "ok    plugins in {name}: already current ({}, read from the plugin cache)",
+                versions.join(", ")
+            ));
+        }
+    }
     Some(match listing {
         Listing::NotInstalled => {
             format!("note  plugins in {name}: skipped: {name} is not in PATH")
@@ -476,7 +527,8 @@ pub fn is_other_project(p: &Installed, here: Option<&std::path::Path>) -> bool {
 /// `here`) are listed apart and left alone, and the person confirms (`yes`, or `yes` typed) the
 /// rest. Without a terminal and without `--yes`, or after a no, the lines say what is left and
 /// the commands to run. An agent with no older copy has one line that says why: it is not in
-/// `PATH`, its list command failed, it has no copy, its copies are current, or `selection` can
+/// `PATH`, its list command failed (for Codex, unless its plugin cache holds only current
+/// versions), it has no copy, its copies are current, or `selection` can
 /// take none of them, in which case it is not asked. With
 /// `--plugins none` no agent is asked and one line says that the step is skipped. `emit` gets each
 /// line as soon as it is known.
@@ -504,7 +556,7 @@ pub fn offer_updates_for(
     }
     listings
         .iter()
-        .filter_map(|(agent, listing)| agent_line(*agent, listing, new))
+        .filter_map(|(agent, listing)| agent_line(agents, *agent, listing, new))
         .for_each(|line| emit(&line));
 }
 
