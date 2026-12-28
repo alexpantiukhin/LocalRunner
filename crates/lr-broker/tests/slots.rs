@@ -1129,6 +1129,55 @@ async fn the_end_of_a_job_ends_the_waiting_request_of_an_older_one() {
     }
 }
 
+async fn slot_shared_by_two_jobs(h: &Harness) -> (Conn, Conn) {
+    let (r, _agent) = busy_runner(h).await;
+    let (mut old, mut new) = waits_of_two_jobs(h).await;
+    end_j1(&r).await;
+    granted(&mut old).await;
+    granted(&mut new).await;
+    (old, new)
+}
+
+async fn only_the_newer_job_ends_the_hold(h: &Harness, new: &mut Conn) {
+    let mut completed = h.local_slot("alex").await;
+    assert!(!released_for(&mut completed, "old").await);
+    assert_eq!(state_of(new, "ci").await, UnmanagedState::Held);
+    assert!(released_for(&mut completed, "new").await);
+    let holds = history_of(new, Some(RunKind::Slot)).await;
+    assert_eq!(holds.len(), 1, "one record of one hold: {holds:?}");
+}
+
+#[tokio::test]
+async fn a_failed_release_keeps_whom_the_slot_was_granted_to() {
+    let h = Harness::start("");
+    let (_old, mut new) = slot_shared_by_two_jobs(&h).await;
+    let mut completed = h.local_hub("alex").await;
+    FaultyStore::set(&h.faults.fail_reserve);
+    completed
+        .send(&HubToBroker::SlotRelease(SlotRelease {
+            name: "ci".into(),
+            job: Some("new".into()),
+        }))
+        .await;
+    assert!(denied(&mut completed)
+        .await
+        .message
+        .contains("the slot stays held"));
+    FaultyStore::clear(&h.faults.fail_reserve);
+    only_the_newer_job_ends_the_hold(&h, &mut new).await;
+}
+
+#[tokio::test]
+async fn a_failed_remove_keeps_whom_the_slot_was_granted_to() {
+    let h = Harness::start("");
+    let (_old, mut new) = slot_shared_by_two_jobs(&h).await;
+    let mut alex = h.local_hub("alex").await;
+    FaultyStore::set(&h.faults.fail_reserve);
+    refused(&mut alex, &remove("ci")).await;
+    FaultyStore::clear(&h.faults.fail_reserve);
+    only_the_newer_job_ends_the_hold(&h, &mut new).await;
+}
+
 #[tokio::test]
 async fn an_older_job_that_asks_again_stays_older() {
     let h = Harness::start("");
