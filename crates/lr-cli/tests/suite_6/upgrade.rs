@@ -156,6 +156,7 @@ struct Case {
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
     before_back: Vec<PoolRunner>,
+    hang_call: Option<usize>,
     service_rights: bool,
     dashboard: bool,
     dashboard_fails: bool,
@@ -289,6 +290,7 @@ async fn run(case: Case) -> Outcome {
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
     roles.before_back = case.before_back.clone();
+    roles.hang_call = case.hang_call;
     roles.service_rights = case.service_rights;
     roles.dashboard = case.dashboard;
     roles.dashboard_fails = case.dashboard_fails;
@@ -443,6 +445,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         pool_hangs: false,
         back_after: None,
         before_back: Vec::new(),
+        hang_call: None,
         service_rights: true,
         dashboard: false,
         dashboard_fails: false,
@@ -1419,6 +1422,40 @@ async fn a_runner_of_another_machine_that_upgrades_before_the_local_runner_is_ba
         peer("linux", "ci-1", Some("0.1.1"), true),
     ];
     c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_is_offline_again_at_the_last_read_is_not_back() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.before_back = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.0"), false),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("linux on ci-1: its version could not be read again"),
+        "{said}"
+    );
+    assert!(!said.contains("linux on ci-1: not updated"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pool_question_that_hangs_is_asked_again_after_the_local_runner_is_back() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    c.hang_call = Some(2);
     let o = run(c).await;
     let said = report_of(&o);
     assert!(!said.contains("linux"), "{said}");

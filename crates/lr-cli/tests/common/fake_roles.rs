@@ -74,6 +74,9 @@ pub struct FakeRoles {
     pub back_after: Option<std::time::Duration>,
     /// What the pool holds before `back_after` has passed.
     pub before_back: Vec<PoolRunner>,
+    /// The question about the pool, counted from 1, that never answers.
+    pub hang_call: Option<usize>,
+    pool_asked: AtomicUsize,
     pub first_asked: Mutex<Option<tokio::time::Instant>>,
     pub service_rights: bool,
     pub service_starts: Mutex<Vec<Vec<String>>>,
@@ -140,6 +143,8 @@ impl FakeRoles {
             pool_hangs: false,
             back_after: None,
             before_back: Vec::new(),
+            hang_call: None,
+            pool_asked: AtomicUsize::new(0),
             first_asked: Mutex::new(None),
             service_rights: true,
             service_starts: Mutex::new(Vec::new()),
@@ -385,7 +390,8 @@ impl Roles for FakeRoles {
     }
 
     async fn pool_after_restart(&self) -> Vec<PoolRunner> {
-        if self.pool_hangs {
+        let call = self.pool_asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.pool_hangs || self.hang_call == Some(call) {
             let far = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
             tokio::time::sleep_until(far).await;
         }
