@@ -5,6 +5,7 @@ use lr_cli::commands::rights::Need;
 use lr_cli::commands::service_cmd::restart_runner_services_on;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
+use lr_cli::commands::upgrade_copies::{finish, look, Binaries, Finished, Found, Machine};
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
 use lr_cli::os_service::{Action, Os, System};
@@ -127,6 +128,9 @@ pub struct FakeRoles {
     pub answering: Mutex<RunningRoles>,
     /// The steps, in order.
     pub steps: Mutex<Vec<Ticker>>,
+    /// The Linux machine whose other localrunner binaries are looked for, with the
+    /// registrations known before the upgrade; none is looked for without it.
+    pub machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
 impl FakeRoles {
@@ -182,6 +186,7 @@ impl FakeRoles {
             update: Mutex::new(None),
             answering: Mutex::default(),
             steps: Mutex::default(),
+            machine: None,
         }
     }
 
@@ -275,6 +280,26 @@ impl Roles for FakeRoles {
         }
         self.unmanaged_asked.lock().unwrap().push(hub);
         self.unmanaged.clone()
+    }
+
+    async fn other_copies(&self, binaries: &Binaries, _hub: bool) -> Found {
+        match &self.machine {
+            Some((m, known)) => look(m.as_ref(), Os::Linux, binaries, known.clone(), self.service),
+            None => Found::nothing(),
+        }
+    }
+
+    async fn finish_copies(
+        &self,
+        binaries: &Binaries,
+        found: &Found,
+        registrations: Registrations,
+        rights: bool,
+    ) -> Finished {
+        match &self.machine {
+            Some((m, _)) => finish(m.as_ref(), binaries, found, registrations, rights),
+            None => Finished::untouched(registrations),
+        }
     }
 
     async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {

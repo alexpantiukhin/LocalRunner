@@ -530,6 +530,27 @@ pub trait Roles: Send + Sync {
     async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
+    /// The localrunner binaries of other installations that the job hooks of this machine call,
+    /// looked up without any rights; `hub`: the hub runs and can be asked.
+    async fn other_copies(
+        &self,
+        _binaries: &super::upgrade_copies::Binaries,
+        _hub: bool,
+    ) -> super::upgrade_copies::Found {
+        super::upgrade_copies::Found::nothing()
+    }
+    /// Updates what [`Roles::other_copies`] found, with the rights the user agreed to in
+    /// [`Roles::agree_rights`] (`rights`), and names what is left; `registrations` are those
+    /// known now.
+    async fn finish_copies(
+        &self,
+        _binaries: &super::upgrade_copies::Binaries,
+        _found: &super::upgrade_copies::Found,
+        registrations: super::upgrade_hooks::Registrations,
+        _rights: bool,
+    ) -> super::upgrade_copies::Finished {
+        super::upgrade_copies::Finished::untouched(registrations)
+    }
     /// The environment variable `name` of the shell this command runs in.
     fn env(&self, name: &str) -> Option<String>;
     /// What the control channel of runner `name` says of its link to the broker.
@@ -753,6 +774,52 @@ impl Roles for IpcRoles<'_> {
 
     async fn unmanaged_runners(&self, hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::registrations(self.layout, hub).await
+    }
+
+    async fn other_copies(
+        &self,
+        binaries: &super::upgrade_copies::Binaries,
+        hub: bool,
+    ) -> super::upgrade_copies::Found {
+        super::upgrade_copies::look(
+            &super::upgrade_copies::OsMachine::default(),
+            Os::current(),
+            binaries,
+            super::upgrade_hooks::registrations(self.layout, hub).await,
+            self.layout.broker_is_service(),
+        )
+    }
+
+    async fn finish_copies(
+        &self,
+        binaries: &super::upgrade_copies::Binaries,
+        found: &super::upgrade_copies::Found,
+        registrations: super::upgrade_hooks::Registrations,
+        rights: bool,
+    ) -> super::upgrade_copies::Finished {
+        use super::upgrade_copies::{finish, OsMachine};
+        if !rights {
+            return finish(&OsMachine::default(), binaries, found, registrations, false);
+        }
+        let machine = OsMachine::default();
+        let (m, b, f, r) = (
+            machine.clone(),
+            binaries.clone(),
+            found.clone(),
+            registrations.clone(),
+        );
+        let done = within(SERVICES_WITHIN, move || finish(&m, &b, &f, r, true)).await;
+        match done {
+            Some(done) => done,
+            None => {
+                machine.stop();
+                eprintln!(
+                    "other localrunner binaries: not finished within {} s, the rest is left to you",
+                    SERVICES_WITHIN.as_secs()
+                );
+                finish(&OsMachine::default(), binaries, found, registrations, false)
+            }
+        }
     }
 
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {

@@ -40,6 +40,7 @@ pub mod unmanaged_cmd;
 pub mod up_cmd;
 pub mod upgrade_cmd;
 pub mod upgrade_compose;
+pub mod upgrade_copies;
 pub mod upgrade_fetch;
 pub mod upgrade_hooks;
 pub mod upgrade_jobs;
@@ -905,6 +906,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         Command::Unmanaged { action } => match action {
             UnmanagedAction::Add { .. } => "unmanaged add: registering the runner",
             UnmanagedAction::Label { .. } => "unmanaged label: changing the label of the runner",
+            UnmanagedAction::Registrations => "unmanaged registrations: reading the registrations",
             UnmanagedAction::Remove { .. } => "unmanaged remove: unregistering the runner",
         },
         Command::Client { action } => match action {

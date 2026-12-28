@@ -347,7 +347,35 @@ fn generated(os: Os, verb: &str, name: &str, text: &str) -> Option<Generated> {
     Some(Generated { exe, flags })
 }
 
-fn same_binary(os: Os, a: &Path, b: &Path) -> bool {
+/// The binaries the hook scripts of runner `name` in `dir`, read through `read`, call, each once; a
+/// script that is not there or was not generated for this runner names none. Why a script cannot be
+/// read as an error.
+pub fn hook_binaries(
+    os: Os,
+    dir: &Path,
+    name: &str,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Vec<PathBuf>, String> {
+    let files = HookFiles::of(os, dir);
+    let mut out = Vec::new();
+    for (path, verb) in [(files.started, "acquire"), (files.completed, "release")] {
+        let bytes = match read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(with_path(&path, e).to_string()),
+        };
+        let text = String::from_utf8(bytes).unwrap_or_default();
+        if let Some(found) = generated(os, verb, name, &text) {
+            if !out.contains(&found.exe) {
+                out.push(found.exe);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `a` and `b` are the same file: compared resolved where both exist, else by name.
+pub fn same_binary(os: Os, a: &Path, b: &Path) -> bool {
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;
     }

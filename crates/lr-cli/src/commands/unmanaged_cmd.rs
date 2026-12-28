@@ -148,7 +148,20 @@ pub async fn run_with(
             .await
         }
         UnmanagedAction::Label { name, label } => label_with(layout, &name, label).await,
+        UnmanagedAction::Registrations => registrations(layout),
         UnmanagedAction::Remove { name } => remove_with(layout, os, &name).await,
+    }
+}
+
+fn registrations(layout: &Layout) -> Reported {
+    let found = crate::commands::upgrade_hooks::from_db(&layout.root)
+        .and_then(|found| serde_json::to_string(&found).map_err(|e| e.to_string()));
+    match found {
+        Ok(line) => Reported {
+            stdout: vec![line],
+            ..Reported::default()
+        },
+        Err(e) => Reported::fail(e),
     }
 }
 

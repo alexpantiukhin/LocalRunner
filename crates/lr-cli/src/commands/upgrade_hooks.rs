@@ -17,7 +17,7 @@ const HUB_WITHIN: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(200);
 
 /// An unmanaged runner registered in the broker of this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Registration {
     /// Its name.
     pub name: String,
@@ -202,52 +202,63 @@ pub fn refresh(
             return vec![(
                 Level::Warn,
                 format!(
-                    "the job hooks of unmanaged runners were not checked ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, {doctor}; it names each outdated hook and the command that writes it again"
+                    "the job hooks of unmanaged runners were not checked ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, {doctor}; it names each outdated hook and the command that writes it again; until then the node may be updated only partly"
                 ),
             )];
         }
     };
+    let read = |path: &Path| std::fs::read(path);
+    let write = |files: &[(PathBuf, String)]| rewrite_hooks(os, files);
     known
         .iter()
-        .filter_map(|r| {
-            let read = |path: &Path| std::fs::read(path);
-            let review = review_hooks(os, Path::new(&r.dir), installed, &r.name, given, &read);
-            let why = match review.state {
-                HookState::Current => return None,
-                HookState::Outdated(files) => match rewrite_hooks(os, &files) {
-                    Ok(()) => {
-                        return Some((
-                            Level::Info,
-                            format!(
-                                "unmanaged runner {}: job hooks written again for this version with their settings; its Actions runner needs no restart",
-                                r.name
-                            ),
-                        ))
-                    }
-                    Err(e) => format!("{e}; as the OS user that owns the files"),
-                },
-                HookState::OtherBinary(exe) => format!(
-                    "they call another binary, {}; to make them call this one",
-                    exe.display()
-                ),
-                HookState::Missing(files) => {
-                    let files: Vec<String> =
-                        files.iter().map(|p| p.display().to_string()).collect();
-                    format!("missing {};", files.join(", "))
-                }
-                HookState::NotGenerated(why) => format!("{why}; move it aside first, then"),
-                HookState::Unreadable(why) => {
-                    format!("cannot read {why}; as the OS user that owns the files")
-                }
-            };
-            Some((
-                Level::Warn,
-                format!(
-                    "unmanaged runner {}: job hooks not updated: {why} run: {}",
-                    r.name,
-                    add_command(os, &r.name, &r.dir, r.ttl_s, &review.settings)
-                ),
-            ))
-        })
+        .filter_map(|r| refresh_one(os, installed, r, given, &read, &write))
         .collect()
+}
+
+/// [`refresh`] for the one registration `r` whose hooks call `exe`, with the scripts read through
+/// `read` and written through `write`.
+pub fn refresh_one(
+    os: Os,
+    exe: &Path,
+    r: &Registration,
+    given: &HookFlags,
+    read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+    write: &dyn Fn(&[(PathBuf, String)]) -> std::io::Result<()>,
+) -> Option<(Level, String)> {
+    let review = review_hooks(os, Path::new(&r.dir), exe, &r.name, given, read);
+    let why = match review.state {
+        HookState::Current => return None,
+        HookState::Outdated(files) => match write(&files) {
+            Ok(()) => {
+                return Some((
+                    Level::Info,
+                    format!(
+                        "unmanaged runner {}: job hooks written again for this version with their settings; its Actions runner needs no restart",
+                        r.name
+                    ),
+                ))
+            }
+            Err(e) => format!("{e}; as the OS user that owns the files"),
+        },
+        HookState::OtherBinary(exe) => format!(
+            "they call another binary, {}; to make them call this one",
+            exe.display()
+        ),
+        HookState::Missing(files) => {
+            let files: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+            format!("missing {};", files.join(", "))
+        }
+        HookState::NotGenerated(why) => format!("{why}; move it aside first, then"),
+        HookState::Unreadable(why) => {
+            format!("cannot read {why}; as the OS user that owns the files")
+        }
+    };
+    Some((
+        Level::Warn,
+        format!(
+            "unmanaged runner {}: job hooks not updated: {why} run: {}",
+            r.name,
+            add_command(os, &r.name, &r.dir, r.ttl_s, &review.settings)
+        ),
+    ))
 }

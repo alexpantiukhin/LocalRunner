@@ -1228,3 +1228,53 @@ fn a_script_that_no_version_writes_is_edited_and_its_wait_stays_in_the_command()
         }
     }
 }
+
+#[tokio::test]
+async fn the_registrations_are_printed_from_the_database_for_upgrade() {
+    use clap::Parser;
+    use lr_abstractions::{BrokerStore, UnmanagedRow};
+    use lr_cli::commands::unmanaged_cmd::run_with;
+    use lr_cli::commands::upgrade_hooks::Registration;
+    use lr_cli::commands::{Cli, Command};
+    let dir = TempDir::new("registrations");
+    let layout = layout(&dir);
+    std::fs::create_dir_all(&layout.root).unwrap();
+    let store = lr_store::SqliteBrokerStore::open(&layout.root.join("broker.db")).unwrap();
+    let row = UnmanagedRow {
+        name: "gh".into(),
+        kind: "actions".into(),
+        dir: Some("/opt/runner".into()),
+        ttl_s: 60,
+        registered_at: lr_core::Timestamp(1),
+        last_hook_at: None,
+        last_hook: None,
+        label: None,
+    };
+    store.put_unmanaged(row).await.unwrap();
+    drop(store);
+    let cli = Cli::try_parse_from(["localrunner", "unmanaged", "registrations"]).unwrap();
+    let Command::Unmanaged { action } = cli.command else {
+        panic!("not unmanaged");
+    };
+    let out = run_with(
+        &layout,
+        &exe(),
+        Os::current(),
+        action,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let found: Vec<Registration> = serde_json::from_str(&out.stdout.join("")).unwrap();
+    assert_eq!(
+        found,
+        [Registration {
+            name: "gh".into(),
+            dir: "/opt/runner".into(),
+            ttl_s: 60,
+        }]
+    );
+}

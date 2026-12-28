@@ -10,6 +10,7 @@ use lr_cli::commands::upgrade_cmd::{
     parse_duration, parse_version, restart_roles, restart_summary, stop_names, verdict, Job,
     Verdict,
 };
+use lr_cli::commands::upgrade_copies::{As, Input, Machine, Ran};
 use lr_cli::commands::upgrade_hooks::{
     first_known, from_db, from_pool, Registration, Registrations,
 };
@@ -185,6 +186,8 @@ struct Case {
     #[cfg(unix)]
     closed_config: bool,
     dir: PathBuf,
+    service_old: bool,
+    machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +277,8 @@ async fn run(case: Case) -> Outcome {
         .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.service_old = case.service_old;
+    roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
     roles.watch = Watch {
@@ -473,6 +478,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         #[cfg(unix)]
         closed_config: false,
         dir: "bin".into(),
+        service_old: true,
+        machine: None,
     }
 }
 
@@ -588,6 +595,7 @@ async fn every_long_step_of_the_upgrade_names_itself() {
         o.steps,
         [
             "reading the services of this machine",
+            "looking for other localrunner binaries",
             "checking the settings",
             "stopping r1",
             "waiting for r1 to exit",
@@ -3203,6 +3211,8 @@ fn whole_node_case() -> Case {
     c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
     c
 }
+
+mod copies;
 
 fn proot_warnings(o: &Outcome) -> usize {
     o.said_err

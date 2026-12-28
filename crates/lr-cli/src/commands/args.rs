@@ -833,6 +833,10 @@ pub enum UnmanagedAction {
         /// The new client label.
         label: Option<String>,
     },
+    /// Print the registrations in the `broker.db` of the state directory as JSON, read without
+    /// changing it; `upgrade` runs it as the account of the broker service.
+    #[command(hide = true)]
+    Registrations,
     /// Unregister runner NAME, give its slot back and delete the hook files and `.env` lines
     /// `unmanaged add` wrote.
     Remove {
