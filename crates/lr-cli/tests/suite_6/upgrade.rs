@@ -1379,6 +1379,59 @@ async fn a_restarted_runner_of_this_installation_is_not_reported_as_still_on_the
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_upgraded_during_the_wait_is_not_reported_as_outdated() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+    assert!(said.trim_start().starts_with("ok"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_reconnects_late_is_read_again() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_is_not_back_is_not_given_its_old_version() {
+    let mut c = hub_case();
+    c.pool = vec![
+        peer("linux", "ci-1", Some("0.1.0"), true),
+        peer("away", "ci-3", Some("0.1.0"), false),
+    ];
+    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
+    let started = tokio::time::Instant::now();
+    let o = run(c).await;
+    assert!(
+        started.elapsed() >= RECONNECT_WITHIN,
+        "{:?}",
+        started.elapsed()
+    );
+    let said = report_of(&o);
+    assert!(
+        said.contains("linux on ci-1: its version could not be read again")
+            && said.contains("localrunner runners"),
+        "{said}"
+    );
+    assert!(!said.contains("linux on ci-1: still on"), "{said}");
+    assert!(said.contains("away on ci-3: not updated: offline"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_restarted_runner_is_warned_about_a_secret_it_reports_without_a_value_and_only_then() {
     let mut c = hub_case();
     c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
