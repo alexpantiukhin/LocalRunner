@@ -291,7 +291,8 @@ fn a_listed_zone_without_steps_warns_and_strict_fails() {
     assert!(text.contains("zones local, shared\n"), "{text}");
     let o = check(dir.path(), GOOD, &["--strict"]);
     assert_eq!(o.status.code(), Some(1), "{}", out(&o));
-    let short = "[profile.unit]\nzone = \"remote\"\ncommand = \"true\"\ntimeout_s = 5\n";
+    let short =
+        "[profile.unit]\nzone = \"remote\"\ncommand = \"true\"\ntimeout_s = 5\nmem_mb = 1\ncpu = 1\n";
     let o = check(dir.path(), short, &["--strict"]);
     assert_eq!(o.status.code(), Some(0), "{}", out(&o));
     assert!(!out(&o).contains("without steps"), "{}", out(&o));

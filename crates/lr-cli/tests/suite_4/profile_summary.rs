@@ -131,9 +131,7 @@ fn a_command_profile_is_summarized() {
         "{l:?}"
     );
     assert!(l.contains(&"  command: cargo test".to_string()));
-    assert!(l.contains(
-        &"  resources: mem 4096 MB, cpu 2, zones local, shared, lan, remote".to_string()
-    ));
+    assert!(l.contains(&"  resources: mem 4096 MB, cpu 2, zones local, shared".to_string()));
 }
 
 #[test]
@@ -167,7 +165,7 @@ fn arguments_and_missing_resources() {
         "[profile.t]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"cargo test {target}\"\ntimeout_s = 60\n[profile.t.args.target]\n";
     let l = lines(text);
     assert!(l.contains(&"  arguments: target".to_string()), "{l:?}");
-    assert!(l.contains(&"  resources: zones local, shared, lan, remote".to_string()));
+    assert!(l.contains(&"  resources: zones local, shared".to_string()));
 }
 
 #[test]
@@ -275,7 +273,7 @@ command = \"echo hello remote\"
     );
     assert!(
         l.contains(
-            &"  resources: tags vps, exclusive gpu, programs git, zones local, shared, lan, remote"
+            &"  resources: tags vps, exclusive gpu, programs git, zones local, shared, remote"
                 .to_string()
         ),
         "{l:?}"
