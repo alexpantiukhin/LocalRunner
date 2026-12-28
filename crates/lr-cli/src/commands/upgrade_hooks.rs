@@ -215,6 +215,9 @@ pub fn refresh(
         .collect()
 }
 
+/// Writes hook scripts: each path with its text.
+pub type WriteHooks<'a> = dyn Fn(&[(PathBuf, String)]) -> std::io::Result<()> + 'a;
+
 /// [`refresh`] for the one registration `r` whose hooks call `exe`, with the scripts read through
 /// `read` and written through `write`.
 pub fn refresh_one(
@@ -223,7 +226,7 @@ pub fn refresh_one(
     r: &Registration,
     given: &HookFlags,
     read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
-    write: &dyn Fn(&[(PathBuf, String)]) -> std::io::Result<()>,
+    write: &WriteHooks<'_>,
 ) -> Option<(Level, String)> {
     let review = review_hooks(os, Path::new(&r.dir), exe, &r.name, given, read);
     let why = match review.state {

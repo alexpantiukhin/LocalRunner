@@ -731,7 +731,7 @@ pub fn finish(
             if copy.age(&b.new) != Age::Current {
                 continue;
             }
-            let read = |path: &Path| read_as(m, path, Some(uid).filter(|_| rights));
+            let read = |path: &Path| read_as(m, path, rights.then_some(uid));
             let write = |files: &[(PathBuf, String)]| match rights {
                 true => write_hooks_as(m, uid, files),
                 false => Err(io::Error::other("they belong to another OS user")),
