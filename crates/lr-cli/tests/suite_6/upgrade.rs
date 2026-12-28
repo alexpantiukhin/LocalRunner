@@ -1569,15 +1569,14 @@ async fn a_runner_service_is_not_started_again_nor_waited_for_and_its_restart_is
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_runner_service_is_started_again_after_the_binary_is_replaced_and_the_summary_says_so() {
+async fn a_restarted_runner_service_is_reported_once_by_the_step_that_restarts_it() {
     let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.service_runner = Some(Some(false));
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(o.service_starts, vec![vec!["r1".to_string()]]);
     let said = report_of(&o);
-    assert!(said.contains("runner r1: OS service"), "{said}");
-    assert!(said.contains("restarted"), "{said}");
+    assert!(!said.contains("restarted"), "{said}");
     assert!(said.trim_start().starts_with("ok"), "{said}");
 }
 
@@ -2195,7 +2194,7 @@ async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
     assert_eq!(
         o.events,
         [
-            "agree service",
+            "agree rights: broker update-service",
             "drain r1",
             "stop hub",
             "replace",
@@ -2205,6 +2204,45 @@ async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
         ]
     );
     assert_eq!((o.hub_stops, o.broker_stops), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_rights_question_names_every_elevated_step_before_anything_stops() {
+    let mut c = service_case();
+    c.service_runner = Some(Some(true));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(
+        o.events.first().map(String::as_str),
+        Some("agree rights: broker update-service, runner restart-service"),
+        "{:?}",
+        o.events
+    );
+    let asked = o.events.iter().filter(|e| e.starts_with("agree rights"));
+    assert_eq!(asked.count(), 1, "{:?}", o.events);
+    assert!(
+        o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_no_to_the_rights_question_runs_no_elevated_step_and_leaves_the_command() {
+    let mut c = service_case();
+    c.service_runner = Some(Some(false));
+    c.agrees = false;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    assert!(
+        !o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+    let said = report_of(&o);
+    assert!(said.contains("as administrator:"), "{said}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2270,7 +2308,10 @@ async fn a_failed_copy_leaves_the_service_alone_and_starts_the_node() {
 async fn an_up_to_date_node_still_updates_an_old_service() {
     let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.broker_service = true;
-    assert_eq!(run(c).await.events, ["agree service", "update service"]);
+    assert_eq!(
+        run(c).await.events,
+        ["agree rights: broker update-service", "update service"]
+    );
     let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.broker_service = true;
     c.dry_run = true;
@@ -2641,7 +2682,6 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
         principal,
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     let answer = roles.runner_link("r1").await;
     assert!(
@@ -3265,7 +3305,6 @@ fn the_real_roles_read_the_environment_of_this_shell() {
         principal: lr_net::current_os_principal().unwrap(),
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     assert!(std::env::var("PATH").is_ok());
     assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());

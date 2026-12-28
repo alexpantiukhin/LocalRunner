@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::rights::Need;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_hooks::Registrations;
@@ -107,6 +108,7 @@ pub struct FakeRoles {
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
+    pub service_old: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -164,6 +166,7 @@ impl FakeRoles {
             watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
+            service_old: true,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
@@ -364,8 +367,13 @@ impl Roles for FakeRoles {
         self.answering.lock().unwrap().clone()
     }
 
-    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
-        self.event("agree service");
+    fn broker_service_is_old(&self) -> bool {
+        self.service_old
+    }
+
+    fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {
+        let named: Vec<&str> = steps.iter().map(|s| s.what).collect();
+        self.event(format!("agree rights: {}", named.join(", ")));
         self.agrees
     }
 

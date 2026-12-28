@@ -64,7 +64,6 @@ async fn a_file_changed_after_load_is_reported_until_reload() {
         principal: lr_net::current_os_principal().unwrap(),
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     assert_eq!(
         roles.runner_link("r1").await,

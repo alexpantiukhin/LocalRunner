@@ -6,6 +6,7 @@
 
 use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{proceed, Console, Stdio, Strength};
+use super::down_cmd::UPDATE_SERVICE;
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::slow::{step, Ticker};
@@ -463,7 +464,6 @@ pub async fn upgrade(
         principal,
         no_elevate,
         elevated_child,
-        yes,
     };
     let start = unit_starter(installed.clone());
     let system: &dyn System = if dry_run { &DryRun } else { &OsSystem };
@@ -948,7 +948,9 @@ impl Job<'_> {
     }
 
     fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
-        self.own_broker_service(roles) && roles.agree_service_update(self.yes, console)
+        self.own_broker_service(roles)
+            && roles.broker_service_is_old()
+            && roles.agree_rights(&[UPDATE_SERVICE], self.yes, console)
     }
 
     fn own_broker_service(&self, roles: &dyn Roles) -> bool {

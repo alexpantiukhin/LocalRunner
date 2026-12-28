@@ -97,9 +97,16 @@ pub async fn update_service_within(
     }
 }
 
-const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
+/// The elevated step of `upgrade` that updates the broker OS service.
+pub const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
     what: "broker update-service",
     why: "replace the broker service's copy of the binary and restart the service",
+};
+
+/// The elevated step of `upgrade` that starts the runner OS services again.
+pub const RESTART_SERVICES: super::rights::Need<'static> = super::rights::Need {
+    what: "runner restart-service",
+    why: "start the OS services of the runners again after the binary was replaced",
 };
 
 /// Runs `work` on its own thread and waits at most `limit` for its result; `None` when it did
@@ -534,14 +541,23 @@ pub trait Roles: Send + Sync {
     async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
         None
     }
-    /// Starts the OS services of runners `names` again, asking for administrator rights once;
-    /// the names that were started. The default starts none.
+    /// Starts the OS services of runners `names` again with the rights the user agreed to in
+    /// [`Roles::agree_rights`]; the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
-    /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
-    /// stopped; asked before anything stops. `false` also when the service needs no update.
-    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+    /// Whether the broker OS service is on another version than this binary.
+    fn broker_service_is_old(&self) -> bool {
+        false
+    }
+    /// Asks once, before anything stops, whether `upgrade` may run all of `steps` with
+    /// administrator rights.
+    fn agree_rights(
+        &self,
+        _steps: &[super::rights::Need<'_>],
+        _yes: bool,
+        _console: &mut Console<'_>,
+    ) -> bool {
         false
     }
     /// Replaces the binary of the broker OS service with this one and restarts the service,
@@ -610,9 +626,6 @@ pub struct IpcRoles<'a> {
     pub no_elevate: bool,
     /// This process is the elevated re-run of a command.
     pub elevated_child: bool,
-    /// `--yes`: the user has agreed to what the command does, so the OS rights it needs are
-    /// asked for without a question on the terminal.
-    pub yes: bool,
 }
 
 #[async_trait]
@@ -757,17 +770,12 @@ impl Roles for IpcRoles<'_> {
         let mut args = super::rights::layout_args(self.layout);
         args.extend(["runner".into(), "restart-service".into()]);
         args.extend(names.iter().cloned());
-        let need = super::rights::Need {
-            what: "runner restart-service",
-            why: "start the OS services of the runners again after the binary was replaced",
-        };
         let names = names.to_vec();
-        let yes = self.yes;
         let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
         let exe = exe.to_path_buf();
         let restarted = names.clone();
         let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_from(&exe, &need, &session, &args, yes, || {
+            super::rights::run_with_rights_from(&exe, &RESTART_SERVICES, &session, &args, true, || {
                 Ok(super::service_cmd::restart_runner_services_on(
                     &crate::os_service::OsSystem,
                     Os::current(),
@@ -789,14 +797,23 @@ impl Roles for IpcRoles<'_> {
         }
     }
 
-    fn agree_service_update(&self, yes: bool, console: &mut Console<'_>) -> bool {
+    fn broker_service_is_old(&self) -> bool {
         let os = Os::current();
         let asking = super::slow::step("reading the version of the broker service");
         let current = super::upgrade_cmd::installed_version(&service_binary(os))
             .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
         drop(asking);
+        !current
+    }
+
+    fn agree_rights(
+        &self,
+        steps: &[super::rights::Need<'_>],
+        yes: bool,
+        console: &mut Console<'_>,
+    ) -> bool {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
-        !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
+        super::rights::agree(steps, &session, Os::current(), yes, console)
     }
 
     async fn update_broker_service(&self, exe: &Path) -> Result<(), String> {
@@ -840,7 +857,6 @@ pub async fn down(layout: &Layout, names: Vec<String>, cancel: bool) -> Result<i
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     down_with(layout, names, cancel, &roles, ctrl_c()).await
 }
@@ -861,7 +877,6 @@ pub async fn down_cli(
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
@@ -1105,7 +1120,6 @@ pub async fn stop_one(layout: &Layout, target: Target, within: Duration) -> Resu
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     stop_one_with(target, within, &roles).await
 }

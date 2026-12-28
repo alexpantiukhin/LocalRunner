@@ -235,6 +235,19 @@ fn this_binary() -> Result<std::path::PathBuf, String> {
 /// user also in a process that has the rights; `true` when the process has them or `yes`
 /// answers; `false` on a no or without a terminal to ask on.
 pub fn agree(
+    needs: &[Need<'_>],
+    session: &Session,
+    os: Os,
+    yes: bool,
+    console: &mut Console<'_>,
+) -> bool {
+    !needs.is_empty()
+        && needs
+            .iter()
+            .all(|need| agree_one(need, session, os, yes, console))
+}
+
+fn agree_one(
     need: &Need<'_>,
     session: &Session,
     os: Os,
