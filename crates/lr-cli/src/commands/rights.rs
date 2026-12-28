@@ -230,10 +230,10 @@ fn this_binary() -> Result<std::path::PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))
 }
 
-/// Asks ahead of a step whether it may run with administrator rights, so nothing but the OS
-/// prompt is left for the step itself: `false` with `--no-elevate`, which leaves the step to the
-/// user also in a process that has the rights; `true` when the process has them or `yes`
-/// answers; `false` on a no or without a terminal to ask on.
+/// Asks once, ahead of all of `needs`, whether they may run with administrator rights, so
+/// nothing but the OS prompt is left for the steps themselves: `false` without steps and with
+/// `--no-elevate`, which leaves them to the user also in a process that has the rights; `true`
+/// when the process has them or `yes` answers; `false` on a no or without a terminal to ask on.
 pub fn agree(
     needs: &[Need<'_>],
     session: &Session,
@@ -241,19 +241,9 @@ pub fn agree(
     yes: bool,
     console: &mut Console<'_>,
 ) -> bool {
-    !needs.is_empty()
-        && needs
-            .iter()
-            .all(|need| agree_one(need, session, os, yes, console))
-}
-
-fn agree_one(
-    need: &Need<'_>,
-    session: &Session,
-    os: Os,
-    yes: bool,
-    console: &mut Console<'_>,
-) -> bool {
+    let Some(first) = needs.first() else {
+        return false;
+    };
     if session.no_elevate {
         return false;
     }
@@ -263,13 +253,15 @@ fn agree_one(
     if !console.terminal {
         return false;
     }
-    let _ = writeln!(
-        console.out,
-        "{} needs administrator rights: {}",
-        need.what, need.why
-    );
+    for need in needs {
+        let _ = writeln!(
+            console.out,
+            "{} needs administrator rights: {}",
+            need.what, need.why
+        );
+    }
     let question = format!("ask for them while the roles are stopped ({})?", prompt(os));
-    confirm(need.what, &question, Strength::Normal, yes, console).unwrap_or(false)
+    confirm(first.what, &question, Strength::Normal, yes, console).unwrap_or(false)
 }
 
 fn prompt(os: Os) -> &'static str {

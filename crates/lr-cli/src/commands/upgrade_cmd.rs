@@ -6,8 +6,9 @@
 
 use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{proceed, Console, Stdio, Strength};
-use super::down_cmd::UPDATE_SERVICE;
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
+use super::down_cmd::{RESTART_SERVICES, UPDATE_SERVICE};
+use super::rights::Need;
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::slow::{step, Ticker};
 use super::up_cmd::{
@@ -555,7 +556,10 @@ impl Job<'_> {
                 if self.foreign_broker_service(roles) {
                     roles.say(FOREIGN_BROKER_SERVICE);
                 }
-                if !self.dry_run && self.service_update_agreed(roles, console) {
+                if !self.dry_run
+                    && self.service_update_due(roles)
+                    && self.rights_agreed(roles, &[UPDATE_SERVICE], console)
+                {
                     let settings = service_refusals(roles, &self.new.text);
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
@@ -693,13 +697,22 @@ impl Job<'_> {
                 roles.say(&line);
             }
         }
-        let agreed = self.service_update_agreed(roles, console);
+        let update_due = self.service_update_due(roles);
+        let mut steps = Vec::new();
+        if update_due {
+            steps.push(UPDATE_SERVICE);
+        }
+        if !services.is_empty() {
+            steps.push(RESTART_SERVICES);
+        }
+        let rights = self.rights_agreed(roles, &steps, console);
+        let update_agreed = update_due && rights;
         let _lock = write(
             self.layout,
             &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
         )?;
         if !self
-            .stop_roles(roles, mode, &blocking, agreed, interrupt)
+            .stop_roles(roles, mode, &blocking, update_agreed, interrupt)
             .await?
         {
             if !self.running.runners.is_empty() {
@@ -720,7 +733,7 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
-        if agreed && replaced.is_ok() {
+        if update_agreed && replaced.is_ok() {
             update_service(roles, &installed).await;
         }
         let mut code = i32::from(!policy_written);
@@ -768,7 +781,7 @@ impl Job<'_> {
         };
         drop(starting);
         let names: Vec<String> = services.iter().cloned().collect();
-        let started = match names.is_empty() {
+        let started = match names.is_empty() || !rights {
             true => Vec::new(),
             false => {
                 let _step = roles.step(Ticker::new("starting the runner services"));
@@ -855,15 +868,6 @@ impl Job<'_> {
         for (level, line) in hooks {
             summary.line(level, line);
         }
-        for name in &started {
-            summary.line(
-                Level::Info,
-                format!(
-                    "runner {name}: OS service {} restarted",
-                    crate::os_service::runner_service::service_name(os, name)
-                ),
-            );
-        }
         for name in &left {
             summary.line(
                 Level::Warn,
@@ -947,10 +951,18 @@ impl Job<'_> {
         Ok(now.rewrite)
     }
 
-    fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
-        self.own_broker_service(roles)
-            && roles.broker_service_is_old()
-            && roles.agree_rights(&[UPDATE_SERVICE], self.yes, console)
+    fn service_update_due(&self, roles: &dyn Roles) -> bool {
+        self.own_broker_service(roles) && roles.broker_service_is_old()
+    }
+
+    /// The one question about administrator rights, covering every elevated step of this run.
+    fn rights_agreed(
+        &self,
+        roles: &dyn Roles,
+        steps: &[Need<'_>],
+        console: &mut Console<'_>,
+    ) -> bool {
+        !steps.is_empty() && roles.agree_rights(steps, self.yes, console)
     }
 
     fn own_broker_service(&self, roles: &dyn Roles) -> bool {
