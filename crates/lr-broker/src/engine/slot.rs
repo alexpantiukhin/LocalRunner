@@ -617,13 +617,7 @@ impl Engine {
     /// Whether a release from `conn` ends the hold of `name`: no recipient remains that `ending`
     /// does not cover and whose time to live is not over. A recipient that gave up changes nothing
     /// when it says so again.
-    fn release_ends_hold(
-        &self,
-        conn: ConnId,
-        name: &str,
-        ending: &Ending,
-        now: Timestamp,
-    ) -> bool {
+    fn release_ends_hold(&self, conn: ConnId, name: &str, ending: &Ending, now: Timestamp) -> bool {
         self.slot_recipients.get(name).is_none_or(|to| {
             !to.withdrawn.contains(&conn) && !to.granted.iter().any(|r| r.remains(ending, now))
         })
