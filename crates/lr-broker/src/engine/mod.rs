@@ -382,7 +382,7 @@ pub(crate) struct Engine {
     pub(crate) active: Vec<Job>,
     pub(crate) reserves: BTreeMap<String, lr_abstractions::ReserveRow>,
     pub(crate) unmanaged: BTreeMap<String, lr_abstractions::UnmanagedRow>,
-    pub(crate) slot_waits: BTreeMap<String, slot::SlotWait>,
+    pub(crate) slot_waits: BTreeMap<String, Vec<slot::SlotWait>>,
     pub(crate) slot_wait_reasons: BTreeMap<String, (String, &'static str)>,
     pub(crate) slot_holders: BTreeMap<String, slot::SlotHolder>,
     pub(crate) slot_positions: BTreeMap<String, (u32, u32)>,

@@ -20,7 +20,9 @@ use lr_proto::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A slot asked for and not granted yet: the connection that waits for the answer.
+/// One request for a slot not granted yet: the connection that waits for the answer. The waiting
+/// requests of one name are kept together, the oldest first; the slot is planned once, with the
+/// client and the time of the oldest, and its grant answers all of them.
 pub(crate) struct SlotWait {
     pub(crate) conn: ConnId,
     pub(crate) since: Timestamp,
@@ -43,6 +45,8 @@ pub(crate) struct SlotHolder {
     pub(crate) client: ClientView,
     pub(crate) queued_at: Timestamp,
     pub(crate) priority: Option<i64>,
+    /// The connections whose requests the grant answered and that did not withdraw since.
+    pub(crate) granted: Vec<ConnId>,
 }
 
 /// The job id of the history record of the hold of `name` that began at `taken_at`.
@@ -312,7 +316,7 @@ impl Engine {
             return Err(refusal(ProtocolErrorCode::Unavailable, message));
         }
         self.unmanaged.remove(name);
-        self.end_wait(name, None, &format!("unmanaged runner {name} was removed"));
+        self.end_waits(name, &format!("unmanaged runner {name} was removed"));
         self.unmanaged_changed(name);
         self.diag(Level::Info, "unmanaged runner removed", &[("runner", name)]);
         self.plan().await;
@@ -439,15 +443,43 @@ impl Engine {
         Ok(())
     }
 
-    /// Drops the waiting request for `name` and tells its connection why, unless that
-    /// connection is `except`, which gets its own answer.
-    fn end_wait(&mut self, name: &str, except: Option<ConnId>, message: &str) -> bool {
-        let Some(wait) = self.slot_waits.remove(name) else {
+    /// Drops every waiting request for `name` and tells their connections why; whether there was
+    /// one.
+    fn end_waits(&mut self, name: &str, message: &str) -> bool {
+        let Some(waits) = self.slot_waits.remove(name) else {
             return false;
         };
-        if Some(wait.conn) != except {
+        for wait in waits {
             self.deny(wait.conn, name, message.to_string());
         }
+        true
+    }
+
+    /// Drops the waiting request of `conn` for `name` without an answer and leaves the requests
+    /// of other connections waiting; whether there was one.
+    fn withdraw_wait(&mut self, conn: ConnId, name: &str) -> bool {
+        let Some(waits) = self.slot_waits.get_mut(name) else {
+            return false;
+        };
+        let before = waits.len();
+        waits.retain(|w| w.conn != conn);
+        let withdrawn = waits.len() < before;
+        if waits.is_empty() {
+            self.slot_waits.remove(name);
+        }
+        withdrawn
+    }
+
+    /// Takes `conn` out of the requests the held slot of `name` was granted to, when others
+    /// remain: a hook that gives up as the grant arrives does not take the slot from them.
+    fn leave_shared_grant(&mut self, conn: ConnId, name: &str) -> bool {
+        let Some(holder) = self.slot_holders.get_mut(name) else {
+            return false;
+        };
+        if holder.granted.len() < 2 || !holder.granted.contains(&conn) {
+            return false;
+        }
+        holder.granted.retain(|c| *c != conn);
         true
     }
 
@@ -477,12 +509,11 @@ impl Engine {
     }
 
     /// A hook asks for the slot of `name`: granted at once when it is held already (its time to
-    /// live starts again), else queued until the planner grants it. A request that waited for
-    /// the same name before is answered as replaced.
+    /// live starts again), else queued until the planner grants it. The requests of other
+    /// connections for the same name keep waiting, and the grant answers all of them.
     ///
-    /// On one connection, a wait that a later request of the same connection replaces or
-    /// withdraws is answered only by the reply to that later request; a wait of another
-    /// connection is always answered with a denial.
+    /// On one connection, a wait that a later request of the same connection replaces is answered
+    /// only by the reply to that later request.
     pub(crate) async fn slot_acquire(&mut self, conn: ConnId, name: &str, progress: bool) {
         let Some(ttl_s) = self.unmanaged.get(name).map(|r| r.ttl_s) else {
             return self.deny(
@@ -508,20 +539,16 @@ impl Engine {
                 Err(e) => self.deny(conn, name, format!("{e}; the slot was not renewed")),
             };
         }
-        self.end_wait(
-            name,
-            Some(conn),
-            &format!("replaced by a newer slot acquire for {name}"),
-        );
-        self.slot_waits.insert(
-            name.to_string(),
-            SlotWait {
+        self.withdraw_wait(conn, name);
+        self.slot_waits
+            .entry(name.to_string())
+            .or_default()
+            .push(SlotWait {
                 conn,
                 since: now,
                 progress,
                 told: None,
-            },
-        );
+            });
         self.unmanaged_changed(name);
         self.plan().await;
     }
@@ -530,15 +557,16 @@ impl Engine {
     /// first: when it fails, the slot stays held and the answer is a denial. A reservation of the
     /// name that is not marked as a slot is left alone and not held.
     ///
-    /// On one connection, a wait that a later request of the same connection replaces or
-    /// withdraws is answered only by the reply to that later request; a wait of another
-    /// connection is always answered with a denial.
+    /// A connection that waits for the name, or was granted it together with others, withdraws only
+    /// its own request, answered by the reply to the release. A release from any other connection
+    /// comes from the end of the job: it ends the hold and denies every waiting request.
     pub(crate) async fn slot_release(&mut self, conn: ConnId, name: &str) {
         let known = self.unmanaged.contains_key(name);
         if known {
             self.touch_unmanaged(name, "release").await;
         }
-        let held = known && self.held_slot(name).is_some();
+        let slot_held = known && self.held_slot(name).is_some();
+        let held = slot_held && !self.leave_shared_grant(conn, name);
         if held {
             self.record_slot_end(name, false).await;
             if let Err(e) = self.store.drop_reserve(name).await {
@@ -551,11 +579,8 @@ impl Engine {
             self.reserves.remove(name);
             self.diag(Level::Info, "slot released", &[("runner", name)]);
         }
-        let waited = self.end_wait(
-            name,
-            Some(conn),
-            &format!("the wait for {name} was released"),
-        );
+        let waited = self.withdraw_wait(conn, name)
+            || self.end_waits(name, &format!("the wait for {name} was released"));
         self.send(
             conn,
             &BrokerToHub::SlotReleased(SlotReleased {
@@ -574,14 +599,14 @@ impl Engine {
         let gone: Vec<String> = self
             .slot_waits
             .iter()
-            .filter(|(_, w)| w.conn == conn)
+            .filter(|(_, waits)| waits.iter().any(|w| w.conn == conn))
             .map(|(name, _)| name.clone())
             .collect();
         if gone.is_empty() {
             return;
         }
         for name in &gone {
-            self.slot_waits.remove(name);
+            self.withdraw_wait(conn, name);
             self.diag(
                 Level::Info,
                 "a waiting slot is dropped: its connection closed",
@@ -593,11 +618,11 @@ impl Engine {
     }
 
     /// Grants the slot `name` the planner started: it becomes a reservation of the whole pool
-    /// and the waiting hook is told when it lapses.
-    /// A grant that cannot be recorded answers the waiting hook with a denial, so it fails open
-    /// and starts its job, and the result tells the planner to run again.
+    /// and every waiting hook of the name is told when it lapses.
+    /// A grant that cannot be recorded answers the waiting hooks with a denial, so they fail open
+    /// and start their job, and the result tells the planner to run again.
     pub(crate) async fn grant_slot(&mut self, name: &str, now: Timestamp) -> bool {
-        let Some(conn) = self.slot_waits.get(name).map(|w| w.conn) else {
+        let Some((conn, since)) = self.oldest_wait(name).map(|w| (w.conn, w.since)) else {
             return false;
         };
         let Some(ttl_s) = self.unmanaged.get(name).map(|r| r.ttl_s) else {
@@ -611,21 +636,25 @@ impl Engine {
         if let Err(e) = self.reserve_put(row.clone()).await {
             self.diag(
                 Level::Error,
-                "storage failed: a slot was not granted; the waiting hook is denied",
+                "storage failed: a slot was not granted; the waiting hooks are denied",
                 &[("runner", name), ("error", &e)],
             );
-            self.slot_waits.remove(name);
-            self.deny(
-                conn,
+            self.end_waits(
                 name,
-                format!(
+                &format!(
                     "the broker could not record the grant: {e}; the job starts without a slot"
                 ),
             );
             self.unmanaged_changed(name);
             return true;
         }
-        let since = self.slot_waits.remove(name).map_or(now, |w| w.since);
+        let granted: Vec<ConnId> = self
+            .slot_waits
+            .remove(name)
+            .unwrap_or_default()
+            .iter()
+            .map(|w| w.conn)
+            .collect();
         if let Some(client) = self.slot_client(conn) {
             let view = self.slot_view(name, &client);
             let (_, priority) = self.slot_standing(name, Some(&client), since);
@@ -635,6 +664,7 @@ impl Engine {
                     client: view,
                     queued_at: since,
                     priority,
+                    granted: granted.clone(),
                 },
             );
         }
@@ -643,14 +673,21 @@ impl Engine {
         }
         self.diag(Level::Info, "slot granted", &[("runner", name)]);
         self.unmanaged_changed(name);
-        self.send(
-            conn,
-            &BrokerToHub::SlotGranted(SlotGranted {
-                name: name.to_string(),
-                expires_at: row.expires_at,
-            }),
-        );
+        for conn in granted {
+            self.send(
+                conn,
+                &BrokerToHub::SlotGranted(SlotGranted {
+                    name: name.to_string(),
+                    expires_at: row.expires_at,
+                }),
+            );
+        }
         false
+    }
+
+    /// The request the slot of `name` is planned and shown by.
+    fn oldest_wait(&self, name: &str) -> Option<&SlotWait> {
+        self.slot_waits.get(name)?.first()
     }
 
     /// The client a slot is planned as: the hook's client, with the label of the registration
@@ -718,8 +755,9 @@ impl Engine {
     /// asked, so the rules of the policy order them like orders.
     pub(crate) fn slot_entries(&self) -> Vec<QueueEntry> {
         self.slot_waits
-            .iter()
-            .filter_map(|(name, wait)| {
+            .keys()
+            .filter_map(|name| {
+                let wait = self.oldest_wait(name)?;
                 let reg = self.unmanaged.get(name)?;
                 let client = self.slot_client(wait.conn)?;
                 let row = self.slot_row(name, reg.ttl_s, wait.since);
@@ -823,7 +861,11 @@ impl Engine {
             .collect();
         let holders = self.holder_texts(now);
         let mut sends = Vec::new();
-        for (name, wait) in self.slot_waits.iter_mut().filter(|(_, w)| w.progress) {
+        let waits = self
+            .slot_waits
+            .iter_mut()
+            .flat_map(|(name, waits)| waits.iter_mut().map(move |w| (name, w)));
+        for (name, wait) in waits.filter(|(_, w)| w.progress) {
             let Some(&(position, of)) = self.slot_positions.get(name) else {
                 continue;
             };
@@ -879,14 +921,15 @@ impl Engine {
     /// gave for each wait.
     pub(crate) fn waiting_slot_rows(&self, now: Timestamp) -> Vec<WaitingSlot> {
         self.slot_waits
-            .iter()
-            .filter(|(name, _)| self.unmanaged.contains_key(*name))
-            .map(|(name, wait)| {
+            .keys()
+            .filter(|name| self.unmanaged.contains_key(*name))
+            .filter_map(|name| {
+                let wait = self.oldest_wait(name)?;
                 let why = self.slot_wait_reasons.get(name);
                 let client = self.slot_client(wait.conn);
                 let (client_label, priority) =
                     self.slot_standing(name, client.as_ref(), wait.since);
-                WaitingSlot {
+                Some(WaitingSlot {
                     client_label,
                     priority,
                     position: self.slot_positions.get(name).map(|p| p.0),
@@ -895,7 +938,7 @@ impl Engine {
                     waiting_s: now.millis_since(wait.since) / 1000,
                     wait_reason: why.map(|(text, _)| text.clone()),
                     wait_code: why.map(|(_, code)| code.to_string()),
-                }
+                })
             })
             .collect()
     }
