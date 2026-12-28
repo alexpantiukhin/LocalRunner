@@ -1366,7 +1366,7 @@ fn an_undo_stops_at_a_failed_key_step_and_never_deletes_the_service_after_it() {
         "the service stays until the key is back: {applied:#?}"
     );
     assert!(
-        e.contains("takeown /F") && e.contains("localrunner autostart off runner box --service"),
+        e.contains("takeown /F") && e.contains(&runner_service::off_command(&i)),
         "{e}"
     );
     assert!(!e.contains("undone"), "{e}");
@@ -1627,8 +1627,7 @@ fn a_directory_belongs_to_the_user_by_its_owner_id() {
 fn a_login_autostart_is_refused_for_a_runner_that_is_an_os_service() {
     let e = runner_service::service_conflict(Os::Linux, "box", true).unwrap();
     assert!(
-        e.contains("al-localrunner-runner-box")
-            && e.contains("localrunner autostart off runner box --service"),
+        e.contains("al-localrunner-runner-box") && e.contains(&runner_service::off_command(&i)),
         "{e}"
     );
     assert_eq!(
@@ -1861,7 +1860,7 @@ fn a_rollback_waits_for_the_service_to_stop_before_it_touches_the_key() {
     assert!(
         e.contains("did not stop")
             && e.contains("Stop-Service AlLocalRunner-box")
-            && e.contains("localrunner autostart off runner box --service"),
+            && e.contains(&runner_service::off_command(&i)),
         "{e}"
     );
 }
