@@ -759,21 +759,166 @@ async fn acquire_again_for_a_held_name_restarts_the_ttl() {
     assert_eq!(rows[0].expires_at, again);
 }
 
-#[tokio::test]
-async fn a_second_acquire_of_a_waiting_name_replaces_the_first() {
-    let h = Harness::start("");
-    let (r, _agent) = busy_runner(&h).await;
+async fn two_waiting_hooks(h: &Harness) -> (Conn, Conn) {
     let mut first = h.local_hub("alex").await;
     added(&mut first, "ci", 3600).await;
     first.send(&acquire("ci")).await;
     assert!(first.sync().await.is_empty());
+    h.clock.advance(Duration::from_secs(10));
     let mut second = h.local_hub("alex").await;
     second.send(&acquire("ci")).await;
     assert!(second.sync().await.is_empty());
-    assert!(denied(&mut first).await.message.contains("replaced"));
+    (first, second)
+}
+
+async fn waiting_since(c: &mut Conn) -> Vec<Timestamp> {
+    status_of(c.read(ReadRequest::Status(StatusFilter::default())).await)
+        .waiting_slots
+        .iter()
+        .map(|w| w.waiting_since)
+        .collect()
+}
+
+#[tokio::test]
+async fn every_waiting_request_of_a_name_is_answered_by_the_one_grant() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    assert!(first.sync().await.is_empty(), "the first keeps waiting");
+    assert_eq!(waiting_since(&mut agent).await, [Timestamp(START)]);
+    end_j1(&r).await;
+    let one = granted(&mut first).await;
+    let other = granted(&mut second).await;
+    assert_eq!(one, other);
+    assert_eq!(one.expires_at, Timestamp(START).plus_secs(10 + 3600));
+    assert_eq!(h.store.reserves().await.unwrap().len(), 1);
+    assert!(waiting_since(&mut agent).await.is_empty());
+    assert!(first.sync().await.is_empty(), "one reply only");
+    assert!(second.sync().await.is_empty(), "one reply only");
+}
+
+#[tokio::test]
+async fn every_waiting_request_of_a_name_is_told_what_it_waits_for() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let mut alex = h.local_hub("alex").await;
+    added(&mut alex, "ci", 3600).await;
+    let ask = HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: true,
+    });
+    let mut first = h.local_slot("alex").await;
+    first.send(&ask).await;
+    let BrokerToHub::SlotWaiting(told) = first.hub().await else {
+        panic!("the first hook is told its place")
+    };
+    assert_eq!((told.position, told.of, told.waited_s), (1, 1, 0));
+    h.clock.advance(Duration::from_secs(10));
+    let mut second = h.local_slot("alex").await;
+    second.send(&ask).await;
+    let BrokerToHub::SlotWaiting(told) = second.hub().await else {
+        panic!("the second hook is told its place")
+    };
+    assert_eq!((told.position, told.of, told.waited_s), (1, 1, 0));
+}
+
+#[tokio::test]
+async fn a_request_withdrawn_on_its_connection_leaves_the_others_waiting() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    assert!(!released(&mut first, "ci").await);
+    assert!(second.sync().await.is_empty(), "the second keeps waiting");
+    let own = Timestamp(START).plus_secs(10);
+    assert_eq!(waiting_since(&mut agent).await, [own]);
     end_j1(&r).await;
     assert_eq!(granted(&mut second).await.name, "ci");
-    first.quiet().await;
+    assert!(first.sync().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_connection_drops_only_its_own_waiting_request() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (first, mut second) = two_waiting_hooks(&h).await;
+    first.close().await;
+    until_log(&h.log, "the waiting slot is dropped", || {
+        h.log.records().iter().any(|r| r.message == DROPPED)
+    })
+    .await;
+    assert!(second.sync().await.is_empty(), "the second keeps waiting");
+    let own = Timestamp(START).plus_secs(10);
+    assert_eq!(waiting_since(&mut agent).await, [own]);
+    end_j1(&r).await;
+    assert_eq!(granted(&mut second).await.name, "ci");
+}
+
+#[tokio::test]
+async fn a_release_from_another_connection_ends_every_waiting_request() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    let mut completed = h.local_slot("alex").await;
+    assert!(!released(&mut completed, "ci").await);
+    for hook in [&mut first, &mut second] {
+        assert!(denied(hook).await.message.contains("released"));
+    }
+    assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn removing_the_registration_denies_every_waiting_request() {
+    let h = Harness::start("");
+    let (_r, _agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    let mut alex = h.local_hub("alex").await;
+    alex.send(&remove("ci")).await;
+    assert!(matches!(alex.hub().await, BrokerToHub::UnmanagedDone(_)));
+    for hook in [&mut first, &mut second] {
+        assert!(denied(hook).await.message.contains("was removed"));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_grant_denies_every_waiting_request_of_the_name() {
+    let h = Harness::start("");
+    let (r, _agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    FaultyStore::set(&h.faults.fail_reserve);
+    end_j1(&r).await;
+    for hook in [&mut first, &mut second] {
+        let d = denied(hook).await;
+        assert!(d.message.contains("could not record the grant"), "{d:?}");
+    }
+    FaultyStore::clear(&h.faults.fail_reserve);
+    assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn a_late_withdrawal_keeps_the_slot_that_another_request_was_granted() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    end_j1(&r).await;
+    granted(&mut first).await;
+    granted(&mut second).await;
+    assert!(!released(&mut first, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Held);
+    assert!(released(&mut second, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn the_release_of_a_finished_job_ends_a_slot_granted_to_several_requests() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    end_j1(&r).await;
+    granted(&mut first).await;
+    granted(&mut second).await;
+    let mut completed = h.local_slot("alex").await;
+    assert!(released(&mut completed, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Idle);
 }
 
 #[tokio::test]
