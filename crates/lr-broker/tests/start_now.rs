@@ -198,6 +198,7 @@ async fn a_held_slot_counts_as_running_and_a_broker_without_runs_covers_nothing(
     hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
         name: "ci".into(),
         progress: false,
+        job: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));

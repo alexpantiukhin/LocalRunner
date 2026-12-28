@@ -162,6 +162,61 @@ fn duration_text(d: Duration) -> String {
     }
 }
 
+/// What the text of a job hook goes to.
+pub trait JobOutput: Send + Sync {
+    /// Writes one line; an error means that nobody reads it.
+    fn line(&self, line: &str) -> std::io::Result<()>;
+    /// Whether it is known that the reader is gone.
+    fn reader_gone(&self) -> bool;
+}
+
+/// The job a hook runs for.
+#[derive(Clone, Default)]
+pub struct HookJob {
+    /// Its identity, the same in the hook that starts it and the hook that ends it.
+    pub id: Option<String>,
+    /// Where its log lines go as the hook runs; none, they are collected in [`Hooked`].
+    pub output: Option<std::sync::Arc<dyn JobOutput>>,
+}
+
+/// The identity of the job whose hook has the environment `var`.
+pub fn job_identity(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let _ = var;
+    None
+}
+
+/// Whether `fd` is a pipe whose reader is gone.
+#[cfg(unix)]
+pub fn pipe_reader_gone(fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    let _ = fd;
+    false
+}
+
+/// [`acquire_with`] for `job`.
+pub async fn acquire_as(
+    clock: &dyn Clock,
+    layout: &Layout,
+    name: &str,
+    max_wait: Option<Duration>,
+    log: &Path,
+    job: &HookJob,
+) -> Hooked {
+    let _ = job;
+    acquire_with(clock, layout, name, max_wait, log).await
+}
+
+/// [`release_with`] for the job `job`.
+pub async fn release_as(
+    clock: &dyn Clock,
+    layout: &Layout,
+    name: &str,
+    log: &Path,
+    job: Option<&str>,
+) -> Hooked {
+    let _ = job;
+    release_with(clock, layout, name, log).await
+}
+
 /// `slot acquire <name> [--max-wait] --log <file>` on the wall clock; the exit code.
 pub async fn acquire(layout: &Layout, name: &str, max_wait: Option<Duration>, log: &Path) -> i32 {
     acquire_live(&lr_exec::SystemClock, layout, name, max_wait, log, true)
@@ -326,6 +381,7 @@ async fn wait_on(
     let ask = HubToBroker::SlotAcquire(SlotAcquire {
         name: name.into(),
         progress: true,
+        job: None,
     });
     if let Err(e) = link.send(&ask).await {
         return Waited::Lost(e);
@@ -452,7 +508,10 @@ fn budget(
 }
 
 async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str) {
-    let release = HubToBroker::SlotRelease(SlotRelease { name: name.into() });
+    let release = HubToBroker::SlotRelease(SlotRelease {
+        name: name.into(),
+        job: None,
+    });
     if link.send(&release).await.is_ok() {
         let until = later(clock.now(), REPLY_WAIT);
         loop {
@@ -484,7 +543,10 @@ pub async fn release_with(clock: &dyn Clock, layout: &Layout, name: &str, log: &
             return hook.end(0);
         }
     };
-    let release = HubToBroker::SlotRelease(SlotRelease { name: name.into() });
+    let release = HubToBroker::SlotRelease(SlotRelease {
+        name: name.into(),
+        job: None,
+    });
     if let Err(e) = link.send(&release).await {
         hook.note(&format!(
             "the release was not sent: {e}; a held slot is taken back when its TTL ends"

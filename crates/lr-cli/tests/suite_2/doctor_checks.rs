@@ -1246,9 +1246,21 @@ mod unmanaged_doctor {
 
     #[test]
     fn doctor_does_not_warn_about_a_wait_that_a_release_ended() {
-        let ended = "localrunner: the wait for the slot of gh ended: a slot release says that its job is over; no slot is held";
+        let ended = "localrunner: the wait for the slot of gh was ended by a slot release, which the end of its job sends; no slot is held";
         let mut facts = Facts::complete();
         facts.log = vec![line(2_000_000, WAITED), line(1_000_000, ended)];
+        let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Ok, "{found:?}");
+    }
+
+    #[test]
+    fn doctor_does_not_warn_about_a_hook_whose_job_is_gone() {
+        let mut facts = Facts::complete();
+        facts.log = vec![
+            line(2_000_000, "localrunner: the job of this hook no longer exists: nobody reads its output; the request is withdrawn"),
+            line(1_000_000, "localrunner: the job of this hook no longer exists: nobody reads its output; the slot is released"),
+        ];
         let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].status, Status::Ok, "{found:?}");

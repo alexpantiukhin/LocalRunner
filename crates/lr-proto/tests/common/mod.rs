@@ -463,8 +463,12 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
         HubToBroker::SlotAcquire(SlotAcquire {
             name: "ci".into(),
             progress: true,
+            job: Some("77/1/build".into()),
         }),
-        HubToBroker::SlotRelease(SlotRelease { name: "ci".into() }),
+        HubToBroker::SlotRelease(SlotRelease {
+            name: "ci".into(),
+            job: Some("77/1/build".into()),
+        }),
         HubToBroker::UnmanagedAdd(UnmanagedAdd {
             name: "ci".into(),
             kind: UnmanagedKind::Actions,

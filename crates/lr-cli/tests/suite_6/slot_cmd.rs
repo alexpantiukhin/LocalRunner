@@ -1,7 +1,9 @@
 use crate::common::loopback::layout;
 use crate::common::TempDir;
 use lr_abstractions::{Clock, Frame, Listener, Sleep, Transport};
-use lr_cli::commands::slot_cmd::{acquire_with, release_with, Hooked};
+use lr_cli::commands::slot_cmd::{
+    acquire_as, acquire_with, job_identity, release_as, release_with, HookJob, Hooked, JobOutput,
+};
 use lr_cli::commands::timefmt::format_time;
 use lr_cli::paths::Layout;
 use lr_core::Timestamp;
@@ -11,6 +13,8 @@ use lr_proto::{
     SlotWaiting, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const START: Timestamp = Timestamp(1_795_459_151_000);
@@ -158,6 +162,7 @@ impl Conn {
             HubToBroker::SlotAcquire(SlotAcquire {
                 name: name.into(),
                 progress: true,
+                job: None,
             })
         );
     }
@@ -291,7 +296,7 @@ async fn acquire_ended_by_a_release_says_that_the_job_is_over_and_claims_no_star
     let (out, _conn) =
         bounded(async { tokio::join!(acquire_with(&clock, &layout, "ci", None, &log), side) })
             .await;
-    let said = "localrunner: the wait for the slot of ci ended: a slot release says that its job is over; no slot is held";
+    let said = "localrunner: the wait for the slot of ci was ended by a slot release, which the end of its job sends; no slot is held";
     assert_eq!(out.code, 0);
     assert_eq!(out.stdout, [said]);
     assert!(out.stderr.is_empty(), "{out:?}");
@@ -315,7 +320,10 @@ async fn acquire_exits_one_after_max_wait_and_sends_a_release() {
         conn.expect_acquire("ci").await;
         assert_eq!(
             conn.recv().await,
-            HubToBroker::SlotRelease(SlotRelease { name: "ci".into() })
+            HubToBroker::SlotRelease(SlotRelease {
+                name: "ci".into(),
+                job: None,
+            })
         );
         assert_eq!(
             clock.now(),
@@ -590,7 +598,10 @@ async fn release_sends_the_release_and_prints_nothing_and_leaves_the_refusal_log
         let conn = broker.accept().await;
         assert_eq!(
             conn.recv().await,
-            HubToBroker::SlotRelease(SlotRelease { name: "ci".into() })
+            HubToBroker::SlotRelease(SlotRelease {
+                name: "ci".into(),
+                job: None,
+            })
         );
         conn.send(BrokerToHub::SlotReleased(SlotReleased {
             name: "ci".into(),
@@ -735,5 +746,269 @@ async fn the_exhausted_wait_names_the_slot_the_holder_and_the_wait() {
     assert!(
         out.stderr[0].contains("held by: job of laptop, running 1 min"),
         "{out:?}"
+    );
+}
+
+const JOB: &str = "77/2/build";
+const WITHDRAWN: &str = "localrunner: the job of this hook no longer exists: nobody reads its output; the request is withdrawn";
+const RELEASED: &str = "localrunner: the job of this hook no longer exists: nobody reads its output; the slot is released";
+
+#[derive(Default)]
+struct Reader {
+    lines: Mutex<Vec<String>>,
+    closed: AtomicBool,
+    noticed: AtomicBool,
+}
+
+impl JobOutput for Reader {
+    fn line(&self, line: &str) -> std::io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.lines.lock().unwrap().push(line.into());
+        Ok(())
+    }
+
+    fn reader_gone(&self) -> bool {
+        self.noticed.load(Ordering::SeqCst)
+    }
+}
+
+fn job_read_by(reader: &Arc<Reader>) -> HookJob {
+    HookJob {
+        id: Some(JOB.into()),
+        output: Some(reader.clone()),
+    }
+}
+
+async fn acquired_by_the_job(conn: &Conn) {
+    assert_eq!(
+        conn.recv().await,
+        HubToBroker::SlotAcquire(SlotAcquire {
+            name: "ci".into(),
+            progress: true,
+            job: Some(JOB.into()),
+        })
+    );
+}
+
+async fn released_by_the_job(conn: &Conn, held: bool) {
+    assert_eq!(
+        conn.recv().await,
+        HubToBroker::SlotRelease(SlotRelease {
+            name: "ci".into(),
+            job: Some(JOB.into()),
+        })
+    );
+    conn.send(BrokerToHub::SlotReleased(SlotReleased {
+        name: "ci".into(),
+        held,
+    }))
+    .await;
+}
+
+fn assert_job_gone(out: &Hooked, log: &Path, said: &str) {
+    assert_eq!(out, &Hooked::default());
+    let lines = log_lines(log);
+    let last = lines.last().expect("a line of the hook log");
+    assert!(
+        last.ends_with(&format!("slot acquire ci: {said}")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.contains("without a slot")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquire_whose_reader_is_gone_withdraws_and_says_that_the_job_is_gone() {
+    let dir = TempDir::new("slot-reader-gone");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let reader = Arc::new(Reader::default());
+    let job = job_read_by(&reader);
+    let side = async {
+        let conn = broker.accept().await;
+        acquired_by_the_job(&conn).await;
+        reader.noticed.store(true, Ordering::SeqCst);
+        released_by_the_job(&conn, false).await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(acquire_as(&clock, &layout, "ci", None, &log, &job), side) })
+            .await;
+    assert_job_gone(&out, &log, WITHDRAWN);
+    assert!(clock.now() < at(10), "it is noticed soon");
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquire_that_cannot_write_its_waiting_line_withdraws() {
+    let dir = TempDir::new("slot-unwritable");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let reader = Arc::new(Reader::default());
+    let job = job_read_by(&reader);
+    let side = async {
+        let conn = broker.accept().await;
+        acquired_by_the_job(&conn).await;
+        reader.closed.store(true, Ordering::SeqCst);
+        conn.send(BrokerToHub::SlotWaiting(waiting(1, 1, 0, "job of laptop")))
+            .await;
+        released_by_the_job(&conn, false).await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(acquire_as(&clock, &layout, "ci", None, &log, &job), side) })
+            .await;
+    assert_job_gone(&out, &log, WITHDRAWN);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_granted_to_a_hook_whose_reader_is_gone_is_released() {
+    let dir = TempDir::new("slot-granted-unread");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let reader = Arc::new(Reader::default());
+    let job = job_read_by(&reader);
+    let side = async {
+        let conn = broker.accept().await;
+        acquired_by_the_job(&conn).await;
+        reader.closed.store(true, Ordering::SeqCst);
+        conn.send(BrokerToHub::SlotGranted(SlotGranted {
+            name: "ci".into(),
+            expires_at: at(3600),
+        }))
+        .await;
+        released_by_the_job(&conn, true).await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(acquire_as(&clock, &layout, "ci", None, &log, &job), side) })
+            .await;
+    assert_job_gone(&out, &log, RELEASED);
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_names_the_job_that_ends() {
+    let dir = TempDir::new("slot-release-job");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let side = async {
+        let conn = broker.accept().await;
+        released_by_the_job(&conn, true).await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(release_as(&clock, &layout, "ci", &log, Some(JOB)), side) })
+            .await;
+    assert_eq!(out, Hooked::default());
+}
+
+#[test]
+fn the_identity_of_a_job_is_its_run_its_attempt_and_its_name() {
+    let of = |vars: &[(&str, &str)]| {
+        job_identity(|name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        })
+    };
+    let run = ("GITHUB_RUN_ID", "77");
+    let attempt = ("GITHUB_RUN_ATTEMPT", "2");
+    let name = ("GITHUB_JOB", "build");
+    assert_eq!(of(&[run, attempt, name]).as_deref(), Some(JOB));
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&[run, attempt]), None);
+    assert_eq!(of(&[run, attempt, ("GITHUB_JOB", "")]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_pipe_without_a_reader_has_a_gone_reader() {
+    use lr_cli::commands::slot_cmd::pipe_reader_gone;
+    use std::os::fd::AsFd;
+    let (reader, writer) = std::io::pipe().unwrap();
+    assert!(!pipe_reader_gone(writer.as_fd()));
+    drop(reader);
+    assert!(pipe_reader_gone(writer.as_fd()));
+    let null = std::fs::File::options()
+        .write(true)
+        .open("/dev/null")
+        .unwrap();
+    assert!(!pipe_reader_gone(null.as_fd()));
+}
+
+fn hook_process(layout: &Layout, log: &Path) -> tokio::process::Child {
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(&layout.root)
+        .arg("--config-dir")
+        .arg(&layout.config)
+        .args(["slot", "acquire", "ci", "--log"])
+        .arg(log)
+        .env("GITHUB_RUN_ID", "77")
+        .env("GITHUB_RUN_ATTEMPT", "2")
+        .env("GITHUB_JOB", "build")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the binary runs")
+}
+
+#[tokio::test]
+async fn a_hook_process_whose_output_pipe_is_closed_withdraws_its_request() {
+    let dir = TempDir::new("slot-closed-pipe");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let mut hook = hook_process(&layout, &log);
+    let conn = bounded(broker.accept()).await;
+    bounded(acquired_by_the_job(&conn)).await;
+    drop(hook.stdout.take());
+    if !cfg!(unix) {
+        conn.send(BrokerToHub::SlotWaiting(waiting(1, 1, 0, "job of laptop")))
+            .await;
+    }
+    bounded(released_by_the_job(&conn, false)).await;
+    let ended = bounded(hook.wait_with_output()).await.unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    assert_job_gone(&Hooked::default(), &log, WITHDRAWN);
+}
+
+#[tokio::test]
+async fn a_hook_process_granted_after_its_output_pipe_closed_releases_the_slot() {
+    let dir = TempDir::new("slot-closed-grant");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let mut hook = hook_process(&layout, &log);
+    let conn = bounded(broker.accept()).await;
+    bounded(acquired_by_the_job(&conn)).await;
+    drop(hook.stdout.take());
+    conn.send(BrokerToHub::SlotGranted(SlotGranted {
+        name: "ci".into(),
+        expires_at: at(3600),
+    }))
+    .await;
+    bounded(released_by_the_job(&conn, true)).await;
+    let ended = bounded(hook.wait_with_output()).await.unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    let lines = log_lines(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("the job of this hook no longer exists")),
+        "{lines:?}"
     );
 }
