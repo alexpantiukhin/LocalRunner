@@ -271,9 +271,7 @@ pub fn activity_from_runners(
             .or(r.client_label.as_ref())
             .map_or(String::new(), |w| format!(" ({w})"));
         let running_ms = r.since.map(|t| now.0.saturating_sub(t.0));
-        let running = running_ms.map_or(String::new(), |ms| {
-            format!(", running {}", format_ms(ms))
-        });
+        let running = running_ms.map_or(String::new(), |ms| format!(", running {}", format_ms(ms)));
         out.running
             .push(format!("{} on local:{name}{what}{running}", r.job));
         out.running_jobs.push(RunningJob {
