@@ -843,3 +843,40 @@ async fn profile_check_json_does_not_say_which_verdicts_are_of_unmanaged_registr
     assert_eq!(verdict["runner"], "hook");
     assert!(verdict.get("unmanaged").is_none(), "{verdict}");
 }
+
+#[tokio::test]
+async fn each_profile_gets_only_the_arguments_it_declares() {
+    let text = "[profile.ship]\nzones = [\"local\"]\ncommand = \"make {what}\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n[profile.ship.args.what]\n[profile.unit]\nzones = [\"local\"]\ncommand = \"make\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n";
+    let profiles = parse_profiles(text).unwrap();
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let shape = Shape {
+        args: vec![("what".into(), "all".into())],
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &profiles, &shape).await.unwrap();
+    assert!(found.iter().all(|p| p.error.is_none()), "{found:?}");
+    let sent: Vec<usize> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|r| match r {
+            CliRequest::Read(CliRead {
+                request: ReadRequest::Fits { needs },
+                ..
+            }) => Some(needs.args.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 0]);
+    let typo = Shape {
+        args: vec![("whta".into(), "all".into())],
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &profiles, &typo).await.unwrap();
+    assert!(
+        found
+            .iter()
+            .all(|p| p.error.as_deref().is_some_and(|e| e.contains("whta"))),
+        "{found:?}"
+    );
+}

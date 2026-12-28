@@ -277,3 +277,37 @@ fn the_help_of_platform_says_what_it_takes_on_submit_run_and_check() {
         );
     }
 }
+
+#[test]
+fn a_listed_zone_without_steps_warns_and_strict_fails() {
+    let dir = crate::common::TempDir::new("dropped-zone");
+    let o = check(dir.path(), GOOD, &["unit"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    assert!(
+        text.contains("warning: profile unit: `zones` lists lan, remote without steps"),
+        "{text}"
+    );
+    assert!(text.contains("zones local, shared\n"), "{text}");
+    let o = check(dir.path(), GOOD, &["--strict"]);
+    assert_eq!(o.status.code(), Some(1), "{}", out(&o));
+    let short = "[profile.unit]\nzone = \"remote\"\ncommand = \"true\"\ntimeout_s = 5\n";
+    let o = check(dir.path(), short, &["--strict"]);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    assert!(!out(&o).contains("without steps"), "{}", out(&o));
+}
+
+#[test]
+fn without_a_name_an_argument_no_profile_declares_is_an_error() {
+    let dir = crate::common::TempDir::new("unknown-arg");
+    let text = "[profile.a]\nzones = [\"local\"]\ncommand = \"make {what}\"\ntimeout_s = 5\n[profile.a.args.what]\n[profile.b]\nzones = [\"local\"]\ncommand = \"true\"\ntimeout_s = 5\n";
+    let o = check(dir.path(), text, &["--arg", "what=x"]);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    let o = check(dir.path(), text, &["--arg", "whta=x"]);
+    assert_eq!(o.status.code(), Some(1), "{}", out(&o));
+    assert!(
+        out(&o).contains("argument `whta`: no profile of the file declares it"),
+        "{}",
+        out(&o)
+    );
+}

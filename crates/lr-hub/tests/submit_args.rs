@@ -392,3 +392,32 @@ fn an_argument_only_a_remote_zone_uses_is_not_asked_of_an_order_limited_to_the_z
         "{text}"
     );
 }
+
+const DROPPED: &str =
+    "warning: profile unit: `zones` lists lan, remote without steps for them, so it runs only in local, shared";
+
+#[tokio::test]
+async fn submit_and_dry_run_warn_about_a_listed_zone_without_steps() {
+    let mut rig = Rig::new();
+    let local = rig.local_broker(Script::local_runner());
+    rig.files.put(
+        &repo_root().join(".localrunner").join("profiles.toml"),
+        b"[profile.unit]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncpu = 1\nmem_mb = 1\ntimeout_s = 5\ncommand = \"make\"\n",
+    );
+    rig.start();
+    for dry_run in [true, false] {
+        let cli = rig.cli().await;
+        let mut req = submit("unit", None);
+        req.dry_run = dry_run;
+        cli.send(CliRequest::Submit(req)).await;
+        let warnings = match cli.reply().await {
+            CliReply::Submitted { warnings, .. } | CliReply::DryRun { warnings, .. } => warnings,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            warnings.iter().any(|w| w.starts_with(DROPPED)),
+            "{warnings:?}"
+        );
+    }
+    until(&local, "order sent", || local.orders().len() == 1).await;
+}
