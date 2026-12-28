@@ -35,7 +35,7 @@ pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
 
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for the end of a command of another OS user
 /// it told to stop.
-const STOPPED_WITHIN: Duration = Duration::from_secs(10);
+const COPIES_STOPPED_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
 /// has begun: the roles do not start while the service is being replaced.
@@ -836,7 +836,10 @@ impl Roles for IpcRoles<'_> {
         );
         let work = move || finish(&m, &b, &f, r, true);
         let (done, stopped) =
-            within_or_stopped(SERVICES_WITHIN, STOPPED_WITHIN, work, || machine.stop()).await;
+            within_or_stopped(SERVICES_WITHIN, COPIES_STOPPED_WITHIN, work, || {
+                machine.stop()
+            })
+            .await;
         if stopped {
             eprintln!(
                 "other localrunner binaries: not finished within {} s and stopped, the rest is left to you",
@@ -846,7 +849,8 @@ impl Roles for IpcRoles<'_> {
         done.unwrap_or_else(|| {
             let mut left = finish(&OsMachine::default(), binaries, found, registrations, false);
             left.left = true;
-            left.lines.insert(0, (Level::Warn, STILL_RUNNING.into()));
+            left.lines
+                .insert(0, (crate::render::Level::Warn, STILL_RUNNING.into()));
             left
         })
     }
