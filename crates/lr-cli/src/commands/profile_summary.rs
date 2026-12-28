@@ -608,6 +608,18 @@ pub struct ProfileFits {
     /// A line per broker that did not answer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The effective zones of the profile, for its compact line; `--json` has them in
+    /// `profiles`.
+    #[serde(skip)]
+    pub zones: Vec<String>,
+}
+
+/// `<separator>zones local, shared`; empty when there are none.
+pub fn zones_suffix(separator: &str, zones: &[String]) -> String {
+    if zones.is_empty() {
+        return String::new();
+    }
+    format!("{separator}zones {}", zones.join(", "))
 }
 
 fn state_word(state: RunnerLiveness) -> &'static str {
@@ -668,13 +680,14 @@ pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
             }
         }
         let name = format!("{:<width$}    ", p.profile);
+        let zones = zones_suffix("; ", &p.zones);
         if let Some(e) = &p.error {
-            out.push(format!("{name}not checked: {e}"));
+            out.push(format!("{name}not checked: {e}{zones}"));
             continue;
         }
         let brokers = p.brokers.as_deref().unwrap_or_default();
         if brokers.is_empty() {
-            out.push(format!("{name}not checked: no broker answered"));
+            out.push(format!("{name}not checked: no broker answered{zones}"));
             continue;
         }
         let several = brokers.len() > 1;
@@ -699,10 +712,10 @@ pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
                 1 => " (1 does not)".to_string(),
                 n => format!(" ({n} do not)"),
             };
-            out.push(format!("{name}fits: {}{rest}", fitting.join(", ")));
+            out.push(format!("{name}fits: {}{rest}{zones}", fitting.join(", ")));
             continue;
         }
-        out.push(format!("{name}fits NOWHERE"));
+        out.push(format!("{name}fits NOWHERE{zones}"));
         if others.is_empty() {
             others.push("    the brokers know no runner that takes orders".into());
         }

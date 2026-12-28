@@ -8,7 +8,7 @@ use crate::profile::{
 use crate::profile_args::{build_args, RawArg};
 use crate::program::ProgramReq;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 struct RawFile {
@@ -192,6 +192,18 @@ pub fn ignored_sections(text: &str) -> Result<Vec<String>, ProfileError> {
         .collect();
     keys.sort();
     Ok(keys)
+}
+
+/// The argument names any `[profile.X.args.name]` of the file declares, also in a profile that
+/// cannot be used.
+pub fn declared_arg_names(text: &str) -> Result<BTreeSet<String>, ProfileError> {
+    let file: RawFile = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
+    Ok(file
+        .profile
+        .values()
+        .filter_map(|p| p.get("args").and_then(toml::Value::as_table))
+        .flat_map(|args| args.keys().cloned())
+        .collect())
 }
 
 /// A profile of the file that cannot be used, with the reason.

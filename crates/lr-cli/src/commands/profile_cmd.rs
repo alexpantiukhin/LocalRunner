@@ -4,7 +4,7 @@ use super::args::ProfileAction;
 use super::profile_summary::{
     command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
     platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
-    BrokerFits, Problem, ProfileFits, ProfileSummary,
+    zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
@@ -213,6 +213,9 @@ pub struct Shape {
     pub zones: Option<BTreeSet<Zone>>,
     /// `--timeout`, `--mem` and `--cpu`.
     pub run: lr_hub::RunResources,
+    /// The argument names the whole file declares, when every profile of it is checked: such an
+    /// argument goes only to the profiles that declare it.
+    pub declared: BTreeSet<String>,
 }
 
 /// Pairs of a profile name and a line about it.
@@ -248,20 +251,32 @@ pub fn platform_findings(
 /// The note of `profile check` when no hub answers.
 pub const NO_HUB: &str = "the hub is not running: only the variants are checked, against the runners of this installation (localrunner up starts it)";
 
+fn zone_names(p: &Profile) -> Vec<String> {
+    lr_core::effective_zones(p)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
 fn declares(profile: &Profile, name: &str) -> bool {
     profile.args.iter().any(|a| a.name == name)
 }
 
 /// The `--arg` values that concern `profile` when `profiles` are checked together: the ones it
-/// declares, and the ones no profile declares, so that a mistyped name is still refused.
+/// declares, and the ones neither `declared` nor `profiles` name, so that a mistyped name is
+/// still refused.
 fn args_of(
     profile: &Profile,
     profiles: &[Profile],
+    declared: &BTreeSet<String>,
     given: &[(String, String)],
 ) -> Vec<(String, String)> {
     given
         .iter()
-        .filter(|(n, _)| declares(profile, n) || !profiles.iter().any(|p| declares(p, n)))
+        .filter(|(n, _)| {
+            declares(profile, n)
+                || !(declared.contains(n) || profiles.iter().any(|p| declares(p, n)))
+        })
         .cloned()
         .collect()
 }
@@ -285,7 +300,7 @@ pub async fn hub_fits(
         {
             continue;
         }
-        let args = args_of(p, profiles, &shape.args);
+        let args = args_of(p, profiles, &shape.declared, &shape.args);
         let derived = lr_hub::order_needs(
             p.clone(),
             shape.platform.as_deref(),
@@ -299,6 +314,7 @@ pub async fn hub_fits(
             left_to_run: Vec::new(),
             brokers: None,
             problems: Vec::new(),
+            zones: zone_names(p),
         };
         let requirements = match derived {
             Ok(r) => r,
@@ -419,6 +435,7 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             strict,
         } => {
             let shape = Shape {
+                declared: BTreeSet::new(),
                 platform,
                 args,
                 zones: zones.or(max_zone.map(Zone::up_to)),
@@ -479,6 +496,11 @@ pub async fn check(
     let mut profiles = parsed.profiles;
     let (mut broken, mut needs) = (parsed.broken, parsed.broken_needs);
     let ignored = lr_core::ignored_sections(&text).map_err(|e| e.to_string())?;
+    let mut shape = shape.clone();
+    if profile.is_none() {
+        shape.declared = lr_core::declared_arg_names(&text).map_err(|e| e.to_string())?;
+    }
+    let shape = &shape;
     if let Some(name) = profile {
         if let Some(b) = broken.iter().find(|b| b.name == name) {
             return Err(b.error.to_string());
@@ -529,7 +551,7 @@ pub async fn check(
         .args
         .iter()
         .map(|(n, _)| n.as_str())
-        .filter(|n| profile.is_none() && !profiles.iter().any(|p| declares(p, n)))
+        .filter(|n| profile.is_none() && !shape.declared.contains(*n))
         .collect();
     let mut problems: Vec<Problem> = Vec::new();
     let finding =
@@ -638,9 +660,14 @@ pub async fn check(
     let described = match (compact, &runners) {
         (false, _) => summary_lines_for(&summaries, true),
         (true, Some(_)) => Vec::new(),
-        (true, None) => summary_lines_for(&summaries, false)
-            .into_iter()
-            .filter(|l| !l.starts_with(' '))
+        (true, None) => summaries
+            .iter()
+            .flat_map(|s| {
+                summary_lines_for(std::slice::from_ref(s), false)
+                    .into_iter()
+                    .filter(|l| !l.starts_with(' '))
+                    .map(|l| l + &zones_suffix(", ", &s.allowed_zones))
+            })
             .collect(),
     };
     let runner_lines = match (&runners, &note) {
