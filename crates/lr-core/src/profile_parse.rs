@@ -554,6 +554,7 @@ fn build(
             ));
         }
     }
+    let zones_listed = needs.zones.is_some();
     let zones = match (needs.zone, needs.zones) {
         (Some(_), Some(_)) => {
             return Err(ProfileError::invalid(
@@ -605,6 +606,7 @@ fn build(
         secrets: needs.secrets.unwrap_or_default(),
         requires_env: needs.requires_env.unwrap_or_default(),
         zones,
+        zones_listed,
         steps,
         from_command,
         common,

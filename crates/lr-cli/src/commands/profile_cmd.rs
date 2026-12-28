@@ -248,6 +248,24 @@ pub fn platform_findings(
 /// The note of `profile check` when no hub answers.
 pub const NO_HUB: &str = "the hub is not running: only the variants are checked, against the runners of this installation (localrunner up starts it)";
 
+fn declares(profile: &Profile, name: &str) -> bool {
+    profile.args.iter().any(|a| a.name == name)
+}
+
+/// The `--arg` values that concern `profile` when `profiles` are checked together: the ones it
+/// declares, and the ones no profile declares, so that a mistyped name is still refused.
+fn args_of(
+    profile: &Profile,
+    profiles: &[Profile],
+    given: &[(String, String)],
+) -> Vec<(String, String)> {
+    given
+        .iter()
+        .filter(|(n, _)| declares(profile, n) || !profiles.iter().any(|p| declares(p, n)))
+        .cloned()
+        .collect()
+}
+
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
@@ -267,11 +285,12 @@ pub async fn hub_fits(
         {
             continue;
         }
+        let args = args_of(p, profiles, &shape.args);
         let derived = lr_hub::order_needs(
             p.clone(),
             shape.platform.as_deref(),
             shape.zones.as_ref(),
-            &shape.args,
+            &args,
             shape.run,
         );
         let mut found = ProfileFits {
@@ -304,7 +323,7 @@ pub async fn hub_fits(
             let request = ReadRequest::Fits {
                 needs: JobNeeds {
                     requirements: requirements.clone(),
-                    args: shape.args.iter().cloned().collect(),
+                    args: args.iter().cloned().collect(),
                     bound_args: Vec::new(),
                     zones_default: false,
                 },
@@ -502,6 +521,16 @@ pub async fn check(
     let run_lines = run_warnings(&summaries);
     let length_lines: Vec<String> = profiles.iter().flat_map(command_line_warnings).collect();
     let narrow_lines = platform_narrowing_warnings(&profiles);
+    let zone_lines: Vec<String> = profiles
+        .iter()
+        .filter_map(lr_core::dropped_zones_warning)
+        .collect();
+    let undeclared_args: BTreeSet<&str> = shape
+        .args
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| profile.is_none() && !profiles.iter().any(|p| declares(p, n)))
+        .collect();
     let mut problems: Vec<Problem> = Vec::new();
     let finding =
         |profile: &str, check: &'static str, level: &'static str, message: String| Problem {
@@ -527,6 +556,14 @@ pub async fn check(
             format!("no profiles in {}", path.display()),
         ));
     }
+    for name in &undeclared_args {
+        problems.push(finding(
+            "",
+            "args",
+            "error",
+            format!("argument `{name}`: no profile of the file declares it"),
+        ));
+    }
     problems.extend(secret_problems);
     for w in &variant_lines {
         problems.push(finding("", "variants", "warning", w.clone()));
@@ -540,6 +577,9 @@ pub async fn check(
     for w in &narrow_lines {
         problems.push(finding("", "platform", "warning", w.clone()));
     }
+    for w in &zone_lines {
+        problems.push(finding("", "zones", "warning", w.clone()));
+    }
     let counted = totals(profiles.len() + broken.len(), &problems);
     let ok = counted.passes(strict);
     let variant_lines: Vec<String> = variant_lines
@@ -547,6 +587,7 @@ pub async fn check(
         .chain(run_lines)
         .chain(length_lines)
         .chain(narrow_lines)
+        .chain(zone_lines)
         .collect();
     if json {
         let doc = serde_json::json!({
@@ -583,6 +624,9 @@ pub async fn check(
     }
     for (_, message) in &platform_refused {
         println!("error: {message}");
+    }
+    for p in problems.iter().filter(|p| p.check == "args") {
+        println!("error: {}", p.message);
     }
     for (_, message) in &platform_notes {
         println!("note: {message}");

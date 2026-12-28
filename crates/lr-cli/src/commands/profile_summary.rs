@@ -158,7 +158,7 @@ pub struct ProfileSummary {
     pub services: Vec<String>,
     /// Named caches kept between runs; information, not a condition of matching.
     pub cache: Vec<String>,
-    /// Zones the profile may run in, when it limits them.
+    /// Zones the profile can run in: the ones with steps, within its `zones` limit.
     pub allowed_zones: Vec<String>,
     /// Names of the arguments.
     pub args: Vec<String>,
@@ -382,11 +382,10 @@ pub fn summarize(p: &Profile) -> ProfileSummary {
         programs: p.programs.iter().map(|x| x.name.clone()).collect(),
         services: p.services.clone(),
         cache: p.cache.clone(),
-        allowed_zones: p
-            .zones
-            .as_ref()
-            .map(|z| z.iter().map(ToString::to_string).collect())
-            .unwrap_or_default(),
+        allowed_zones: lr_core::effective_zones(p)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         args: p.args.iter().map(|a| a.name.clone()).collect(),
         arg_specs: p.args.iter().map(|a| ArgSummary::of(p, a)).collect(),
         labels: p.labels.clone(),
@@ -404,7 +403,8 @@ pub fn summary_lines(list: &[ProfileSummary]) -> Vec<String> {
 pub struct Problem {
     /// The profile; empty for a finding about the file.
     pub profile: String,
-    /// The check that found it: `profile`, `needs`, `platform`, `secrets`, `variants` or `run`.
+    /// The check that found it: `profile`, `needs`, `platform`, `args`, `secrets`, `variants`,
+    /// `run`, `command` or `zones`.
     pub check: &'static str,
     /// `error` stops a run, `warning` does not.
     pub level: &'static str,
