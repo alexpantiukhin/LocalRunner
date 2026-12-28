@@ -369,9 +369,10 @@ async fn run(case: Case) -> Outcome {
         })
         .await;
     let current = result.as_ref().is_ok_and(|e| e.current);
-    let report = result
-        .as_ref()
-        .map_or_else(|_| Vec::new(), |e| e.report.lines(&lr_cli::render::Out::plain()));
+    let report = result.as_ref().map_or_else(
+        |_| Vec::new(),
+        |e| e.report.lines(&lr_cli::render::Out::plain()),
+    );
     let result = result.map(|e| e.code);
     let told = roles.told.lock().unwrap().clone();
     let reasons = roles.reasons.lock().unwrap().clone();

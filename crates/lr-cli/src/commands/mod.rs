@@ -46,6 +46,7 @@ pub mod upgrade_hooks;
 pub mod upgrade_jobs;
 pub mod upgrade_pool;
 pub mod upgrade_settings;
+pub mod upgrade_tail;
 pub mod variant_check;
 pub mod view;
 pub mod wait_estimate;
@@ -1356,96 +1357,75 @@ pub async fn run(cli: Cli) -> i32 {
             let bin_dir = a.dir.clone();
             let compose = a.compose.clone();
             let plugins = a.plugins.clone();
-            let code = upgrade_cmd::upgrade(&layout, a, no_elevate, elevated_child).await;
-            if code.is_ok() && !relay {
+            let ended = upgrade_cmd::upgrade(&layout, a, no_elevate, elevated_child).await;
+            let busy = if ended.as_ref().is_ok_and(|e| e.current) && !compose.is_empty() {
+                let _step = slow::step("reading the running jobs");
+                upgrade_jobs::activity(&layout)
+                    .await
+                    .running_jobs
+                    .iter()
+                    .filter_map(|j| j.runner.clone())
+                    .flat_map(|r| {
+                        let bare = r.rsplit(':').next().map(str::to_string);
+                        [Some(r), bare].into_iter().flatten()
+                    })
+                    .collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
+            let after = upgrade_cmd::offers_service_update_after(&ended);
+            ended.map(|ended| {
+                let looking = (!relay).then(|| slow::step("looking at the broker service"));
+                let service = layout.broker_is_service();
+                let definition =
+                    crate::os_service::broker_service_definition(crate::os_service::Os::current());
+                let own =
+                    service && !layout.broker_service_is_foreign(service, definition.as_deref());
+                let warning = (after && upgrade_cmd::offers_service_update(relay, dry_run, own))
+                    .then(|| {
+                        let os = crate::os_service::Os::current();
+                        let read =
+                            upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
+                                .map(|v| v.text);
+                        let installed = bin_dir
+                            .map_or_else(setup::default_bin_dir, Ok)
+                            .map(|d| d.join(setup::binary_name()))
+                            .or_else(|_| std::env::current_exe())
+                            .unwrap_or_default();
+                        upgrade_cmd::service_warning(
+                            read.as_deref(),
+                            env!("CARGO_PKG_VERSION"),
+                            &service_cmd::elevated_command(os, &installed),
+                        )
+                    })
+                    .flatten();
+                drop(looking);
                 let mut stdio = confirm::Stdio::new();
                 let mut console = stdio.console();
                 let here = std::env::current_dir().ok();
-                plugin_update::offer_updates_for(
-                    &plugin_update::OsAgents,
-                    env!("CARGO_PKG_VERSION"),
+                let tail = upgrade_tail::Tail {
+                    new: env!("CARGO_PKG_VERSION"),
                     yes,
                     dry_run,
-                    plugins.as_ref(),
-                    here.as_deref(),
+                    plugins: plugins.as_ref(),
+                    here: here.as_deref(),
+                    compose: &compose,
+                    busy: &busy,
+                    service: warning.as_deref(),
+                };
+                let (code, lines) = upgrade_tail::finish(
+                    ended,
+                    &tail,
+                    &plugin_update::OsAgents,
+                    &upgrade_compose::OsDocker,
                     &mut console,
-                    &mut |line| println!("{line}"),
+                    &crate::render::Out::detect(),
                 );
-                if compose.is_empty() && !dry_run {
-                    for line in upgrade_compose::hint_lines(
-                        &upgrade_compose::OsDocker,
-                        env!("CARGO_PKG_VERSION"),
-                        |p| std::fs::read_to_string(p).ok(),
-                    ) {
-                        println!("{line}");
-                    }
-                }
-                if !compose.is_empty() {
-                    let reading = slow::step("reading the running jobs");
-                    let busy: std::collections::BTreeSet<String> = upgrade_jobs::activity(&layout)
-                        .await
-                        .running_jobs
-                        .iter()
-                        .filter_map(|j| j.runner.clone())
-                        .flat_map(|r| {
-                            let bare = r.rsplit(':').next().map(str::to_string);
-                            [Some(r), bare].into_iter().flatten()
-                        })
-                        .collect();
-                    drop(reading);
-                    let inputs = upgrade_compose::Inputs {
-                        new: env!("CARGO_PKG_VERSION"),
-                        yes,
-                        dry_run,
-                        busy: &busy,
-                    };
-                    for file in &compose {
-                        for line in upgrade_compose::offer(
-                            std::slice::from_ref(file),
-                            &inputs,
-                            &upgrade_compose::OsDocker,
-                            &mut console,
-                        ) {
-                            println!("{line}");
-                        }
-                    }
-                }
-            }
-            let looking = (!relay).then(|| slow::step("looking at the broker service"));
-            let service = layout.broker_is_service();
-            let definition =
-                crate::os_service::broker_service_definition(crate::os_service::Os::current());
-            let own = service && !layout.broker_service_is_foreign(service, definition.as_deref());
-            let checked = upgrade_cmd::offers_service_update(relay, dry_run, own)
-                && upgrade_cmd::offers_service_update_after(&code);
-            if !checked {
-                code
-            } else {
-                let upgraded = code.unwrap_or(0);
-                let os = crate::os_service::Os::current();
-                let read = upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
-                    .map(|v| v.text);
-                let installed = bin_dir
-                    .map_or_else(setup::default_bin_dir, Ok)
-                    .map(|d| d.join(setup::binary_name()))
-                    .or_else(|_| std::env::current_exe())
-                    .unwrap_or_default();
-                drop(looking);
-                let command = service_cmd::elevated_command(os, &installed);
-                let warning = upgrade_cmd::service_warning(
-                    read.as_deref(),
-                    env!("CARGO_PKG_VERSION"),
-                    &command,
-                );
-                if let Some(line) = &warning {
+                for line in lines {
                     println!("{line}");
                 }
-                Ok(upgrade_cmd::exit_with_service(
-                    upgraded,
-                    0,
-                    warning.is_some(),
-                ))
-            }
+                code
+            })
         }
         Command::Uninstall {
             purge,

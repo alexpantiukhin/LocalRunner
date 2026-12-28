@@ -11,6 +11,8 @@ pub enum Level {
     Fail,
     /// A fact, no verdict.
     Info,
+    /// Something not done on purpose; no verdict.
+    Note,
 }
 
 impl Level {
@@ -20,6 +22,7 @@ impl Level {
             Level::Warn => ("warn", Tone::Warn),
             Level::Fail => ("fail", Tone::Bad),
             Level::Info => ("info", Tone::Dim),
+            Level::Note => ("note", Tone::Dim),
         }
     }
 }
@@ -39,6 +42,19 @@ impl Report {
     /// Adds a line; text after a line break goes on continuation lines under the text.
     pub fn line(&mut self, level: Level, text: impl Into<String>) {
         self.items.push((level, text.into()));
+    }
+
+    /// Adds a line that names its level by the marker in front of it (`ok`, `warn`, `note`); a
+    /// line without one is a note.
+    pub fn marked(&mut self, line: &str) {
+        let marked = [Level::Ok, Level::Warn, Level::Note]
+            .into_iter()
+            .find_map(|l| {
+                let text = line.strip_prefix(l.marker().0)?.strip_prefix(' ')?;
+                Some((l, text.trim_start()))
+            });
+        let (level, text) = marked.unwrap_or((Level::Note, line));
+        self.line(level, text);
     }
 
     /// How many lines have `level`.

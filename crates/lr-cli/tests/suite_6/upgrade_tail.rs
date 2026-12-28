@@ -20,7 +20,9 @@ impl Agents for Plugins {
         let line = step.line();
         self.0.lock().unwrap().push(line.clone());
         if line.contains("list") {
-            return Ok(r#"[{"id":"localrunner@al-localrunner","version":"0.1.0","scope":"user"}]"#.into());
+            return Ok(
+                r#"[{"id":"localrunner@al-localrunner","version":"0.1.0","scope":"user"}]"#.into(),
+            );
         }
         Err("exit 1".into())
     }

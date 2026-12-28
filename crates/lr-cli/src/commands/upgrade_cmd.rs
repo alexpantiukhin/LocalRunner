@@ -371,7 +371,7 @@ pub fn offers_service_update(relay: bool, dry_run: bool, broker_is_service: bool
 /// Whether the look at the version of the broker service follows an `upgrade` that ended as
 /// `result`: after a finished run, also one that ended with a warning (a role that did not come
 /// back is no reason to be silent about an old service), not after a refusal.
-pub fn offers_service_update_after(result: &Result<i32, String>) -> bool {
+pub fn offers_service_update_after<T>(result: &Result<T, String>) -> bool {
     result.is_ok()
 }
 
@@ -407,7 +407,7 @@ pub async fn upgrade(
     args: UpgradeArgs,
     no_elevate: bool,
     elevated_child: bool,
-) -> Result<i32, String> {
+) -> Result<Ended, String> {
     let mut args = args;
     args.no_elevate = no_elevate;
     let UpgradeArgs {
@@ -441,7 +441,8 @@ pub async fn upgrade(
             &crate::release::UreqFetch,
             &crate::release::trusted_keys(),
             &super::upgrade_fetch::spawn_inherited,
-        );
+        )
+        .map(Ended::unchanged);
     }
     if args.version.is_some() || args.offline.is_some() {
         return Err(
@@ -503,6 +504,36 @@ fn protocol() -> String {
     format!("{}.{}", p.major, p.minor)
 }
 
+/// How `upgrade` ended, before the steps that follow the replacement.
+pub struct Ended {
+    /// The exit code.
+    pub code: i32,
+    /// Whether the installed binary is the new one (replaced, or it already was), so what
+    /// follows it (the plugins, the compose files) applies.
+    pub current: bool,
+    /// The summary, not yet printed.
+    pub report: Report,
+}
+
+impl Ended {
+    /// An end that left the installed binary as it was, with nothing to report.
+    pub fn unchanged(code: i32) -> Ended {
+        Ended {
+            code,
+            current: false,
+            report: Report::new(),
+        }
+    }
+
+    fn current(code: i32, report: Report) -> Ended {
+        Ended {
+            code,
+            current: true,
+            report,
+        }
+    }
+}
+
 /// One `upgrade`: what is installed, what runs, and where the new binary comes from.
 pub struct Job<'a> {
     /// The installation whose roles are restarted.
@@ -535,7 +566,8 @@ pub struct Job<'a> {
 
 impl Job<'_> {
     /// Stops the roles, replaces the binary through `system` and starts the roles again
-    /// through `start`; the exit code is 1 when a role did not come back.
+    /// through `start`; the exit code is 1 when a role did not come back. The summary is
+    /// returned, not printed.
     pub async fn run(
         &self,
         roles: &dyn Roles,
@@ -543,7 +575,7 @@ impl Job<'_> {
         start: Spawn<'_>,
         console: &mut Console<'_>,
         interrupt: impl Future<Output = ()>,
-    ) -> Result<i32, String> {
+    ) -> Result<Ended, String> {
         let installed = self.dir.join(binary_name());
         let old_text = self.old.map_or("unknown", |v| v.text.as_str());
         let mut versions = Card::new();
@@ -560,7 +592,7 @@ impl Job<'_> {
                 }
                 let found = self.other_copies(roles, &installed).await;
                 if self.dry_run {
-                    return Ok(0);
+                    return Ok(Ended::current(0, Report::new()));
                 }
                 let update_due = self.service_update_due(roles);
                 let why = found.why_rights(&self.new.text);
@@ -595,10 +627,7 @@ impl Job<'_> {
                         summary.line(level, line);
                     }
                 }
-                for line in summary.lines(&Out::detect()) {
-                    roles.say(&line);
-                }
-                return Ok(if partly { 2 } else { 0 });
+                return Ok(Ended::current(if partly { 2 } else { 0 }, summary));
             }
             Verdict::Downgrade => {
                 return Err("the new binary is older than the installed one: database schemas do not go back; nothing changed".into());
@@ -706,7 +735,7 @@ impl Job<'_> {
             for a in &copies {
                 println!("{a}");
             }
-            return Ok(0);
+            return Ok(Ended::current(0, Report::new()));
         }
         let question = format!("upgrade {old_text} to {}?", self.new.text);
         let Some(mode) = choose(
@@ -718,11 +747,11 @@ impl Job<'_> {
             console,
         )?
         else {
-            return Ok(1);
+            return Ok(Ended::unchanged(1));
         };
         if let Some(change) = &settings.rewrite {
             if !self.rewrite_agreed(change, console)? {
-                return Ok(1);
+                return Ok(Ended::unchanged(1));
             }
         }
         if mode == Mode::Cancel {
@@ -746,7 +775,7 @@ impl Job<'_> {
             if !self.running.runners.is_empty() {
                 let _ = up_with(self.layout, Some(RoleArg::Runner), STARTED_WITHIN, start).await;
             }
-            return Ok(1);
+            return Ok(Ended::unchanged(1));
         }
         let (replaced, rewrite) = match self.settings_after_wait(roles, &settings) {
             Ok(rewrite) => {
@@ -857,6 +886,9 @@ impl Job<'_> {
             .await;
         let hooks = self.refresh_hooks(&installed, &copies.registrations);
         drop(checking);
+        if left.is_empty() {
+            roles.say(&format!("upgraded to {}", self.new.text));
+        }
         let partly = copies.partly(found.service);
         if partly {
             code = if code == 0 { 2 } else { code };
@@ -922,10 +954,7 @@ impl Job<'_> {
                 ),
             );
         }
-        for line in summary.lines(&Out::detect()) {
-            roles.say(&line);
-        }
-        Ok(code)
+        Ok(Ended::current(code, summary))
     }
 
     fn binaries(&self, installed: &Path, source: &Path) -> Binaries {
