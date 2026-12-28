@@ -16,8 +16,8 @@ use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
 use super::upgrade_pool::{
-    asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
-    Kind, LinkAnswer, PoolRunner, Reconnected,
+    asked, is_own, plan_lines, pool, reconnected, report_lines, same_runner, told_secret_lines,
+    unset_secret_lines, Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use super::upgrade_settings::{
     config_refusals, not_rewritten, rewrite, service_refusals, BrokerSettings, CheckedRoles,
@@ -787,7 +787,12 @@ impl Job<'_> {
         if !left.is_empty() {
             code = 1;
         }
-        let (restarted, listed) = self.reconnects(roles, &left).await;
+        let waiting = (self.running.runners.iter().any(|r| !left.contains(r))
+            || self.running.hub && self.pool.iter().any(|r| r.online))
+        .then(|| roles.step(Ticker::new("waiting for the runners to reconnect")));
+        let ((restarted, listed), (others, unread)) =
+            tokio::join!(self.reconnects(roles, &left), self.pool_again(roles));
+        drop(waiting);
         let os = crate::os_service::Os::current();
         let mut summary = Report::new();
         match left.is_empty() {
@@ -816,7 +821,7 @@ impl Job<'_> {
                 ),
             );
         }
-        for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
+        for line in report_lines(&others, &unread, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
         let secrets = match self.running.hub {
@@ -967,7 +972,6 @@ impl Job<'_> {
         if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        let _step = roles.step(Ticker::new("waiting for the runners to reconnect"));
         if !self.running.hub {
             return self.ask_runners(roles, &names).await;
         }
@@ -1013,6 +1017,43 @@ impl Job<'_> {
             }
             tokio::time::sleep(RECONNECT_POLL).await;
         }
+    }
+
+    /// Reads the other runners of the pool again from the running hub, waiting up to
+    /// [`RECONNECT_WITHIN`] for those that were online before to be online again. A fresh row
+    /// replaces the old one of the same runner. The second list holds the runners that did not
+    /// come back; the first is the pool without them.
+    async fn pool_again(&self, roles: &dyn Roles) -> (Vec<PoolRunner>, Vec<PoolRunner>) {
+        let mut pool = self.pool.to_vec();
+        if !self.running.hub || pool.is_empty() {
+            return (pool, Vec::new());
+        }
+        let mut own = self.layout.runner_names();
+        own.extend(self.running.runners.iter().cloned());
+        let other = |r: &PoolRunner| !own.iter().any(|n| is_own(r, n));
+        let mut awaited: Vec<PoolRunner> = pool
+            .iter()
+            .filter(|r| r.online && other(r))
+            .cloned()
+            .collect();
+        let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
+        while let Ok(fresh) = tokio::time::timeout_at(until, roles.pool_after_restart()).await {
+            for row in fresh.into_iter().filter(|r| other(r)) {
+                if row.online {
+                    awaited.retain(|r| !same_runner(r, &row));
+                }
+                match pool.iter_mut().find(|r| same_runner(r, &row)) {
+                    Some(old) => *old = row,
+                    None => pool.push(row),
+                }
+            }
+            if awaited.is_empty() || tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(RECONNECT_POLL).await;
+        }
+        pool.retain(|r| !awaited.iter().any(|a| same_runner(a, r)));
+        (pool, awaited)
     }
 
     async fn ask_runners(

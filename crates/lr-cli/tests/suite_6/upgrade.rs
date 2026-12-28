@@ -1281,7 +1281,7 @@ fn a_runner_that_joined_from_another_machine_is_not_called_an_unknown_machine() 
         ),
         "{planned}"
     );
-    let reported = report_lines(&[joined], &[], &v("0.14.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&[joined], &[], &[], &v("0.14.0 (protocol 2.0)"), false).join("\n");
     assert!(!reported.contains("unknown machine"), "{reported}");
     assert!(reported.contains("joined"), "{reported}");
 }
@@ -1292,7 +1292,7 @@ fn report_lines_name_runners_still_on_another_version() {
         peer("linux", "ci-1", Some("0.1.0"), true),
         peer("same", "ci-2", Some("0.1.1"), true),
     ];
-    let lines = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false);
+    let lines = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false);
     let all = lines.join("\n");
     assert!(
         all.contains("linux") && all.contains("0.1.0") && all.contains("ci-1"),
@@ -1305,9 +1305,9 @@ fn report_lines_name_runners_still_on_another_version() {
 #[test]
 fn report_lines_say_a_protocol_change_breaks_them() {
     let pool = [peer("linux", "ci-1", Some("0.1.0"), true)];
-    let all = report_lines(&pool, &[], &v("0.2.0 (protocol 2.0)"), true).join("\n");
+    let all = report_lines(&pool, &[], &[], &v("0.2.0 (protocol 2.0)"), true).join("\n");
     assert!(all.contains("protocol"), "{all}");
-    let quiet = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
+    let quiet = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
     assert!(!quiet.contains("protocol"), "{quiet}");
 }
 
@@ -1316,7 +1316,7 @@ fn report_lines_mark_container_and_offline_runners_manual_step() {
     let mut boxed = peer("box", "172.17.0.2", Some("0.1.0"), true);
     boxed.kind = Kind::Container;
     let pool = [boxed, peer("away", "ci-3", Some("0.1.0"), false)];
-    let all = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
+    let all = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
     assert!(all.contains("box") && all.contains("manual step"), "{all}");
     assert!(
         all.contains("away") && all.contains("not updated: offline"),
@@ -1342,8 +1342,8 @@ fn plan_lines_list_only_the_runners_that_are_not_on_the_new_version() {
 fn no_lines_when_every_runner_is_on_the_new_version() {
     let pool = [peer("a", "m1", Some("0.1.1"), true)];
     assert!(plan_lines(&pool, "0.1.1").is_empty());
-    assert!(report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
-    assert!(report_lines(&[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
+    assert!(report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
+    assert!(report_lines(&[], &[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
 }
 
 fn report_of(o: &Outcome) -> String {
@@ -1428,7 +1428,10 @@ async fn a_runner_of_another_machine_that_is_not_back_is_not_given_its_old_versi
         "{said}"
     );
     assert!(!said.contains("linux on ci-1: still on"), "{said}");
-    assert!(said.contains("away on ci-3: not updated: offline"), "{said}");
+    assert!(
+        said.contains("away on ci-3: not updated: offline"),
+        "{said}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1619,6 +1622,7 @@ fn report_lines_name_a_restarted_runner_that_did_not_reconnect() {
     let new = v("0.1.1 (protocol 1.0)");
     let lines = report_lines(
         &[],
+        &[],
         &[
             ("r1".to_string(), Reconnected::No),
             ("r2".to_string(), Reconnected::Yes),
@@ -1635,6 +1639,7 @@ fn report_lines_name_a_restarted_runner_that_did_not_reconnect() {
 fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
     let new = v("0.1.1 (protocol 1.0)");
     let lines = report_lines(
+        &[],
         &[],
         &[(
             "r1".to_string(),
@@ -1887,7 +1892,7 @@ fn unmanaged_runners_are_not_part_of_the_pool() {
     assert_eq!(names, ["dock"]);
     let planned = plan_lines(&got, "0.22.0").join("\n");
     assert!(!planned.contains("gh-actions"), "{planned}");
-    let reported = report_lines(&got, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&got, &[], &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
     assert!(!reported.contains("gh-actions"), "{reported}");
 }
 
@@ -1905,7 +1910,7 @@ fn plan_lines_name_the_runners_that_do_not_report_secret_and_variable_names() {
         .position(|l| l.contains("do not report the names of secrets and variables"))
         .unwrap_or_else(|| panic!("{planned:?}"));
     assert_eq!(planned[at + 1], "  old, unknown", "{planned:?}");
-    let reported = report_lines(&pool, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&pool, &[], &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
     assert!(
         reported.contains("do not report the names of secrets and variables"),
         "{reported}"
