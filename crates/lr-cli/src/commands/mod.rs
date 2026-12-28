@@ -1373,7 +1373,9 @@ pub async fn run(cli: Cli) -> i32 {
             } else {
                 std::collections::BTreeSet::new()
             };
-            let after = upgrade_cmd::offers_service_update_after(&ended);
+            let after = upgrade_cmd::offers_service_update_after(
+                &ended.as_ref().map(|e| e.code).map_err(String::clone),
+            );
             ended.map(|ended| {
                 let looking = (!relay).then(|| slow::step("looking at the broker service"));
                 let service = layout.broker_is_service();

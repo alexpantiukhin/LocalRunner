@@ -1399,17 +1399,8 @@ fn no_lines_when_every_runner_is_on_the_new_version() {
 }
 
 fn report_of(o: &Outcome) -> String {
-    let at = o
-        .said
-        .iter()
-        .position(|l| {
-            l.trim_start_matches("ok")
-                .trim_start_matches("fail")
-                .trim_start()
-                .starts_with("upgraded to")
-        })
-        .unwrap_or_else(|| panic!("no report in {:?}", o.said));
-    o.said[at..].join("\n")
+    assert!(!o.report.is_empty(), "no report in {:?}", o.said);
+    o.report.join("\n")
 }
 
 #[tokio::test(start_paused = true)]

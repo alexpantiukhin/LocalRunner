@@ -371,7 +371,7 @@ pub fn offers_service_update(relay: bool, dry_run: bool, broker_is_service: bool
 /// Whether the look at the version of the broker service follows an `upgrade` that ended as
 /// `result`: after a finished run, also one that ended with a warning (a role that did not come
 /// back is no reason to be silent about an old service), not after a refusal.
-pub fn offers_service_update_after<T>(result: &Result<T, String>) -> bool {
+pub fn offers_service_update_after(result: &Result<i32, String>) -> bool {
     result.is_ok()
 }
 
