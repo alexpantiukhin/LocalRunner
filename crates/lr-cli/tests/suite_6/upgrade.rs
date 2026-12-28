@@ -155,6 +155,7 @@ struct Case {
     service_runner: Option<Option<bool>>,
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
+    before_back: Vec<PoolRunner>,
     service_rights: bool,
     dashboard: bool,
     dashboard_fails: bool,
@@ -287,6 +288,7 @@ async fn run(case: Case) -> Outcome {
     roles.service_runner = case.service_runner;
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
+    roles.before_back = case.before_back.clone();
     roles.service_rights = case.service_rights;
     roles.dashboard = case.dashboard;
     roles.dashboard_fails = case.dashboard_fails;
@@ -440,6 +442,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_runner: None,
         pool_hangs: false,
         back_after: None,
+        before_back: Vec::new(),
         service_rights: true,
         dashboard: false,
         dashboard_fails: false,
@@ -1404,6 +1407,33 @@ async fn a_runner_of_another_machine_that_reconnects_late_is_read_again() {
     let o = run(c).await;
     let said = report_of(&o);
     assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_upgrades_before_the_local_runner_is_back_is_read_again() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.before_back = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_that_appeared_during_the_upgrade_is_named_though_the_pool_was_empty() {
+    let mut c = hub_case();
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.0"), true),
+    ];
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(said.contains("linux on ci-1: still on 0.1.0"), "{said}");
 }
 
 #[tokio::test(start_paused = true)]
