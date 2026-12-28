@@ -44,8 +44,13 @@ fn reads_local_broker(layout: &Layout, broker: Option<&str>) -> bool {
 }
 
 /// The hub, or the broker of this machine when the hub does not run and either `broker` is
-/// `local` or no broker is named and this machine has no hub.
-pub async fn read_source(layout: &Layout, broker: Option<&str>) -> Result<ReadSource, String> {
+/// `local` or no broker is named and this machine has no hub. When the hub does not run, this
+/// machine has a broker and it is not read, the error names `localrunner <command> --broker local`.
+pub async fn read_source(
+    layout: &Layout,
+    command: &str,
+    broker: Option<&str>,
+) -> Result<ReadSource, String> {
     match hub(layout).await {
         Ok(client) => Ok(ReadSource::Hub(client)),
         Err(e) if e == HUB_NOT_RUNNING && reads_local_broker(layout, broker) => broker_local::open(
@@ -56,6 +61,11 @@ pub async fn read_source(layout: &Layout, broker: Option<&str>) -> Result<ReadSo
         .map_err(|why| {
             format!("the hub is not running and the broker of this machine cannot be asked: {why}")
         }),
+        Err(e) if e == HUB_NOT_RUNNING && crate::build::local_broker_configured(layout) => {
+            Err(format!(
+                "the hub is not running; read the broker of this machine: localrunner {command} --broker local; or start the hub: localrunner up"
+            ))
+        }
         Err(e) => Err(e),
     }
 }

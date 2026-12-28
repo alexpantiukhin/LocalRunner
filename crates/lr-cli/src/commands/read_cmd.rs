@@ -1017,7 +1017,7 @@ pub fn starting_text(name: &str) -> String {
 
 /// `runners [--broker B] [--all]`.
 pub async fn runners(layout: &Layout, a: RunnersArgs) -> Result<i32, String> {
-    let mut source = read_source(layout, a.broker.as_deref()).await?;
+    let mut source = read_source(layout, "runners", a.broker.as_deref()).await?;
     let fetched = match &mut source {
         ReadSource::Hub(client) => fetch_runner_view(client, a.broker.as_deref()).await,
         ReadSource::Broker(link) => local_runner_view(link).await,
