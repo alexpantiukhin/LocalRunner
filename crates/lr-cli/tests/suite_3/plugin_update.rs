@@ -743,3 +743,37 @@ fn a_silent_codex_list_with_an_old_or_unexpected_cache_is_the_warning() {
         );
     }
 }
+
+/// A directory entry whose metadata cannot be read: a link to a directory that does not exist.
+fn dangling_link(path: &std::path::Path) {
+    let target = path.with_file_name("gone");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, path).unwrap();
+    #[cfg(windows)]
+    {
+        let native = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &native(path), &native(&target)])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+#[test]
+fn a_cache_entry_that_cannot_be_read_hides_the_current_copies() {
+    for parent in [
+        "plugins/cache",
+        "plugins/cache/al-localrunner/localrunner",
+    ] {
+        let home = TempDir::new("codex-home");
+        std::fs::create_dir_all(
+            home.path()
+                .join("plugins/cache/al-localrunner/localrunner/0.38.0"),
+        )
+        .unwrap();
+        assert!(codex_cache_versions(home.path()).is_some());
+        dangling_link(&home.path().join(parent).join("broken"));
+        assert_eq!(codex_cache_versions(home.path()), None, "{parent}");
+    }
+}
