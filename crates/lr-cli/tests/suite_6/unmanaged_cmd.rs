@@ -1182,8 +1182,16 @@ fn the_command_that_writes_the_hooks_again_carries_every_setting() {
         max_wait: Some(Duration::from_secs(900)),
     };
     assert_eq!(
-        add_command(Os::Linux, "ci", "/opt/my runner", 7200, &flags),
-        "localrunner --state-dir '/srv/a state' --config-dir '/srv/config' unmanaged add ci --kind actions --dir '/opt/my runner' --ttl 7200s --max-wait 900s"
+        add_command(
+            Os::Linux,
+            Path::new("/opt/lr/localrunner"),
+            "ci",
+            "/opt/my runner",
+            7200,
+            &flags,
+            None
+        ),
+        "/opt/lr/localrunner --state-dir '/srv/a state' --config-dir '/srv/config' unmanaged add ci --kind actions --dir '/opt/my runner' --ttl 7200s --max-wait 900s"
     );
 }
 

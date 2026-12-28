@@ -1043,6 +1043,7 @@ pub fn runner_service_for(
                 &account,
                 (ctx.principal)(&account).as_deref(),
                 &ctx.user,
+                &runner_service::off_command(&inputs),
             )?;
         }
         if !dry_run {

@@ -422,19 +422,26 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
 fn doctor_says_whether_a_linux_service_unit_delegates_its_cgroup() {
     use lr_cli::doctor::delegation_check;
     let unit = "[Service]\nUser=alex\nNoNewPrivileges=true\nDelegate=yes\n\n[Install]\n";
-    let c = delegation_check("box", unit);
+    let layout = lr_cli::paths::Layout::new("/srv/state".into(), "/srv/config".into());
+    let exe = std::path::Path::new("/opt/lr/localrunner");
+    let c = delegation_check("box", unit, exe, &layout);
     assert_eq!(c.name, "runner box memory limit");
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(c.detail.contains("Delegate=yes"), "{c:?}");
     let old = unit.replace("Delegate=yes\n", "");
-    let c = delegation_check("box", &old);
+    let c = delegation_check("box", &old, exe, &layout);
     assert_eq!(c.status, Status::Warn, "{c:?}");
     assert!(c.detail.contains("runs as `warn`"), "{c:?}");
-    assert!(
-        c.detail.contains("autostart off runner box --service")
-            && c.detail.contains("autostart on runner box --service"),
-        "an installed unit is rewritten by a reinstall: {c:?}"
-    );
+    for verb in ["off", "on"] {
+        let line = format!(
+            "sudo '/opt/lr/localrunner' '--state-dir' '/srv/state' '--config-dir' '/srv/config' \
+             'autostart' '{verb}' 'runner' 'box' '--service'"
+        );
+        assert!(
+            c.detail.contains(&line),
+            "an installed unit is rewritten by a reinstall with commands that run: {c:?}"
+        );
+    }
 }
 
 #[test]
@@ -864,7 +871,7 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
-    use lr_cli::unmanaged_hooks::{hook_texts, HookFlags};
+    use lr_cli::unmanaged_hooks::{hook_texts, HookFlags, OtherOwner};
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
         RunnerInfo, RunnerKind, UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities,
@@ -882,6 +889,7 @@ mod unmanaged_doctor {
         env: bool,
         log: Vec<String>,
         log_error: Option<std::io::ErrorKind>,
+        other: Option<OtherOwner>,
     }
 
     impl Facts {
@@ -892,6 +900,7 @@ mod unmanaged_doctor {
                 env: true,
                 log: Vec::new(),
                 log_error: None,
+                other: None,
             }
         }
     }
@@ -934,6 +943,9 @@ mod unmanaged_doctor {
         }
         fn env_sets_both_hooks(&self, _: &Path) -> bool {
             self.env
+        }
+        fn other_owner(&self, _: &Path, _: Option<&Path>) -> Option<OtherOwner> {
+            self.other.clone()
         }
         fn log_lines(&self, _: &Path) -> std::io::Result<Vec<String>> {
             match &self.log_error {
@@ -1007,7 +1019,7 @@ mod unmanaged_doctor {
         assert_eq!(warn.len(), 1, "{found:?}");
         assert_eq!(
             warn[0].detail,
-            "gh: no hook has reached the broker yet; run: localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"
+            "no hook has reached the broker yet; run: /opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"
         );
     }
 
@@ -1067,7 +1079,7 @@ mod unmanaged_doctor {
         assert!(!d.contains("job-completed"), "{d}");
         assert!(d.contains(&at(&[".env"])), "{d}");
         assert!(
-            d.contains("localrunner unmanaged add gh --kind actions --dir /opt/runner"),
+            d.contains("/opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner"),
             "{d}"
         );
     }
@@ -1094,7 +1106,7 @@ mod unmanaged_doctor {
         let d = only_warning(&facts);
         assert!(d.contains("differ from what this version writes"), "{d}");
         assert!(
-            d.ends_with("run: localrunner --state-dir '/srv/a b' --config-dir '/srv/config' unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            d.ends_with("run: /opt/lr/localrunner --state-dir '/srv/a b' --config-dir '/srv/config' unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
             "{d}"
         );
     }
@@ -1129,7 +1141,41 @@ mod unmanaged_doctor {
         facts.files.clear();
         let d = only_warning(&facts);
         assert!(
-            d.contains("run: localrunner --state-dir '/srv/state' unmanaged add gh"),
+            d.contains("run: /opt/lr/localrunner --state-dir '/srv/state' unmanaged add gh"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn doctor_runs_the_command_as_the_owner_of_the_hook_files() {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/old/localrunner", &HookFlags::default());
+        facts.other = Some(OtherOwner {
+            user: "ci".into(),
+            copy: None,
+        });
+        let d = only_warning(&facts);
+        assert!(
+            d.ends_with("run: sudo -u ci -H /opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn doctor_names_the_owners_copy_when_the_owner_cannot_run_this_binary() {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/home/ci/.local/bin/localrunner", &HookFlags::default());
+        facts.other = Some(OtherOwner {
+            user: "ci".into(),
+            copy: Some("/home/ci/.local/bin/localrunner".into()),
+        });
+        let d = only_warning(&facts);
+        assert!(
+            d.contains("first update /home/ci/.local/bin/localrunner, the copy of ci, which cannot run /opt/lr/localrunner"),
+            "{d}"
+        );
+        assert!(
+            d.ends_with("run: sudo -u ci -H /home/ci/.local/bin/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
             "{d}"
         );
     }

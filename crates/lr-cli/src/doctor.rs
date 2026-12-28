@@ -8,7 +8,7 @@ use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
-use crate::unmanaged_hooks::{add_command, review_hooks, HookFlags, HookState};
+use crate::unmanaged_hooks::{add_command, review_hooks, HookFlags, HookState, OtherOwner};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
 use lr_net::TlsDialer;
@@ -582,7 +582,8 @@ pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
 /// runner can use it (the memory controller, `cgroup.kill`, a writable subtree) is decided when
 /// it starts and shown as its `enforcement`. `warn` otherwise, because a system service has no
 /// user manager and `limit` then runs as `warn`.
-pub fn delegation_check(name: &str, unit: &str) -> Check {
+pub fn delegation_check(name: &str, unit: &str, exe: &Path, layout: &Layout) -> Check {
+    let _ = (exe, layout);
     let label = format!("runner {name} memory limit");
     if unit.lines().any(|l| l.trim() == "Delegate=yes") {
         return check(
@@ -657,7 +658,8 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
         if os == Os::Linux && found.service.is_some() {
             let unit = runner_service::definition_path(os, &name)
                 .and_then(|p| std::fs::read_to_string(p).ok());
-            out.extend(unit.map(|u| delegation_check(&name, &u)));
+            let exe = std::env::current_exe().unwrap_or_default();
+            out.extend(unit.map(|u| delegation_check(&name, &u, &exe, layout)));
         }
     }
 }
@@ -935,6 +937,12 @@ pub trait HookFacts {
     fn exe(&self) -> PathBuf;
     /// The directory flags hooks of this installation need.
     fn flags(&self) -> HookFlags;
+    /// The user that owns the hook files of the runner directory `dir`, when it is not the
+    /// user of this process; `hooks_exe` is the binary the hooks call.
+    fn other_owner(&self, dir: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+        let _ = (dir, hooks_exe);
+        None
+    }
     /// The bytes of the hook file `path`.
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Whether `<dir>/.env` sets both hook variables.
@@ -1059,10 +1067,12 @@ fn unmanaged_checks_of(
             "run: {}",
             add_command(
                 os,
+                &facts.exe(),
                 &r.name,
                 u.dir.as_deref().unwrap_or("<dir>"),
                 u.ttl_s,
-                &settings.unwrap_or_default()
+                &settings.unwrap_or_default(),
+                None
             )
         );
         let mut found = Vec::new();
@@ -1168,7 +1178,9 @@ pub fn hub_silent_checks(
     layout: &Layout,
     services: &dyn NodeServices,
     facts: &dyn HookFacts,
+    elevated: bool,
 ) -> Vec<Check> {
+    let _ = elevated;
     let found = match crate::commands::upgrade_hooks::from_layout_db(layout, services) {
         Ok(found) => found,
         Err(why) => {
@@ -1196,7 +1208,15 @@ pub fn hub_silent_checks(
         );
         let fix = format!(
             "run: {}",
-            add_command(facts.os(), &r.name, &r.dir, r.ttl_s, &review.settings)
+            add_command(
+                facts.os(),
+                &facts.exe(),
+                &r.name,
+                &r.dir,
+                r.ttl_s,
+                &review.settings,
+                None,
+            )
         );
         let found = hook_findings(&r.name, dir, review.state, &fix, facts);
         if found.is_empty() {
@@ -1211,6 +1231,26 @@ pub fn hub_silent_checks(
     }
     out
 }
+
+/// The checks of what the hub listed; `listed` is `None` when no hub answered and `Err` when
+/// the hub did not list the runners.
+pub async fn hub_runner_checks(
+    layout: &Layout,
+    services: &dyn NodeServices,
+    facts: &dyn HookFacts,
+    elevated: bool,
+    listed: Option<Listing>,
+) -> Vec<Check> {
+    match listed {
+        None => hub_silent_checks(layout, services, facts, elevated),
+        Some(Err(_)) => Vec::new(),
+        Some(Ok((per, problems))) => runner_listing_checks(layout, per, &problems).await,
+    }
+}
+
+/// The answer of the hub to the runners listing: the runners per broker and the problems of the
+/// brokers it could not list.
+pub type Listing = Result<(Vec<(String, Vec<lr_proto::RunnerInfo>)>, Vec<String>), String>;
 
 /// What this machine knows about the unmanaged runners registered in its own broker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1310,6 +1350,7 @@ async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
             layout,
             &HostServices,
             &HostHookFacts { flags },
+            false,
         ));
         return;
     };

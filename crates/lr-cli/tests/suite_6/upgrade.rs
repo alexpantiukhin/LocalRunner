@@ -2986,7 +2986,8 @@ async fn a_hook_of_another_binary_is_not_touched_and_the_command_is_printed() {
         "{said}"
     );
     assert!(
-        said.contains("run: localrunner unmanaged add gh --kind actions --dir ")
+        said.contains(&format!("run: {}", installed_binary().display()))
+            && said.contains(" unmanaged add gh --kind actions --dir ")
             && said.contains("--ttl 7200s --max-wait 3600s"),
         "{said}"
     );
@@ -3008,7 +3009,7 @@ async fn a_hook_edited_by_hand_is_not_touched_and_the_command_is_printed() {
     assert_eq!(hooks_of(dir.path()), before);
     let said = report_of(&o);
     assert!(
-        said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+        said.contains("or it was edited") && said.contains(" unmanaged add gh --kind actions"),
         "{said}"
     );
 }
@@ -3098,7 +3099,7 @@ async fn a_hook_with_a_changed_log_or_a_repeated_flag_is_not_touched() {
         assert_eq!(hooks_of(dir.path()), before);
         let said = report_of(&o);
         assert!(
-            said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+            said.contains("or it was edited") && said.contains(" unmanaged add gh --kind actions"),
             "{to}: {said}"
         );
     }
@@ -3120,8 +3121,7 @@ async fn a_hook_that_cannot_be_written_is_named_with_the_command() {
     assert_eq!(names_in(files.started.parent().unwrap()).len(), 2);
     let said = report_of(&o);
     assert!(
-        said.contains("job hooks not updated")
-            && said.contains("run: localrunner unmanaged add gh"),
+        said.contains("job hooks not updated") && said.contains(" unmanaged add gh --kind actions"),
         "{said}"
     );
 }

@@ -386,7 +386,9 @@ pub fn handover_verdict(
     account: &str,
     service_id: Option<&str>,
     user: &str,
+    off: &str,
 ) -> Result<(), String> {
+    let _ = off;
     match state {
         KeyState::Read(a) if service_id.is_some_and(|id| held_by(a, id)) => Ok(()),
         _ => Err(format!(
@@ -775,7 +777,7 @@ pub fn apply_install(
         ));
     }
     if i.os != Os::Windows {
-        return Err(install_failure(i.os, &i.name, e));
+        return Err(install_failure(i, e));
     }
     let key = s(&key_path(i));
     let touched = plan[..=at]
@@ -867,8 +869,15 @@ pub fn apply_uninstall(
     ))
 }
 
+/// The command that removes the service of `i` again, with administrator rights and the
+/// directories of its installation.
+pub fn off_command(i: &RunnerServiceInputs) -> String {
+    format!("localrunner autostart off runner {} --service", i.name)
+}
+
 /// The error of a failed Windows install with the command that cleans up after it.
-pub fn install_failure(os: Os, name: &str, e: String) -> String {
+pub fn install_failure(i: &RunnerServiceInputs, e: String) -> String {
+    let (os, name) = (i.os, &i.name);
     let admin = if os == Os::Windows {
         "from an elevated terminal"
     } else {

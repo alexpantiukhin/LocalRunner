@@ -475,9 +475,27 @@ fn word(os: Os, text: &str) -> String {
     }
 }
 
+/// The OS user, other than the one of this process, that owns the hook files of a runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherOwner {
+    /// The login name.
+    pub user: String,
+    /// The user's own copy of `localrunner`, when the user cannot run the current one.
+    pub copy: Option<PathBuf>,
+}
+
 /// The whole `unmanaged add` command that writes the hooks of registration `name` again and
 /// keeps its settings; the broker keeps the label by itself.
-pub fn add_command(os: Os, name: &str, dir: &str, ttl_s: u64, flags: &HookFlags) -> String {
+pub fn add_command(
+    os: Os,
+    exe: &Path,
+    name: &str,
+    dir: &str,
+    ttl_s: u64,
+    flags: &HookFlags,
+    other: Option<&OtherOwner>,
+) -> String {
+    let _ = (exe, other);
     format!(
         "localrunner{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
         flags.quoted(os),

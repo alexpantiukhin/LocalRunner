@@ -1170,6 +1170,7 @@ fn the_key_handed_to_the_service_is_checked_and_a_failure_prints_the_manual_comm
             r"NT SERVICE\AlLocalRunner-box",
             Some(SERVICE),
             "PC\\alex",
+            "run-off-box",
         )
     };
     assert_eq!(verdict(&read(ADMINS, &[SERVICE])), Ok(()));
@@ -1182,7 +1183,10 @@ fn the_key_handed_to_the_service_is_checked_and_a_failure_prints_the_manual_comm
     ] {
         let e = verdict(&wrong).unwrap_err();
         assert!(
-            e.contains("runner box") && e.contains("takeown /F") && e.contains("PC\\alex:(F)"),
+            e.contains("runner box")
+                && e.contains("takeown /F")
+                && e.contains("PC\\alex:(F)")
+                && e.ends_with("then run: run-off-box"),
             "{e}"
         );
     }
@@ -1555,18 +1559,23 @@ fn a_failed_linux_install_names_the_command_that_cleans_up() {
     let system = fail_on(&["systemctl enable"]);
     let e = install_probed(&system, &i, false).unwrap_err();
     assert!(
-        e.contains("localrunner autostart off runner box --service"),
+        e.contains(&runner_service::off_command(&i))
+            && e.contains("sudo '/home/alex/.local/bin/localrunner' '--state-dir'"),
         "{e}"
     );
 }
 
 #[test]
 fn a_failed_windows_install_names_the_command_that_cleans_up() {
-    let e = runner_service::install_failure(Os::Windows, "box", "icacls ...: exit 5".into());
+    let inputs = runner_service(Os::Windows, "box");
+    let e = runner_service::install_failure(&inputs, "icacls ...: exit 5".into());
     assert!(
-        e.starts_with("icacls ...: exit 5")
-            && e.contains("localrunner autostart off runner box --service"),
+        e.starts_with("icacls ...: exit 5") && e.contains(&runner_service::off_command(&inputs)),
         "{e}"
+    );
+    assert!(
+        e.contains("/home/alex/.local/bin/localrunner") && e.contains("--state-dir"),
+        "the command names the binary and the installation: {e}"
     );
 }
 

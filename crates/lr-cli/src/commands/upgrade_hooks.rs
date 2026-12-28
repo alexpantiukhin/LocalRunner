@@ -261,7 +261,7 @@ pub fn refresh_one(
         format!(
             "unmanaged runner {}: job hooks not updated: {why} run: {}",
             r.name,
-            add_command(os, &r.name, &r.dir, r.ttl_s, &review.settings)
+            add_command(os, exe, &r.name, &r.dir, r.ttl_s, &review.settings, None)
         ),
     ))
 }
