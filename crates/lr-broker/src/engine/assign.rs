@@ -59,6 +59,7 @@ impl Engine {
             .map(|j| RunningJob {
                 entry: j.entry.clone(),
                 runner: j.runner.clone().unwrap_or_default(),
+                zone: None,
                 started_at: j.started_at.unwrap_or(j.assigned_at),
             })
             .collect();

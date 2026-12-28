@@ -892,3 +892,21 @@ async fn an_argument_only_a_broken_profile_declares_is_passed_to_no_other() {
         .unwrap();
     assert!(found[0].error.is_none(), "{found:?}");
 }
+
+#[test]
+fn an_exclusive_directory_is_shown_in_the_text_and_in_the_json() {
+    let text = "[profile.t]\nzones = [\"local\"]\ncommand = \"true\"\ntimeout_s = 5\n";
+    let of = |text: &str| {
+        let summary = summarize(&parse_profiles(text).unwrap()[0]);
+        serde_json::to_value(summary).unwrap()["exclusive_dir"].clone()
+    };
+    assert_eq!(of(text), serde_json::json!(false));
+    assert!(lines(text).contains(&"  resources: zones local".to_string()));
+    let text = format!("{text}exclusive_dir = true\n");
+    assert_eq!(of(&text), serde_json::json!(true));
+    let l = lines(&text);
+    assert!(
+        l.contains(&"  resources: one order per directory at a time, zones local".to_string()),
+        "{l:?}"
+    );
+}

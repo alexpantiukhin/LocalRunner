@@ -45,6 +45,14 @@ timeout_s = 600
 mem_mb = 1024
 zones = ["local"]
 
+[profile.one-at-a-time]
+cpu = 1
+command = "make test"
+timeout_s = 600
+mem_mb = 1024
+zones = ["local"]
+exclusive_dir = true
+
 [profile.remote]
 cpu = 1
 command = "make check"

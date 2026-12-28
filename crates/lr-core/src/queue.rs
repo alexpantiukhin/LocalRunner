@@ -128,6 +128,8 @@ pub struct RunningJob {
     pub entry: QueueEntry,
     /// Runner that executes it.
     pub runner: String,
+    /// Zone of the runner relative to the client; `None` when it is not known.
+    pub zone: Option<Zone>,
     /// Start on the broker clock.
     pub started_at: Timestamp,
 }

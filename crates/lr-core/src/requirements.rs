@@ -52,6 +52,11 @@ pub struct Requirements {
     /// runner in such a zone must fit one of them; absent from senders that know no variants.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variant_gate: BTreeMap<Zone, Vec<VariantWhen>>,
+    /// Opaque key of the client's directory for an order that must not share it: in the zones
+    /// that work in that directory, orders of one machine with an equal key run one at a time.
+    /// The sender fills it; absent from senders of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_dir: Option<String>,
 }
 
 /// [`Requirements`] as it is read: a record written before zones were a collection carries the
@@ -79,6 +84,8 @@ struct WireRequirements {
     commands: BTreeSet<String>,
     #[serde(default)]
     variant_gate: BTreeMap<Zone, Vec<VariantWhen>>,
+    #[serde(default)]
+    exclusive_dir: Option<String>,
 }
 
 impl From<WireRequirements> for Requirements {
@@ -99,6 +106,7 @@ impl From<WireRequirements> for Requirements {
             zones: w.zones.or_else(|| w.max_zone.map(Zone::up_to)),
             commands: w.commands,
             variant_gate: w.variant_gate,
+            exclusive_dir: w.exclusive_dir,
         }
     }
 }
@@ -191,6 +199,7 @@ impl Requirements {
             zones,
             commands: BTreeSet::new(),
             variant_gate,
+            exclusive_dir: None,
         })
     }
 }

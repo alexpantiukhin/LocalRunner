@@ -38,6 +38,7 @@ pub struct Script {
     pub more_loads: Vec<WindowLoad>,
     pub leftover: Option<Leftover>,
     pub capacity: Option<usize>,
+    pub exclusive_dir: bool,
 }
 
 fn more_loads(q: &CapabilitiesQuery, script: &Script) -> Vec<WindowLoad> {
@@ -94,6 +95,7 @@ impl Script {
             more_loads: Vec::new(),
             leftover: None,
             capacity: None,
+            exclusive_dir: true,
         }
     }
 
@@ -115,7 +117,14 @@ impl Script {
             more_loads: Vec::new(),
             leftover: None,
             capacity: None,
+            exclusive_dir: true,
         }
+    }
+
+    /// A broker of an earlier version: it does not say that it knows `exclusive_dir`.
+    pub fn without_exclusive_dir(mut self) -> Script {
+        self.exclusive_dir = false;
+        self
     }
 
     pub fn on_withdraw(mut self, on: OnWithdraw) -> Script {
@@ -251,6 +260,7 @@ impl FakeBroker {
                 heartbeat_s: 15,
                 broker_lost_kill_s: Some(180),
                 broker_version: None,
+                exclusive_dir: script.exclusive_dir,
             }),
         )
         .await;

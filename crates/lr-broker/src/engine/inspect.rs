@@ -60,6 +60,7 @@ fn least_order() -> Requirements {
         zones: None,
         commands: BTreeSet::new(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }

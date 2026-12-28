@@ -862,3 +862,14 @@ fn a_zone_listed_without_steps_is_dropped_and_warned_about() {
     assert!(text.contains("it runs only in local, shared"), "{text}");
     assert_eq!(lr_core::dropped_zones_warning(get("shorthand")), None);
 }
+
+#[test]
+fn exclusive_dir_is_read_from_the_profile_and_its_needs() {
+    let own = "[profile.p]\nzones = [\"local\"]\ncommand = \"make\"\n";
+    assert!(!one(own).exclusive_dir);
+    assert!(one(&format!("{own}exclusive_dir = true\n")).exclusive_dir);
+    let set = "[needs.n]\nexclusive_dir = true\n";
+    let inherits = format!("{set}{own}needs = \"n\"\n");
+    assert!(one(&inherits).exclusive_dir);
+    assert!(!one(&format!("{inherits}exclusive_dir = false\n")).exclusive_dir);
+}

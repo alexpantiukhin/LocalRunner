@@ -214,6 +214,10 @@ pub struct Profile {
     pub tags: Vec<String>,
     /// Tags nobody else may hold meanwhile.
     pub exclusive: Vec<String>,
+    /// Whether orders of the profile sent from one directory run one at a time while they work
+    /// in that directory.
+    #[serde(default)]
+    pub exclusive_dir: bool,
     /// Named caches kept between runs.
     pub cache: Vec<String>,
     /// Runner services needed.

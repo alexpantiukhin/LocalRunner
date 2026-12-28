@@ -54,6 +54,7 @@ pub fn requirements() -> Requirements {
         zones: Some(Zone::up_to(Zone::Lan)),
         commands: Default::default(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }
@@ -329,6 +330,7 @@ pub fn welcome() -> Welcome {
         heartbeat_s: HEARTBEAT_INTERVAL_S,
         broker_lost_kill_s: Some(180),
         broker_version: None,
+        exclusive_dir: false,
     }
 }
 

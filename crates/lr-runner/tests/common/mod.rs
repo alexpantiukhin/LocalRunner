@@ -210,6 +210,7 @@ impl Broker {
             heartbeat_s: 15,
             broker_lost_kill_s: lost_kill,
             broker_version: None,
+            exclusive_dir: false,
         }))
         .await;
         b
@@ -347,6 +348,7 @@ pub fn requirements(timeout_s: u64) -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }

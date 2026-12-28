@@ -57,6 +57,7 @@ async fn answer_as_an_older_broker(listener: IpcListener) {
         heartbeat_s: HEARTBEAT_INTERVAL_S,
         broker_lost_kill_s: None,
         broker_version: None,
+        exclusive_dir: false,
     };
     send(t.as_ref(), BrokerToHub::Welcome(welcome)).await;
     assert!(matches!(received(t.as_ref()).await, HubToBroker::Read(_)));

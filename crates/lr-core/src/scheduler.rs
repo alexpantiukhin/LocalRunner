@@ -50,6 +50,11 @@ pub enum Wait {
         /// The job holding it.
         holder: JobId,
     },
+    /// Another order that works in the client's directory of this one holds it exclusively.
+    Directory {
+        /// The job holding it.
+        holder: JobId,
+    },
     /// Part of the pool is reserved by a rule this order does not match.
     Reserved {
         /// Rule name or number.
@@ -132,6 +137,7 @@ impl fmt::Display for Wait {
             Self::Memory { needed, free } => write!(f, "needs {needed} MB, {free} free"),
             Self::Cpu { needed, free } => write!(f, "needs {needed} CPU, {free} free"),
             Self::Exclusive { tag, holder } => write!(f, "tag {tag} is held by job {holder}"),
+            Self::Directory { holder } => write!(f, "the directory is held by job {holder}"),
             Self::Reserved {
                 rule,
                 cpu,

@@ -39,6 +39,7 @@ fn card(zones_default: bool, zones: &[Zone]) -> String {
                 zones: Some(zones.iter().copied().collect()),
                 commands: Default::default(),
                 variant_gate: BTreeMap::new(),
+                exclusive_dir: None,
                 env: Default::default(),
             },
             args: BTreeMap::new(),

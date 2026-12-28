@@ -29,6 +29,7 @@ pub fn req(mem_mb: u64, cpu: u32, timeout_s: u64) -> Requirements {
         zones: None,
         commands: BTreeSet::new(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }
@@ -176,6 +177,7 @@ pub fn running(entry: QueueEntry, runner: &str, started_ms: u64) -> RunningJob {
     RunningJob {
         entry,
         runner: runner.into(),
+        zone: None,
         started_at: Timestamp(started_ms),
     }
 }

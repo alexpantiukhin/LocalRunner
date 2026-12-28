@@ -40,6 +40,7 @@ pub(crate) fn saturation_reason(wait: &Wait) -> Option<&'static str> {
         | Wait::RunnerDraining
         | Wait::NoRunner
         | Wait::HeadReserved { .. }
+        | Wait::Directory { .. }
         | Wait::ForeignLoad { .. }
         | Wait::LowDisk { .. } => None,
     }
@@ -287,6 +288,7 @@ mod tests {
                 None,
             ),
             (Wait::RunnerDraining, None),
+            (Wait::Directory { holder: id.clone() }, None),
             (Wait::NoRunner, None),
             (
                 Wait::ForeignLoad {

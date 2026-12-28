@@ -613,6 +613,7 @@ fn build(
         programs: build_programs(&name, needs.programs.unwrap_or_default())?,
         tags: needs.tags.unwrap_or_default(),
         exclusive: needs.exclusive.unwrap_or_default(),
+        exclusive_dir: false,
         cache: needs.cache.unwrap_or_default(),
         services: needs.services.unwrap_or_default(),
         secrets: needs.secrets.unwrap_or_default(),

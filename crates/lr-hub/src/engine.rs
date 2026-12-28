@@ -784,6 +784,7 @@ mod tests {
                 zones: None,
                 commands: Default::default(),
                 variant_gate: Default::default(),
+                exclusive_dir: None,
             },
             steps: Vec::new(),
             zone_steps: Default::default(),

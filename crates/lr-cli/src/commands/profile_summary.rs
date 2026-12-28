@@ -152,6 +152,8 @@ pub struct ProfileSummary {
     pub tags: Vec<String>,
     /// Tags nobody else may hold meanwhile.
     pub exclusive: Vec<String>,
+    /// Whether orders from one directory run one at a time.
+    pub exclusive_dir: bool,
     /// Programs the runner must declare.
     pub programs: Vec<String>,
     /// Runner services the profile needs.
@@ -379,6 +381,7 @@ pub fn summarize(p: &Profile) -> ProfileSummary {
             .collect(),
         tags: p.tags.clone(),
         exclusive: p.exclusive.clone(),
+        exclusive_dir: p.exclusive_dir,
         programs: p.programs.iter().map(|x| x.name.clone()).collect(),
         services: p.services.clone(),
         cache: p.cache.clone(),
