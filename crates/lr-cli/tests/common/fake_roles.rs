@@ -2,15 +2,26 @@ use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
 use lr_cli::commands::rights::Need;
+use lr_cli::commands::service_cmd::restart_runner_services_on;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
+use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// A service manager that restarts every service asked of it.
+struct Restarts;
+
+impl System for Restarts {
+    fn apply(&self, _action: &Action) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 /// A scripted update of the broker service.
 pub type Update = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
@@ -278,10 +289,11 @@ impl Roles for FakeRoles {
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.service_starts.lock().unwrap().push(names.to_vec());
-        match self.service_rights {
-            true => names.to_vec(),
-            false => Vec::new(),
+        if !self.service_rights {
+            return Vec::new();
         }
+        restart_runner_services_on(&Restarts, Os::current(), names, &|line| self.say(line));
+        names.to_vec()
     }
 
     async fn running_jobs(&self) -> Option<Vec<String>> {

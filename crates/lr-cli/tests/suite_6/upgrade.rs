@@ -1575,9 +1575,15 @@ async fn a_restarted_runner_service_is_reported_once_by_the_step_that_restarts_i
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(o.service_starts, vec![vec!["r1".to_string()]]);
-    let said = report_of(&o);
-    assert!(!said.contains("restarted"), "{said}");
-    assert!(said.trim_start().starts_with("ok"), "{said}");
+    let everything = o.said.join("\n");
+    let restarted = format!(
+        "runner r1: OS service {} restarted",
+        lr_cli::os_service::runner_service::service_name(Os::current(), "r1")
+    );
+    assert_eq!(everything.matches(&restarted).count(), 1, "{everything}");
+    assert_eq!(everything.matches("restarted").count(), 1, "{everything}");
+    let report = report_of(&o);
+    assert!(report.trim_start().starts_with("ok"), "{report}");
 }
 
 #[tokio::test(start_paused = true)]

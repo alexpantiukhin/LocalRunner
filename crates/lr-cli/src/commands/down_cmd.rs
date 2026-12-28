@@ -786,6 +786,7 @@ impl Roles for IpcRoles<'_> {
                         &crate::os_service::OsSystem,
                         Os::current(),
                         &names,
+                        &|line| println!("{line}"),
                     ))
                 },
             )

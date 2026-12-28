@@ -263,20 +263,32 @@ pub fn jobs_line(running: usize) -> String {
 /// administrator rights it is refused before any change.
 pub fn restart_runner_services(names: &[String], elevated: bool) -> Result<i32, String> {
     needs_admin("runner restart-service", false, elevated)?;
-    Ok(restart_runner_services_on(&OsSystem, Os::current(), names))
+    Ok(restart_runner_services_on(
+        &OsSystem,
+        Os::current(),
+        names,
+        &|line| println!("{line}"),
+    ))
 }
 
 /// Starts the OS service of each runner of `names` again through `system`, saying so for
-/// each; the exit code is 1 when one of them did not start.
-pub fn restart_runner_services_on(system: &dyn System, os: Os, names: &[String]) -> i32 {
+/// each through `say`; the exit code is 1 when one of them did not start.
+pub fn restart_runner_services_on(
+    system: &dyn System,
+    os: Os,
+    names: &[String],
+    say: &dyn Fn(&str),
+) -> i32 {
     let mut code = 0;
     for name in names {
         let service = runner_service::service_name(os, name);
         match apply_all(system, &plans::restart_runner_service(os, &service)) {
-            Ok(()) => println!("runner {name}: OS service {service} restarted"),
+            Ok(()) => say(&format!("runner {name}: OS service {service} restarted")),
             Err(e) => {
                 code = 1;
-                println!("runner {name}: OS service {service} did not restart: {e}");
+                say(&format!(
+                    "runner {name}: OS service {service} did not restart: {e}"
+                ));
             }
         }
     }
