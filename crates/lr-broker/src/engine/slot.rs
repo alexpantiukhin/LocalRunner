@@ -489,6 +489,7 @@ impl Engine {
             &BrokerToHub::SlotDenied(SlotDenied {
                 name: name.to_string(),
                 message,
+                released: false,
             }),
         );
     }

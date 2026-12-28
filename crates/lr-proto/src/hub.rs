@@ -221,6 +221,10 @@ pub struct SlotDenied {
     pub name: String,
     /// Why.
     pub message: String,
+    /// The request waited and a release from another connection ended it: the job it was made for
+    /// is over. Absent from older brokers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 /// Answer to a release: whether the slot was held.

@@ -1245,6 +1245,16 @@ mod unmanaged_doctor {
     }
 
     #[test]
+    fn doctor_does_not_warn_about_a_wait_that_a_release_ended() {
+        let ended = "localrunner: the wait for the slot of gh ended: a slot release says that its job is over; no slot is held";
+        let mut facts = Facts::complete();
+        facts.log = vec![line(2_000_000, WAITED), line(1_000_000, ended)];
+        let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Ok, "{found:?}");
+    }
+
+    #[test]
     fn doctor_quotes_a_failure_that_wait_lines_surround() {
         let failed = "the broker cannot be reached: refused; the job starts without a slot";
         let mut facts = Facts::complete();

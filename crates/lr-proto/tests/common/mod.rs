@@ -567,6 +567,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
         BrokerToHub::SlotDenied(SlotDenied {
             name: "ci".into(),
             message: "unknown runner".into(),
+            released: true,
         }),
         BrokerToHub::SlotWaiting(SlotWaiting {
             name: "ci".into(),

@@ -255,6 +255,7 @@ async fn acquire_with_an_unknown_name_exits_zero_and_logs_the_denial() {
         conn.send(BrokerToHub::SlotDenied(SlotDenied {
             name: "ci".into(),
             message: denial.into(),
+            released: false,
         }))
         .await;
         conn
@@ -267,6 +268,39 @@ async fn acquire_with_an_unknown_name_exits_zero_and_logs_the_denial() {
     let lines = log_lines(&log);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains(denial), "{lines:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquire_ended_by_a_release_says_that_the_job_is_over_and_claims_no_start() {
+    let dir = TempDir::new("slot-released-wait");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let side = async {
+        let conn = broker.accept().await;
+        conn.expect_acquire("ci").await;
+        conn.send(BrokerToHub::SlotDenied(SlotDenied {
+            name: "ci".into(),
+            message: "the wait for ci was released".into(),
+            released: true,
+        }))
+        .await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(acquire_with(&clock, &layout, "ci", None, &log), side) })
+            .await;
+    let said = "localrunner: the wait for the slot of ci ended: a slot release says that its job is over; no slot is held";
+    assert_eq!(out.code, 0);
+    assert_eq!(out.stdout, [said]);
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let lines = log_lines(&log);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].ends_with(&format!("slot acquire ci: {said}")),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

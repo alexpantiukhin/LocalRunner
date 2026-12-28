@@ -861,7 +861,8 @@ async fn a_release_from_another_connection_ends_every_waiting_request() {
     let mut completed = h.local_slot("alex").await;
     assert!(!released(&mut completed, "ci").await);
     for hook in [&mut first, &mut second] {
-        assert!(denied(hook).await.message.contains("released"));
+        let d = denied(hook).await;
+        assert!(d.message.contains("released") && d.released, "{d:?}");
     }
     assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Idle);
 }
@@ -875,7 +876,8 @@ async fn removing_the_registration_denies_every_waiting_request() {
     alex.send(&remove("ci")).await;
     assert!(matches!(alex.hub().await, BrokerToHub::UnmanagedDone(_)));
     for hook in [&mut first, &mut second] {
-        assert!(denied(hook).await.message.contains("was removed"));
+        let d = denied(hook).await;
+        assert!(d.message.contains("was removed") && !d.released, "{d:?}");
     }
 }
 
@@ -888,7 +890,10 @@ async fn a_failed_grant_denies_every_waiting_request_of_the_name() {
     end_j1(&r).await;
     for hook in [&mut first, &mut second] {
         let d = denied(hook).await;
-        assert!(d.message.contains("could not record the grant"), "{d:?}");
+        assert!(
+            d.message.contains("could not record the grant") && !d.released,
+            "{d:?}"
+        );
     }
     FaultyStore::clear(&h.faults.fail_reserve);
     assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Idle);
@@ -905,6 +910,39 @@ async fn a_late_withdrawal_keeps_the_slot_that_another_request_was_granted() {
     assert!(!released(&mut first, "ci").await);
     assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Held);
     assert!(released(&mut second, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn a_repeated_late_withdrawal_keeps_the_slot_of_the_other_request() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    end_j1(&r).await;
+    granted(&mut first).await;
+    granted(&mut second).await;
+    for _ in 0..2 {
+        assert!(!released(&mut first, "ci").await);
+        assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Held);
+    }
+    assert!(released(&mut second, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn a_withdrawn_request_that_acquires_again_holds_the_slot_again() {
+    let h = Harness::start("");
+    let (r, mut agent) = busy_runner(&h).await;
+    let (mut first, mut second) = two_waiting_hooks(&h).await;
+    end_j1(&r).await;
+    granted(&mut first).await;
+    granted(&mut second).await;
+    assert!(!released(&mut first, "ci").await);
+    first.send(&acquire("ci")).await;
+    granted(&mut first).await;
+    assert!(!released(&mut second, "ci").await);
+    assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Held);
+    assert!(released(&mut first, "ci").await);
     assert_eq!(state_of(&mut agent, "ci").await, UnmanagedState::Idle);
 }
 
