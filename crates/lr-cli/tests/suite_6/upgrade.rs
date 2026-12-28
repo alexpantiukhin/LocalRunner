@@ -232,6 +232,8 @@ fn definition_naming(state: PathBuf) -> String {
 
 struct Outcome {
     result: Result<i32, String>,
+    current: bool,
+    report: Vec<String>,
     copies: Vec<String>,
     told: Vec<(String, DownMode)>,
     reasons: Vec<Option<DrainReason>>,
@@ -366,6 +368,11 @@ async fn run(case: Case) -> Outcome {
             }
         })
         .await;
+    let current = result.as_ref().is_ok_and(|e| e.current);
+    let report = result
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |e| e.report.lines(&lr_cli::render::Out::plain()));
+    let result = result.map(|e| e.code);
     let told = roles.told.lock().unwrap().clone();
     let reasons = roles.reasons.lock().unwrap().clone();
     let lock_seen = roles.lock_seen.lock().unwrap().clone();
@@ -407,7 +414,9 @@ async fn run(case: Case) -> Outcome {
         hub_stops,
         broker_stops,
         out,
-        said: roles.said(),
+        said: roles.said().into_iter().chain(report.clone()).collect(),
+        current,
+        report,
         lived,
         steps,
         tickers,
@@ -761,6 +770,34 @@ fn no_line_of_the_plan_is_longer_than_120_characters() {
         plan.iter().any(|l| l.contains("j1a2b1a825ad-60")),
         "{plan:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_is_returned_after_the_short_line_and_nothing_is_current_after_a_refusal() {
+    let o = run(hub_case()).await;
+    assert!(o.current, "{:?}", o.said);
+    assert!(
+        o.report
+            .first()
+            .is_some_and(|l| l.contains("upgraded to 0.1.1")),
+        "{:?}",
+        o.report
+    );
+    let short = o.said.iter().position(|l| l == "upgraded to 0.1.1");
+    assert_eq!(
+        short,
+        Some(o.said.len() - o.report.len() - 1),
+        "{:?}",
+        o.said
+    );
+
+    let mut c = busy_case();
+    c.yes = false;
+    c.terminal = true;
+    c.typed = "a\n";
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(!o.current && o.report.is_empty(), "{:?}", o.report);
 }
 
 #[tokio::test(start_paused = true)]
