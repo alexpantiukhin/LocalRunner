@@ -749,6 +749,7 @@ pub fn finish(
         handled.extend(runners.iter().map(|r| r.name.clone()));
         let then = match os {
             Os::Windows => "run `localrunner upgrade` as the OS user whose runners they are",
+            _ if rights => "update it by hand as the OS user whose runners they are",
             _ => "run `localrunner upgrade` again and agree to the administrator rights",
         };
         done.lines.push((
