@@ -360,6 +360,9 @@ pub async fn acquire_as(
             }
             Waited::Denied(message) => {
                 link.close().await;
+                if hook.reader_gone() {
+                    return job_gone(hook, "no slot is held");
+                }
                 hook.note(&format!(
                     "the broker denied the slot: {message}; the job starts without a slot"
                 ));
@@ -391,6 +394,9 @@ pub async fn acquire_as(
                 link
             }
             Err(Retry::GaveUp(why)) => {
+                if hook.reader_gone() {
+                    return job_gone(hook, "no slot is held");
+                }
                 hook.note(&format!(
                     "no contact with the broker for {} s ({why}); the job starts without a slot",
                     GIVE_UP.as_secs()
