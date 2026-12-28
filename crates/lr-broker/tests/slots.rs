@@ -947,6 +947,41 @@ async fn a_withdrawn_request_that_acquires_again_holds_the_slot_again() {
 }
 
 #[tokio::test]
+async fn a_late_withdrawal_keeps_the_slot_that_a_later_acquire_renewed() {
+    let h = Harness::start("");
+    let mut first = h.local_hub("alex").await;
+    added(&mut first, "ci", 3600).await;
+    first.send(&acquire("ci")).await;
+    granted(&mut first).await;
+    let mut later = h.local_slot("alex").await;
+    later.send(&acquire("ci")).await;
+    granted(&mut later).await;
+    assert!(!released(&mut first, "ci").await);
+    assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Held);
+    assert!(released(&mut later, "ci").await);
+    assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Idle);
+}
+
+#[tokio::test]
+async fn the_acquires_of_a_slot_held_since_before_a_restart_share_it() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "ci", 3600).await;
+    hook.send(&acquire("ci")).await;
+    granted(&mut hook).await;
+    let h = h.restart().await;
+    let mut first = h.local_hub("alex").await;
+    let mut later = h.local_slot("alex").await;
+    for hook in [&mut first, &mut later] {
+        hook.send(&acquire("ci")).await;
+        granted(hook).await;
+    }
+    assert!(!released(&mut first, "ci").await);
+    assert_eq!(state_of(&mut first, "ci").await, UnmanagedState::Held);
+    assert!(released(&mut later, "ci").await);
+}
+
+#[tokio::test]
 async fn the_release_of_a_finished_job_ends_a_slot_granted_to_several_requests() {
     let h = Harness::start("");
     let (r, mut agent) = busy_runner(&h).await;
