@@ -93,6 +93,12 @@ pub trait Agents {
     /// installed, it exited with an error).
     fn run(&self, step: &Step) -> Result<String, String>;
 
+    /// The highest `localrunner` version each marketplace has in the plugin cache of Codex;
+    /// `None` when the cache does not tell.
+    fn codex_cache(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Whether `program` is installed.
     fn present(&self, _program: &str) -> bool {
         true
@@ -134,6 +140,13 @@ impl Agents for OsAgents {
             })
         }
     }
+}
+
+/// The highest `localrunner` version each marketplace has in the plugin cache under
+/// `codex_home` (`plugins/cache/<marketplace>/localrunner/<version>`); `None` when there is no
+/// copy, a directory cannot be read or a version directory is not named by a version.
+pub fn codex_cache_versions(_codex_home: &std::path::Path) -> Option<Vec<String>> {
+    None
 }
 
 /// The `localrunner` plugins in `claude plugin list --json`; an error when the answer is not a
