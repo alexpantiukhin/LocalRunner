@@ -443,7 +443,10 @@ async fn a_current_or_newer_copy_is_listed_and_asks_for_nothing() {
 async fn a_file_that_does_not_report_a_version_of_localrunner_is_left_alone() {
     for (text, why) in [
         (BROKEN, "Exec format error"),
-        ("wrapper 3.1\n", "it does not report a version of localrunner"),
+        (
+            "wrapper 3.1\n",
+            "it does not report a version of localrunner",
+        ),
     ] {
         let node = Node::new();
         node.put(CI_BIN, CI, text);

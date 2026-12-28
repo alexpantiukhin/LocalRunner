@@ -33,6 +33,10 @@ const CANCELLED_EXIT_WITHIN: Duration = Duration::from_secs(30);
 /// together).
 pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
 
+/// How long `upgrade` waits, after [`SERVICES_WITHIN`], for the end of a command of another OS user
+/// it told to stop.
+const STOPPED_WITHIN: Duration = Duration::from_secs(10);
+
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
 /// has begun: the roles do not start while the service is being replaced.
 pub const SERVICE_UPDATE_WITHIN: Duration = Duration::from_secs(900);
@@ -126,18 +130,23 @@ pub async fn within<T: Send + 'static>(
 /// end with its own result. The second value is whether it was stopped.
 pub async fn within_or_stopped<T: Send + 'static>(
     limit: Duration,
-    _grace: Duration,
+    grace: Duration,
     work: impl FnOnce() -> T + Send + 'static,
     stop: impl FnOnce(),
 ) -> (Option<T>, bool) {
-    match within(limit, work).await {
-        Some(done) => (Some(done), false),
-        None => {
-            stop();
-            (None, true)
-        }
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    if let Ok(done) = tokio::time::timeout(limit, &mut rx).await {
+        return (done.ok(), false);
     }
+    stop();
+    let done = tokio::time::timeout(grace, rx).await;
+    (done.ok().and_then(Result::ok), true)
 }
+
+const STILL_RUNNING: &str = "a command that reads or replaces a localrunner binary of another OS user did not stop: a replacement may still finish later, so check the version of each binary named below before you update it by hand";
 
 /// What `down` stops.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -825,18 +834,21 @@ impl Roles for IpcRoles<'_> {
             found.clone(),
             registrations.clone(),
         );
-        let done = within(SERVICES_WITHIN, move || finish(&m, &b, &f, r, true)).await;
-        match done {
-            Some(done) => done,
-            None => {
-                machine.stop();
-                eprintln!(
-                    "other localrunner binaries: not finished within {} s, the rest is left to you",
-                    SERVICES_WITHIN.as_secs()
-                );
-                finish(&OsMachine::default(), binaries, found, registrations, false)
-            }
+        let work = move || finish(&m, &b, &f, r, true);
+        let (done, stopped) =
+            within_or_stopped(SERVICES_WITHIN, STOPPED_WITHIN, work, || machine.stop()).await;
+        if stopped {
+            eprintln!(
+                "other localrunner binaries: not finished within {} s and stopped, the rest is left to you",
+                SERVICES_WITHIN.as_secs()
+            );
         }
+        done.unwrap_or_else(|| {
+            let mut left = finish(&OsMachine::default(), binaries, found, registrations, false);
+            left.left = true;
+            left.lines.insert(0, (Level::Warn, STILL_RUNNING.into()));
+            left
+        })
     }
 
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {

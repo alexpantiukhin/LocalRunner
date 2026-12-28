@@ -13,13 +13,13 @@ use crate::unmanaged_hooks::{hook_binaries, review_hooks, same_binary, HookFlags
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The script that replaces the file of its first argument with standard input: it writes a new
 /// file beside it, checks the size (second argument) and, when the third is not empty, that the
 /// new file runs and prints this version, gives it the group and the mode of the old one and
-/// renames it over. A link is followed; a file of another user is refused.
+/// renames it over. A link is followed; a file of another user is refused. SIGTERM ends it with an
+/// error before the renaming and does nothing after, so the exit code tells which file is there.
 pub const REPLACE: &str = r#"set -eu
 real=$(readlink -f "$1" 2>/dev/null) || real=$1
 [ -O "$real" ] || { echo "$real belongs to another user" >&2; exit 1; }
@@ -37,6 +37,7 @@ if [ -n "$3" ]; then
     *) echo "the new file does not report version $3" >&2; exit 1 ;;
   esac
 fi
+trap '' HUP INT TERM
 mv -f "$new" "$real"
 "#;
 
@@ -136,6 +137,8 @@ pub struct Copy {
     pub user: Option<String>,
     /// The version it has.
     pub version: Option<String>,
+    /// Why the version could not be read by running it.
+    pub unread: Option<String>,
     /// The runners whose hooks call it.
     pub runners: Vec<Registration>,
     /// Hook scripts that call it are not what the new version writes.
@@ -442,17 +445,20 @@ fn read_as(m: &dyn Machine, path: &Path, owner: Option<u32>) -> io::Result<Vec<u
     }
 }
 
-fn version_as(m: &dyn Machine, path: &Path, who: &As) -> Option<String> {
+fn version_as(m: &dyn Machine, path: &Path, who: &As) -> Result<String, String> {
     let out = run(
         m,
         who,
         &[&path.display().to_string(), "--version"],
         Input::Empty,
-    )
-    .ok()?;
+    )?;
     let text = String::from_utf8_lossy(&out);
-    let line = text.lines().next()?.strip_prefix("localrunner ")?;
-    Some(parse_version(line)?.text)
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix("localrunner "))
+        .and_then(parse_version)
+        .map(|version| version.text)
+        .ok_or_else(|| "it does not report a version of localrunner".into())
 }
 
 struct Known {
@@ -520,17 +526,24 @@ fn look_at(
                 .iter()
                 .find(|k| content.as_ref() == Some(&k.content))
                 .map(|k| k.version.clone());
-            let version = same.or_else(|| match keeper {
-                Keeper::Me if m.me() != 0 => version_as(m, &path, &As::Uid(m.me())),
-                Keeper::Other(Some(0)) if m.me() != 0 => version_as(m, &path, &As::Uid(m.me())),
-                Keeper::Runner(uid) if rights => version_as(m, &path, &As::Uid(uid)),
+            let reader = match keeper {
+                Keeper::Me | Keeper::Other(Some(0)) if m.me() != 0 => Some(m.me()),
+                Keeper::Runner(uid) if rights => Some(uid),
                 _ => None,
-            });
+            };
+            let (version, unread) = match (same, reader) {
+                (None, Some(uid)) => match version_as(m, &path, &As::Uid(uid)) {
+                    Ok(version) => (Some(version), None),
+                    Err(why) => (None, Some(why)),
+                },
+                (same, _) => (same, None),
+            };
             copies.push(Copy {
                 path,
                 keeper,
                 user: owner.map(|uid| m.user(uid)),
                 version,
+                unread,
                 runners: vec![r.clone()],
                 old_hooks,
             });
@@ -691,11 +704,11 @@ pub fn finish(
     let mut done = Finished::untouched(Registrations::Known(Vec::new()));
     let mut handled: BTreeSet<String> = BTreeSet::new();
     for copy in &mut copies {
-        if copy.version.is_none() {
+        if copy.version.is_none() && copy.unread.is_none() {
             let before = first.copies.iter().find(|c| c.path == copy.path);
             copy.version = before.and_then(|c| c.version.clone());
         }
-        let mut why = None;
+        let mut why = copy.unread.clone();
         if let (Keeper::Runner(uid), true, Age::Old) = (copy.keeper, rights, copy.age(&b.new)) {
             match replace(m, uid, &copy.path, b) {
                 Ok(()) => {
@@ -771,18 +784,48 @@ pub fn finish(
 }
 
 /// This machine. A command of another user goes through `sudo`, which may ask for the password on
-/// a terminal; after a refusal, or after [`OsMachine::stop`], no other command is started.
+/// a terminal (the prompt goes to the terminal itself, not to the captured output); after a
+/// refusal, or after [`OsMachine::stop`], no other command is started.
 #[derive(Clone, Default)]
 pub struct OsMachine {
     refused: Arc<Mutex<Option<String>>>,
-    stopped: Arc<AtomicBool>,
+    now: Arc<Mutex<Now>>,
 }
 
+#[derive(Default)]
+struct Now {
+    stopped: bool,
+    child: Option<u32>,
+}
+
+const LATE: &str = "the time limit has passed";
+
 impl OsMachine {
-    /// Starts no more commands.
+    /// Starts no more commands and tells the running one to end; `sudo` passes the signal on to its
+    /// command. The call of [`Machine::run_as`] returns when the command has ended.
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+        let mut now = self.now.lock().unwrap();
+        now.stopped = true;
+        if let Some(pid) = now.child {
+            terminate(pid);
+        }
     }
+}
+
+#[cfg(unix)]
+fn terminate(pid: u32) {
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+}
+
+#[cfg(not(unix))]
+fn terminate(_pid: u32) {}
+
+fn drain(from: Option<impl io::Read>) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(mut from) = from {
+        let _ = from.read_to_end(&mut out);
+    }
+    out
 }
 
 impl Machine for OsMachine {
@@ -825,9 +868,6 @@ impl Machine for OsMachine {
     fn run_as(&self, who: &As, argv: &[&str], input: Input<'_>) -> Result<Ran, String> {
         use std::io::{IsTerminal, Write};
         use std::process::{Command, Stdio};
-        if self.stopped.load(Ordering::SeqCst) {
-            return Err("the time limit has passed".into());
-        }
         if let Some(why) = self.refused.lock().unwrap().clone() {
             return Err(why);
         }
@@ -856,18 +896,37 @@ impl Machine for OsMachine {
         });
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let _pause = (!own).then(super::slow::pause);
+        let mut now = self.now.lock().unwrap();
+        if now.stopped {
+            return Err(LATE.into());
+        }
         let mut child = command.spawn().map_err(|e| match (own, e.kind()) {
             (false, io::ErrorKind::NotFound) => "sudo is not installed".to_string(),
             _ => format!("cannot start {}: {e}", argv[0]),
         })?;
+        now.child = Some(child.id());
+        drop(now);
         if let (Input::Text(text), Some(mut stdin)) = (input, child.stdin.take()) {
             let _ = stdin.write_all(text.as_bytes());
         }
-        let ended = child.wait_with_output().map_err(|e| e.to_string())?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (out, err) = std::thread::scope(|s| {
+            let err = s.spawn(|| drain(stderr));
+            (drain(stdout), err.join().unwrap_or_default())
+        });
+        let stopped = {
+            let mut now = self.now.lock().unwrap();
+            now.child = None;
+            now.stopped
+        };
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if stopped && !status.success() {
+            return Err(LATE.into());
+        }
         let ran = Ran {
-            code: ended.status.code().unwrap_or(-1),
-            out: ended.stdout,
-            err: String::from_utf8_lossy(&ended.stderr).into_owned(),
+            code: status.code().unwrap_or(-1),
+            out,
+            err: String::from_utf8_lossy(&err).into_owned(),
         };
         if !own && ran.code == 1 && ran.err.lines().any(|l| l.starts_with("sudo: ")) {
             let why = ran.err.trim().replace('\n', "; ");
