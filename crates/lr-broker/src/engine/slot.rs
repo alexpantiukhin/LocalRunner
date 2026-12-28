@@ -64,6 +64,12 @@ pub(crate) struct SlotRecipient {
     pub(crate) expires_at: Timestamp,
 }
 
+impl SlotRecipient {
+    fn remains(&self, ending: &Ending, now: Timestamp) -> bool {
+        self.expires_at > now && !ending.covers(self.conn, self.job.as_deref(), self.arrival)
+    }
+}
+
 /// The order in which the jobs of each unmanaged runner first asked for its slot since the broker
 /// started. A job keeps its place when it asks again, until its release or that of a newer job.
 #[derive(Default)]
@@ -85,22 +91,34 @@ impl SlotArrivals {
         })
     }
 
-    fn end(&mut self, name: &str, job: Option<&str>) -> Ending {
+    fn ending(&self, name: &str, job: Option<&str>) -> Ending {
         let Some(job) = job else {
-            self.jobs.remove(name);
             return Ending::All;
         };
-        let jobs = self.jobs.entry(name.to_string()).or_default();
-        let arrival = jobs.get(job).copied();
-        if let Some(arrival) = arrival {
-            jobs.retain(|_, a| *a > arrival);
-        }
-        if jobs.is_empty() {
-            self.jobs.remove(name);
-        }
         Ending::Job {
             job: job.to_string(),
-            arrival,
+            arrival: self.jobs.get(name).and_then(|jobs| jobs.get(job)).copied(),
+        }
+    }
+
+    fn forget(&mut self, name: &str, ending: &Ending) {
+        match ending {
+            Ending::Request { .. } | Ending::Job { arrival: None, .. } => {}
+            Ending::All => {
+                self.jobs.remove(name);
+            }
+            Ending::Job {
+                arrival: Some(ended),
+                ..
+            } => {
+                let Some(jobs) = self.jobs.get_mut(name) else {
+                    return;
+                };
+                jobs.retain(|_, a| *a > *ended);
+                if jobs.is_empty() {
+                    self.jobs.remove(name);
+                }
+            }
         }
     }
 }
@@ -393,8 +411,8 @@ impl Engine {
         };
         let released = self.reserves.contains_key(name);
         if released {
-            self.record_slot_end(name, false).await;
             self.store.drop_reserve(name).await.map_err(storage_error)?;
+            self.record_slot_end(name, false).await;
             self.reserves.remove(name);
         }
         let dropped = self.store.drop_unmanaged(name).await;
@@ -417,7 +435,7 @@ impl Engine {
             false,
             &Ending::All,
         );
-        self.slot_arrivals.end(name, None);
+        self.slot_arrivals.forget(name, &Ending::All);
         self.unmanaged_changed(name);
         self.diag(Level::Info, "unmanaged runner removed", &[("runner", name)]);
         self.plan().await;
@@ -596,28 +614,34 @@ impl Engine {
             })
     }
 
-    /// Whether a release from `conn` ends the hold of `name`; otherwise it only takes out the
-    /// recipients `ending` covers, and those whose time to live is over. A recipient that gave up
-    /// changes nothing when it says so again.
+    /// Whether a release from `conn` ends the hold of `name`: no recipient remains that `ending`
+    /// does not cover and whose time to live is not over. A recipient that gave up changes nothing
+    /// when it says so again.
     fn release_ends_hold(
-        &mut self,
+        &self,
         conn: ConnId,
         name: &str,
         ending: &Ending,
         now: Timestamp,
     ) -> bool {
+        self.slot_recipients.get(name).is_none_or(|to| {
+            !to.withdrawn.contains(&conn) && !to.granted.iter().any(|r| r.remains(ending, now))
+        })
+    }
+
+    /// Takes the recipients `ending` covers, and those whose time to live is over, out of the hold
+    /// of `name` that goes on.
+    fn leave_hold(&mut self, conn: ConnId, name: &str, ending: &Ending, now: Timestamp) {
         let Some(to) = self.slot_recipients.get_mut(name) else {
-            return true;
+            return;
         };
         if to.withdrawn.contains(&conn) {
-            return false;
+            return;
         }
-        to.granted
-            .retain(|r| !ending.covers(r.conn, r.job.as_deref(), r.arrival) && r.expires_at > now);
+        to.granted.retain(|r| r.remains(ending, now));
         if matches!(ending, Ending::Request { .. }) {
             to.withdrawn.push(conn);
         }
-        to.granted.is_empty()
     }
 
     /// Brings the expiry of the hold of `name` back to the latest of those that remain; whether it
@@ -784,12 +808,10 @@ impl Engine {
                 job: job.map(str::to_string),
             }
         } else {
-            self.slot_arrivals.end(name, job)
+            self.slot_arrivals.ending(name, job)
         };
         let held = slot_held && self.release_ends_hold(conn, name, &ending, now);
-        let shortened = slot_held && !held && self.shorten_hold(name).await;
         if held {
-            self.record_slot_end(name, false).await;
             if let Err(e) = self.store.drop_reserve(name).await {
                 return self.deny(
                     conn,
@@ -797,9 +819,14 @@ impl Engine {
                     format!("storage failed: {e}; the slot stays held"),
                 );
             }
+            self.record_slot_end(name, false).await;
             self.reserves.remove(name);
             self.diag(Level::Info, "slot released", &[("runner", name)]);
+        } else if slot_held {
+            self.leave_hold(conn, name, &ending, now);
         }
+        let shortened = slot_held && !held && self.shorten_hold(name).await;
+        self.slot_arrivals.forget(name, &ending);
         let waited = self.withdraw_wait(conn, name)
             || self.end_waits(
                 name,
