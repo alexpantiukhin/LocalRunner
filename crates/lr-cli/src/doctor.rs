@@ -3,12 +3,13 @@
 //! with their programs, and the reachability and certificate of every joined broker.
 
 use crate::build::{BROKER_FILE, KEY_FILE};
-use crate::commands::upgrade_hooks::{HostServices, NodeServices};
+use crate::commands::upgrade_hooks::{from_db, hooks_root, HostServices, NodeServices};
+use crate::config_edit::elevated_command_line;
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
-use crate::unmanaged_hooks::{add_command, review_hooks, HookFlags, HookState, OtherOwner};
+use crate::unmanaged_hooks::{add_advice, review_hooks, HookFlags, HookState, OtherOwner};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
 use lr_net::TlsDialer;
@@ -583,7 +584,6 @@ pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
 /// it starts and shown as its `enforcement`. `warn` otherwise, because a system service has no
 /// user manager and `limit` then runs as `warn`.
 pub fn delegation_check(name: &str, unit: &str, exe: &Path, layout: &Layout) -> Check {
-    let _ = (exe, layout);
     let label = format!("runner {name} memory limit");
     if unit.lines().any(|l| l.trim() == "Delegate=yes") {
         return check(
@@ -595,14 +595,19 @@ pub fn delegation_check(name: &str, unit: &str, exe: &Path, layout: &Layout) -> 
              5.14+ for cgroup.kill)",
         );
     }
+    let line = |verb: &str| {
+        let mut args = crate::commands::rights::layout_args(layout);
+        args.extend(["autostart", verb, "runner", name, "--service"].map(String::from));
+        elevated_command_line(crate::os_service::Os::Linux, exe, &args)
+    };
     check(
         label,
         Status::Warn,
         format!(
             "the service unit has no Delegate=yes and a system service has no user manager, so \
-             `limit` runs as `warn` (enforcement watcher); reinstall the unit: `sudo localrunner \
-             autostart off runner {name} --service`, then `sudo localrunner autostart on runner \
-             {name} --service`"
+             `limit` runs as `warn` (enforcement watcher); reinstall the unit: `{}`, then `{}`",
+            line("off"),
+            line("on")
         ),
     )
 }
@@ -973,6 +978,9 @@ impl HookFacts for HostHookFacts {
     fn flags(&self) -> HookFlags {
         self.flags.clone()
     }
+    fn other_owner(&self, dir: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+        crate::unmanaged_hooks::other_owner(dir, &self.exe(), hooks_exe)
+    }
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         std::fs::read(path)
     }
@@ -1063,28 +1071,36 @@ fn unmanaged_checks_of(
             review_hooks(os, dir, &facts.exe(), &r.name, &facts.flags(), &read)
         });
         let settings = review.as_ref().map(|v| v.settings.clone());
-        let fix = format!(
-            "run: {}",
-            add_command(
-                os,
-                &facts.exe(),
-                &r.name,
-                u.dir.as_deref().unwrap_or("<dir>"),
-                u.ttl_s,
-                &settings.unwrap_or_default(),
-                None
-            )
+        let other = u.dir.as_deref().filter(|_| here).and_then(|dir| {
+            let hooks_exe = review.as_ref().and_then(|v| hooks_binary(&v.state));
+            facts.other_owner(Path::new(dir), hooks_exe)
+        });
+        let exe = match here {
+            true => facts.exe(),
+            false => PathBuf::from("localrunner"),
+        };
+        let fix = add_advice(
+            os,
+            &exe,
+            &r.name,
+            u.dir.as_deref().unwrap_or("<dir>"),
+            u.ttl_s,
+            &settings.unwrap_or_default(),
+            other.as_ref(),
         );
         let mut found = Vec::new();
         if u.hooks_seen_at.is_none() {
-            found.push(format!(
-                "{}: no hook has reached the broker yet; {fix}",
-                r.name
-            ));
+            found.push(format!("no hook has reached the broker yet; {fix}"));
         }
         if let (Some(dir), Some(review)) = (u.dir.as_deref(), review) {
             let dir = Path::new(dir);
-            found.extend(hook_findings(&r.name, dir, review.state, &fix, facts));
+            found.extend(hook_findings(
+                dir,
+                review.state,
+                &fix,
+                other.as_ref(),
+                facts,
+            ));
         }
         if found.is_empty() {
             let seen = u.hooks_seen_at.map_or(String::new(), |t| {
@@ -1107,13 +1123,14 @@ fn unmanaged_checks_of(
     out
 }
 
-/// What is wrong with the hook files, the `.env` lines and the hook log of runner `name` in
-/// `dir`; `state` is what the review of the hook files found and `fix` the command for it.
+/// What is wrong with the hook files, the `.env` lines and the hook log of the runner in `dir`;
+/// `state` is what the review of the hook files found and `fix` the command for it, run as
+/// `other` when another user owns the files.
 fn hook_findings(
-    name: &str,
     dir: &Path,
     state: HookState,
     fix: &str,
+    other: Option<&OtherOwner>,
     facts: &dyn HookFacts,
 ) -> Vec<String> {
     let os = facts.os();
@@ -1129,10 +1146,16 @@ fn hook_findings(
             HookState::Outdated(_) => Some(
                 "the job hooks differ from what this version writes, so they keep the behavior of an earlier one;".to_string(),
             ),
-            HookState::OtherBinary(exe) => Some(format!(
-                "the job hooks call another binary, {}; to make them call this one",
-                exe.display()
-            )),
+            HookState::OtherBinary(exe) => {
+                let goal = match other.is_some_and(|o| o.copy.is_some()) {
+                    true => "",
+                    false => " to make them call this one",
+                };
+                Some(format!(
+                    "the job hooks call another binary, {};{goal}",
+                    exe.display()
+                ))
+            }
             HookState::NotGenerated(why) => {
                 Some(format!("{why}; move it aside first, then"))
             }
@@ -1141,57 +1164,72 @@ fn hook_findings(
             )),
         };
     if let Some(wrong) = wrong {
-        found.push(format!("{name}: {wrong} {fix}"));
+        found.push(format!("{wrong} {fix}"));
     }
     if !facts.env_sets_both_hooks(dir) {
         missing.push(format!("the hook lines of {}", dir.join(".env").display()));
     }
     if !missing.is_empty() {
-        found.push(format!("{name}: missing {}; {fix}", missing.join(", ")));
+        found.push(format!("missing {}; {fix}", missing.join(", ")));
     }
     let now = facts.now();
     match facts.log_lines(&files.log) {
-            Err(e) => found.push(format!(
-                "{name}: cannot read the hook log {}: {e}; check that the file can be read, or remove it",
-                files.log.display()
-            )),
-            Ok(lines) => {
-                let cause = lines.into_iter().find(|line| {
-                    !is_wait_line(line)
-                        && crate::commands::timefmt::parse_time(line)
-                            .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
-                });
-                if let Some(line) = cause {
-                    found.push(format!(
-                        "{name}: the hook log {} says: {line}",
-                        files.log.display()
-                    ));
-                }
+        Err(e) => found.push(format!(
+            "cannot read the hook log {}: {e}; check that the file can be read, or remove it",
+            files.log.display()
+        )),
+        Ok(lines) => {
+            let cause = lines.into_iter().find(|line| {
+                !is_wait_line(line)
+                    && crate::commands::timefmt::parse_time(line)
+                        .is_some_and(|at| now.millis_since(at) < HOOK_LOG_WINDOW_MS)
+            });
+            if let Some(line) = cause {
+                found.push(format!("the hook log {} says: {line}", files.log.display()));
             }
         }
+    }
     found
 }
 
 /// The hook checks of the unmanaged runners stored in the `broker.db` of the broker of `layout`,
-/// for a node whose hub does not answer.
+/// for a node whose hub does not answer. With administrator rights (`elevated`) on a node with a
+/// broker service, an installation without a role checks the database of the service, and when
+/// there is nothing to check a line says why.
 pub fn hub_silent_checks(
     layout: &Layout,
     services: &dyn NodeServices,
     facts: &dyn HookFacts,
     elevated: bool,
 ) -> Vec<Check> {
-    let _ = elevated;
-    let found = match crate::commands::upgrade_hooks::from_layout_db(layout, services) {
-        Ok(found) => found,
+    let node = elevated && services.broker_installed();
+    let Some(root) = hooks_root(layout, services).or_else(|| node.then(|| services.broker_root()))
+    else {
+        return Vec::new();
+    };
+    let summary = |status, detail: String| vec![check("unmanaged runners", status, detail)];
+    let found = match from_db(&root) {
         Err(why) => {
-            return vec![check(
-                "unmanaged runners",
+            let next = match elevated {
+                true => "check that file",
+                false => {
+                    "run `localrunner doctor` as an administrator (`localrunner doctor --elevate`)"
+                }
+            };
+            return summary(
                 Status::Warn,
-                format!(
-                    "the job hooks of unmanaged runners were not checked ({why}); run `localrunner doctor` as an administrator (`localrunner doctor --elevate`)"
-                ),
-            )]
+                format!("the job hooks of unmanaged runners were not checked ({why}); {next}"),
+            );
         }
+        Ok(found) if found.is_empty() && node => {
+            let db = root.join("broker.db");
+            let detail = match db.exists() {
+                true => format!("none registered in {}", db.display()),
+                false => format!("none to check: no broker.db in {}", root.display()),
+            };
+            return summary(Status::Ok, detail);
+        }
+        Ok(found) => found,
     };
     let mut out = Vec::new();
     for r in found {
@@ -1206,19 +1244,17 @@ pub fn hub_silent_checks(
             &facts.flags(),
             &read,
         );
-        let fix = format!(
-            "run: {}",
-            add_command(
-                facts.os(),
-                &facts.exe(),
-                &r.name,
-                &r.dir,
-                r.ttl_s,
-                &review.settings,
-                None,
-            )
+        let other = facts.other_owner(dir, hooks_binary(&review.state));
+        let fix = add_advice(
+            facts.os(),
+            &facts.exe(),
+            &r.name,
+            &r.dir,
+            r.ttl_s,
+            &review.settings,
+            other.as_ref(),
         );
-        let found = hook_findings(&r.name, dir, review.state, &fix, facts);
+        let found = hook_findings(dir, review.state, &fix, other.as_ref(), facts);
         if found.is_empty() {
             out.push(check(label, Status::Ok, "hook files in place"));
         } else {
@@ -1232,8 +1268,16 @@ pub fn hub_silent_checks(
     out
 }
 
+fn hooks_binary(state: &HookState) -> Option<&Path> {
+    match state {
+        HookState::OtherBinary(exe) => Some(exe),
+        _ => None,
+    }
+}
+
 /// The checks of what the hub listed; `listed` is `None` when no hub answered and `Err` when
-/// the hub did not list the runners.
+/// the hub did not list the runners. With administrator rights (`elevated`) the database of the
+/// broker service is also checked when the hub lists no broker of this node.
 pub async fn hub_runner_checks(
     layout: &Layout,
     services: &dyn NodeServices,
@@ -1243,8 +1287,27 @@ pub async fn hub_runner_checks(
 ) -> Vec<Check> {
     match listed {
         None => hub_silent_checks(layout, services, facts, elevated),
-        Some(Err(_)) => Vec::new(),
-        Some(Ok((per, problems))) => runner_listing_checks(layout, per, &problems).await,
+        Some(Err(why)) => {
+            let mut found = hub_silent_checks(layout, services, facts, elevated);
+            if found.is_empty() {
+                found.push(check(
+                    "unmanaged runners",
+                    Status::Warn,
+                    format!(
+                        "the job hooks of unmanaged runners were not checked: the hub did not list the runners ({why})"
+                    ),
+                ));
+            }
+            found
+        }
+        Some(Ok((per, problems))) => {
+            let here = per.iter().any(|(broker, _)| broker == lr_hub::LOCAL_BROKER);
+            let mut out = runner_listing_checks(layout, per, &problems).await;
+            if !here && elevated && services.broker_installed() {
+                out.extend(hub_silent_checks(layout, services, facts, elevated));
+            }
+            out
+        }
     }
 }
 
@@ -1343,21 +1406,21 @@ pub fn broker_root(layout: &Layout) -> PathBuf {
     }
 }
 
-async fn runner_versions(layout: &Layout, out: &mut Vec<Check>) {
-    let Ok(client) = crate::commands::jobs::hub(layout).await else {
-        let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
-        out.extend(hub_silent_checks(
-            layout,
-            &HostServices,
-            &HostHookFacts { flags },
-            false,
-        ));
-        return;
+async fn runner_versions(layout: &Layout, elevated: bool, out: &mut Vec<Check>) {
+    let flags = match hooks_root(layout, &HostServices) {
+        Some(_) => HookFlags::of_layout(layout, layout.default_root().as_deref()),
+        None => HookFlags::default(),
     };
-    if let Ok((per, problems)) = crate::commands::read_cmd::fetch_runners(&client, None).await {
-        out.extend(runner_listing_checks(layout, per, &problems).await);
-    }
-    client.close().await;
+    let listed = match crate::commands::jobs::hub(layout).await {
+        Ok(client) => {
+            let listed = crate::commands::read_cmd::fetch_runners(&client, None).await;
+            client.close().await;
+            Some(listed)
+        }
+        Err(_) => None,
+    };
+    let facts = HostHookFacts { flags };
+    out.extend(hub_runner_checks(layout, &HostServices, &facts, elevated, listed).await);
 }
 
 /// The checks of the runners listing of the hub (`per` runners of the reachable brokers,
@@ -1390,7 +1453,7 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     out.extend(same_user_checks(layout, &HostServices));
     autostart(layout, &mut out);
     brokers(layout, &mut out).await;
-    runner_versions(layout, &mut out).await;
+    runner_versions(layout, elevated, &mut out).await;
     out.extend(crate::link_report::checks(layout).await);
     for line in crate::config_drift::lines(layout).await {
         out.push(check(

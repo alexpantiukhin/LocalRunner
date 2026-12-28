@@ -495,14 +495,79 @@ pub fn add_command(
     flags: &HookFlags,
     other: Option<&OtherOwner>,
 ) -> String {
-    let _ = (exe, other);
+    let program = other.and_then(|o| o.copy.as_deref()).unwrap_or(exe);
+    let program = word(os, &program.display().to_string());
+    let call = if program.starts_with('\'') && os == Os::Windows {
+        "& "
+    } else {
+        ""
+    };
+    let sudo = other.map_or(String::new(), |o| {
+        format!("sudo -u {} -H ", word(os, &o.user))
+    });
     format!(
-        "localrunner{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
+        "{sudo}{call}{program}{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
         flags.quoted(os),
         word(os, name),
         word(os, dir),
         flags.max_wait.unwrap_or(DEFAULT_MAX_WAIT).as_secs()
     )
+}
+
+/// What to do to write the hooks of registration `name` again: [`add_command`], preceded by the
+/// copy to update first when the owner of the files cannot run `exe`.
+pub fn add_advice(
+    os: Os,
+    exe: &Path,
+    name: &str,
+    dir: &str,
+    ttl_s: u64,
+    flags: &HookFlags,
+    other: Option<&OtherOwner>,
+) -> String {
+    let command = add_command(os, exe, name, dir, ttl_s, flags, other);
+    match other.and_then(|o| o.copy.as_ref().map(|c| (&o.user, c))) {
+        Some((user, copy)) => format!(
+            "first update {}, the copy of {user}, which cannot run {}, then run: {command}",
+            copy.display(),
+            exe.display()
+        ),
+        None => format!("run: {command}"),
+    }
+}
+
+/// The user, other than the one of this process, that owns the hook files of the runner
+/// directory `dir`, with their own copy of `localrunner` when they cannot run `exe`: the one the
+/// hooks call (`hooks_exe`), else the one in their home. `None` on Windows.
+#[cfg(unix)]
+pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+    use std::os::unix::fs::MetadataExt;
+    let script = HookFiles::of(Os::current(), dir).started;
+    let uid = std::fs::metadata(script)
+        .or_else(|_| std::fs::metadata(dir))
+        .ok()?
+        .uid();
+    if uid == unsafe { libc::geteuid() } {
+        return None;
+    }
+    let (user, home) = lr_net::account_of_uid(uid)?;
+    let runs = exe.ancestors().all(|path| match std::fs::metadata(path) {
+        Ok(m) => m.mode() & if m.uid() == uid { 0o100 } else { 0o001 } != 0,
+        Err(_) => path.as_os_str().is_empty(),
+    });
+    let copy = (!runs).then(|| {
+        hooks_exe
+            .filter(|h| *h != exe)
+            .map_or_else(|| home.join(".local/bin/localrunner"), Path::to_path_buf)
+    });
+    Some(OtherOwner { user, copy })
+}
+
+/// The user, other than the one of this process, that owns the hook files of the runner
+/// directory `dir`; `None` on Windows.
+#[cfg(not(unix))]
+pub fn other_owner(_dir: &Path, _exe: &Path, _hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+    None
 }
 
 fn key_of(line: &[u8]) -> &[u8] {

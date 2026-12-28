@@ -7,7 +7,9 @@ use crate::doctor::{broker_db_presence, LocalUnmanaged};
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::Level;
-use crate::unmanaged_hooks::{add_command, review_hooks, rewrite_hooks, HookFlags, HookState};
+use crate::unmanaged_hooks::{
+    add_advice, other_owner, review_hooks, rewrite_hooks, HookFlags, HookState,
+};
 use lr_proto::RunnerInfo;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -229,6 +231,10 @@ pub fn refresh_one(
     write: &WriteHooks<'_>,
 ) -> Option<(Level, String)> {
     let review = review_hooks(os, Path::new(&r.dir), exe, &r.name, given, read);
+    let hooks_exe = match &review.state {
+        HookState::OtherBinary(exe) => Some(exe.clone()),
+        _ => None,
+    };
     let why = match review.state {
         HookState::Current => return None,
         HookState::Outdated(files) => match write(&files) {
@@ -256,12 +262,21 @@ pub fn refresh_one(
             format!("cannot read {why}; as the OS user that owns the files")
         }
     };
+    let other = other_owner(Path::new(&r.dir), exe, hooks_exe.as_deref());
     Some((
         Level::Warn,
         format!(
-            "unmanaged runner {}: job hooks not updated: {why} run: {}",
+            "unmanaged runner {}: job hooks not updated: {why} {}",
             r.name,
-            add_command(os, exe, &r.name, &r.dir, r.ttl_s, &review.settings, None)
+            add_advice(
+                os,
+                exe,
+                &r.name,
+                &r.dir,
+                r.ttl_s,
+                &review.settings,
+                other.as_ref()
+            )
         ),
     ))
 }
