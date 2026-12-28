@@ -174,7 +174,7 @@ fn subdirectories(dir: &std::path::Path) -> Option<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).ok()? {
         let path = entry.ok()?.path();
-        if path.is_dir() {
+        if std::fs::metadata(&path).ok()?.is_dir() {
             found.push(path);
         }
     }
