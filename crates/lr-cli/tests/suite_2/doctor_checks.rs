@@ -871,7 +871,7 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
-    use lr_cli::unmanaged_hooks::{hook_texts, HookFlags, OtherOwner};
+    use lr_cli::unmanaged_hooks::{certainly_runs, hook_texts, Access, HookFlags, OtherOwner};
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
         RunnerInfo, RunnerKind, UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities,
@@ -1171,13 +1171,42 @@ mod unmanaged_doctor {
         });
         let d = only_warning(&facts);
         assert!(
-            d.contains("first update /home/ci/.local/bin/localrunner, the copy of ci, which cannot run /opt/lr/localrunner"),
+            d.contains("first update /home/ci/.local/bin/localrunner, the copy of ci, which may be unable to run /opt/lr/localrunner"),
             "{d}"
         );
         assert!(
             d.ends_with("run: sudo -u ci -H /home/ci/.local/bin/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
             "{d}"
         );
+    }
+
+    #[test]
+    fn a_binary_is_advised_to_another_user_only_when_the_user_certainly_runs_it() {
+        let at = |owner, mode| Access {
+            owner,
+            mode,
+            acl: false,
+        };
+        let runs = |last| certainly_runs(1001, &[at(0, 0o755), last]);
+        assert!(runs(at(0, 0o755)));
+        assert!(runs(at(1001, 0o700)));
+        assert!(
+            !runs(at(1001, 0o055)),
+            "the owner class decides for the owner"
+        );
+        assert!(
+            !runs(at(0, 0o705)),
+            "the user may be in the group, which may not"
+        );
+        assert!(!runs(at(0, 0o750)), "the user may be outside the group");
+        assert!(
+            !runs(Access {
+                acl: true,
+                ..at(0, 0o755)
+            }),
+            "a list may deny what the bits allow"
+        );
+        assert!(!certainly_runs(1001, &[at(0, 0o700), at(0, 0o755)]));
     }
 
     fn line(ago_ms: u64, what: &str) -> String {

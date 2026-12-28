@@ -223,11 +223,15 @@ fn without_a_terminal_doctor_names_the_command_for_the_installation_of_the_user(
 }
 
 async fn service_with_an_unmanaged_runner(root: &Path, dir: &Path) {
+    database_with_an_unmanaged_runner(root, "gh", dir).await;
+}
+
+async fn database_with_an_unmanaged_runner(root: &Path, name: &str, dir: &Path) {
     use lr_abstractions::{BrokerStore, UnmanagedRow};
     std::fs::create_dir_all(root).unwrap();
     let store = lr_store::SqliteBrokerStore::open(&root.join("broker.db")).unwrap();
     let row = UnmanagedRow {
-        name: "gh".into(),
+        name: name.into(),
         kind: "actions".into(),
         dir: Some(dir.display().to_string()),
         ttl_s: 60,
@@ -395,6 +399,56 @@ async fn an_elevated_doctor_reads_the_database_when_the_hub_lists_no_broker_of_t
         hub_runner_checks(&layout, &services, &HostHookFacts::default(), true, listed).await;
     assert!(
         found.iter().any(|c| c.name == "unmanaged runner gh"),
+        "{found:?}"
+    );
+}
+
+async fn own_broker_beside_the_service(dir: &Path) -> (Layout, Services) {
+    let root = dir.join("own");
+    let layout = Layout::owned_by(root.clone(), root.clone(), Some(alice(dir)));
+    database_with_an_unmanaged_runner(&root, "own", &dir.join("own-actions")).await;
+    let services = Services {
+        root: dir.join("service"),
+        ..Services::new(true, Some(&definition(&dir.join("bob"))))
+    };
+    service_with_an_unmanaged_runner(&services.root, &dir.join("actions")).await;
+    (layout, services)
+}
+
+fn named(found: &[Check], name: &str) -> bool {
+    found.iter().any(|c| c.name == name)
+}
+
+#[tokio::test]
+async fn an_elevated_doctor_reads_the_service_database_beside_the_one_of_its_own_broker() {
+    let dir = TempDir::new("owner-two-brokers");
+    let (layout, services) = own_broker_beside_the_service(dir.path()).await;
+    let local = || Some(Ok((vec![("local".to_string(), Vec::new())], Vec::new())));
+    let silent = elevated_checks(&layout, &services).await;
+    assert!(
+        named(&silent, "unmanaged runner own") && named(&silent, "unmanaged runner gh"),
+        "{silent:?}"
+    );
+    let facts = HostHookFacts::default();
+    let listed = hub_runner_checks(&layout, &services, &facts, true, local()).await;
+    assert!(named(&listed, "unmanaged runner gh"), "{listed:?}");
+    assert!(!named(&listed, "unmanaged runner own"), "{listed:?}");
+    let ordinary = hub_runner_checks(&layout, &services, &facts, false, local()).await;
+    assert!(!named(&ordinary, "unmanaged runner gh"), "{ordinary:?}");
+}
+
+#[tokio::test]
+async fn doctor_reports_the_hub_error_beside_what_the_databases_say() {
+    let dir = TempDir::new("owner-hub-error");
+    let (layout, services) = own_broker_beside_the_service(dir.path()).await;
+    let refused = Some(Err("the hub closed the channel".to_string()));
+    let found =
+        hub_runner_checks(&layout, &services, &HostHookFacts::default(), true, refused).await;
+    assert!(named(&found, "unmanaged runner gh"), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .any(|c| c.status == Status::Warn && c.detail.contains("the hub closed the channel")),
         "{found:?}"
     );
 }

@@ -536,6 +536,24 @@ pub fn add_advice(
     }
 }
 
+/// What the file system says about one component of the path to a binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    /// The uid that owns it.
+    pub owner: u32,
+    /// Its permission bits.
+    pub mode: u32,
+    /// Whether it carries an access control list beside the mode bits.
+    pub acl: bool,
+}
+
+/// Whether the user `uid` can certainly run the binary whose path has the components `path`
+/// (the file and every directory above it).
+pub fn certainly_runs(uid: u32, path: &[Access]) -> bool {
+    path.iter()
+        .all(|a| a.mode & if a.owner == uid { 0o100 } else { 0o001 } != 0)
+}
+
 /// The user, other than the one of this process, that owns the hook files of the runner
 /// directory `dir`, with their own copy of `localrunner` when they cannot run `exe`: the one the
 /// hooks call (`hooks_exe`), else the one in their home. `None` on Windows.
