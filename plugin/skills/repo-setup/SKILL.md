@@ -3,7 +3,7 @@ name: repo-setup
 description: >-
   Use to set up LocalRunner in a repository interactively: find what is heavy, write the
   profiles file and the `temp/` ignore line after you confirm each diff, and check the result.
-  Triggers: "set up localrunner in this repo", "configure profiles", "which runner or broker gets the jobs", "balance the brokers", "на какой раннер отправлять задачи", "балансировка брокеров", "a program version", "нужна версия программы", "настрой localrunner в
+  Triggers: "set up localrunner in this repo", "configure profiles", "which runner or broker gets the jobs", "balance the brokers", "на какой раннер отправлять задачи", "балансировка брокеров", "a program version", "нужна версия программы", "exclusive_dir", "one run at a time per directory", "по одному запуску на каталог", "настрой localrunner в
   репозитории", "добавь профили раннера", "что тяжёлое запускать через раннер".
 ---
 

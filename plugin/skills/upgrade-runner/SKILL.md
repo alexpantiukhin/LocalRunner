@@ -1,9 +1,9 @@
 ---
 name: upgrade-runner
 description: >-
-  Use to update LocalRunner on this machine to a newer release: the binary, and the hub, broker
-  and runners that run. Triggers: "upgrade runner", "update localrunner", "обнови раннер",
-  "обнови localrunner", "новая версия localrunner".
+  Use to update LocalRunner on this machine to a newer release: the binary, the hub, broker and
+  runners that run, and the copies of other OS users that job hooks call. Triggers: "upgrade runner", "update localrunner", "обнови раннер",
+  "обнови localrunner", "новая версия localrunner", "old localrunner of another user", "старый localrunner у другого пользователя".
 ---
 
 # upgrade-runner
