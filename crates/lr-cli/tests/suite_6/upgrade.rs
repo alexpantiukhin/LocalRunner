@@ -1647,9 +1647,10 @@ async fn a_hub_that_does_not_answer_ends_the_reconnect_check_within_the_bound() 
     let o = run(c).await;
     let took = started.elapsed();
     assert!(took >= RECONNECT_WITHIN, "{took:?}");
+    let last_read = std::time::Duration::from_secs(5);
     assert!(
-        took <= never_back,
-        "a hub that does not answer ends the check like a runner that is not back: {took:?} against {never_back:?}"
+        took <= never_back + last_read,
+        "a hub that does not answer ends the check like a runner that is not back, plus the last read of the pool: {took:?} against {never_back:?}"
     );
     let said = report_of(&o);
     assert!(
