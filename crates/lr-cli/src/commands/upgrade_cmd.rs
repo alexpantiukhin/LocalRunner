@@ -1045,11 +1045,12 @@ impl Job<'_> {
         let mut own = self.layout.runner_names();
         own.extend(self.running.runners.iter().cloned());
         let other = |r: &PoolRunner| !own.iter().any(|n| is_own(r, n));
-        let mut awaited: Vec<PoolRunner> = pool
+        let expected: Vec<PoolRunner> = pool
             .iter()
             .filter(|r| r.online && other(r))
             .cloned()
             .collect();
+        let mut awaited = expected.clone();
         let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
         loop {
             let last = local_back.load(Ordering::Relaxed);
@@ -1058,12 +1059,15 @@ impl Job<'_> {
                 false => until,
             };
             let Ok(fresh) = tokio::time::timeout_at(by, roles.pool_after_restart()).await else {
-                break;
-            };
-            for row in fresh.into_iter().filter(|r| other(r)) {
-                if row.online {
-                    awaited.retain(|r| !same_runner(r, &row));
+                if last {
+                    break;
                 }
+                tokio::time::sleep(RECONNECT_POLL).await;
+                continue;
+            };
+            awaited.clone_from(&expected);
+            awaited.retain(|r| !fresh.iter().any(|f| f.online && same_runner(r, f)));
+            for row in fresh.into_iter().filter(|r| other(r)) {
                 match pool.iter_mut().find(|r| same_runner(r, &row)) {
                     Some(old) => *old = row,
                     None => pool.push(row),
