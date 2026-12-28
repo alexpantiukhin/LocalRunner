@@ -1015,8 +1015,9 @@ impl HookFacts for HostHookFacts {
 }
 
 fn is_wait_line(line: &str) -> bool {
+    use crate::commands::slot_cmd::{ENDED, WAITING};
     line.split_once(": ")
-        .is_some_and(|(_, said)| said.starts_with(crate::commands::slot_cmd::WAITING))
+        .is_some_and(|(_, said)| said.starts_with(WAITING) || said.starts_with(ENDED))
 }
 
 const HOOK_LOG_BYTES: usize = 1024 * 1024;
@@ -1027,7 +1028,7 @@ const HOOK_LOG_WINDOW_MS: u64 = 24 * 3600 * 1000;
 /// hook files and the `.env` lines are in place and the files are what this version writes (for
 /// the runners of this machine), and whether
 /// the hook log has failures of the last 24 hours (the hooks write nothing on a granted or
-/// released slot, and lines of a job that waits for the pool are not failures; the oldest
+/// released slot, and lines of a job that waits for the pool or whose wait a release ended are not failures; the oldest
 /// failure, the cause, is quoted);
 /// `ok` when all is in place.
 pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -> Vec<Check> {

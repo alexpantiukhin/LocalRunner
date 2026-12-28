@@ -47,6 +47,9 @@ pub(crate) struct SlotHolder {
     pub(crate) priority: Option<i64>,
     /// The connections whose requests the grant answered and that did not withdraw since.
     pub(crate) granted: Vec<ConnId>,
+    /// The connections of the grant that withdrew while others remained: a repeated release of
+    /// theirs changes nothing.
+    pub(crate) withdrawn: Vec<ConnId>,
 }
 
 /// The job id of the history record of the hold of `name` that began at `taken_at`.
@@ -316,7 +319,7 @@ impl Engine {
             return Err(refusal(ProtocolErrorCode::Unavailable, message));
         }
         self.unmanaged.remove(name);
-        self.end_waits(name, &format!("unmanaged runner {name} was removed"));
+        self.end_waits(name, &format!("unmanaged runner {name} was removed"), false);
         self.unmanaged_changed(name);
         self.diag(Level::Info, "unmanaged runner removed", &[("runner", name)]);
         self.plan().await;
@@ -443,14 +446,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Drops every waiting request for `name` and tells their connections why; whether there was
-    /// one.
-    fn end_waits(&mut self, name: &str, message: &str) -> bool {
+    /// Drops every waiting request for `name` and tells their connections why, and whether a
+    /// release ended them; whether there was one.
+    fn end_waits(&mut self, name: &str, message: &str, released: bool) -> bool {
         let Some(waits) = self.slot_waits.remove(name) else {
             return false;
         };
         for wait in waits {
-            self.deny(wait.conn, name, message.to_string());
+            self.send(
+                wait.conn,
+                &BrokerToHub::SlotDenied(SlotDenied {
+                    name: name.to_string(),
+                    message: message.to_string(),
+                    released,
+                }),
+            );
         }
         true
     }
@@ -471,16 +481,31 @@ impl Engine {
     }
 
     /// Takes `conn` out of the requests the held slot of `name` was granted to, when others
-    /// remain: a hook that gives up as the grant arrives does not take the slot from them.
+    /// remain: a hook that gives up as the grant arrives does not take the slot from them, however
+    /// often it says so.
     fn leave_shared_grant(&mut self, conn: ConnId, name: &str) -> bool {
         let Some(holder) = self.slot_holders.get_mut(name) else {
             return false;
         };
+        if holder.withdrawn.contains(&conn) {
+            return true;
+        }
         if holder.granted.len() < 2 || !holder.granted.contains(&conn) {
             return false;
         }
         holder.granted.retain(|c| *c != conn);
+        holder.withdrawn.push(conn);
         true
+    }
+
+    /// Counts `conn` among the holders of the slot of `name` again when it had withdrawn.
+    fn rejoin_grant(&mut self, conn: ConnId, name: &str) {
+        if let Some(holder) = self.slot_holders.get_mut(name) {
+            if holder.withdrawn.contains(&conn) {
+                holder.withdrawn.retain(|c| *c != conn);
+                holder.granted.push(conn);
+            }
+        }
     }
 
     fn deny(&self, conn: ConnId, name: &str, message: String) {
@@ -530,13 +555,16 @@ impl Engine {
         if let Some(mut row) = self.held_slot(name).cloned() {
             row.expires_at = now.plus_secs(ttl_s);
             return match self.reserve_put(row.clone()).await {
-                Ok(()) => self.send(
-                    conn,
-                    &BrokerToHub::SlotGranted(SlotGranted {
-                        name: name.to_string(),
-                        expires_at: row.expires_at,
-                    }),
-                ),
+                Ok(()) => {
+                    self.rejoin_grant(conn, name);
+                    self.send(
+                        conn,
+                        &BrokerToHub::SlotGranted(SlotGranted {
+                            name: name.to_string(),
+                            expires_at: row.expires_at,
+                        }),
+                    )
+                }
                 Err(e) => self.deny(conn, name, format!("{e}; the slot was not renewed")),
             };
         }
@@ -581,7 +609,7 @@ impl Engine {
             self.diag(Level::Info, "slot released", &[("runner", name)]);
         }
         let waited = self.withdraw_wait(conn, name)
-            || self.end_waits(name, &format!("the wait for {name} was released"));
+            || self.end_waits(name, &format!("the wait for {name} was released"), true);
         self.send(
             conn,
             &BrokerToHub::SlotReleased(SlotReleased {
@@ -645,6 +673,7 @@ impl Engine {
                 &format!(
                     "the broker could not record the grant: {e}; the job starts without a slot"
                 ),
+                false,
             );
             self.unmanaged_changed(name);
             return true;
@@ -666,6 +695,7 @@ impl Engine {
                     queued_at: since,
                     priority,
                     granted: granted.clone(),
+                    withdrawn: Vec::new(),
                 },
             );
         }

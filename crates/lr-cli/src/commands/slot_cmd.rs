@@ -32,6 +32,10 @@ pub const REPEAT: Duration = Duration::from_secs(300);
 /// hook: such a line reports no failure.
 pub const WAITING: &str = "localrunner: waiting for the pool of ";
 
+/// How the hook log line of a wait that a release ended begins after the time and the hook: the
+/// job is over, so such a line reports no failure.
+pub const ENDED: &str = "localrunner: the wait for the slot of ";
+
 const SILENCE_S: u64 = HEARTBEAT_INTERVAL_S * MISSED_HEARTBEATS_OFFLINE as u64;
 
 /// What a hook prints and its exit code.
@@ -190,6 +194,7 @@ pub fn without_layout(action: &SlotAction, error: &str) -> i32 {
 enum Waited {
     Granted(Timestamp),
     Denied(String),
+    Released,
     TimedOut,
     Lost(String),
 }
@@ -201,6 +206,7 @@ enum Retry {
 
 /// `slot acquire` on `clock`: waits for `SlotGranted` (exit 0, prints the expiry); a broker
 /// that cannot be reached at first or that denies the slot ends it with exit 0 and a log line;
+/// so does a release that ends the wait, whose line says that the job is over;
 /// a lost connection is retried with a growing pause and given up 60 s after the last contact
 /// (exit 0, a log line); an exhausted `max_wait` withdraws the request and exits 1.
 pub async fn acquire_with(
@@ -259,6 +265,15 @@ pub async fn acquire_live(
                 hook.note(&format!(
                     "the broker denied the slot: {message}; the job starts without a slot"
                 ));
+                return hook.end(0);
+            }
+            Waited::Released => {
+                link.close().await;
+                let line = format!(
+                    "{ENDED}{name} ended: a slot release says that its job is over; no slot is held"
+                );
+                hook.say(line.clone());
+                hook.note(&line);
                 return hook.end(0);
             }
             Waited::TimedOut => {
@@ -344,7 +359,11 @@ async fn wait_on(
                 return Waited::Granted(g.expires_at)
             }
             Step::Got(Ok(BrokerToHub::SlotDenied(d))) if d.name == name => {
-                return Waited::Denied(d.message)
+                return if d.released {
+                    Waited::Released
+                } else {
+                    Waited::Denied(d.message)
+                }
             }
             Step::Got(Ok(BrokerToHub::SlotWaiting(w))) if w.name == name => {
                 *contact = clock.now();
