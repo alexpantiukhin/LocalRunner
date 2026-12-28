@@ -1,4 +1,4 @@
-use crate::engine::{Due, Engine, Event, Shared, EXCLUDE_S, LOCAL_BROKER};
+use crate::engine::{Due, Engine, Event, EXCLUDE_S, LOCAL_BROKER};
 use crate::limits::{Overflow, RECENT_MAX};
 use crate::orders::order_payload;
 use crate::rank::queue_entry;
@@ -72,11 +72,9 @@ fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
 }
 
 /// The warning for an order that wants its directory for itself and goes to a broker of an
-/// earlier version with a runner in that directory: that broker would run it next to another
-/// order of the directory.
-fn directory_warning(shared: &Shared, spec: &OrderSpec, broker: &str) -> Option<String> {
-    let wanted = spec.requirements.exclusive_dir.is_some() && shared.works_in_directory(broker);
-    wanted.then(|| {
+/// earlier version: that broker would run it next to another order of the directory.
+fn directory_warning(spec: &OrderSpec, broker: &str) -> Option<String> {
+    spec.requirements.exclusive_dir.as_ref().map(|_| {
         format!(
             "warning: broker {broker} is older than the profile key `exclusive_dir`: orders of this directory may run there at the same time; upgrade localrunner on its machine"
         )
@@ -95,13 +93,16 @@ impl Engine {
     ) {
         let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
         choice.patient = true;
-        let (shared, older) = (self.s.clone(), self.older_brokers());
+        let older = self.older_brokers();
         tokio::spawn(async move {
             let runners = choice.survey().await;
             let verdict = match choice.run().await {
-                Decision::Chosen(broker) => {
-                    if older.contains(&broker) {
-                        warnings.extend(directory_warning(&shared, &spec, &broker));
+                Decision::Chosen {
+                    broker,
+                    in_directory,
+                } => {
+                    if in_directory && older.contains(&broker) {
+                        warnings.extend(directory_warning(&spec, &broker));
                     }
                     DryRunVerdict::Accepted { broker }
                 }
@@ -132,7 +133,7 @@ impl Engine {
         let spec = self.tracks.get(job).and_then(|t| t.spec.as_ref());
         let warning = spec
             .filter(|_| older)
-            .and_then(|s| directory_warning(&self.s, s, broker));
+            .and_then(|s| directory_warning(s, broker));
         let Some(warning) = warning else {
             return;
         };
@@ -349,7 +350,10 @@ impl Engine {
             other => other,
         };
         match decision {
-            Decision::Chosen(name) => {
+            Decision::Chosen {
+                broker: name,
+                in_directory,
+            } => {
                 let mut saved = Ok(());
                 let restaged = track.spec.as_mut().zip(stages).is_some_and(|(spec, now)| {
                     let old = std::mem::replace(&mut spec.runner_stages, now);
@@ -382,7 +386,9 @@ impl Engine {
                 track.asked_back = 0;
                 track.stage = Stage::Sent;
                 track.wait_reason = None;
-                self.warn_about_directory(job, &name).await;
+                if in_directory {
+                    self.warn_about_directory(job, &name).await;
+                }
                 self.flush(&name).await;
             }
             Decision::Wait(reason) => {
