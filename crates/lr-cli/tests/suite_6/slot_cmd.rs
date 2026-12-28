@@ -896,6 +896,37 @@ async fn a_slot_granted_to_a_hook_whose_reader_is_gone_is_released() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_denial_to_a_hook_whose_reader_is_gone_claims_no_job_start() {
+    let dir = TempDir::new("slot-denied-unread");
+    let layout = layout(&dir);
+    let log = log_of(&dir);
+    let broker = Broker::listen(&layout).await;
+    let clock = PausedClock::new();
+    let reader = Arc::new(Reader::default());
+    let job = job_read_by(&reader);
+    let side = async {
+        let conn = broker.accept().await;
+        acquired_by_the_job(&conn).await;
+        reader.noticed.store(true, Ordering::SeqCst);
+        conn.send(BrokerToHub::SlotDenied(SlotDenied {
+            name: "ci".into(),
+            message: "unmanaged runner ci was removed".into(),
+            released: false,
+        }))
+        .await;
+        conn
+    };
+    let (out, _conn) =
+        bounded(async { tokio::join!(acquire_as(&clock, &layout, "ci", None, &log, &job), side) })
+            .await;
+    assert_job_gone(
+        &out,
+        &log,
+        "localrunner: the job of this hook no longer exists: nobody reads its output; no slot is held",
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn release_names_the_job_that_ends() {
     let dir = TempDir::new("slot-release-job");
     let layout = layout(&dir);
