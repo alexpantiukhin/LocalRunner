@@ -16,7 +16,7 @@ use lr_proto::{
     WireSource,
 };
 
-const CAPACITY_WAITS: [&str; 4] = ["runner_busy", "memory", "cpu", "tag"];
+const CAPACITY_WAITS: [&str; 5] = ["runner_busy", "memory", "cpu", "tag", "directory"];
 
 fn requested_of(job: &super::Job) -> Requested {
     let want = &job.entry.order.requirements;

@@ -531,6 +531,8 @@ pub fn summary_lines_for(list: &[ProfileSummary], commands: bool) -> Vec<String>
             p.disk_mb.map(|v| format!("disk {v} MB")),
             list("tags", &p.tags),
             list("exclusive", &p.exclusive),
+            p.exclusive_dir
+                .then(|| "one order per directory at a time".to_string()),
             list("programs", &p.programs),
             list("services", &p.services),
             list("zones", &p.allowed_zones),

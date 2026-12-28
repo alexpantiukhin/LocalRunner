@@ -8,7 +8,7 @@ use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -218,6 +218,16 @@ fn override_resources(spec: &mut OrderSpec, run: RunResources) -> Result<(), Ref
     Ok(())
 }
 
+fn directory_key(root: &Path) -> String {
+    let path: PathBuf = root.components().collect();
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
 struct Shaped {
     profile: Profile,
     requirements: Requirements,
@@ -371,7 +381,7 @@ pub(crate) async fn build(
     };
     let Shaped {
         profile,
-        requirements,
+        mut requirements,
         resolved,
         zone_steps,
         variants,
@@ -381,6 +391,7 @@ pub(crate) async fn build(
         req.zones.as_ref(),
         &req.args,
     )?;
+    requirements.exclusive_dir = profile.exclusive_dir.then(|| directory_key(&root));
     let run = RunResources::of(req);
     require_flags(&resolved, run)?;
     let bound_args =

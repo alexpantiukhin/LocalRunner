@@ -274,6 +274,7 @@ impl Choice {
         let BrokerToHub::CapabilitiesReply(reply) = message else {
             return Answer::Unavailable;
         };
+        self.shared.note_runners(broker, &reply.runners);
         if let Some(r) = reply.refusal {
             return Answer::Refused(r.code, r.detail);
         }

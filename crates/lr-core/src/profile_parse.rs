@@ -118,6 +118,7 @@ struct RawNeeds {
     programs: Option<Vec<RawProgram>>,
     tags: Option<Vec<String>>,
     exclusive: Option<Vec<String>>,
+    exclusive_dir: Option<bool>,
     cache: Option<Vec<String>>,
     services: Option<Vec<String>>,
     secrets: Option<Vec<String>>,
@@ -144,6 +145,7 @@ struct RawProfile {
     programs: Option<Vec<RawProgram>>,
     tags: Option<Vec<String>>,
     exclusive: Option<Vec<String>>,
+    exclusive_dir: Option<bool>,
     cache: Option<Vec<String>>,
     services: Option<Vec<String>>,
     secrets: Option<Vec<String>>,
@@ -170,6 +172,7 @@ impl RawNeeds {
             programs: self.programs.or(base.programs),
             tags: self.tags.or(base.tags),
             exclusive: self.exclusive.or(base.exclusive),
+            exclusive_dir: self.exclusive_dir.or(base.exclusive_dir),
             cache: self.cache.or(base.cache),
             services: self.services.or(base.services),
             secrets: self.secrets.or(base.secrets),
@@ -492,6 +495,7 @@ fn build(
         programs: raw.programs,
         tags: raw.tags,
         exclusive: raw.exclusive,
+        exclusive_dir: raw.exclusive_dir,
         cache: raw.cache,
         services: raw.services,
         secrets: raw.secrets,
@@ -613,7 +617,7 @@ fn build(
         programs: build_programs(&name, needs.programs.unwrap_or_default())?,
         tags: needs.tags.unwrap_or_default(),
         exclusive: needs.exclusive.unwrap_or_default(),
-        exclusive_dir: false,
+        exclusive_dir: needs.exclusive_dir.unwrap_or_default(),
         cache: needs.cache.unwrap_or_default(),
         services: needs.services.unwrap_or_default(),
         secrets: needs.secrets.unwrap_or_default(),
@@ -858,6 +862,7 @@ const FIELD_SINCE: &[(&str, &str)] = &[
     ("variant", "0.12.0"),
     ("full", "0.15.0"),
     ("retry_on_disk", "0.34.0"),
+    ("exclusive_dir", "0.39.0"),
 ];
 
 /// The version that introduced `field`, when the table knows it.

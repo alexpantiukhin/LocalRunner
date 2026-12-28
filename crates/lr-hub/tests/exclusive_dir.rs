@@ -126,7 +126,16 @@ async fn only_an_order_with_the_key_at_an_older_broker_of_this_machine_is_warned
 }
 
 #[tokio::test]
-async fn an_older_broker_of_another_machine_needs_no_warning() {
+async fn an_older_broker_of_another_machine_is_warned_about_only_for_a_shared_directory() {
+    for (runners, expected) in [(Zone::Lan, false), (Zone::Shared, true)] {
+        let warnings = submitted_to_an_older_far_broker(runners).await;
+        let text = "warning: broker far is older than the profile key";
+        let found = warnings.iter().any(|w| w.starts_with(text));
+        assert_eq!(found, expected, "{runners}: {warnings:?}");
+    }
+}
+
+async fn submitted_to_an_older_far_broker(runners: Zone) -> Vec<String> {
     let mut rig = Rig::new();
     let profiles = repo_root().join(".localrunner").join("profiles.toml");
     let text = PROFILES.replacen(
@@ -138,7 +147,7 @@ async fn an_older_broker_of_another_machine_needs_no_warning() {
     let _far = rig.broker(
         "far",
         Zone::Lan,
-        Script::linux(Zone::Lan).without_exclusive_dir(),
+        Script::linux(runners).without_exclusive_dir(),
     );
     rig.join("far").await;
     rig.start();
@@ -147,7 +156,7 @@ async fn an_older_broker_of_another_machine_needs_no_warning() {
     req.intake_wait_s = Some(5);
     cli.send(CliRequest::Submit(req)).await;
     match cli.reply().await {
-        CliReply::Submitted { warnings, .. } => assert!(!warned(&warnings), "{warnings:?}"),
+        CliReply::Submitted { warnings, .. } => warnings,
         other => panic!("{other:?}"),
     }
 }

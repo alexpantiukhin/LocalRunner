@@ -98,6 +98,27 @@ pub struct QueueEntry {
     pub accepted_at: Timestamp,
 }
 
+impl ClientView {
+    /// Whether both clients are on one machine: both on the local IPC of the broker, or under
+    /// one MachineId.
+    pub fn same_machine(&self, other: &ClientView) -> bool {
+        match (&self.endpoint, &other.endpoint) {
+            (Endpoint::Ipc { .. }, Endpoint::Ipc { .. }) => true,
+            _ => self.machine_id == other.machine_id,
+        }
+    }
+}
+
+impl QueueEntry {
+    /// Whether both orders ask to have one directory of one machine for themselves.
+    pub fn same_directory(&self, other: &QueueEntry) -> bool {
+        let key = &self.order.requirements.exclusive_dir;
+        key.is_some()
+            && *key == other.order.requirements.exclusive_dir
+            && self.client.same_machine(&other.client)
+    }
+}
+
 /// A runner registered at the broker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerView {

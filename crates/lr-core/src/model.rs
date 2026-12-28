@@ -100,6 +100,12 @@ impl Zone {
     /// Every zone, nearest first.
     pub const ALL: [Zone; 4] = [Zone::Local, Zone::Shared, Zone::Lan, Zone::Remote];
 
+    /// Whether a job in this zone works in the directory of its client; in the other zones it
+    /// works in a folder of its own.
+    pub fn in_client_directory(self) -> bool {
+        matches!(self, Zone::Local | Zone::Shared)
+    }
+
     /// The zones from the nearest up to `max` inclusive.
     pub fn up_to(max: Zone) -> BTreeSet<Zone> {
         Zone::ALL.into_iter().filter(|z| *z <= max).collect()

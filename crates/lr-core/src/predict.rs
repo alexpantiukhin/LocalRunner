@@ -34,7 +34,14 @@ pub struct Plan {
 struct Slot<'a> {
     entry: &'a QueueEntry,
     runner: &'a str,
+    zone: Option<Zone>,
     end: Timestamp,
+}
+
+impl Slot<'_> {
+    fn holds_directory_of(&self, entry: &QueueEntry) -> bool {
+        self.zone.is_some_and(Zone::in_client_directory) && self.entry.same_directory(entry)
+    }
 }
 
 struct Planner<'a> {
@@ -55,6 +62,8 @@ impl<'a> Planner<'a> {
         let mut offline = Vec::new();
         let mut unreported = Vec::new();
         let mut free = Vec::new();
+        let holder = slots.iter().find(|s| s.holds_directory_of(entry));
+        let mut directory_held = None;
         for runner in self.runners {
             let zone = match suitable(entry, runner, self.site) {
                 Ok(zone) => zone,
@@ -71,6 +80,10 @@ impl<'a> Planner<'a> {
                 continue;
             }
             any_online = true;
+            if let Some(held) = holder.filter(|_| zone.in_client_directory()) {
+                directory_held = Some(held.entry.order.job.clone());
+                continue;
+            }
             if !slots.iter().any(|s| s.runner == runner.name) {
                 free.push((runner, zone));
             }
@@ -92,7 +105,10 @@ impl<'a> Planner<'a> {
             });
         }
         if free.is_empty() {
-            return Err(Wait::RunnerBusy);
+            return Err(match directory_held {
+                Some(holder) => Wait::Directory { holder },
+                None => Wait::RunnerBusy,
+            });
         }
         let mut sched = Scheduler::new(self.policy.pool().clone());
         for s in slots {
@@ -232,6 +248,7 @@ fn slot_of(job: &RunningJob) -> Slot<'_> {
     Slot {
         entry: &job.entry,
         runner: &job.runner,
+        zone: job.zone,
         end: job.deadline(),
     }
 }
@@ -242,7 +259,9 @@ fn slot_of(job: &RunningJob) -> Slot<'_> {
 /// suitable runner when the pool, the reserves and the quotas allow. The first blocked order
 /// whose start is predictable becomes the head: its earliest start is reserved, and a later
 /// order may start before it only if, with that order running until its own `timeout_s`, the
-/// head could still start at the reserved time (hole filling). Running jobs are never stopped.
+/// head could still start at the reserved time (hole filling). An order that waits only for its
+/// directory reserves nothing: it holds back no order of another directory. Running jobs are
+/// never stopped.
 /// Pure: call it again on every event.
 pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: Timestamp) -> Plan {
     let planner = Planner {
@@ -267,11 +286,12 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
                 None => Ok(candidates[0]),
                 Some((h, at)) => candidates
                     .into_iter()
-                    .find(|(runner, _)| {
+                    .find(|(runner, zone)| {
                         let mut with = slots.clone();
                         with.push(Slot {
                             entry,
                             runner: &runner.name,
+                            zone: Some(*zone),
                             end,
                         });
                         planner.earliest(h, &with).is_some_and(|t| t <= at)
@@ -282,7 +302,8 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
                     }),
             },
             Err(wait) => {
-                if head.is_none() && !matches!(wait, Wait::ForeignLoad { .. }) {
+                let reserves = !matches!(wait, Wait::ForeignLoad { .. } | Wait::Directory { .. });
+                if head.is_none() && reserves {
                     if let Some(at) = planner.earliest(entry, &slots) {
                         head = Some((entry, at));
                         plan.reservation = Some(Reservation {
@@ -299,6 +320,7 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
                 slots.push(Slot {
                     entry,
                     runner: &runner.name,
+                    zone: Some(zone),
                     end,
                 });
                 plan.assignments.push(Assignment {

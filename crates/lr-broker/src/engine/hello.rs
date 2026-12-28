@@ -41,7 +41,7 @@ impl Engine {
                 heartbeat_s: HEARTBEAT_INTERVAL_S,
                 broker_lost_kill_s: Some(self.lost_kill_s()),
                 broker_version: self.version.clone(),
-                exclusive_dir: false,
+                exclusive_dir: true,
             }),
         );
     }

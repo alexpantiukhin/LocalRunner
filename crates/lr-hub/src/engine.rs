@@ -17,7 +17,7 @@ use lr_abstractions::{
 use lr_core::{JobId, Timestamp, Zone};
 use lr_proto::{
     BrokerToHub, CliReply, CliRequest, DashboardEvent, HubToBroker, OrderSpec, ProtocolError,
-    ProtocolErrorCode, ReasonCode, RejectReason,
+    ProtocolErrorCode, ReasonCode, RejectReason, RunnerCaps,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,6 +60,8 @@ pub(crate) struct Shared {
     pub(crate) ranker: Arc<dyn BrokerRanker>,
     pub(crate) pending: Pending,
     pub(crate) ledger: Mutex<Ledger>,
+    /// The brokers that last answered with a runner working in the directory of this client.
+    in_directory: Mutex<BTreeSet<String>>,
     pub(crate) bus: broadcast::Sender<DashboardEvent>,
     next_req: AtomicU64,
     pub(crate) overflows: Overflows,
@@ -75,6 +77,26 @@ impl Shared {
 
     pub(crate) fn ledger(&self) -> MutexGuard<'_, Ledger> {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn note_runners(&self, broker: &str, runners: &[RunnerCaps]) {
+        let mut brokers = self
+            .in_directory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if runners.iter().any(|r| r.zone.in_client_directory()) {
+            brokers.insert(broker.to_string());
+        } else {
+            brokers.remove(broker);
+        }
+    }
+
+    pub(crate) fn works_in_directory(&self, broker: &str) -> bool {
+        let brokers = self
+            .in_directory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        brokers.contains(broker)
     }
 
     pub(crate) fn diag(&self, level: Level, message: &str, fields: &[(&str, &str)]) {
@@ -108,6 +130,7 @@ pub(crate) enum BrokerEvent {
     Connected {
         zone: Option<Zone>,
         version: Option<String>,
+        exclusive_dir: bool,
         out: mpsc::Sender<Frame>,
         kill: Arc<Notify>,
     },
@@ -245,6 +268,7 @@ impl Hub {
             name: d.name,
             pending: Pending::new(d.log_read_bytes),
             ledger: Mutex::default(),
+            in_directory: Mutex::default(),
             bus: crate::bus::new_bus(),
             next_req: AtomicU64::new(0),
             overflows: Overflows::default(),
@@ -881,6 +905,7 @@ mod tests {
                 ranker: Arc::new(PolicyRanker),
                 pending: Pending::new(client::LOG_READ_BYTES),
                 ledger: Mutex::default(),
+                in_directory: Mutex::default(),
                 bus: crate::bus::new_bus(),
                 next_req: AtomicU64::new(0),
                 overflows: Overflows::default(),

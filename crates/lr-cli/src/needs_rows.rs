@@ -90,6 +90,11 @@ pub fn needs_rows(n: &JobNeeds) -> Vec<CardRow> {
     push(&mut rows, "programs", programs.join(", "));
     push(&mut rows, "tags", listed(&r.tags));
     push(&mut rows, "exclusive", listed(&r.exclusive));
+    push(
+        &mut rows,
+        "exclusive_dir",
+        r.exclusive_dir.clone().unwrap_or_default(),
+    );
     push(&mut rows, "services", listed(&r.services));
     push(&mut rows, "cache", listed(&r.cache));
     push(&mut rows, "commands", listed(&r.commands));

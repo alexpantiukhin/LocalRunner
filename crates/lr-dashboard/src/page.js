@@ -611,7 +611,7 @@
     if (!j) return el("dd", { text: r.value });
     return el("dd", {}, [m[1] + " by ", link(m[2], function () { openJob(j, true); }), m[3]]);
   }
-  var CAPS = [["platforms", "platform"], ["max_job_timeout_s", "timeout_s"], ["mem_mb", "mem_mb"], ["cpu", "cpu"], ["disk", "disk_mb"], ["programs", "programs"], ["tags", "tags"], ["tag held", "exclusive"],
+  var CAPS = [["platforms", "platform"], ["max_job_timeout_s", "timeout_s"], ["mem_mb", "mem_mb"], ["cpu", "cpu"], ["disk", "disk_mb"], ["programs", "programs"], ["tags", "tags"], ["tag held", "exclusive"], ["", "exclusive_dir"],
     ["services", "services"], ["cache", "cache"], ["commands", "commands"], ["zone", "zones"], ["", "variants"], ["secrets", "secrets"], ["", "args"], ["job_env", ""], ["min_mem_mb", ""], ["min_free_disk_mb", ""], ["enforcement", ""]];
   function capIndex(label, side) {
     if (!label) return -1;

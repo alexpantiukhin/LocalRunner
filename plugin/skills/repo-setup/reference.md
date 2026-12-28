@@ -14,6 +14,7 @@ Only `[profile.<name>]` and `[needs.<name>]` are read at the top level; any othe
 - `platforms`: a list of platform names; `platform.<P>` tables override `command`, `steps`, `timeout_s`, `mem_mb`, `cpu`, `disk_mb` for one platform.
 - `programs`: names, or `{ name = "...", check = "..." }`. List every program the command or a step runs (`python`, `git`, `node`): nothing reads the command text, so a profile without `programs` can land on a runner that does not have the program and fails there in milliseconds. A name may ask for a version: `name@0.6` (the number starts with these parts: `0.6.2`, not `0.60.0`) or `name>=0.6`; the newest suitable version of the runner is taken and its folder stands first in the `PATH` of the job (also in `when.programs`, which only picks runners). A runner matches only when its `runner.toml` states such a version, and the hub, the broker and the runner need a release with program versions (an older hub or broker refuses the order; an older runner states no versions).
 - `tags`: resources held for the run; `exclusive`: tags nobody else may hold meanwhile.
+- `exclusive_dir`: `true` or `false` (default). Orders sent from one directory (the worktree root) on one machine run one at a time in `local` and `shared`, where they share the live directory; they wait only for each other, and other directories and the runners of `lan` and `remote` are not affected. Propose it when two runs in one directory get in each other's way (a shared build directory, generated files) and the machine has more than one runner; put it in every profile that has the problem, or in the `[needs.<name>]` set they share. It needs 0.39.0 in the hub and in the broker (an older hub refuses the profile, an older broker does not hold the directory and the hub warns).
 - `labels`: free-form names the broker policy can match (a rule with `label`); not requirements, so no runner has to declare them. Only the machine owner gives priority by a label, in `policy.toml`.
 - `cache`: named caches kept on the runner between runs.
 - `retry_on_disk`: `true` or `false` (default). An order that ran out of disk before its first step is placed on another runner by itself; `true` allows it after a step has run too, so propose it only when running the steps twice does no harm (tests, builds, never a deploy or a migration). It needs 0.34.0 on every machine that reads the profile.
@@ -50,7 +51,7 @@ pattern = "[A-Za-z0-9_:]+"
 
 Step keys: `name`, `command`, `timeout_s`, `continue_on_failure`; also `mem_mb`, `cpu`, `tags`, `secrets`.
 
-`[needs.<name>]` takes the shared requirement keys: `timeout_s`, `mem_mb`, `cpu`, `disk_mb`, `programs`, `tags`, `exclusive`, `cache`, `services`, `secrets`, `zone`, `zones`, `platforms`.
+`[needs.<name>]` takes the shared requirement keys: `timeout_s`, `mem_mb`, `cpu`, `disk_mb`, `programs`, `tags`, `exclusive`, `exclusive_dir`, `cache`, `services`, `secrets`, `zone`, `zones`, `platforms`.
 
 There is no `env`, no working directory, no `matrix` and no retry of a failed step or job (only `retry_on_disk`, above). Several commands in one environment are `steps` or one script called from `command`.
 
