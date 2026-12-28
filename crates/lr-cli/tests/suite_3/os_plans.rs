@@ -1627,7 +1627,8 @@ fn a_directory_belongs_to_the_user_by_its_owner_id() {
 fn a_login_autostart_is_refused_for_a_runner_that_is_an_os_service() {
     let e = runner_service::service_conflict(Os::Linux, "box", true).unwrap();
     assert!(
-        e.contains("al-localrunner-runner-box") && e.contains(&runner_service::off_command(&i)),
+        e.contains("al-localrunner-runner-box")
+            && e.contains("localrunner autostart off runner box --service"),
         "{e}"
     );
     assert_eq!(
