@@ -1,10 +1,10 @@
+use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::plugin_update::{Agents, Step};
 use lr_cli::commands::upgrade_cmd::Ended;
 use lr_cli::commands::upgrade_compose::{Containers, Docker};
 use lr_cli::commands::upgrade_tail::{finish, Tail};
 use lr_cli::render::{Level, Out, Report};
-use crate::common::TempDir;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -183,7 +183,9 @@ async fn a_job_taken_during_the_plugin_step_keeps_its_runner_from_being_recreate
     .await;
     assert!(docker.0.lock().unwrap().is_empty(), "{lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("heavy still run the old version")),
+        lines
+            .iter()
+            .any(|l| l.contains("heavy still run the old version")),
         "{lines:?}"
     );
 }
