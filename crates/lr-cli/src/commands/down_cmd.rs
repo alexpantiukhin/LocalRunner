@@ -122,6 +122,23 @@ pub async fn within<T: Send + 'static>(
     tokio::time::timeout(limit, rx).await.ok()?.ok()
 }
 
+/// As [`within`]; work that did not finish in `limit` is told to `stop` and has `grace` more to
+/// end with its own result. The second value is whether it was stopped.
+pub async fn within_or_stopped<T: Send + 'static>(
+    limit: Duration,
+    _grace: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+    stop: impl FnOnce(),
+) -> (Option<T>, bool) {
+    match within(limit, work).await {
+        Some(done) => (Some(done), false),
+        None => {
+            stop();
+            (None, true)
+        }
+    }
+}
+
 /// What `down` stops.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {

@@ -1,13 +1,21 @@
 use super::*;
-use lr_cli::commands::upgrade_copies::{age, roles_running, sudo_args, Age, REPLACE};
+use lr_cli::commands::down_cmd::within_or_stopped;
+#[cfg(unix)]
+use lr_cli::commands::upgrade_copies::OsMachine;
+use lr_cli::commands::upgrade_copies::{
+    age, finish, look, roles_running, sudo_args, Age, Binaries, REPLACE,
+};
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::mpsc;
+use std::time::Duration;
 
 const ALEX: u32 = 1000;
 const CI: u32 = 1001;
 const DEV: u32 = 1002;
 const OLD: &str = "localrunner 0.1.0 (protocol 1.0)\n";
 const NEW: &str = "localrunner 0.1.1 (protocol 1.0)\n";
+const BROKEN: &str = "a file that does not run";
 const CI_BIN: &str = "/home/ci/.local/bin/localrunner";
 
 /// A Linux machine in memory; a binary is the text its --version prints.
@@ -169,6 +177,13 @@ impl Machine for Node {
                 let (uid, text) = self.any(&exe.replace('\\', "/")).unwrap();
                 assert!(uid == 0 || self.user(uid) == name, "{exe} run as {name}");
                 assert_ne!(name, "root");
+                if text == BROKEN {
+                    return Ok(Ran {
+                        code: 126,
+                        err: "Exec format error".into(),
+                        ..Ran::default()
+                    });
+                }
                 ok(text)
             }
             _ => {
@@ -425,6 +440,51 @@ async fn a_current_or_newer_copy_is_listed_and_asks_for_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_file_that_does_not_report_a_version_of_localrunner_is_left_alone() {
+    for (text, why) in [
+        (BROKEN, "Exec format error"),
+        ("wrapper 3.1\n", "it does not report a version of localrunner"),
+    ] {
+        let node = Node::new();
+        node.put(CI_BIN, CI, text);
+        let gh = node.runner("gh", CI, CI_BIN, false);
+        let (node, c) = on(node, Registrations::Known(vec![gh]), node_case());
+        let o = run(c).await;
+        let said = said(&o);
+        assert_eq!(o.result, Ok(2), "{said}");
+        assert_eq!(node.text(CI_BIN), text);
+        let line = said.lines().find(|l| l.contains("not updated to 0.1.1"));
+        let line = line.expect(&said);
+        assert!(
+            line.contains(&format!("{CI_BIN} (OS user ci): version unknown"))
+                && line.contains(why)
+                && line.contains(&format!("run: sudo -u ci -H {CI_BIN} upgrade --dir ")),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_stopped_working_after_the_plan_is_left_alone() {
+    let node = Node::new();
+    node.put(CI_BIN, CI, OLD);
+    let gh = node.runner("gh", CI, CI_BIN, false);
+    let known = Registrations::Known(vec![gh]);
+    let b = Binaries {
+        installed: installed_binary(),
+        source: "new/localrunner".into(),
+        old: Some("0.1.0".into()),
+        new: "0.1.1".into(),
+    };
+    let found = look(&node, Os::Linux, &b, known.clone(), false);
+    assert_eq!(found.copies[0].version.as_deref(), Some("0.1.0"));
+    node.put(CI_BIN, CI, BROKEN);
+    let done = finish(&node, &b, &found, known, true);
+    assert!(done.left);
+    assert_eq!(node.text(CI_BIN), BROKEN);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_binary_that_is_not_the_runner_users_own_is_never_replaced() {
     let node = Node::new();
     let shared = "/usr/local/bin/localrunner";
@@ -513,6 +573,64 @@ fn sudo_runs_as_the_owner_and_never_asks_without_a_terminal() {
         sudo_args(&As::Root, name, false, &["ls"]),
         ["-n", "--", "ls"]
     );
+}
+
+#[tokio::test]
+async fn work_past_its_limit_is_stopped_and_its_own_result_is_used() {
+    let (stop, stopped) = mpsc::channel();
+    let work = move || {
+        stopped.recv().unwrap();
+        "what was done"
+    };
+    let bound = Duration::from_secs(60);
+    let done = within_or_stopped(Duration::ZERO, bound, work, || stop.send(()).unwrap()).await;
+    assert_eq!(done, (Some("what was done"), true));
+}
+
+#[tokio::test]
+async fn work_that_cannot_be_stopped_is_given_up() {
+    let (_end, ended) = mpsc::channel::<()>();
+    let work = move || ended.recv().is_ok();
+    let done = within_or_stopped(Duration::ZERO, Duration::ZERO, work, || ()).await;
+    assert_eq!(done, (None, true));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_under_way_is_stopped_and_leaves_the_old_file() {
+    let dir = TempDir::new("upgrade-copy-stopped");
+    let at = |name: &str| dir.path().join(name);
+    for fifo in ["began", "go"] {
+        let made = std::process::Command::new("mkfifo").arg(at(fifo)).status();
+        assert!(made.unwrap().success());
+    }
+    let new = format!(
+        "#!/bin/sh\necho > '{}'\nread -r x < '{}'\necho 'localrunner 0.1.1 (protocol 1.0)'\n",
+        at("began").display(),
+        at("go").display()
+    );
+    put(&at("new"), &new);
+    put(&at("localrunner"), "old");
+    let chmod = std::process::Command::new("chmod")
+        .arg("755")
+        .arg(at("localrunner"))
+        .status();
+    assert!(chmod.unwrap().success());
+    let machine = OsMachine::default();
+    let (m, path, source) = (machine.clone(), at("localrunner"), at("new"));
+    let size = new.len().to_string();
+    let replacing = std::thread::spawn(move || {
+        let path = path.display().to_string();
+        let argv = ["sh", "-c", REPLACE, "sh", &path, &size, "0.1.1"];
+        m.run_as(&As::Uid(m.me()), &argv, Input::File(&source))
+    });
+    std::fs::read(at("began")).unwrap();
+    machine.stop();
+    std::fs::write(at("go"), "\n").unwrap();
+    let ended = replacing.join().unwrap();
+    assert_eq!(ended, Err("the time limit has passed".to_string()));
+    assert_eq!(text(&at("localrunner")), "old");
+    assert_eq!(names_in(dir.path()), ["began", "go", "localrunner", "new"]);
 }
 
 #[cfg(unix)]
