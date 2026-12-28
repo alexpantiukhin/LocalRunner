@@ -1,4 +1,9 @@
-use lr_cli::commands::upgrade_jobs::{own, Activity, RunningJob, WaitProgress};
+use lr_cli::commands::down_cmd::outcome_text;
+use lr_cli::commands::upgrade_jobs::{
+    activity_from_runners, own, Activity, ReportedJob, RunningJob, WaitProgress,
+};
+use lr_core::{JobState, Timestamp};
+use lr_proto::{JobSummary, ReasonCode};
 use std::collections::BTreeSet;
 
 fn job(id: &str, runner: &str) -> RunningJob {
@@ -65,11 +70,13 @@ fn jobs_of_other_runners_are_named_as_not_waited_for() {
 
 #[test]
 fn without_a_hub_the_running_jobs_are_read_from_the_runners() {
-    use lr_cli::commands::upgrade_jobs::activity_from_runners;
-    let seen = activity_from_runners(&[
-        ("r1".to_string(), Some("j7".to_string())),
-        ("r2".to_string(), None),
-    ]);
+    let seen = activity_from_runners(
+        &[
+            ("r1".to_string(), Some(reported("j7", None, None, None))),
+            ("r2".to_string(), None),
+        ],
+        Timestamp(0),
+    );
     assert!(seen.busy());
     assert_eq!(seen.running, ["j7 on local:r1".to_string()]);
     assert_eq!(seen.running_jobs[0].runner.as_deref(), Some("local:r1"));
@@ -80,7 +87,81 @@ fn without_a_hub_the_running_jobs_are_read_from_the_runners() {
     );
     let (mine, elsewhere) = seen.split(&local());
     assert_eq!((mine.len(), elsewhere.len()), (1, 0));
-    assert!(!activity_from_runners(&[("r1".to_string(), None)]).busy());
+    assert!(!activity_from_runners(&[("r1".to_string(), None)], Timestamp(0)).busy());
+}
+
+fn reported(
+    job: &str,
+    profile: Option<&str>,
+    label: Option<&str>,
+    since: Option<u64>,
+) -> ReportedJob {
+    ReportedJob {
+        job: job.into(),
+        profile: profile.map(String::from),
+        client_label: label.map(String::from),
+        since: since.map(Timestamp),
+    }
+}
+
+#[test]
+fn without_a_hub_the_line_names_profile_or_label_and_the_running_time() {
+    let seen = activity_from_runners(
+        &[
+            (
+                "r1".to_string(),
+                Some(reported("j1", Some("build"), Some("ci"), Some(1_000))),
+            ),
+            (
+                "r2".to_string(),
+                Some(reported("j2", None, Some("ci"), None)),
+            ),
+        ],
+        Timestamp(301_000),
+    );
+    assert_eq!(
+        seen.running,
+        [
+            "j1 on local:r1 (build), running 5m00s",
+            "j2 on local:r2 (ci)"
+        ]
+    );
+    assert_eq!(seen.running_jobs[0].running_ms, Some(300_000));
+}
+
+fn summary(exit_code: Option<i32>, profile: Option<&str>, label: &str) -> JobSummary {
+    serde_json::from_value(serde_json::json!({
+        "job": "j1", "client_label": label, "state": "failed", "queued_at": 1,
+        "exit_code": exit_code, "profile": profile,
+        "platform": null, "runner": null, "started_at": null, "finished_at": null,
+        "reason": null, "project": null, "label": null,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_outcome_line_names_the_exit_code_the_profile_and_the_log_and_never_a_dash() {
+    assert_eq!(
+        outcome_text(&summary(Some(1), Some("build"), "ci")),
+        "failed, exit code 1 (profile build); log: localrunner log j1"
+    );
+    assert_eq!(
+        outcome_text(&summary(None, None, "ci")),
+        "failed (client ci); log: localrunner log j1"
+    );
+    assert_eq!(
+        outcome_text(&summary(None, None, "")),
+        "failed; log: localrunner log j1"
+    );
+    let cancelled = JobSummary {
+        state: JobState::Cancelled,
+        reason: Some(ReasonCode::CancelledByUser),
+        ..summary(None, Some("build"), "ci")
+    };
+    assert_eq!(
+        outcome_text(&cancelled),
+        "cancelled, cancelled_by_user (profile build); log: localrunner log j1"
+    );
 }
 
 #[test]

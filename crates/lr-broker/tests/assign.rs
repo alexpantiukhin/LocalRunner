@@ -478,3 +478,16 @@ async fn runner_order_of_the_policy_decides_the_assignment() {
     };
     assert!(text.contains("runner order"), "{text}");
 }
+
+#[tokio::test]
+async fn the_assignment_names_the_profile_and_the_client_label_of_the_order() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut ci = h.member_hub("ci-box", "ci", "10.0.0.20").await;
+    ci.send(&order("j1", req(512, 1, 60))).await;
+    ci.accepted().await;
+    let a = r.assign().await;
+    let row = h.job_row("ci-box", "j1").await.unwrap().job;
+    assert_eq!(a.spec.profile.as_deref(), Some(row.profile.as_str()));
+    assert_eq!(a.spec.client_label.as_deref(), Some("ci"));
+}
