@@ -226,6 +226,14 @@ pub struct AssignSpec {
     /// minor version and when `[resources]` is not set: the runner then only records peaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<WireLimits>,
+    /// Profile of the order; the runner only reports it in its status. Absent from older
+    /// brokers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Label of the client key of the order; the runner only reports it in its status. Absent
+    /// from older brokers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
 }
 
 /// How a runner treats a job that exceeds its declared resources.

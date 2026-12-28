@@ -16,7 +16,7 @@ use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::Clock;
 use lr_proto::{
-    AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason,
+    AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason, JobSummary,
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
@@ -455,6 +455,28 @@ pub fn down_mode(cancel: bool) -> DownMode {
     }
 }
 
+/// How the awaited job `s` ended or where it stands: the state, the reason and the exit code
+/// when there are any, the profile (without one the client label) and the command that shows
+/// its log.
+pub fn outcome_text(s: &JobSummary) -> String {
+    let mut out = super::history_cmd::shown_state(s);
+    let reason = super::history_cmd::reason_text(s);
+    if reason != "-" {
+        out.push_str(&format!(", {reason}"));
+    }
+    if let Some(code) = s.exit_code {
+        out.push_str(&format!(", exit code {code}"));
+    }
+    match s.profile.as_deref().filter(|p| !p.is_empty()) {
+        Some(profile) => out.push_str(&format!(" (profile {profile})")),
+        None if !s.client_label.is_empty() => {
+            out.push_str(&format!(" (client {})", s.client_label))
+        }
+        None => {}
+    }
+    format!("{out}; log: localrunner log {}", s.job)
+}
+
 /// How `down` reaches the roles of an installation.
 #[async_trait]
 pub trait Roles: Send + Sync {
@@ -482,8 +504,8 @@ pub trait Roles: Send + Sync {
     async fn unreadable_brokers(&self) -> Vec<String> {
         Vec::new()
     }
-    /// How job `job` ended or where it stands, as `state, reason`; `None` when the brokers do
-    /// not say.
+    /// How job `job` ended or where it stands, as [`outcome_text`] words it; `None` when the
+    /// brokers do not say.
     async fn job_outcome(&self, _job: &str) -> Option<String> {
         None
     }
@@ -728,12 +750,7 @@ impl Roles for IpcRoles<'_> {
         let found =
             super::view::find_job(&client, &lr_core::JobId(job.to_string()), None, None).await;
         client.close().await;
-        let summary = found.ok()?.2?.summary;
-        Some(format!(
-            "{}, {}",
-            super::history_cmd::shown_state(&summary),
-            super::history_cmd::reason_text(&summary)
-        ))
+        Some(outcome_text(&found.ok()?.2?.summary))
     }
 
     async fn runner_answers(&self, name: &str) -> bool {

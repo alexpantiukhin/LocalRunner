@@ -363,6 +363,8 @@ pub fn worktree_spec(cwd: &str, steps: Vec<StepSpec>, timeout_s: u64) -> AssignS
         named_commands: false,
         cache_client: None,
         limits: None,
+        profile: None,
+        client_label: None,
     }
 }
 

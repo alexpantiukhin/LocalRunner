@@ -310,6 +310,9 @@ fn link_reply_without_since_parses() {
             since: None,
             config_hash: None,
             running_job: None,
+            running_profile: None,
+            running_client_label: None,
+            running_since: None,
             version: None,
             secrets: Default::default()
         }

@@ -224,10 +224,36 @@ impl AgentControl {
     pub fn running_job(&self) -> Option<JobId> {
         self.shared.state().job.as_ref().map(|c| c.job.clone())
     }
+
+    /// The job the runner runs now with what it knows of it, if any.
+    pub fn running(&self) -> Option<RunningInfo> {
+        self.shared.state().job.as_ref().map(|c| RunningInfo {
+            job: c.job.clone(),
+            profile: c.profile.clone(),
+            client_label: c.client_label.clone(),
+            since: c.since,
+        })
+    }
+}
+
+/// The job a runner runs now, as its status reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningInfo {
+    /// The job.
+    pub job: JobId,
+    /// Its profile, when the broker named it.
+    pub profile: Option<String>,
+    /// The label of its client key, when the broker named it.
+    pub client_label: Option<String>,
+    /// When the runner took it, on the runner clock.
+    pub since: Timestamp,
 }
 
 pub(crate) struct Current {
     pub(crate) job: JobId,
+    pub(crate) profile: Option<String>,
+    pub(crate) client_label: Option<String>,
+    pub(crate) since: Timestamp,
     pub(crate) settings: Arc<RunnerSettings>,
     pub(crate) stop: StopHandle,
     pub(crate) reason: Option<ReasonCode>,

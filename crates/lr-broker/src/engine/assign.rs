@@ -231,6 +231,8 @@ impl Engine {
                         .resources
                         .as_ref()
                         .map(|r| r.wire_for(enforce_limit)),
+                    profile: Some(spec.profile.clone()).filter(|p| !p.is_empty()),
+                    client_label: Some(job.entry.client.label.clone()).filter(|l| !l.is_empty()),
                 }),
             }),
         );

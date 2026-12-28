@@ -14,6 +14,9 @@ fn link(config_hash: Option<String>) -> ControlReply {
         since: None,
         config_hash,
         running_job: None,
+        running_profile: None,
+        running_client_label: None,
+        running_since: None,
         version: None,
         secrets: Default::default(),
     }

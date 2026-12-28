@@ -66,6 +66,9 @@ fn a_runner_that_answers_failed_to_status_gives_no_line() {
         since: None,
         config_hash: None,
         running_job: None,
+        running_profile: None,
+        running_client_label: None,
+        running_since: None,
         version: None,
         secrets: Default::default(),
     };
@@ -75,6 +78,9 @@ fn a_runner_that_answers_failed_to_status_gives_no_line() {
         since: None,
         config_hash: None,
         running_job: None,
+        running_profile: None,
+        running_client_label: None,
+        running_since: None,
         version: None,
         secrets: Default::default(),
     };

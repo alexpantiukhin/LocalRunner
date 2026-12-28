@@ -6,6 +6,7 @@ use super::timefmt::{format_ms, now};
 use super::upgrade_pool::is_own_name;
 use super::view::{known_brokers, read};
 use crate::paths::Layout;
+use lr_core::Timestamp;
 use lr_proto::{ReadReply, ReadRequest, StatusFilter, StatusView, STATUS_LIMIT_MAX};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -234,9 +235,26 @@ pub(super) fn listed(ids: &[String]) -> Vec<String> {
     out
 }
 
-/// The activity of a node without a hub, from what its runners report: `(name, job)` for each
-/// runner of this installation whose control channel answered, `job` the one it runs now.
-pub fn activity_from_runners(reports: &[(String, Option<String>)]) -> Activity {
+/// The job a runner of a node without a hub reports, with what it knows of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportedJob {
+    /// The job.
+    pub job: String,
+    /// Its profile.
+    pub profile: Option<String>,
+    /// The label of its client key.
+    pub client_label: Option<String>,
+    /// When the runner took it.
+    pub since: Option<Timestamp>,
+}
+
+/// The activity of a node without a hub at `now`, from what its runners report: `(name, job)`
+/// for each runner of this installation whose control channel answered, `job` the one it runs
+/// now.
+pub fn activity_from_runners(
+    reports: &[(String, Option<ReportedJob>)],
+    now: Timestamp,
+) -> Activity {
     let mut out = Activity {
         note: Some(
             "the hub is not running: the running jobs are read from the runners of this machine; waiting orders are not known"
@@ -245,28 +263,49 @@ pub fn activity_from_runners(reports: &[(String, Option<String>)]) -> Activity {
         listing: true,
         ..Activity::default()
     };
-    for (name, job) in reports {
-        let Some(job) = job else { continue };
-        out.running.push(format!("{job} on local:{name}"));
+    for (name, reported) in reports {
+        let Some(r) = reported else { continue };
+        let what = r
+            .profile
+            .as_ref()
+            .or(r.client_label.as_ref())
+            .map_or(String::new(), |w| format!(" ({w})"));
+        let running_ms = r.since.map(|t| now.0.saturating_sub(t.0));
+        let running = running_ms.map_or(String::new(), |ms| {
+            format!(", running {}", format_ms(ms))
+        });
+        out.running
+            .push(format!("{} on local:{name}{what}{running}", r.job));
         out.running_jobs.push(RunningJob {
-            job: job.clone(),
+            job: r.job.clone(),
             runner: Some(format!("local:{name}")),
-            running_ms: None,
+            running_ms,
         });
     }
     out
 }
 
-async fn runner_reports(layout: &Layout) -> Vec<(String, Option<String>)> {
+async fn runner_reports(layout: &Layout) -> Vec<(String, Option<ReportedJob>)> {
     let Ok(principal) = lr_net::current_os_principal() else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for name in layout.runner_names() {
-        if let Some(lr_proto::ControlReply::Link { running_job, .. }) =
-            crate::config_drift::runner_status(layout, &principal, &name).await
+        if let Some(lr_proto::ControlReply::Link {
+            running_job,
+            running_profile,
+            running_client_label,
+            running_since,
+            ..
+        }) = crate::config_drift::runner_status(layout, &principal, &name).await
         {
-            out.push((name, running_job));
+            let job = running_job.map(|job| ReportedJob {
+                job,
+                profile: running_profile,
+                client_label: running_client_label,
+                since: running_since,
+            });
+            out.push((name, job));
         }
     }
     out
@@ -276,7 +315,7 @@ async fn runner_reports(layout: &Layout) -> Vec<(String, Option<String>)> {
 /// read from the runners of this machine, and the waiting orders are not known.
 pub async fn activity(layout: &Layout) -> Activity {
     let Ok(client) = super::jobs::hub(layout).await else {
-        return activity_from_runners(&runner_reports(layout).await);
+        return activity_from_runners(&runner_reports(layout).await, now());
     };
     let mut out = Activity::default();
     match known_brokers(&client).await {

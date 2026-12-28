@@ -30,6 +30,7 @@ mod settings;
 mod source;
 
 pub use agent::{
+    RunningInfo,
     AgentControl, AgentExit, BrokerAddress, RunnerAgent, RunnerDeps, SettingsCell, UpgradeLive,
 };
 pub use cache::{plan_clean, plan_sweep, CacheLayout};
