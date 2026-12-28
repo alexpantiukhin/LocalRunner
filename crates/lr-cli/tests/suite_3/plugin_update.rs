@@ -1,7 +1,7 @@
 use crate::common::TempDir;
 use lr_cli::commands::plugin_update::{
-    codex_cache_versions, detect, offer_updates_for, outdated, parse_claude_list, parse_codex_list, run_updates,
-    update_steps, Agent, Agents, Installed, Selection, Step,
+    codex_cache_versions, detect, offer_updates_for, outdated, parse_claude_list, parse_codex_list,
+    run_updates, update_steps, Agent, Agents, Installed, Selection, Step,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
