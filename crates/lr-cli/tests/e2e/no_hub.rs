@@ -171,11 +171,20 @@ async fn with_the_hub_stopped_the_local_broker_is_read_only_when_asked_for() {
     client.close().await;
     roles.take_hub().stopped().await;
 
-    for args in [&["status"][..], &["runners"]] {
+    for (args, command) in [
+        (&["status"][..], "status"),
+        (&["runners"], "runners"),
+        (&["runners", "r1"], "runners"),
+    ] {
         let (success, out, err) = cli(&layout, args).await;
         assert!(
             !success && err.contains("the hub is not running"),
             "{args:?}: {out}{err}"
+        );
+        assert!(
+            err.contains(&format!("localrunner {command} --broker local"))
+                && err.contains("localrunner up"),
+            "{args:?}: {err}"
         );
     }
     let text = ok(&layout, &["status", "--broker", "local"]).await;
