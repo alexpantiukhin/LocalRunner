@@ -871,7 +871,9 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
-    use lr_cli::unmanaged_hooks::{certainly_runs, hook_texts, Access, HookFlags, OtherOwner};
+    use lr_cli::unmanaged_hooks::{
+        certainly_runs, hook_texts, owner_of, Access, Account, HookFlags, OtherOwner,
+    };
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
         RunnerInfo, RunnerKind, UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities,
@@ -890,6 +892,8 @@ mod unmanaged_doctor {
         log: Vec<String>,
         log_error: Option<std::io::ErrorKind>,
         other: Option<OtherOwner>,
+        os: Os,
+        elevated: bool,
     }
 
     impl Facts {
@@ -901,6 +905,8 @@ mod unmanaged_doctor {
                 log: Vec::new(),
                 log_error: None,
                 other: None,
+                os: Os::Linux,
+                elevated: false,
             }
         }
     }
@@ -919,7 +925,10 @@ mod unmanaged_doctor {
 
     impl HookFacts for Facts {
         fn os(&self) -> Os {
-            Os::Linux
+            self.os
+        }
+        fn elevated(&self) -> bool {
+            self.elevated
         }
         fn now(&self) -> Timestamp {
             Timestamp(NOW)
@@ -1151,7 +1160,7 @@ mod unmanaged_doctor {
         let mut facts = Facts::complete();
         facts.files = Facts::hooks("/old/localrunner", &HookFlags::default());
         facts.other = Some(OtherOwner {
-            user: "ci".into(),
+            account: "ci".into(),
             copy: None,
         });
         let d = only_warning(&facts);
@@ -1162,11 +1171,52 @@ mod unmanaged_doctor {
     }
 
     #[test]
+    fn an_owner_without_an_account_gets_no_command_to_run_as_oneself() {
+        let owner = owner_of(1234, None, Path::new(EXE), false, None);
+        assert_eq!(owner.account, Account::Uid(1234));
+        assert_eq!(owner.copy, None);
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/old/localrunner", &HookFlags::default());
+        facts.other = Some(owner);
+        let d = only_warning(&facts);
+        assert!(
+            d.ends_with("run it as the owner of the files (uid 1234, which has no passwd entry), with a copy of localrunner that user can run and these arguments: unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+        assert!(!d.contains(&format!("{EXE} unmanaged")), "{d}");
+    }
+
+    #[test]
+    fn an_elevated_doctor_on_windows_says_who_runs_the_command() {
+        let mut facts = Facts::complete();
+        facts.os = Os::Windows;
+        facts.files.clear();
+        let plain = only_warning(&facts);
+        assert!(!plain.contains("owns the runner directory"), "{plain}");
+        facts.elevated = true;
+        let d = only_warning(&facts);
+        assert!(
+            d.contains("run as the user who owns the runner directory: "),
+            "{d}"
+        );
+        facts.denied = true;
+        let all: Vec<String> = unmanaged_checks(&[runner(Some(NOW))], &facts)
+            .into_iter()
+            .map(|c| c.detail)
+            .collect();
+        assert!(
+            all.iter()
+                .any(|d| d.contains("as the OS user that owns the files run: ")),
+            "{all:?}"
+        );
+    }
+
+    #[test]
     fn doctor_names_the_owners_copy_when_the_owner_cannot_run_this_binary() {
         let mut facts = Facts::complete();
         facts.files = Facts::hooks("/home/ci/.local/bin/localrunner", &HookFlags::default());
         facts.other = Some(OtherOwner {
-            user: "ci".into(),
+            account: "ci".into(),
             copy: Some("/home/ci/.local/bin/localrunner".into()),
         });
         let d = only_warning(&facts);

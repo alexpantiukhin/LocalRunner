@@ -475,11 +475,26 @@ fn word(os: Os, text: &str) -> String {
     }
 }
 
+/// The account of the owner of hook files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Account {
+    /// The login name.
+    Name(String),
+    /// The uid of an owner that has no passwd entry.
+    Uid(u32),
+}
+
+impl From<&str> for Account {
+    fn from(name: &str) -> Account {
+        Account::Name(name.to_string())
+    }
+}
+
 /// The OS user, other than the one of this process, that owns the hook files of a runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherOwner {
-    /// The login name.
-    pub user: String,
+    /// Who it is.
+    pub account: Account,
     /// The user's own copy of `localrunner`, when the user cannot run the current one.
     pub copy: Option<PathBuf>,
 }
@@ -502,11 +517,19 @@ pub fn add_command(
     } else {
         ""
     };
-    let sudo = other.map_or(String::new(), |o| {
-        format!("sudo -u {} -H ", word(os, &o.user))
-    });
+    let sudo = match other.map(|o| &o.account) {
+        Some(Account::Name(user)) => format!("sudo -u {} -H ", word(os, user)),
+        _ => String::new(),
+    };
     format!(
-        "{sudo}{call}{program}{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
+        "{sudo}{call}{program}{}",
+        add_arguments(os, name, dir, ttl_s, flags)
+    )
+}
+
+fn add_arguments(os: Os, name: &str, dir: &str, ttl_s: u64, flags: &HookFlags) -> String {
+    format!(
+        "{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
         flags.quoted(os),
         word(os, name),
         word(os, dir),
@@ -515,7 +538,8 @@ pub fn add_command(
 }
 
 /// What to do to write the hooks of registration `name` again: [`add_command`], preceded by the
-/// copy to update first when the owner of the files cannot run `exe`.
+/// copy to update first when the owner of the files cannot run `exe`. For an owner without an
+/// account only the arguments are given, so that nothing is run as the current user.
 pub fn add_advice(
     os: Os,
     exe: &Path,
@@ -525,8 +549,18 @@ pub fn add_advice(
     flags: &HookFlags,
     other: Option<&OtherOwner>,
 ) -> String {
+    if let Some(Account::Uid(uid)) = other.map(|o| &o.account) {
+        return format!(
+            "run it as the owner of the files (uid {uid}, which has no passwd entry), with a copy of localrunner that user can run and these arguments: {}",
+            add_arguments(os, name, dir, ttl_s, flags).trim_start()
+        );
+    }
     let command = add_command(os, exe, name, dir, ttl_s, flags, other);
-    match other.and_then(|o| o.copy.as_ref().map(|c| (&o.user, c))) {
+    let named = other.and_then(|o| match (&o.account, &o.copy) {
+        (Account::Name(user), Some(copy)) => Some((user, copy)),
+        _ => None,
+    });
+    match named {
         Some((user, copy)) => format!(
             "first update {}, the copy of {user}, which may be unable to run {}, then run: {command}",
             copy.display(),
@@ -588,7 +622,7 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
     if uid == unsafe { libc::geteuid() } {
         return None;
     }
-    let (user, home) = lr_net::account_of_uid(uid)?;
+    let account = lr_net::account_of_uid(uid);
     let chain: Option<Vec<Access>> = exe
         .ancestors()
         .filter(|path| !path.as_os_str().is_empty())
@@ -602,12 +636,33 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         })
         .collect();
     let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
+    Some(owner_of(uid, account, exe, runs, hooks_exe))
+}
+
+/// The owner `uid` of hook files, from its passwd entry `account` (login name and home) and from
+/// whether it certainly runs `exe` (`runs`).
+pub fn owner_of(
+    uid: u32,
+    account: Option<(String, PathBuf)>,
+    exe: &Path,
+    runs: bool,
+    hooks_exe: Option<&Path>,
+) -> OtherOwner {
+    let Some((user, home)) = account else {
+        return OtherOwner {
+            account: Account::Uid(uid),
+            copy: None,
+        };
+    };
     let copy = (!runs).then(|| {
         hooks_exe
             .filter(|h| *h != exe)
             .map_or_else(|| home.join(".local/bin/localrunner"), Path::to_path_buf)
     });
-    Some(OtherOwner { user, copy })
+    OtherOwner {
+        account: Account::Name(user),
+        copy,
+    }
 }
 
 /// The user, other than the one of this process, that owns the hook files of the runner

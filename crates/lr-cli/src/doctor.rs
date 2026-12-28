@@ -9,7 +9,7 @@ use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
-use crate::unmanaged_hooks::{add_advice, review_hooks, HookFlags, HookState, OtherOwner};
+use crate::unmanaged_hooks::{add_advice, review_hooks, Account, HookFlags, HookState, OtherOwner};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
 use lr_net::TlsDialer;
@@ -948,6 +948,10 @@ pub trait HookFacts {
         let _ = (dir, hooks_exe);
         None
     }
+    /// Whether this process has administrator rights.
+    fn elevated(&self) -> bool {
+        false
+    }
     /// The bytes of the hook file `path`.
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     /// Whether `<dir>/.env` sets both hook variables.
@@ -977,6 +981,9 @@ impl HookFacts for HostHookFacts {
     }
     fn flags(&self) -> HookFlags {
         self.flags.clone()
+    }
+    fn elevated(&self) -> bool {
+        crate::host::is_elevated()
     }
     fn other_owner(&self, dir: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
         crate::unmanaged_hooks::other_owner(dir, &self.exe(), hooks_exe)
@@ -1091,7 +1098,14 @@ fn unmanaged_checks_of(
         );
         let mut found = Vec::new();
         if u.hooks_seen_at.is_none() {
-            found.push(format!("no hook has reached the broker yet; {fix}"));
+            found.push(format!(
+                "no hook has reached the broker yet; {}",
+                if here {
+                    for_the_owner(&fix, facts)
+                } else {
+                    fix.clone()
+                }
+            ));
         }
         if let (Some(dir), Some(review)) = (u.dir.as_deref(), review) {
             let dir = Path::new(dir);
@@ -1124,6 +1138,17 @@ fn unmanaged_checks_of(
     out
 }
 
+/// `fix` with the words that an elevated prompt on Windows, where the owner of the files is not
+/// looked up, must not be the one that runs it.
+fn for_the_owner(fix: &str, facts: &dyn HookFacts) -> String {
+    match fix.strip_prefix("run: ") {
+        Some(command) if facts.os() == Os::Windows && facts.elevated() => {
+            format!("run as the user who owns the runner directory: {command}")
+        }
+        _ => fix.to_string(),
+    }
+}
+
 /// What is wrong with the hook files, the `.env` lines and the hook log of the runner in `dir`;
 /// `state` is what the review of the hook files found and `fix` the command for it, run as
 /// `other` when another user owns the files.
@@ -1137,6 +1162,8 @@ fn hook_findings(
     let os = facts.os();
     let mut found = Vec::new();
     let files = crate::unmanaged_hooks::HookFiles::of(os, dir);
+    let owned = for_the_owner(fix, facts);
+    let unreadable = matches!(state, HookState::Unreadable(_));
     let mut missing: Vec<String> = Vec::new();
     let wrong = match state {
             HookState::Current => None,
@@ -1148,7 +1175,7 @@ fn hook_findings(
                 "the job hooks differ from what this version writes, so they keep the behavior of an earlier one;".to_string(),
             ),
             HookState::OtherBinary(exe) => {
-                let goal = match other.is_some_and(|o| o.copy.is_some()) {
+                let goal = match other.is_some_and(|o| o.copy.is_some() || matches!(o.account, Account::Uid(_))) {
                     true => "",
                     false => " to make them call this one",
                 };
@@ -1165,13 +1192,14 @@ fn hook_findings(
             )),
         };
     if let Some(wrong) = wrong {
+        let fix = if unreadable { fix } else { &owned };
         found.push(format!("{wrong} {fix}"));
     }
     if !facts.env_sets_both_hooks(dir) {
         missing.push(format!("the hook lines of {}", dir.join(".env").display()));
     }
     if !missing.is_empty() {
-        found.push(format!("missing {}; {fix}", missing.join(", ")));
+        found.push(format!("missing {}; {owned}", missing.join(", ")));
     }
     let now = facts.now();
     match facts.log_lines(&files.log) {
