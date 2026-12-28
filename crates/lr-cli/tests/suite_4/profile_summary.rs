@@ -704,14 +704,14 @@ async fn the_compact_report_is_one_line_per_profile_with_the_runners_that_fit() 
     assert_eq!(
         fits_of(&two, &["home", "vps"], two_brokers()).await,
         vec![
-            "ship    fits: home/r1, vps/vps (offline) (1 does not)",
-            "unit    fits: home/r1, vps/vps (offline) (1 does not)",
+            "ship    fits: home/r1, vps/vps (offline) (1 does not); zones local, shared",
+            "unit    fits: home/r1, vps/vps (offline) (1 does not); zones local, shared",
         ]
     );
     let one: Judge = Box::new(|_, _| vec![fit("ci", &[], RunnerLiveness::Online), slot("hook")]);
     assert_eq!(
         fits_of(UNIT, &["home"], one).await,
-        vec!["unit    fits: ci"]
+        vec!["unit    fits: ci; zones local, shared"]
     );
 }
 
@@ -730,7 +730,7 @@ async fn a_profile_that_fits_nowhere_gives_one_reason_line_per_runner() {
     assert_eq!(
         fits_of(UNIT, &["home", "vps"], judge).await,
         vec![
-            "unit    fits NOWHERE",
+            "unit    fits NOWHERE; zones local, shared",
             "    home/ci: tag windows is not declared; adb not found",
             "    vps/ci: tag windows is not declared; adb not found",
         ]
@@ -877,4 +877,18 @@ async fn each_profile_gets_only_the_arguments_it_declares() {
             .all(|p| p.error.as_deref().is_some_and(|e| e.contains("whta"))),
         "{found:?}"
     );
+}
+
+#[tokio::test]
+async fn an_argument_only_a_broken_profile_declares_is_passed_to_no_other() {
+    let (client, _) = fake_hub(&["home"], two_brokers()).await;
+    let shape = Shape {
+        args: vec![("mode".into(), "fail".into())],
+        declared: ["mode".to_string()].into(),
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &parse_profiles(UNIT).unwrap(), &shape)
+        .await
+        .unwrap();
+    assert!(found[0].error.is_none(), "{found:?}");
 }

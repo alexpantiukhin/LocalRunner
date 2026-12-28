@@ -312,3 +312,23 @@ fn without_a_name_an_argument_no_profile_declares_is_an_error() {
         out(&o)
     );
 }
+
+#[test]
+fn an_argument_a_broken_profile_declares_is_not_called_undeclared() {
+    let dir = crate::common::TempDir::new("broken-arg");
+    let text = "[profile.a]\nzones = [\"local\"]\ncommand = \"true\"\ntimeout_s = 5\n[profile.b]\nzones = [\"local\"]\ncommand = \"make {mode}\"\nbrand_new_key = 1\n[profile.b.args.mode]\n";
+    let o = check(dir.path(), text, &["--arg", "mode=x"]);
+    assert!(out(&o).contains("profile b cannot be used"), "{}", out(&o));
+    assert!(!out(&o).contains("declares it"), "{}", out(&o));
+}
+
+#[test]
+fn the_one_line_of_a_profile_names_its_effective_zones() {
+    let dir = crate::common::TempDir::new("compact-zones");
+    let o = check(dir.path(), GOOD, &[]);
+    assert!(
+        out(&o).contains("profile unit: no platforms, timeout 900 s, zones local, shared\n"),
+        "{}",
+        out(&o)
+    );
+}
