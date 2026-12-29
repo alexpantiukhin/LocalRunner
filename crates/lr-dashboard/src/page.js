@@ -256,29 +256,41 @@
   }
   function resourceCell(td, row, key) {
     var cell = row[key], text = cell.value == null ? "-" : String(cell.value);
-    if (!cell.hub) {
-      td.textContent = text;
-    } else {
+    var value = el("button", { type: "button", cls: "val", title: "Click to change", "aria-label": "Change " + key + " of " + row.name, text: text });
+    td.appendChild(value);
+    if (cell.hub) {
       var reset = el("button", { type: "button", cls: "lnk", title: "Reset to the repository value", "aria-label": "Reset " + key + " of " + row.name, text: "×" });
       reset.addEventListener("click", function (e) { e.stopPropagation(); setProfileValue(row.name, key, null); });
-      [el("span", { text: text + " " }), el("span", { cls: "tag", text: "hub" }), el("span", { cls: "hint", text: " (" + (cell.repo == null ? "-" : cell.repo) + ") " }), reset].forEach(function (n) { td.appendChild(n); });
+      [el("span", { text: " " }), el("span", { cls: "tag", text: "hub" }), el("span", { cls: "hint", text: " (" + (cell.repo == null ? "-" : cell.repo) + ") " }), reset].forEach(function (n) { td.appendChild(n); });
     }
-    td.addEventListener("click", function () {
-      if (S.pf.editing) return;
-      S.pf.editing = true;
-      var input = el("input", { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
-      input.value = cell.value == null ? "" : String(cell.value);
-      input.addEventListener("keydown", function (e) {
-        e.stopPropagation();
-        if (e.key === "Escape") { drawProfiles(); return; }
-        if (e.key !== "Enter") return;
-        var value = Number(input.value);
-        if (Number.isInteger(value) && value > 0) setProfileValue(row.name, key, value);
-      });
-      td.textContent = "";
-      td.replaceChildren(input);
-      input.focus();
+    td.addEventListener("click", function () { if (!S.pf.editing) editCell(td, row, key); });
+  }
+  function editCell(td, row, key) {
+    S.pf.editing = true;
+    var input = el("input", { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
+    input.value = row[key].value == null ? "" : String(row[key].value);
+    var cancel = function () { if (S.pf.editing) drawProfiles(); };
+    var save = function () {
+      var value = Number(input.value);
+      if (Number.isInteger(value) && value > 0) setProfileValue(row.name, key, value);
+    };
+    var button = function (text, title, run) {
+      var b = el("button", { type: "button", title: title, "aria-label": title, text: text });
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); });
+      b.addEventListener("click", function (e) { e.stopPropagation(); run(); });
+      b.addEventListener("keydown", function (e) { e.stopPropagation(); if (e.key === "Escape") cancel(); });
+      return b;
+    };
+    input.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") cancel();
+      else if (e.key === "Enter") save();
     });
+    td.addEventListener("focusout", function (e) {
+      if (!td.contains(e.relatedTarget) && document.activeElement !== input) cancel();
+    });
+    td.replaceChildren(input, button("✓", "Save (Enter)", save), button("✕", "Cancel (Esc)", cancel));
+    input.focus();
   }
   function setProfileValue(profile, key, value) {
     var failed = function (text) { S.pf.error = text; drawProfiles(); };

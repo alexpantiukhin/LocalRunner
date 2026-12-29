@@ -4283,3 +4283,22 @@ fn focus_leaving_the_cell_cancels_the_edit() {
     assert_eq!(out["outside"], "2");
     assert_eq!(out["posts"], 0);
 }
+
+#[test]
+fn cancelling_keeps_the_other_cells_so_a_click_on_them_is_not_lost() {
+    let out = profiles(
+        "cancelling_keeps_the_other_cells_so_a_click_on_them_is_not_lost",
+        r#"
+  await open("build");
+  var row = $("pf-body").children[0], other = cells()[2];
+  cells()[3].fire("click");
+  document.activeElement = document.body;
+  cells()[3].fire("focusout", { relatedTarget: null });
+  out.kept = $("pf-body").children[0] === row;
+  other.fire("click");
+  out.next = cells()[2].children[0].tagName;
+"#,
+    );
+    assert_eq!(out["kept"], true, "{out}");
+    assert_eq!(out["next"], "INPUT");
+}
