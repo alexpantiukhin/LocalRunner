@@ -517,7 +517,8 @@ fn updating_the_service_stops_it_copies_the_binary_and_starts_it_without_touchin
             Path::new("/svc/localrunner"),
         );
         let text: Vec<String> = plan.iter().map(|a| a.to_string()).collect();
-        assert_eq!(plan.len(), 3, "{text:?}");
+        let steps = if os == Os::Windows { 3 } else { 6 };
+        assert_eq!(plan.len(), steps, "{text:?}");
         let placed = match (&plan[1], os) {
             (Action::Copy { from, to }, Os::Windows)
             | (Action::ReplaceBinary { from, to }, Os::Linux | Os::MacOs) => {
@@ -2351,7 +2352,7 @@ fn a_runner_service_that_does_not_restart_gives_exit_code_1_and_the_others_still
         restart_runner_services_on(&system, Os::Linux, &names, &quiet),
         1
     );
-    assert_eq!(system.0.borrow().len(), 2);
+    assert_eq!(system.0.borrow().len(), 3);
     let system = Seen(RefCell::new(Vec::new()));
     assert_eq!(
         restart_runner_services_on(&system, Os::Linux, &names[1..], &quiet),

@@ -872,7 +872,7 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
     };
     let window = open();
     clock.advance(Duration::from_secs(300));
-    assert_eq!(update(Some(&window)).1, 3, "the last moment still counts");
+    assert_eq!(update(Some(&window)).1, 6, "the last moment still counts");
     let window = open();
     clock.advance(Duration::from_millis(300_001));
     let (late, applied) = update(Some(&window));
@@ -883,7 +883,7 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
             && late.contains("localrunner broker update-service"),
         "{late}"
     );
-    assert_eq!(update(None).1, 3, "a step nobody waits for has no deadline");
+    assert_eq!(update(None).1, 6, "a step nobody waits for has no deadline");
 }
 
 #[derive(Default)]
