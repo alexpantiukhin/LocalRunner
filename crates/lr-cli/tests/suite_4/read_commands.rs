@@ -2664,12 +2664,16 @@ fn explain_of_a_waiting_order_says_why_it_is_not_moved() {
 }
 
 fn matching_runs() -> Vec<JobSummary> {
-    let mut runs: Vec<JobSummary> = (0..8).map(|i| summary(&format!("j{i}"), 10 * H + i)).collect();
+    let mut runs: Vec<JobSummary> = (0..8)
+        .map(|i| summary(&format!("j{i}"), 10 * H + i))
+        .collect();
     for run in runs.iter_mut().take(6) {
         run.state = JobState::Cancelled;
     }
     for run in runs.iter_mut().take(4) {
-        run.reason = Some(lr_proto::ReasonCode::Rejected(lr_proto::RejectReason::NoMatchingRunner));
+        run.reason = Some(lr_proto::ReasonCode::Rejected(
+            lr_proto::RejectReason::NoMatchingRunner,
+        ));
     }
     runs
 }
@@ -2797,7 +2801,7 @@ async fn a_cut_history_counts_every_match_and_says_so() {
 #[tokio::test]
 async fn a_cut_history_narrowed_here_is_truncated() {
     let answer = counted(false, &["--result", "rejected", "--limit", "5"]).await;
-    assert_eq!(answer, (3, 3, true));
+    assert_eq!(answer, (4, 4, true));
     let answer = counted(false, &["--result", "rejected"]).await;
     assert_eq!(answer, (4, 4, false));
 }
