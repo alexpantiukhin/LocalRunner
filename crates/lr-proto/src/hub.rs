@@ -294,6 +294,25 @@ pub struct UnmanagedDone {
     pub dir: Option<String>,
 }
 
+/// A registered runner that must not take new work now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedRunner {
+    /// Name of the runner.
+    pub name: String,
+    /// Its kind.
+    pub kind: UnmanagedKind,
+    /// Its directory on the machine.
+    pub dir: String,
+}
+
+/// The registered runners with a directory that must not take new work now: while a slot is held,
+/// all that neither hold a slot nor wait for one. Always the whole set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedRunners {
+    /// The runners, by name.
+    pub runners: Vec<PausedRunner>,
+}
+
 /// Messages a hub sends to a broker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -330,6 +349,9 @@ pub enum HubToBroker {
     UnmanagedRemove(UnmanagedRemove),
     /// Set or clear the client label of an unmanaged runner.
     UnmanagedLabel(UnmanagedLabel),
+    /// Ask to be told, now and on every change, which registered runners must not take new work.
+    /// An older broker does not answer.
+    WatchPaused,
     /// A refusal.
     Error(ProtocolError),
 }
@@ -386,6 +408,8 @@ pub enum BrokerToHub {
     SlotReleased(SlotReleased),
     /// An unmanaged runner was added or removed.
     UnmanagedDone(UnmanagedDone),
+    /// The registered runners that must not take new work; sent only to a client that asked.
+    Paused(PausedRunners),
     /// A refusal.
     Error(ProtocolError),
 }
@@ -410,6 +434,7 @@ message!(
         "unmanaged_add",
         "unmanaged_remove",
         "unmanaged_label",
+        "watch_paused",
         "error"
     ],
     check: |m: &HubToBroker| match m {
@@ -447,6 +472,7 @@ message!(
         "slot_waiting",
         "slot_released",
         "unmanaged_done",
+        "paused",
         "error"
     ],
     check: |m: &BrokerToHub| match m {

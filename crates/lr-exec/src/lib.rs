@@ -33,6 +33,7 @@ mod runner;
 mod scope_linux;
 mod spawn;
 mod step;
+mod suspend;
 #[cfg(unix)]
 mod tree_unix;
 #[cfg(windows)]
@@ -49,6 +50,10 @@ pub use mask::Masker;
 pub use probe::{kill_descendants, process_start, OsProcessInspector};
 pub use runner::ExecRunner;
 pub use spawn::{os_env, windows_env, MAX_CHUNK};
+pub use suspend::{
+    kill_process, resume_process, run_state, running_processes, suspend_process, ControlError,
+    RunState, RunningProcess,
+};
 
 /// How this build contains a job's process tree (spec 3.11, 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

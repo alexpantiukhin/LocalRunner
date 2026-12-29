@@ -481,6 +481,7 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
             name: "ci".into(),
             label: None,
         }),
+        HubToBroker::WatchPaused,
         HubToBroker::Error(protocol_error()),
     ]
 }
@@ -590,6 +591,13 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             name: "ci".into(),
             warnings: vec!["hook not set".into()],
             dir: Some("/opt/actions-runner".into()),
+        }),
+        BrokerToHub::Paused(PausedRunners {
+            runners: vec![PausedRunner {
+                name: "ci".into(),
+                kind: UnmanagedKind::Actions,
+                dir: "/opt/runner".into(),
+            }],
         }),
         BrokerToHub::Error(protocol_error()),
     ]

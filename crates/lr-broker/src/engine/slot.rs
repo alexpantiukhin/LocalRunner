@@ -189,7 +189,7 @@ fn kind_text(kind: UnmanagedKind) -> String {
         .unwrap_or_default()
 }
 
-fn kind_of(text: &str) -> UnmanagedKind {
+pub(super) fn kind_of(text: &str) -> UnmanagedKind {
     serde_json::from_value(serde_json::Value::String(text.to_string()))
         .unwrap_or(UnmanagedKind::Unknown)
 }

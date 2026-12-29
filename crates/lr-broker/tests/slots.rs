@@ -2265,3 +2265,141 @@ async fn the_verdict_for_an_unmanaged_registration_says_so() {
     flags.sort();
     assert_eq!(flags, vec![("ci", true), ("r1", false)]);
 }
+
+async fn paused(c: &mut Conn) -> Vec<(String, String)> {
+    match c.hub().await {
+        BrokerToHub::Paused(set) => set
+            .runners
+            .into_iter()
+            .map(|r| {
+                assert_eq!(r.kind, UnmanagedKind::Actions);
+                (r.name, r.dir)
+            })
+            .collect(),
+        other => panic!("expected paused, got {other:?}"),
+    }
+}
+
+fn of(names: &[&str]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|n| (n.to_string(), "/opt/actions-runner".to_string()))
+        .collect()
+}
+
+async fn watcher(h: &Harness) -> Conn {
+    let c = h.local_slot("alex").await;
+    c.send(&HubToBroker::WatchPaused).await;
+    c
+}
+
+#[tokio::test]
+async fn while_a_slot_is_held_the_runners_that_neither_hold_nor_wait_are_paused() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    for name in ["a", "b", "c"] {
+        added(&mut hook, name, 3600).await;
+    }
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "nowhere".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    let mut w = watcher(&h).await;
+    assert_eq!(paused(&mut w).await, of(&[]));
+
+    hook.send(&acquire("a")).await;
+    granted(&mut hook).await;
+    assert_eq!(paused(&mut w).await, of(&["b", "c"]));
+
+    let second = h.local_slot("alex").await;
+    second.send(&acquire("b")).await;
+    assert_eq!(paused(&mut w).await, of(&["c"]));
+
+    assert!(released(&mut hook, "a").await);
+    assert_eq!(
+        paused(&mut w).await,
+        of(&["a", "c"]),
+        "the slot goes to b without a moment in which nobody is paused"
+    );
+    let mut end = h.local_slot("alex").await;
+    assert!(released(&mut end, "b").await);
+    assert_eq!(paused(&mut w).await, of(&[]));
+}
+
+#[tokio::test]
+async fn a_lapsed_slot_pauses_nobody() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 20).await;
+    added(&mut hook, "b", 20).await;
+    hook.send(&acquire("a")).await;
+    granted(&mut hook).await;
+    let mut w = watcher(&h).await;
+    assert_eq!(paused(&mut w).await, of(&["b"]));
+    h.clock.advance(Duration::from_secs(20));
+    assert_eq!(paused(&mut w).await, of(&[]));
+}
+
+#[tokio::test]
+async fn a_registration_joins_and_leaves_the_paused_runners() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 3600).await;
+    hook.send(&acquire("a")).await;
+    granted(&mut hook).await;
+    let mut w = watcher(&h).await;
+    assert_eq!(paused(&mut w).await, of(&[]));
+    added(&mut hook, "b", 3600).await;
+    assert_eq!(paused(&mut w).await, of(&["b"]));
+    hook.send(&remove("b")).await;
+    assert_eq!(paused(&mut w).await, of(&[]));
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    added(&mut hook, "c", 3600).await;
+    assert_eq!(paused(&mut w).await, of(&["c"]));
+    hook.send(&remove("a")).await;
+    assert_eq!(
+        paused(&mut w).await,
+        of(&[]),
+        "the removal of the holder ends its slot"
+    );
+}
+
+#[tokio::test]
+async fn a_slot_that_outlived_a_restart_of_the_broker_still_pauses() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 3600).await;
+    added(&mut hook, "b", 3600).await;
+    hook.send(&acquire("a")).await;
+    granted(&mut hook).await;
+    let again = h.restart().await;
+    let mut w = watcher(&again).await;
+    assert_eq!(paused(&mut w).await, of(&["b"]));
+}
+
+#[tokio::test]
+async fn an_order_and_a_reservation_that_is_no_slot_pause_nobody() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 3600).await;
+    let (_r, _agent) = busy_runner(&h).await;
+    let h = legacy(&h, partial("other"), 3600).await;
+    let mut w = watcher(&h).await;
+    assert_eq!(paused(&mut w).await, of(&[]));
+}
+
+#[tokio::test]
+async fn the_paused_runners_are_told_to_local_clients_only() {
+    let h = Harness::start("");
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&HubToBroker::WatchPaused).await;
+    assert_eq!(paused(&mut hub).await, of(&[]));
+    let mut far = h.member_hub("laptop", "agent", "10.0.0.20").await;
+    let e = refused(&mut far, &HubToBroker::WatchPaused).await;
+    assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
+}

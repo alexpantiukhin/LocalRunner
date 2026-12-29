@@ -503,6 +503,7 @@ fn slot_and_unmanaged_messages_round_trip() {
                     | HubToBroker::UnmanagedAdd(_)
                     | HubToBroker::UnmanagedRemove(_)
                     | HubToBroker::UnmanagedLabel(_)
+                    | HubToBroker::WatchPaused
             )
         })
         .collect();
@@ -516,6 +517,7 @@ fn slot_and_unmanaged_messages_round_trip() {
                     | BrokerToHub::SlotWaiting(_)
                     | BrokerToHub::SlotReleased(_)
                     | BrokerToHub::UnmanagedDone(_)
+                    | BrokerToHub::Paused(_)
             )
         })
         .collect();
@@ -532,11 +534,13 @@ fn slot_and_unmanaged_messages_round_trip() {
             "unmanaged_add",
             "unmanaged_remove",
             "unmanaged_label",
+            "watch_paused",
             "slot_granted",
             "slot_denied",
             "slot_waiting",
             "slot_released",
-            "unmanaged_done"
+            "unmanaged_done",
+            "paused"
         ]
     );
     for m in to_broker {
