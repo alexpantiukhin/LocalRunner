@@ -4204,3 +4204,82 @@ fn a_change_of_project_drops_the_rows_of_the_previous_one() {
     assert_eq!(out["rows"], 0, "{out}");
     assert_eq!(out["sorted"], 0, "{out}");
 }
+
+#[test]
+fn a_resource_looks_editable() {
+    let out = profiles(
+        "a_resource_looks_editable",
+        r#"
+  await open("build");
+  out.marks = [1, 2, 3].map(function (i) { var b = cells()[i].children[0]; return b ? [b.tagName, b.className, b.getAttribute("aria-label")] : null; });
+"#,
+    );
+    assert_eq!(
+        out["marks"],
+        serde_json::json!([
+            null,
+            ["BUTTON", "val", "Change mem_mb of build"],
+            ["BUTTON", "val", "Change cpu of build"],
+        ])
+    );
+}
+
+#[test]
+fn the_cancel_button_leaves_the_value_and_the_cell_can_be_edited_again() {
+    let out = profiles(
+        "the_cancel_button_leaves_the_value_and_the_cell_can_be_edited_again",
+        r#"
+  await open("build");
+  cells()[3].fire("click");
+  out.buttons = cells()[3].children.slice(1).map(function (b) { return [b.textContent, b.title]; });
+  cells()[3].children[2].fire("click"); await tick();
+  out.after = cells()[3].text();
+  cells()[3].fire("click");
+  out.again = cells()[3].children[0].tagName;
+  out.posts = posts.length;
+"#,
+    );
+    assert_eq!(
+        out["buttons"],
+        serde_json::json!([["✓", "Save (Enter)"], ["✕", "Cancel (Esc)"]])
+    );
+    assert_eq!(out["after"], "2", "{out}");
+    assert_eq!(out["again"], "INPUT");
+    assert_eq!(out["posts"], 0);
+}
+
+#[test]
+fn the_save_button_posts_the_value() {
+    let out = profiles(
+        "the_save_button_posts_the_value",
+        r#"
+  await open("build");
+  cells()[3].fire("click");
+  cells()[3].children[0].value = "4";
+  cells()[3].children[1].fire("click"); await tick();
+  out.posts = posts.map(function (p) { return p.body.value; });
+"#,
+    );
+    assert_eq!(out["posts"], serde_json::json!([4]), "{out}");
+}
+
+#[test]
+fn focus_leaving_the_cell_cancels_the_edit() {
+    let out = profiles(
+        "focus_leaving_the_cell_cancels_the_edit",
+        r#"
+  await open("build");
+  cells()[3].fire("click");
+  var td = cells()[3];
+  td.fire("focusout", { relatedTarget: td.children[1] });
+  out.inside = cells()[3].children[0].tagName;
+  document.activeElement = document.body;
+  td.fire("focusout", { relatedTarget: null });
+  out.outside = cells()[3].text();
+  out.posts = posts.length;
+"#,
+    );
+    assert_eq!(out["inside"], "INPUT", "{out}");
+    assert_eq!(out["outside"], "2");
+    assert_eq!(out["posts"], 0);
+}
