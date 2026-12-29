@@ -30,7 +30,7 @@ async fn refusal(rig: &Rig, req: SubmitRequest) -> String {
     let cli = rig.cli().await;
     cli.send(CliRequest::Submit(req)).await;
     match cli.reply().await {
-        CliReply::Error { message, .. } => message,
+        CliReply::Error(e) => e.message,
         other => panic!("{other:?}"),
     }
 }
