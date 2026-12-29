@@ -52,6 +52,20 @@ pub(crate) fn git_facts(cwd: &Path) -> Option<GitFacts> {
     })
 }
 
+/// The project of `dir` as the hub keys its values, and the folder its profiles are read
+/// from: the origin name, else the folder of the main repository, else `dir` itself.
+pub fn project_of(dir: &Path) -> (String, PathBuf) {
+    let Some(git) = git_facts(dir) else {
+        return (dir.display().to_string(), dir.to_path_buf());
+    };
+    let key = git
+        .origin
+        .as_deref()
+        .and_then(lr_core::normalize_origin)
+        .unwrap_or_else(|| git.repo_root.display().to_string());
+    (key, git.worktree_root)
+}
+
 fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }

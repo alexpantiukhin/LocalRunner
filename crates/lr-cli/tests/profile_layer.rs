@@ -1,5 +1,5 @@
 use lr_cli::commands::{args::ProfileAction, Cli, Command};
-use lr_cli::layer_store::{layer_of, orphans, set_values, unset_values};
+use lr_cli::layer_store::{findings, layer_of, orphans, set_values, unset_values};
 use lr_cli::needs_rows::needs_rows;
 use lr_cli::profiles_view::{rows, text, Cell};
 use lr_core::{parse_profile_file, ResourceLayer};
@@ -195,4 +195,24 @@ fn the_job_rows_name_the_hub_values() {
     assert!(rows
         .iter()
         .any(|r| r.label == "hub values" && r.value == "mem_mb, cpu"));
+}
+
+#[test]
+fn findings_name_broken_duplicate_gone_and_orphaned_entries() {
+    let dir = Dir::new();
+    let gone = dir.0.join("gone").display().to_string();
+    dir.put("a.toml", "nonsense");
+    dir.put("b.toml", "project = \"o/r\"\n[profile.old]\nmem_mb = 1\n");
+    dir.put("c.toml", "project = \"o/r\"\n");
+    dir.put("d.toml", &format!("project = '{gone}'\n"));
+    let known = ["build".to_string()];
+    let lines = findings(&dir.0, Some(("o/r", &known))).join("\n");
+    for part in [
+        "a.toml",
+        "more than one file",
+        "does not exist",
+        "profile old",
+    ] {
+        assert!(lines.contains(part), "{part}: {lines}");
+    }
 }

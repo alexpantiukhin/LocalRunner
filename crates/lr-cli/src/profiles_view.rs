@@ -1,7 +1,7 @@
 //! The profiles of a project as a table, with the values the hub sets over them.
 
 use crate::commands::profile_summary::ArgSummary;
-use lr_core::{LayerFile, ProfileFile};
+use lr_core::{LayerFile, Profile, ProfileFile, ResourceLayer};
 
 /// One resource of one profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -41,10 +41,115 @@ pub struct ProfileRow {
 
 /// The rows of `file` under `layer`, by name.
 pub fn rows(file: &ProfileFile, layer: Option<&LayerFile>) -> Vec<ProfileRow> {
-    todo!("{}{layer:?}", file.profiles.len())
+    let mut out: Vec<ProfileRow> = file
+        .profiles
+        .iter()
+        .map(|p| row(p, layer.and_then(|l| l.profiles.get(&p.name))))
+        .collect();
+    out.extend(file.broken.iter().map(|b| ProfileRow {
+        name: b.name.clone(),
+        runs: String::new(),
+        timeout_s: Cell::default(),
+        mem_mb: Cell::default(),
+        cpu: Cell::default(),
+        disk_mb: Cell::default(),
+        zones: Vec::new(),
+        tags: Vec::new(),
+        args: Vec::new(),
+        error: Some(b.error.to_string()),
+    }));
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn cell(repo: Option<u64>, hub: Option<u64>) -> Cell {
+    Cell {
+        value: hub.or(repo),
+        repo,
+        hub: hub.is_some(),
+    }
+}
+
+fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
+    let set = layer.cloned().unwrap_or_default();
+    let declared = p.timeout_s.or(Some(p.job_timeout_s()).filter(|t| *t > 0));
+    ProfileRow {
+        name: p.name.clone(),
+        runs: match (p.common, p.from_command) {
+            (false, _) => "zone steps".into(),
+            (true, true) => "command".into(),
+            (true, false) => format!("{} steps", p.steps.len()),
+        },
+        timeout_s: cell(declared, set.timeout_s),
+        mem_mb: cell(p.mem_mb, set.mem_mb),
+        cpu: cell(p.cpu.map(u64::from), set.cpu.map(u64::from)),
+        disk_mb: cell(p.disk_mb, set.disk_mb),
+        zones: lr_core::effective_zones(p)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        tags: p.tags.clone(),
+        args: p.args.iter().map(|a| ArgSummary::of(p, a)).collect(),
+        error: None,
+    }
+}
+
+fn shown(cell: &Cell) -> String {
+    let number = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+    match cell.hub {
+        true => format!("{} hub ({})", number(cell.value), number(cell.repo)),
+        false => number(cell.value),
+    }
 }
 
 /// The rows as aligned text.
 pub fn text(rows: &[ProfileRow]) -> String {
-    todo!("{}", rows.len())
+    let head = [
+        "PROFILE",
+        "RUNS",
+        "MEM_MB",
+        "CPU",
+        "TIMEOUT_S",
+        "DISK_MB",
+        "ZONES",
+        "TAGS",
+    ];
+    let mut table: Vec<Vec<String>> = vec![head.map(str::to_string).to_vec()];
+    table.extend(rows.iter().map(|r| match &r.error {
+        Some(error) => vec![r.name.clone(), error.clone()],
+        None => vec![
+            r.name.clone(),
+            r.runs.clone(),
+            shown(&r.mem_mb),
+            shown(&r.cpu),
+            shown(&r.timeout_s),
+            shown(&r.disk_mb),
+            r.zones.join(","),
+            r.tags.join(","),
+        ],
+    }));
+    let width = |column: usize| {
+        table
+            .iter()
+            .filter(|row| row.len() == head.len())
+            .map(|row| row[column].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let widths: Vec<usize> = (0..head.len()).map(width).collect();
+    table
+        .iter()
+        .map(|row| {
+            let line: Vec<String> = row
+                .iter()
+                .enumerate()
+                .map(|(i, v)| match i + 1 < row.len() {
+                    true => format!("{v:<w$}", w = widths[i]),
+                    false => v.clone(),
+                })
+                .collect();
+            line.join("  ").trim_end().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
