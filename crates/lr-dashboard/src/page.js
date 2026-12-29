@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, n: 0, sort: { col: "name", dir: 1 } }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, n: 0, sort: { col: "name", dir: 1 } }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -255,6 +255,21 @@
     return el("tr", {}, cells);
   }
   function resourceCell(td, row, key) {
+    fillResource(td, row, key);
+    td.addEventListener("click", function () { if (!S.pf.editing) editCell(td, row, key); });
+    td.addEventListener("focusout", function (e) {
+      if (!td.contains(e.relatedTarget) && document.activeElement !== td.children[0]) leaveCell(td, row, key);
+    });
+  }
+  function leaveCell(td, row, key) {
+    var pf = S.pf;
+    if (pf.editing !== td) return;
+    pf.editing = false;
+    if (pf.page !== pf.editedPage) { drawProfiles(); return; }
+    td.replaceChildren();
+    fillResource(td, row, key);
+  }
+  function fillResource(td, row, key) {
     var cell = row[key], text = cell.value == null ? "-" : String(cell.value);
     var value = el("button", { type: "button", cls: "val", title: "Click to change", "aria-label": "Change " + key + " of " + row.name, text: text });
     td.appendChild(value);
@@ -263,13 +278,13 @@
       reset.addEventListener("click", function (e) { e.stopPropagation(); setProfileValue(row.name, key, null); });
       [el("span", { text: " " }), el("span", { cls: "tag", text: "hub" }), el("span", { cls: "hint", text: " (" + (cell.repo == null ? "-" : cell.repo) + ") " }), reset].forEach(function (n) { td.appendChild(n); });
     }
-    td.addEventListener("click", function () { if (!S.pf.editing) editCell(td, row, key); });
   }
   function editCell(td, row, key) {
-    S.pf.editing = true;
+    S.pf.editing = td;
+    S.pf.editedPage = S.pf.page;
     var input = el("input", { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
     input.value = row[key].value == null ? "" : String(row[key].value);
-    var cancel = function () { if (S.pf.editing) drawProfiles(); };
+    var cancel = function () { leaveCell(td, row, key); };
     var save = function () {
       var value = Number(input.value);
       if (Number.isInteger(value) && value > 0) setProfileValue(row.name, key, value);
@@ -285,9 +300,6 @@
       e.stopPropagation();
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter") save();
-    });
-    td.addEventListener("focusout", function (e) {
-      if (!td.contains(e.relatedTarget) && document.activeElement !== input) cancel();
     });
     td.replaceChildren(input, button("✓", "Save (Enter)", save), button("✕", "Cancel (Esc)", cancel));
     input.focus();
