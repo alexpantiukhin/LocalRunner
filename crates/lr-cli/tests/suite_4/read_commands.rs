@@ -2,7 +2,7 @@ use clap::Parser;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::history_cmd::{
-    history_filter, history_lines, newest_first, overlaps, show_lines,
+    history_filter, history_json, history_lines, limit_warning, newest_first, overlaps, show_lines,
 };
 use lr_cli::commands::jobs::{ended_json, Ended};
 use lr_cli::commands::log_cmd::{log_header, log_on, LogPrinter};
@@ -2661,4 +2661,153 @@ fn explain_of_a_waiting_order_says_why_it_is_not_moved() {
         lines.contains(&"not moved  vps: would wait".to_string()),
         "{lines:?}"
     );
+}
+
+fn matching_runs() -> Vec<JobSummary> {
+    let mut runs: Vec<JobSummary> = (0..8).map(|i| summary(&format!("j{i}"), 10 * H + i)).collect();
+    for run in runs.iter_mut().take(6) {
+        run.state = JobState::Cancelled;
+    }
+    for run in runs.iter_mut().take(4) {
+        run.reason = Some(lr_proto::ReasonCode::Rejected(lr_proto::RejectReason::NoMatchingRunner));
+    }
+    runs
+}
+
+async fn history_hub(search_known: bool) -> IpcClient {
+    let peer = |user: &str| Peer {
+        endpoint: Endpoint::Ipc {
+            os_user: user.into(),
+        },
+        key: None,
+        access: PeerAccess::Local,
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp(0)));
+    let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+    tokio::spawn(async move {
+        let _hello = hub.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = hub.recv().await {
+            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+            let reply = match &req {
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: vec![BrokerStatus {
+                        name: "office".into(),
+                        zone: Some(Zone::Lan),
+                        available: true,
+                        outbox: 0,
+                        since: None,
+                        version: None,
+                    }],
+                },
+                CliRequest::Read(CliRead {
+                    broker,
+                    request: ReadRequest::History(f),
+                }) => {
+                    let name = broker.clone().unwrap();
+                    let mut jobs = match name.as_str() {
+                        "hub" => {
+                            let mut refused = summary("refused", 9 * H);
+                            refused.started_at = None;
+                            refused.state = JobState::Cancelled;
+                            refused.reason = Some(lr_proto::ReasonCode::Rejected(
+                                lr_proto::RejectReason::NoMatchingRunner,
+                            ));
+                            match f.ran_since.is_some() || f.ran_until.is_some() {
+                                true => vec![refused],
+                                false => Vec::new(),
+                            }
+                        }
+                        _ => matching_runs(),
+                    };
+                    jobs.retain(|s| f.state.is_none_or(|state| s.state == state));
+                    let selects = search_known
+                        && f.search
+                            .as_ref()
+                            .is_some_and(|s| s.result.as_deref() == Some("rejected"));
+                    if selects {
+                        jobs.retain(lr_proto::is_rejected);
+                    }
+                    let total = (name != "hub").then_some(jobs.len() as u64);
+                    jobs.truncate(f.effective_limit() as usize);
+                    CliReply::Read {
+                        broker: name,
+                        reply: ReadReply::History {
+                            jobs,
+                            next: None,
+                            total,
+                            moved: None,
+                            selected: selects,
+                        },
+                    }
+                }
+                CliRequest::Read(CliRead { broker, .. }) => CliReply::Read {
+                    broker: broker.clone().unwrap(),
+                    reply: ReadReply::Unknown,
+                },
+                other => panic!("history asked {other:?}"),
+            };
+            hub.send(Frame::json(&reply).unwrap()).await.unwrap();
+        }
+    });
+    IpcClient::open(Box::new(cli), IpcChannel::Cli)
+        .await
+        .expect("the fake hub opens the channel")
+}
+
+async fn counted(search_known: bool, flags: &[&str]) -> (u64, u64, bool) {
+    let client = history_hub(search_known).await;
+    let mut argv = vec!["history", "--json", "--all"];
+    argv.extend_from_slice(flags);
+    let Command::History(a) = parse(&argv) else {
+        panic!("history");
+    };
+    let answer = history_json(&client, &a.filters, Timestamp(20 * H))
+        .await
+        .expect("the history is read");
+    (
+        answer["jobs"].as_array().unwrap().len() as u64,
+        answer["total"].as_u64().unwrap(),
+        answer["truncated"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_cut_history_counts_every_match_and_says_so() {
+    for (flags, total) in [
+        (&["--since", "24h"][..], 8),
+        (&["--ran-since", "24h"], 8),
+        (&["--ran-until", "1h"], 8),
+        (&["--result", "rejected"], 4),
+    ] {
+        let mut argv = flags.to_vec();
+        argv.extend_from_slice(&["--limit", "3"]);
+        let (shown, counted_total, truncated) = counted(true, &argv).await;
+        assert_eq!(
+            (counted_total, truncated),
+            (total, true),
+            "{flags:?}: {shown} shown"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cut_history_narrowed_here_is_truncated() {
+    let answer = counted(false, &["--result", "rejected", "--limit", "5"]).await;
+    assert_eq!(answer, (3, 3, true));
+    let answer = counted(false, &["--result", "rejected"]).await;
+    assert_eq!(answer, (4, 4, false));
+}
+
+#[test]
+fn a_limit_above_the_maximum_is_warned_about() {
+    assert_eq!(
+        limit_warning(Some(10_000)).as_deref(),
+        Some("--limit above 500: showing at most 500")
+    );
+    assert_eq!(limit_warning(Some(500)), None);
+    assert_eq!(limit_warning(None), None);
 }

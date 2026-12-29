@@ -606,6 +606,11 @@ async fn moves_behind(
     Ok((newest_first(per, usize::MAX), problems))
 }
 
+/// The warning for a `--limit` above the most a broker gives back.
+pub fn limit_warning(_limit: Option<u64>) -> Option<String> {
+    None
+}
+
 /// The answer of `history --json`. With a result the moves are read apart, so that the entry of
 /// an order still says where it came from.
 pub async fn history_json(
