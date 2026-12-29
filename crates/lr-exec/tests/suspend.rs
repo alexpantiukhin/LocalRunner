@@ -133,7 +133,7 @@ async fn a_process_is_suspended_only_with_all_its_threads_and_a_resume_leaves_no
         }
     }
     assert!(threads.len() > 1);
-    assert_eq!(run_state(p.pid, p.start), RunState::Running);
+    assert_eq!(run_state(p.pid, p.start), RunState::Unknown);
     suspend_process(p.pid, p.start).unwrap();
     assert_eq!(run_state(p.pid, p.start), RunState::Suspended);
     resume_process(p.pid, p.start).unwrap();

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::time::Duration;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadSuspendCount};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
@@ -162,6 +163,7 @@ extern "system" {
 }
 
 const MOST_SUSPENDS: u32 = 127;
+const OWN_SUSPEND: Duration = Duration::from_millis(1);
 const KILLED_EXIT: u32 = 137;
 #[cfg(target_arch = "x86_64")]
 const CONTROL_REGISTERS: u32 = CONTEXT_CONTROL_AMD64;
@@ -244,13 +246,19 @@ fn suspend_count(thread: u32) -> Option<u32> {
     (status >= 0).then_some(count)
 }
 
+fn suspend_counts(pid: u32) -> Vec<u32> {
+    threads(pid).into_iter().filter_map(suspend_count).collect()
+}
+
 pub(crate) fn stopped(pid: u32) -> Option<bool> {
-    let counts: Vec<u32> = threads(pid).into_iter().filter_map(suspend_count).collect();
-    if counts.is_empty() {
-        return None;
-    }
+    let counts = suspend_counts(pid);
     let held = counts.iter().filter(|count| **count > 0).count();
-    Some(held * 2 > counts.len())
+    match held {
+        _ if counts.is_empty() => None,
+        0 => Some(false),
+        held if held == counts.len() => Some(true),
+        _ => None,
+    }
 }
 
 fn wait_until_stopped(pid: u32) {
@@ -276,16 +284,28 @@ pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
 
 pub(crate) fn resume(pid: u32, start: u64) -> Result<(), ControlError> {
     let handle = open_started(pid, start, PROCESS_SUSPEND_RESUME)?;
-    if stopped(pid).is_none() {
+    if suspend_counts(pid).is_empty() {
         return checked(pid, start, unsafe { NtResumeProcess(handle.0) });
     }
     for _ in 0..MOST_SUSPENDS {
-        if stopped(pid) != Some(true) {
+        let counts = suspend_counts(pid);
+        if counts.iter().all(|count| *count == 0) {
             return Ok(());
+        }
+        if counts.contains(&0) {
+            std::thread::sleep(OWN_SUSPEND);
+            if suspend_counts(pid).iter().all(|count| *count == 0) {
+                return Ok(());
+            }
         }
         checked(pid, start, unsafe { NtResumeProcess(handle.0) })?;
     }
-    Ok(())
+    match suspend_counts(pid).iter().all(|count| *count == 0) {
+        true => Ok(()),
+        false => Err(ControlError::Failed(format!(
+            "threads of process {pid} stay suspended after {MOST_SUSPENDS} resumes"
+        ))),
+    }
 }
 
 pub(crate) fn kill(pid: u32, start: u64) -> Result<(), ControlError> {

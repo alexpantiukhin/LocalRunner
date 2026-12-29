@@ -26,7 +26,7 @@ pub enum RunState {
     Suspended,
     /// No process with this pid and start fingerprint.
     Gone,
-    /// The state cannot be read.
+    /// The state cannot be read, or only some of its threads are suspended (Windows).
     Unknown,
 }
 
