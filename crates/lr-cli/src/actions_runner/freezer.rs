@@ -392,7 +392,8 @@ impl Freezer {
             Err(e) => {
                 self.held.pop();
                 let mut events: Vec<Event> = Vec::new();
-                if self.table.state(p.pid, p.start) == RunState::Suspended {
+                let unsure = matches!(e, ControlError::MaybeSuspended(_));
+                if unsure || self.table.state(p.pid, p.start) == RunState::Suspended {
                     events.extend(self.let_go(held, e.to_string()));
                 } else if e != ControlError::Gone {
                     events.extend(self.once(id, skipped(e.to_string())));

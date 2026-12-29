@@ -350,7 +350,11 @@ fn signalled(pid: u32, start: u64, signal: libc::c_int) -> Result<(), ControlErr
 
 fn not_stopped(pid: u32, resumed: Result<(), ControlError>) -> ControlError {
     match resumed {
-        Err(e) => e,
+        Err(ControlError::Gone) => ControlError::Gone,
+        Err(e) => ControlError::MaybeSuspended(format!(
+            "process {pid} may stay suspended: it did not stop within {} s and was not resumed: {e}",
+            STOP_LIMIT.as_secs()
+        )),
         Ok(()) => ControlError::Failed(format!(
             "process {pid} did not stop within {} s",
             STOP_LIMIT.as_secs()
