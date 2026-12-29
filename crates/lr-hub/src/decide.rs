@@ -107,6 +107,15 @@ impl Engine {
                     DryRunVerdict::Accepted { broker }
                 }
                 Decision::Wait(reason) => DryRunVerdict::Waits { reason },
+                Decision::Reject(code, detail)
+                    if code == ReasonCode::Rejected(RejectReason::BrokersUnreachable) =>
+                {
+                    DryRunVerdict::Waits {
+                        reason: format!(
+                            "{detail}; no broker that answered has a fit, so `submit` queues the order and refuses it after its attempts if the others stay silent"
+                        ),
+                    }
+                }
                 Decision::Reject(code, detail) => DryRunVerdict::Refused { code, detail },
             };
             let _ = reply

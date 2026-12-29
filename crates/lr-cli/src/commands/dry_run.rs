@@ -116,8 +116,11 @@ pub fn lines(
             Some(name) => format!("{}:{name}", r.broker),
             None => format!("broker {}", r.broker),
         };
-        let mark = if r.fits { "fits" } else { "does not fit" };
-        out.push(format!("  {who}: {mark}: {}", r.note));
+        out.push(match (r.fits, &r.runner, r.note.as_str()) {
+            (false, None, "no answer") => format!("  {who}: no answer"),
+            (true, ..) => format!("  {who}: fits: {}", r.note),
+            (false, ..) => format!("  {who}: does not fit: {}", r.note),
+        });
     }
     out.extend(warnings.iter().map(|w| format!("  {w}")));
     out.push(verdict_line(verdict));

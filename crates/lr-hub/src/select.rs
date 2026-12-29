@@ -575,7 +575,7 @@ impl Choice {
                     broker: c.name.clone(),
                     runner: None,
                     fits: false,
-                    note: "the broker did not answer".into(),
+                    note: "no answer".into(),
                 }),
             }
         }
