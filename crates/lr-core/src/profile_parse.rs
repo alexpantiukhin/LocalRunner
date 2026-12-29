@@ -63,6 +63,18 @@ fn rewrite_commands(
 static SNIPPET_REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{@([A-Za-z0-9_-]+)\}").expect("a valid pattern"));
 
+fn check_snippets(snippets: &BTreeMap<String, String>) -> Result<(), ProfileError> {
+    for (name, text) in snippets {
+        if let Some(inner) = SNIPPET_REF.find(text) {
+            return Err(ProfileError::Syntax(format!(
+                "snippet `{name}` refers to `{}`: a snippet cannot use a snippet",
+                inner.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn expand_snippets(
     profile: &str,
     field: &str,
@@ -79,12 +91,6 @@ fn expand_snippets(
                 "unknown snippet `{name}`: add `{name} = \"...\"` to [snippet]"
             ))
         })?;
-        if let Some(inner) = SNIPPET_REF.find(text) {
-            return Err(bad(format!(
-                "snippet `{name}` refers to `{}`: a snippet cannot use a snippet",
-                inner.as_str()
-            )));
-        }
         let start = found.get_match().start();
         out.push_str(&command[done..start]);
         out.push_str(text);
@@ -298,10 +304,11 @@ pub fn parse_profiles(text: &str) -> Result<Vec<Profile>, ProfileError> {
 
 /// Parses every profile of the file on its own: an error in one profile (an unknown key of a
 /// newer release, a typo) leaves the others usable. Only an error of the file as a whole
-/// (invalid TOML, a reference to a snippet that cannot be replaced) fails the call.
+/// (invalid TOML, an unknown snippet, a snippet that uses a snippet) fails the call.
 pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let file: RawFile = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let order: KeyOrder = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
+    check_snippets(&file.snippet)?;
     let mut sets: BTreeMap<String, Result<RawNeeds, ProfileError>> = BTreeMap::new();
     for (name, value) in file.needs {
         let raw: Result<RawNeeds, ProfileError> = value.try_into().map_err(|e: toml::de::Error| {

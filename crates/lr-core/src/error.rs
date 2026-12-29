@@ -3,7 +3,7 @@ use thiserror::Error;
 /// Failure while reading or resolving profiles.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProfileError {
-    /// The file is not valid TOML.
+    /// The file as a whole cannot be read: invalid TOML or a snippet that uses a snippet.
     #[error("profiles.toml: {0}")]
     Syntax(String),
     /// A profile field is missing or has a wrong value.
