@@ -4312,7 +4312,11 @@ fn a_click_on_a_focused_value_opens_the_input_and_keeps_it() {
   cells()[3].children[0].focus();
   cells()[3].fire("click");
   out.tag = cells()[3].children[0].tagName;
+  document.activeElement = document.body;
+  cells()[3].fire("focusout", { relatedTarget: null });
+  out.left = cells()[3].text();
 "#,
     );
     assert_eq!(out["tag"], "INPUT", "{out}");
+    assert_eq!(out["left"], "2", "the edit was still open: {out}");
 }
