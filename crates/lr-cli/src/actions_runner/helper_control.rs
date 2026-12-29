@@ -174,6 +174,14 @@ pub fn stop(
     within: Duration,
 ) -> Result<Vec<String>, String> {
     end_running(files, within)?;
+    let_go(files, table, clock)
+}
+
+fn let_go(
+    files: &HelperFiles,
+    table: Arc<dyn ProcessTable>,
+    clock: Arc<dyn Clock>,
+) -> Result<Vec<String>, String> {
     if !files.record().exists() {
         return Ok(Vec::new());
     }
@@ -191,14 +199,15 @@ pub fn stop(
 
 /// Installs and starts the helper of `inputs` through `system` and waits for it `within`; `false`
 /// when it runs already with this binary and `version`. `definition` is the autostart entry the OS
-/// holds: one of another installation is an error and stays.
+/// holds: one of another installation is an error and stays. What the replaced helper left frozen
+/// is let go through the process table before the new one starts, which may fail.
 pub fn turn_on(
     files: &HelperFiles,
     inputs: &AutostartInputs,
     system: &dyn System,
     definition: Option<&str>,
     version: &str,
-    _freeze: (Arc<dyn ProcessTable>, Arc<dyn Clock>),
+    (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
     within: Duration,
 ) -> Result<bool, String> {
     if let Some(definition) = definition {
@@ -211,12 +220,27 @@ pub fn turn_on(
         }
     }
     end_running(files, WITHIN)?;
+    let left = let_go(files, table, clock).err();
+    install_and_start(files, inputs, system, within)
+        .map(|()| true)
+        .map_err(|e| match left {
+            Some(left) => format!("{e}; {left}"),
+            None => e,
+        })
+}
+
+fn install_and_start(
+    files: &HelperFiles,
+    inputs: &AutostartInputs,
+    system: &dyn System,
+    within: Duration,
+) -> Result<(), String> {
     std::fs::create_dir_all(&inputs.state_dir)
         .map_err(|e| format!("{}: {e}", inputs.state_dir.display()))?;
     apply_all(system, &autostart_on(inputs))?;
     apply_all(system, &autostart_start(inputs))?;
     match until(within, || files.runs()) {
-        true => Ok(true),
+        true => Ok(()),
         false => Err(format!(
             "the helper did not start; its log: {}",
             files.log().display()
