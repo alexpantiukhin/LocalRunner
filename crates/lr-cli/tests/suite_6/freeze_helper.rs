@@ -460,21 +460,20 @@ async fn unmanaged(
         None,
         None,
     );
-    let first = Mutex::new(None);
+    let (tell, first) = tokio::sync::oneshot::channel();
     let broker = async {
-        let asked = answer(&listener, done).await;
-        *first.lock().unwrap() = Some(asked);
+        tell.send(answer(&listener, done).await).unwrap();
         let listed = answer(&listener, list).await;
         assert!(matches!(listed, HubToBroker::Read(_)), "{listed:?}");
         std::future::pending::<()>().await
     };
-    let out = tokio::select! {
-        out = cmd => out,
+    tokio::select! {
+        (out, asked) = async { tokio::join!(cmd, first) } => {
+            (out, asked.expect("a request to the broker"))
+        }
         _ = broker => unreachable!(),
         _ = tokio::time::sleep(HANG) => panic!("the command never ended"),
-    };
-    let asked = first.lock().unwrap().take();
-    (out, asked.expect("a request to the broker"))
+    }
 }
 
 fn freeze_of(msg: &HubToBroker) -> Option<FreezeMode> {
