@@ -2322,11 +2322,22 @@ fn restarting_a_runner_service_is_the_service_managers_restart_on_each_os() {
         )),
         ["systemctl restart al-localrunner-runner-r1.service"]
     );
+    let mac = restart_runner_service(Os::MacOs, "com.al-localrunner.runner-r1");
+    let [Action::RaiseOpenFiles {
+        reload, otherwise, ..
+    }] = &mac[..]
+    else {
+        panic!("a loaded service starts once, not twice: {mac:?}");
+    };
     assert_eq!(
-        runs(&restart_runner_service(
-            Os::MacOs,
-            "com.al-localrunner.runner-r1"
-        )),
+        runs(reload),
+        [
+            "launchctl bootout system/com.al-localrunner.runner-r1",
+            "launchctl bootstrap system /Library/LaunchDaemons/com.al-localrunner.runner-r1.plist"
+        ]
+    );
+    assert_eq!(
+        runs(otherwise),
         ["launchctl kickstart -k system/com.al-localrunner.runner-r1"]
     );
     assert_eq!(
@@ -2770,23 +2781,25 @@ fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() 
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.service");
     std::fs::write(&path, "[Service]\nExecStart=x\n").unwrap();
-    let reloaded = dir.join("reloaded");
+    let (reloaded, restarted) = (dir.join("reloaded"), dir.join("restarted"));
     let raise = Action::RaiseOpenFiles {
         path: path.clone(),
         reload: vec![Action::CreateDir(reloaded.clone())],
+        otherwise: vec![Action::CreateDir(restarted.clone())],
     };
     OsSystem.apply(&raise).unwrap();
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("LimitNOFILE=4096"));
-    assert!(reloaded.is_dir());
+    assert!(reloaded.is_dir() && !restarted.exists());
     std::fs::remove_dir(&reloaded).unwrap();
     OsSystem.apply(&raise).unwrap();
-    assert!(!reloaded.exists());
+    assert!(restarted.is_dir() && !reloaded.exists());
     OsSystem
         .apply(&Action::RaiseOpenFiles {
             path: dir.join("none.service"),
             reload: Vec::new(),
+            otherwise: Vec::new(),
         })
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -2806,6 +2819,7 @@ fn a_definition_that_was_not_reloaded_keeps_its_old_text_and_is_raised_again() {
             from: source.clone(),
             to: copied.clone(),
         }],
+        otherwise: Vec::new(),
     };
     let e = OsSystem.apply(&raise).unwrap_err();
     assert!(e.contains("copied"), "{e}");
@@ -2824,7 +2838,7 @@ struct Raises(std::sync::Mutex<Vec<(PathBuf, Vec<String>)>>);
 
 impl System for Raises {
     fn apply(&self, action: &Action) -> Result<(), String> {
-        let Action::RaiseOpenFiles { path, reload } = action else {
+        let Action::RaiseOpenFiles { path, reload, .. } = action else {
             panic!("only a definition is raised: {action}");
         };
         self.0.lock().unwrap().push((path.clone(), runs(reload)));

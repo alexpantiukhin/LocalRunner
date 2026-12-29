@@ -2,10 +2,10 @@ use super::actions_freeze::{Broker, Machine};
 use crate::common::loopback::layout;
 use crate::common::TempDir;
 use clap::Parser;
-use lr_abstractions::{Frame, Listener};
+use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
 use lr_cli::actions_runner::helper_control::{after_upgrade, stop, turn_on, HelperHost};
-use lr_cli::actions_runner::record;
+use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
 use lr_cli::commands::unmanaged_cmd::{run_for, Reported};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
@@ -340,13 +340,73 @@ impl System for Starts {
     }
 }
 
+type Freeze = (Arc<dyn ProcessTable>, Arc<dyn Clock>);
+
+fn os_freeze() -> Freeze {
+    (Arc::new(OsProcessTable), Arc::new(SystemClock))
+}
+
+#[test]
+fn what_a_replaced_helper_left_frozen_is_let_go_also_when_the_new_one_does_not_start() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.left_frozen("a", 11);
+    let i = inputs(Os::Linux, &m.runner_dir("state"));
+    let system = Starts::new(&files(&m), false);
+    let freeze: Freeze = (m.table.clone(), Arc::new(m.clock.clone()));
+    let e = turn_on(
+        &files(&m),
+        &i,
+        &system,
+        None,
+        VERSION,
+        freeze,
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(e.contains("did not start"), "{e}");
+    assert_eq!(m.table.state_of(11), RunState::Running);
+    assert!(m.recorded().is_empty());
+}
+
+#[test]
+fn a_listener_that_cannot_be_let_go_does_not_keep_the_new_helper_from_starting() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.left_frozen("a", 11);
+    *m.table.refuse_resume.lock().unwrap() = true;
+    let i = inputs(Os::Linux, &m.runner_dir("state"));
+    let freeze = || -> Freeze { (m.table.clone(), Arc::new(m.clock.clone())) };
+    let dead = Starts::new(&files(&m), false);
+    let e = turn_on(
+        &files(&m),
+        &i,
+        &dead,
+        None,
+        VERSION,
+        freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("did not start") && e.contains("listener 11 stays frozen"),
+        "{e}"
+    );
+    let system = Starts::new(&files(&m), true);
+    assert_eq!(
+        turn_on(&files(&m), &i, &system, None, VERSION, freeze(), HANG),
+        Ok(true)
+    );
+    assert_eq!(m.recorded(), [11], "the new helper tries again");
+}
+
 #[test]
 fn turning_the_helper_on_installs_and_starts_it_once() {
     let dir = TempDir::new("helper-on");
     let files = HelperFiles::in_dir(dir.path());
     let i = inputs(Os::Linux, dir.path());
     let system = Starts::new(&files, true);
-    let first = turn_on(&files, &i, &system, None, VERSION, HANG).unwrap();
+    let first = turn_on(&files, &i, &system, None, VERSION, os_freeze(), HANG).unwrap();
     assert!(first, "it was started");
     let unit = lr_cli::os_service::plans::autostart_on(&i)
         .into_iter()
@@ -358,7 +418,7 @@ fn turning_the_helper_on_installs_and_starts_it_once() {
     assert!(points_at(&unit, &i));
     let again = Starts::new(&files, true);
     assert_eq!(
-        turn_on(&files, &i, &again, Some(&unit), VERSION, HANG),
+        turn_on(&files, &i, &again, Some(&unit), VERSION, os_freeze(), HANG),
         Ok(false),
         "it runs already"
     );
@@ -371,7 +431,16 @@ fn a_helper_that_does_not_start_is_an_error() {
     let files = HelperFiles::in_dir(dir.path());
     let i = inputs(Os::Linux, dir.path());
     let system = Starts::new(&files, false);
-    let e = turn_on(&files, &i, &system, None, VERSION, Duration::ZERO).unwrap_err();
+    let e = turn_on(
+        &files,
+        &i,
+        &system,
+        None,
+        VERSION,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
     assert!(e.contains("did not start"), "{e}");
 }
 
@@ -382,7 +451,7 @@ fn the_helper_of_another_installation_is_left_alone() {
     let i = inputs(Os::Linux, dir.path());
     let other = "[Service]\nExecStart=\"/opt/bin/localrunner\" \"unmanaged\" \"helper\" \"run\" \"--background\" \"--state-dir\" \"/elsewhere\"\n";
     let system = Starts::new(&files, true);
-    let e = turn_on(&files, &i, &system, Some(other), VERSION, HANG).unwrap_err();
+    let e = turn_on(&files, &i, &system, Some(other), VERSION, os_freeze(), HANG).unwrap_err();
     assert!(e.contains("another installation"), "{e}");
     assert!(system.done.lock().unwrap().is_empty());
 }

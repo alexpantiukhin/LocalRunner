@@ -293,6 +293,7 @@ fn raise_definition(
     system.apply(&Action::RaiseOpenFiles {
         path: definition.to_path_buf(),
         reload,
+        otherwise: Vec::new(),
     })
 }
 

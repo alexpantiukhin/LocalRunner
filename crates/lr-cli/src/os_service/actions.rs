@@ -341,7 +341,7 @@ impl System for OsSystem {
                 std::fs::copy(from, to).map(|_| ()).map_err(|e| io(to, e))
             }
             Action::ReplaceBinary { from, to } => replace_binary(from, to),
-            Action::RaiseOpenFiles { path, reload } => raise_open_files(self, path, reload),
+            Action::RaiseOpenFiles { path, reload, .. } => raise_open_files(self, path, reload),
             Action::RootOnly { path, dir } => super::trust::close_to(path, *dir, 0, 0),
             Action::RemoveFile(p) => match super::self_remove::remove_file(p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p, e)),

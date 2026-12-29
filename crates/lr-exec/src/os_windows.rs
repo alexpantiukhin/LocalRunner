@@ -8,7 +8,7 @@ use std::time::Duration;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadSuspendCount};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
-    STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    STATUS_THREAD_IS_TERMINATING, STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_AMD64;
@@ -205,12 +205,12 @@ fn checked(pid: u32, start: u64, status: i32) -> Result<(), ControlError> {
     }
 }
 
-fn threads(pid: u32) -> Vec<u32> {
+fn threads(pid: u32) -> Option<Vec<u32>> {
     let mut found = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return found;
+            return None;
         }
         let snapshot = Owned(snapshot);
         let mut entry: THREADENTRY32 = zeroed();
@@ -223,7 +223,7 @@ fn threads(pid: u32) -> Vec<u32> {
             more = Thread32Next(snapshot.0, &mut entry) != 0;
         }
     }
-    found
+    Some(found)
 }
 
 fn open_thread(id: u32, access: u32) -> Option<Owned> {
@@ -231,8 +231,22 @@ fn open_thread(id: u32, access: u32) -> Option<Owned> {
     (!handle.is_null()).then_some(Owned(handle))
 }
 
-fn suspend_count(thread: u32) -> Option<u32> {
-    let handle = open_thread(thread, THREAD_QUERY_LIMITED_INFORMATION)?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suspends {
+    Of(u32),
+    ThreadGone,
+    Unreadable,
+}
+
+fn suspends(thread: u32) -> Suspends {
+    let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread) };
+    if handle.is_null() {
+        return match unsafe { GetLastError() } {
+            ERROR_INVALID_PARAMETER => Suspends::ThreadGone,
+            _ => Suspends::Unreadable,
+        };
+    }
+    let handle = Owned(handle);
     let mut count = 0u32;
     let status = unsafe {
         NtQueryInformationThread(
@@ -243,18 +257,30 @@ fn suspend_count(thread: u32) -> Option<u32> {
             std::ptr::null_mut(),
         )
     };
-    (status >= 0).then_some(count)
+    match status {
+        STATUS_THREAD_IS_TERMINATING => Suspends::ThreadGone,
+        status if status >= 0 => Suspends::Of(count),
+        _ => Suspends::Unreadable,
+    }
 }
 
-fn suspend_counts(pid: u32) -> Vec<u32> {
-    threads(pid).into_iter().filter_map(suspend_count).collect()
+fn all_counts(threads: impl IntoIterator<Item = Suspends>) -> Option<Vec<u32>> {
+    let mut counts = Vec::new();
+    for thread in threads {
+        if let Suspends::Of(count) = thread {
+            counts.push(count);
+        }
+    }
+    Some(counts)
+}
+
+fn suspend_counts(pid: u32) -> Option<Vec<u32>> {
+    all_counts(threads(pid)?.into_iter().map(suspends)).filter(|counts| !counts.is_empty())
 }
 
 pub(crate) fn stopped(pid: u32) -> Option<bool> {
-    let counts = suspend_counts(pid);
-    let held = counts.iter().filter(|count| **count > 0).count();
-    match held {
-        _ if counts.is_empty() => None,
+    let counts = suspend_counts(pid)?;
+    match counts.iter().filter(|count| **count > 0).count() {
         0 => Some(false),
         held if held == counts.len() => Some(true),
         _ => None,
@@ -262,7 +288,7 @@ pub(crate) fn stopped(pid: u32) -> Option<bool> {
 }
 
 fn wait_until_stopped(pid: u32) {
-    for id in threads(pid) {
+    for id in threads(pid).unwrap_or_default() {
         if let Some(thread) = open_thread(id, THREAD_GET_CONTEXT) {
             unsafe {
                 let mut registers: Registers = zeroed();
@@ -282,30 +308,40 @@ pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
     Ok(())
 }
 
-pub(crate) fn resume(pid: u32, start: u64) -> Result<(), ControlError> {
-    let handle = open_started(pid, start, PROCESS_SUSPEND_RESUME)?;
-    if suspend_counts(pid).is_empty() {
-        return checked(pid, start, unsafe { NtResumeProcess(handle.0) });
-    }
+fn resume_all_threads(
+    mut counts: impl FnMut() -> Option<Vec<u32>>,
+    mut resume_once: impl FnMut() -> Result<(), ControlError>,
+) -> Result<(), ControlError> {
+    let runs = |counts: &[u32]| counts.iter().all(|count| *count == 0);
     for _ in 0..MOST_SUSPENDS {
-        let counts = suspend_counts(pid);
-        if counts.iter().all(|count| *count == 0) {
+        let Some(now) = counts() else {
+            return resume_once();
+        };
+        if runs(&now) {
             return Ok(());
         }
-        if counts.contains(&0) {
+        if now.contains(&0) {
             std::thread::sleep(OWN_SUSPEND);
-            if suspend_counts(pid).iter().all(|count| *count == 0) {
+            if counts().is_some_and(|now| runs(&now)) {
                 return Ok(());
             }
         }
-        checked(pid, start, unsafe { NtResumeProcess(handle.0) })?;
+        resume_once()?;
     }
-    match suspend_counts(pid).iter().all(|count| *count == 0) {
+    match counts().is_some_and(|now| runs(&now)) {
         true => Ok(()),
         false => Err(ControlError::Failed(format!(
-            "threads of process {pid} stay suspended after {MOST_SUSPENDS} resumes"
+            "its threads stay suspended after {MOST_SUSPENDS} resumes"
         ))),
     }
+}
+
+pub(crate) fn resume(pid: u32, start: u64) -> Result<(), ControlError> {
+    let handle = open_started(pid, start, PROCESS_SUSPEND_RESUME)?;
+    resume_all_threads(
+        || suspend_counts(pid),
+        || checked(pid, start, unsafe { NtResumeProcess(handle.0) }),
+    )
 }
 
 pub(crate) fn kill(pid: u32, start: u64) -> Result<(), ControlError> {
@@ -326,4 +362,41 @@ pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
     let mut len = name.len() as u32;
     let read = unsafe { QueryFullProcessImageNameW(handle.0, 0, name.as_mut_ptr(), &mut len) };
     (read != 0).then(|| std::ffi::OsString::from_wide(&name[..len as usize]).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{all_counts, resume_all_threads, ControlError, Suspends};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_thread_that_cannot_be_read_hides_the_counts_of_the_others() {
+        use Suspends::{Of, ThreadGone, Unreadable};
+        assert_eq!(all_counts([Of(0), ThreadGone, Of(2)]), Some(vec![0, 2]));
+        assert_eq!(all_counts([Of(0), Unreadable]), None);
+    }
+
+    #[test]
+    fn a_resume_succeeds_only_when_every_thread_is_seen_to_run() {
+        let resume = |counts: &[Option<Vec<u32>>]| {
+            let (reads, resumes) = (Cell::new(0), Cell::new(0));
+            let done = resume_all_threads(
+                || {
+                    let at = reads.replace(reads.get() + 1).min(counts.len() - 1);
+                    counts[at].clone()
+                },
+                || {
+                    resumes.set(resumes.get() + 1);
+                    Ok(())
+                },
+            );
+            (done, resumes.get())
+        };
+        assert_eq!(resume(&[Some(vec![0, 0])]), (Ok(()), 0));
+        assert_eq!(resume(&[Some(vec![1, 1]), Some(vec![0, 0])]), (Ok(()), 1));
+        assert_eq!(resume(&[None, Some(vec![0, 0])]), (Ok(()), 1));
+        let (done, resumes) = resume(&[None]);
+        assert!(matches!(done, Err(ControlError::Failed(_))), "{done:?}");
+        assert_eq!(resumes, 1);
+    }
 }

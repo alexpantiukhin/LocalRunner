@@ -312,7 +312,7 @@ impl Freezer {
                 Some(event)
             }
             Err(ControlError::Gone) => None,
-            Err(ControlError::Failed(error)) => {
+            Err(ControlError::Failed(error) | ControlError::MaybeSuspended(error)) => {
                 let event = Event::Failed {
                     runner: held.runner.clone(),
                     pid,

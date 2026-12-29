@@ -76,6 +76,7 @@ impl HelperHost for OsHelper {
             &OsSystem,
             definition.as_deref(),
             version,
+            (Arc::new(OsProcessTable), Arc::new(SystemClock)),
             WITHIN,
         )
         .map_err(|e| match inputs.os {
@@ -197,6 +198,7 @@ pub fn turn_on(
     system: &dyn System,
     definition: Option<&str>,
     version: &str,
+    _freeze: (Arc<dyn ProcessTable>, Arc<dyn Clock>),
     within: Duration,
 ) -> Result<bool, String> {
     if let Some(definition) = definition {

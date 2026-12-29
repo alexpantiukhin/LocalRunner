@@ -229,6 +229,7 @@ pub(crate) struct Table {
     on_suspend: Mutex<Option<Hook>>,
     pub(crate) refuse_resume: Mutex<bool>,
     refuse_suspend: Mutex<bool>,
+    unsure_suspend: Mutex<bool>,
     unknown: Mutex<bool>,
     calls: Mutex<Vec<String>>,
 }
@@ -311,7 +312,11 @@ impl ProcessTable for Table {
         if *self.refuse_suspend.lock().unwrap() {
             return Err(ControlError::Failed("access denied".into()));
         }
-        self.change("suspend", pid, start, RunState::Suspended)
+        self.change("suspend", pid, start, RunState::Suspended)?;
+        match *self.unsure_suspend.lock().unwrap() {
+            true => Err(ControlError::MaybeSuspended("no state to read".into())),
+            false => Ok(()),
+        }
     }
 
     fn resume(&self, pid: u32, start: u64) -> Result<(), ControlError> {
@@ -555,6 +560,27 @@ fn a_listener_that_does_not_resume_stays_recorded_and_is_tried_again() {
     assert_eq!(m.recorded(), [11]);
     *m.table.refuse_resume.lock().unwrap() = false;
     assert_eq!(resumed(&f.apply(&[])), [11]);
+    assert!(!m.record().exists());
+}
+
+#[test]
+fn a_listener_that_may_have_stopped_and_is_not_let_go_stays_recorded() {
+    let m = Machine::new();
+    let a = m.runner("a", 11);
+    *m.table.unsure_suspend.lock().unwrap() = true;
+    *m.table.unknown.lock().unwrap() = true;
+    *m.table.refuse_resume.lock().unwrap() = true;
+    let mut f = m.freezer();
+    let events = f.apply(&[a]);
+    assert!(
+        matches!(events[..], [Event::Failed { pid: 11, .. }]),
+        "{events:?}"
+    );
+    assert_eq!(m.recorded(), [11]);
+    *m.table.unknown.lock().unwrap() = false;
+    *m.table.refuse_resume.lock().unwrap() = false;
+    assert_eq!(resumed(&f.apply(&[])), [11]);
+    assert_eq!(m.table.state_of(11), RunState::Running);
     assert!(!m.record().exists());
 }
 

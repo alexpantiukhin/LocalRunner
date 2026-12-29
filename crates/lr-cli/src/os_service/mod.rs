@@ -387,12 +387,15 @@ pub enum Action {
     },
     /// Raises the soft open-file limit of an installed service definition (a systemd unit or a
     /// `.plist`, see [`plans::with_open_files`]) and carries out `reload` when that changed the
-    /// file. A missing file is fine.
+    /// file, or else `otherwise`. A missing file is fine. When `reload` fails the file gets its old
+    /// text back, so that the next try carries it out again.
     RaiseOpenFiles {
         /// The definition.
         path: PathBuf,
         /// What makes the service manager read the new definition.
         reload: Vec<Action>,
+        /// What is done when the definition needs no change.
+        otherwise: Vec<Action>,
     },
     /// Creates the macOS service account and group when missing.
     EnsureMacAccount {

@@ -535,6 +535,7 @@ fn raise_open_files(os: Os, service: &str, reload: Vec<Action>) -> Action {
     Action::RaiseOpenFiles {
         path: system_definition(os, service),
         reload,
+        otherwise: Vec::new(),
     }
 }
 

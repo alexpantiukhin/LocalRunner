@@ -504,6 +504,11 @@ pub trait Roles: Send + Sync {
     async fn unreadable_brokers(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The runners of `names` that surely run no job, read just now, see
+    /// [`super::upgrade_jobs::Activity::idle`].
+    async fn idle_runners(&self, _names: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// The runners that joined the broker of this machine and are not allowed to work from
     /// another one, see [`super::upgrade_pool::joined_runners`].
     async fn joined_runners(&self) -> Vec<String> {
@@ -764,6 +769,10 @@ impl Roles for IpcRoles<'_> {
 
     async fn unreadable_brokers(&self) -> Vec<String> {
         super::upgrade_jobs::activity(self.layout).await.unreadable
+    }
+
+    async fn idle_runners(&self, names: &[String]) -> Vec<String> {
+        super::upgrade_jobs::activity(self.layout).await.idle(names)
     }
 
     async fn hub_orders(&self) -> Option<usize> {

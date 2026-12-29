@@ -367,6 +367,17 @@ impl Roles for FakeRoles {
         self.unreadable.lock().unwrap().clone()
     }
 
+    async fn idle_runners(&self, names: &[String]) -> Vec<String> {
+        let listed = self.listed.lock().unwrap().clone();
+        let seen = lr_cli::commands::upgrade_jobs::Activity {
+            listing: listed.is_some(),
+            running_jobs: listed.unwrap_or_default(),
+            unreadable: self.unreadable.lock().unwrap().clone(),
+            ..Default::default()
+        };
+        seen.idle(names)
+    }
+
     async fn joined_runners(&self) -> Vec<String> {
         self.joined.lock().unwrap().clone()
     }

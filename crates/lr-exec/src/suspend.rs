@@ -37,13 +37,16 @@ pub enum ControlError {
     Gone,
     /// The OS refused; the reason.
     Failed(String),
+    /// Only from [`suspend_process`]: the process may stay suspended, since neither its stop nor
+    /// its resume could be confirmed; the reason.
+    MaybeSuspended(String),
 }
 
 impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlError::Gone => f.write_str("the process is gone"),
-            ControlError::Failed(why) => f.write_str(why),
+            ControlError::Failed(why) | ControlError::MaybeSuspended(why) => f.write_str(why),
         }
     }
 }
@@ -88,7 +91,8 @@ pub fn run_state(pid: u32, start: u64) -> RunState {
 
 /// Suspends the process `pid` started at `start`, not its children, and returns when it has
 /// stopped; a process that is suspended already stays as it is, so one [`resume_process`] undoes
-/// any number of calls. After an error the process is not left suspended by this call.
+/// any number of calls. After an error the process is not left suspended by this call, except after
+/// [`ControlError::MaybeSuspended`].
 pub fn suspend_process(pid: u32, start: u64) -> Result<(), ControlError> {
     not_this_process(pid)?;
     os::suspend(pid, start)

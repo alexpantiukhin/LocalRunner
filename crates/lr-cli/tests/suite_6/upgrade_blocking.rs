@@ -1,6 +1,8 @@
+use crate::common::fake_roles::with_runner;
+use crate::common::TempDir;
 use lr_cli::commands::down_cmd::outcome_text;
 use lr_cli::commands::upgrade_jobs::{
-    activity_from_runners, own, Activity, ReportedJob, RunningJob, WaitProgress,
+    activity, activity_from_runners, own, Activity, ReportedJob, RunningJob, WaitProgress,
 };
 use lr_core::{JobState, Timestamp};
 use lr_proto::{JobSummary, ReasonCode};
@@ -88,6 +90,44 @@ fn without_a_hub_the_running_jobs_are_read_from_the_runners() {
     let (mine, elsewhere) = seen.split(&local());
     assert_eq!((mine.len(), elsewhere.len()), (1, 0));
     assert!(!activity_from_runners(&[("r1".to_string(), None)], Timestamp(0)).busy());
+}
+
+#[test]
+fn a_runner_is_idle_only_when_it_or_its_broker_said_so() {
+    let names = ["r1", "r2", "r3"].map(String::from);
+    let seen = activity_from_runners(
+        &[
+            ("r1".to_string(), Some(reported("j7", None, None, None))),
+            ("r2".to_string(), None),
+        ],
+        Timestamp(0),
+    );
+    assert_eq!(seen.idle(&names), ["r2"], "r3 did not answer");
+    let of_brokers = Activity {
+        running_jobs: vec![job("j1", "local:r1")],
+        listing: true,
+        ..Activity::default()
+    };
+    assert_eq!(of_brokers.idle(&names), ["r2", "r3"]);
+    let unread = Activity {
+        unreadable: vec!["broker vps is unreachable".into()],
+        ..of_brokers.clone()
+    };
+    assert!(unread.idle(&names).is_empty());
+    let unlisted = Activity {
+        listing: false,
+        ..of_brokers
+    };
+    assert!(unlisted.idle(&names).is_empty());
+}
+
+#[tokio::test]
+async fn a_silent_runner_of_a_node_without_a_hub_is_not_taken_for_idle() {
+    let dir = TempDir::new("silent-runner");
+    let layout = with_runner(&dir);
+    let seen = activity(&layout).await;
+    assert!(seen.listing && !seen.busy(), "{seen:?}");
+    assert!(seen.idle(&["r1".to_string()]).is_empty(), "{seen:?}");
 }
 
 fn reported(

@@ -348,6 +348,16 @@ fn signalled(pid: u32, start: u64, signal: libc::c_int) -> Result<(), ControlErr
     }
 }
 
+fn not_stopped(pid: u32, resumed: Result<(), ControlError>) -> ControlError {
+    match resumed {
+        Err(e) => e,
+        Ok(()) => ControlError::Failed(format!(
+            "process {pid} did not stop within {} s",
+            STOP_LIMIT.as_secs()
+        )),
+    }
+}
+
 pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
     signalled(pid, start, libc::SIGSTOP)?;
     let since = Instant::now();
@@ -361,11 +371,7 @@ pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
             return Ok(());
         }
         if since.elapsed() > STOP_LIMIT {
-            signalled(pid, start, libc::SIGCONT)?;
-            return Err(ControlError::Failed(format!(
-                "process {pid} did not stop within {} s",
-                STOP_LIMIT.as_secs()
-            )));
+            return Err(not_stopped(pid, signalled(pid, start, libc::SIGCONT)));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -385,4 +391,20 @@ pub(crate) fn stopped(pid: u32) -> Option<bool> {
 
 pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
     imp::exe(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{not_stopped, ControlError};
+
+    #[test]
+    fn a_stop_that_could_not_be_undone_is_told_apart() {
+        let failed = |why: &str| ControlError::Failed(why.into());
+        assert!(matches!(not_stopped(7, Ok(())), ControlError::Failed(_)));
+        assert_eq!(not_stopped(7, Err(ControlError::Gone)), ControlError::Gone);
+        assert!(matches!(
+            not_stopped(7, Err(failed("denied"))),
+            ControlError::MaybeSuspended(why) if why.contains("denied")
+        ));
+    }
 }
