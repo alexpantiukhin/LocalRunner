@@ -151,6 +151,10 @@ async fn queue_page_lists_jobs_with_project_source_label() {
         "an inline icon, so the browser asks for no /favicon.ico"
     );
 
+    assert!(
+        page.contains("data-tab=\"profiles\"") && page.contains("id=\"tab-profiles\""),
+        "the live page has the profiles tab"
+    );
     let row = page.find("data-job=\"j-queued\"").expect("queued row");
     let row = &page[row..row + page[row..].find("</tr>").unwrap()];
     assert!(row.contains("<td data-col=\"project\">alpha</td>"), "{row}");

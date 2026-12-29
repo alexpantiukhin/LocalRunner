@@ -4060,3 +4060,128 @@ fn the_reset_buttons_are_inside_the_filter_menu_of_a_phone() {
         assert!(menu.contains(&at), "{id}");
     }
 }
+
+const PROFILES: &str = r#"
+  var cell = function (value, repo, hub) { return { value: value, repo: repo, hub: hub }; };
+  var profiles = function (name) {
+    return {
+      projects: [{ project: "o/r", root: "/r" }], project: "o/r", root: "/r", file: "r.toml", orphans: [], error: null,
+      rows: [{ name: name, runs: "command", timeout_s: cell(600, 600, false), mem_mb: cell(8000, 4000, true),
+        cpu: cell(2, 2, false), disk_mb: cell(null, null, false), zones: ["local"], tags: [], args: [],
+        steps: ["run: cargo build"], error: null, fits: { ok: true, runners: ["home/box-1"], reason: null } }]
+    };
+  };
+  var press = function (key) { handlers["doc:keydown"]({ key: key, target: { tagName: "BODY" }, preventDefault: function () {} }); };
+  var open = async function (name) {
+    routes["/api/profiles"] = { body: profiles(name) };
+    sources[0].onopen(); await tick();
+    press("g"); press("p"); await tick();
+  };
+  var cells = function () { return $("pf-body").children[0].children; };
+  var type = function (column, value, key) {
+    cells()[column].fire("click");
+    var input = cells()[column].children[0];
+    input.value = value;
+    input.fire("keydown", { key: key });
+    return input.tagName;
+  };
+"#;
+
+fn profiles(test: &str, scenario: &str) -> Value {
+    run(&format!("{PROFILES}{scenario}"), test)
+}
+
+#[test]
+fn profiles_tab_renders_hub_and_repo_values() {
+    let out = profiles(
+        "profiles_tab_renders_hub_and_repo_values",
+        r#"
+  await open("build");
+  out.row = cells().map(function (td) { return td.text(); });
+  cells()[0].children[0].fire("click");
+  out.card = { hidden: $("node-card").hidden, text: $("node-card-fields").text() };
+"#,
+    );
+    assert_eq!(out["row"][0], "build", "{out}");
+    assert_eq!(out["row"][2], "8000 hub (4000) ×");
+    assert_eq!(out["row"][3], "2");
+    assert_eq!(out["row"][5], "-");
+    assert_eq!(out["row"][8], "home/box-1");
+    assert_eq!(out["card"]["hidden"], false);
+    let card = out["card"]["text"].as_str().unwrap();
+    assert!(card.contains("run: cargo build"), "{card}");
+}
+
+#[test]
+fn enter_posts_the_value_and_reset_posts_null() {
+    let out = profiles(
+        "enter_posts_the_value_and_reset_posts_null",
+        r#"
+  await open("build");
+  out.tag = type(3, "4", "Enter"); await tick();
+  cells()[2].children[cells()[2].children.length - 1].fire("click"); await tick();
+  out.posts = posts;
+"#,
+    );
+    assert_eq!(out["tag"], "INPUT", "{out}");
+    assert_eq!(
+        out["posts"],
+        serde_json::json!([
+            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "cpu", "value": 4}},
+            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "mem_mb", "value": null}},
+        ])
+    );
+}
+
+#[test]
+fn esc_posts_nothing() {
+    let out = profiles(
+        "esc_posts_nothing",
+        r#"
+  await open("build");
+  type(3, "4", "Escape"); await tick();
+  out.after = cells()[3].text();
+  out.posts = posts.length;
+"#,
+    );
+    assert_eq!(out["after"], "2", "{out}");
+    assert_eq!(out["posts"], 0);
+}
+
+#[test]
+fn profile_name_with_markup_is_text() {
+    let out = profiles(
+        "profile_name_with_markup_is_text",
+        r#"
+  await open("<img src=x>");
+  var button = cells()[0].children[0];
+  out.name = { text: button.textContent, children: button.children.length };
+"#,
+    );
+    assert_eq!(out["name"]["text"], "<img src=x>", "{out}");
+    assert_eq!(out["name"]["children"], 0);
+}
+
+#[test]
+fn job_card_names_hub_values() {
+    let mut snap: Value = serde_json::from_str(&running(
+        StepState::Running,
+        StepState::Queued,
+        JobState::Running,
+    ))
+    .unwrap();
+    snap["jobs"][0]["needs"] =
+        serde_json::json!([{"label": "hub values", "value": "mem_mb", "tone": "plain"}]);
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &snap.to_string(),
+        r#"
+  sources[0].onopen(); await tick();
+  $("queue-body").children[0].fire("click"); await tick();
+  out.card = $("card-fields").text();
+"#,
+        "job_card_names_hub_values",
+    );
+    let card = out["card"].as_str().unwrap();
+    assert!(card.contains("hub valuesmem_mb"), "{card}");
+}

@@ -307,3 +307,11 @@ fn a_wrapped_link_in_a_card_starts_at_the_left() {
     let rule = &rule[..rule.find('}').unwrap()];
     assert!(rule.contains("text-align: left"), "{rule}");
 }
+
+#[test]
+fn snapshot_has_no_profiles_tab() {
+    let html = render_snapshot(&common::snapshot(), &[]);
+    assert!(html.contains("data-tab=\"nodes\""));
+    assert!(!html.contains("data-tab=\"profiles\""));
+    assert!(!html.contains("id=\"tab-profiles\""));
+}
