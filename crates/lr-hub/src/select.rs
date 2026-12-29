@@ -466,11 +466,13 @@ impl Choice {
             .first()
             .filter(|_| refused.len() == answers.len() && refused.len() > 1)
         {
-            let mut lines: Vec<String> = pooled
+            let no_runner = ReasonCode::Rejected(RejectReason::NoMatchingRunner);
+            let mut lines: Vec<String> = refused
                 .iter()
-                .map(|(n, _, d)| format!("broker {n}: {d}"))
+                .filter(|(_, c, _)| **c != no_runner)
+                .map(|(n, _, d)| format!("broker {n}: {}", d.replace('\n', " ")))
                 .collect();
-            match refused.len() - pooled.len() {
+            match refused.len() - lines.len() {
                 0 => {}
                 1 => lines.push("1 other broker has no runner for it".into()),
                 k => lines.push(format!("{k} other brokers have no runner for it")),

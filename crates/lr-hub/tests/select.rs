@@ -1133,3 +1133,50 @@ async fn an_order_above_the_pool_is_refused_in_one_short_line_per_broker_that_co
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_mixed_refusal_keeps_the_reason_of_every_broker_that_has_a_suitable_runner() {
+    let memory = ReasonCode::Rejected(RejectReason::PoolMemory);
+    let quota = ReasonCode::Rejected(RejectReason::Quota);
+    let mut rig = Rig::new();
+    let names = ["big", "capped", "other"];
+    rig.policy.brokers.order = names.iter().map(|n| n.to_string()).collect();
+    for name in names {
+        rig.join(name).await;
+    }
+    let big = rig.broker(
+        "big",
+        Zone::Lan,
+        Script::linux(Zone::Lan)
+            .refuses_the_probe(memory.clone(), "needs 9000 MB, the pool maximum is 4096"),
+    );
+    let capped = rig.broker(
+        "capped",
+        Zone::Lan,
+        Script::linux(Zone::Lan).refuses_the_probe(quota, "the quota of group dev is 2048 MB"),
+    );
+    let other = rig.broker(
+        "other",
+        Zone::Lan,
+        Script::linux(Zone::Lan)
+            .refuses_the_probe(no_runner(), "unmanaged-1: this runner is unmanaged"),
+    );
+    rig.start();
+    wait_connected(&[&big, &capped, &other]).await;
+    let cli = rig.cli().await;
+    let mut req = submit("remote", Some("linux"));
+    req.wait = true;
+    cli.submit(req).await;
+    match cli.reply().await {
+        CliReply::Rejected { code, detail } => {
+            assert_eq!(code, memory);
+            assert_eq!(
+                detail,
+                "broker big: needs 9000 MB, the pool maximum is 4096\n\
+                 broker capped: the quota of group dev is 2048 MB\n\
+                 1 other broker has no runner for it"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
