@@ -58,7 +58,12 @@ impl Activity {
             let mut runners = self.running_jobs.iter().filter_map(|j| j.runner.as_deref());
             runners.any(|r| is_own_name(r, name))
         };
-        names.iter().filter(|n| !works(n)).cloned().collect()
+        let answered = |name: &String| self.answered.as_ref().is_none_or(|a| a.contains(name));
+        names
+            .iter()
+            .filter(|name| answered(name) && !works(name))
+            .cloned()
+            .collect()
     }
 
     /// What `upgrade --cancel` does to the jobs, each as a full list: the running jobs of the
