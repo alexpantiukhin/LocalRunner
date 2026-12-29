@@ -698,7 +698,13 @@ fn the_script_keeps_the_old_file_when_the_new_one_is_another_version_or_cut() {
     assert_eq!(names_in(dir.path()), ["localrunner"]);
 }
 
-fn judged(node: &Node, hook_uid: u32, copy_uid: u32, text: &str, rights: bool) -> Option<OwnersCopy> {
+fn judged(
+    node: &Node,
+    hook_uid: u32,
+    copy_uid: u32,
+    text: &str,
+    rights: bool,
+) -> Option<OwnersCopy> {
     node.put("/srv/a/hooks/job-started.sh", hook_uid, "");
     node.put(CI_BIN, copy_uid, text);
     owners_copy(
@@ -713,7 +719,10 @@ fn judged(node: &Node, hook_uid: u32, copy_uid: u32, text: &str, rights: bool) -
 #[test]
 fn an_identical_copy_of_the_hooks_owner_is_not_run() {
     let node = Node::new();
-    assert_eq!(judged(&node, CI, CI, OLD, true), Some(OwnersCopy::Identical));
+    assert_eq!(
+        judged(&node, CI, CI, OLD, true),
+        Some(OwnersCopy::Identical)
+    );
     assert!(node.ran.lock().unwrap().is_empty());
 }
 

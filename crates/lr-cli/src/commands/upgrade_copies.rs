@@ -5,9 +5,9 @@
 
 use super::rights::Need;
 use super::upgrade_cmd::parse_version;
-use crate::doctor::OwnersCopy;
 use super::upgrade_hooks::{refresh_one, Registration, Registrations};
 use crate::config_edit::command_words;
+use crate::doctor::OwnersCopy;
 use crate::os_service::Os;
 use crate::render::Level;
 use crate::unmanaged_hooks::{hook_binaries, review_hooks, same_binary, HookFlags, HookState};
