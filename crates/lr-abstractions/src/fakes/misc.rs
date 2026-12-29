@@ -355,9 +355,8 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     }
 
     /// Makes `profiles` answer `page` and accepts edits.
-    pub fn with_profiles(self, page: serde_json::Value) -> FakeDataSource<S, E, F> {
+    pub fn set_profiles(&self, page: serde_json::Value) {
         self.feed.lock().unwrap().profiles = Some(page);
-        self
     }
 
     /// The projects asked for through `profiles`, in order.

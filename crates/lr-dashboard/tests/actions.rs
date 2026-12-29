@@ -85,7 +85,8 @@ async fn log_answer_is_a_bounded_tail() {
 }
 
 async fn profile_post(csrf_given: bool, body: serde_json::Value) -> (StatusCode, Vec<ProfileEdit>) {
-    let source = common::source().with_profiles(serde_json::json!({"rows": []}));
+    let source = common::source();
+    source.set_profiles(serde_json::json!({"rows": []}));
     let dash = dashboard(source.clone());
     let router = dash.router(common::http::PORT);
     let (cookie, csrf) = login(&router, dash.launch_token()).await;
@@ -141,7 +142,8 @@ async fn a_profile_post_reaches_the_source() {
 
 #[tokio::test]
 async fn profiles_are_served_for_the_asked_project() {
-    let source = common::source().with_profiles(serde_json::json!({"project": "o/r"}));
+    let source = common::source();
+    source.set_profiles(serde_json::json!({"project": "o/r"}));
     let dash = dashboard(source.clone());
     let router = dash.router(common::http::PORT);
     let (cookie, _) = login(&router, dash.launch_token()).await;
