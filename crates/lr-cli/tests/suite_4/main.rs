@@ -1,6 +1,6 @@
+mod command_paths;
 #[path = "../common/mod.rs"]
 mod common;
-mod command_paths;
 mod dashboard_parallel;
 mod dry_run_output;
 
