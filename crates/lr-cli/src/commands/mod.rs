@@ -930,6 +930,9 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
                 "profile check: checking the profiles against the runners"
             }
             ProfileAction::Show { .. } => "profile show: reading the profile",
+            ProfileAction::List { .. } => "profile list: reading the profiles",
+            ProfileAction::Set { .. } => "profile set: writing the hub values",
+            ProfileAction::Unset { .. } => "profile unset: writing the hub values",
         },
         Command::Doctor { .. } => "doctor: checking this node",
     })

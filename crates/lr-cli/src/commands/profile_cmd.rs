@@ -418,7 +418,11 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             profile,
             file,
             json,
+            ..
         } => show(&profile, file.as_deref(), json),
+        ProfileAction::List { .. } | ProfileAction::Set { .. } | ProfileAction::Unset { .. } => {
+            Err("not implemented".into())
+        }
         ProfileAction::Check {
             profile,
             label,
@@ -433,6 +437,7 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             json,
             verbose,
             strict,
+            ..
         } => {
             let shape = Shape {
                 declared: BTreeSet::new(),

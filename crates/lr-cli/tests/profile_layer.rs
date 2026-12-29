@@ -1,0 +1,198 @@
+use lr_cli::commands::{args::ProfileAction, Cli, Command};
+use lr_cli::layer_store::{layer_of, orphans, set_values, unset_values};
+use lr_cli::needs_rows::needs_rows;
+use lr_cli::profiles_view::{rows, text, Cell};
+use lr_core::{parse_profile_file, ResourceLayer};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const PROFILES: &str = r#"
+[profile.build]
+zones = ["local"]
+command = "cargo build"
+timeout_s = 600
+mem_mb = 8192
+cpu = 4
+tags = ["cargo"]
+
+[profile.gate]
+zones = ["local"]
+steps = [
+  { name = "a", command = "a", timeout_s = 10 },
+  { name = "b", command = "b", timeout_s = 20 },
+]
+"#;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("lr-layer-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Dir(dir)
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        std::fs::create_dir_all(&self.0).unwrap();
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mem(value: u64) -> ResourceLayer {
+    ResourceLayer {
+        mem_mb: Some(value),
+        ..ResourceLayer::default()
+    }
+}
+
+#[test]
+fn set_creates_the_file_of_the_project_and_adds_to_it() {
+    let dir = Dir::new();
+    let path = set_values(&dir.0, "acme/app", "build", &mem(4096)).unwrap();
+    assert_eq!(path.file_name().unwrap(), "acme-app.toml");
+    let cpu = ResourceLayer {
+        cpu: Some(2),
+        ..ResourceLayer::default()
+    };
+    assert_eq!(set_values(&dir.0, "acme/app", "build", &cpu).unwrap(), path);
+    let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
+    assert_eq!(layer.profiles["build"].mem_mb, Some(4096));
+    assert_eq!(layer.profiles["build"].cpu, Some(2));
+}
+
+#[test]
+fn another_project_with_the_same_file_name_gets_its_own_file() {
+    let dir = Dir::new();
+    set_values(&dir.0, "acme/app", "build", &mem(1)).unwrap();
+    let other = set_values(&dir.0, "acme-app", "build", &mem(2)).unwrap();
+    assert_eq!(other.file_name().unwrap(), "acme-app-2.toml");
+}
+
+#[test]
+fn unset_returns_the_repository_value() {
+    let dir = Dir::new();
+    set_values(&dir.0, "acme/app", "build", &mem(4096)).unwrap();
+    unset_values(&dir.0, "acme/app", "build", &["mem_mb".to_string()]).unwrap();
+    let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
+    assert!(layer.profiles.is_empty(), "{layer:?}");
+}
+
+#[test]
+fn set_keeps_the_comments_of_the_file() {
+    let dir = Dir::new();
+    dir.put(
+        "mine.toml",
+        "# my laptop\nproject = \"acme/app\"\n\n[profile.build]\nmem_mb = 1 # low\n",
+    );
+    let path = set_values(&dir.0, "acme/app", "build", &mem(2)).unwrap();
+    assert_eq!(path, dir.0.join("mine.toml"));
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(
+        text.contains("# my laptop") && text.contains("mem_mb = 2 # low"),
+        "{text}"
+    );
+}
+
+#[test]
+fn set_refuses_a_conflicted_file_and_leaves_it() {
+    let dir = Dir::new();
+    let text = "project = \"acme/app\"\n<<<<<<< HEAD\n=======\n>>>>>>> b\n";
+    dir.put("a.toml", text);
+    let err = set_values(&dir.0, "acme/app", "build", &mem(2)).unwrap_err();
+    assert!(
+        err.contains("merge conflict") && err.contains("a.toml"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(dir.0.join("a.toml")).unwrap(), text);
+}
+
+#[test]
+fn rows_carry_the_repository_and_the_hub_values() {
+    let file = parse_profile_file(PROFILES).unwrap();
+    let dir = Dir::new();
+    set_values(&dir.0, "acme/app", "build", &mem(4096)).unwrap();
+    let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
+    let table = rows(&file, Some(&layer));
+    assert_eq!(table[0].name, "build");
+    assert_eq!(table[0].runs, "command");
+    assert_eq!(
+        table[0].mem_mb,
+        Cell {
+            value: Some(4096),
+            repo: Some(8192),
+            hub: true
+        }
+    );
+    assert_eq!(
+        table[0].cpu,
+        Cell {
+            value: Some(4),
+            repo: Some(4),
+            hub: false
+        }
+    );
+    assert_eq!(table[1].runs, "2 steps");
+    assert_eq!(table[1].timeout_s.value, Some(30));
+    assert_eq!(table[1].mem_mb.value, None);
+    let shown = text(&table);
+    assert!(shown.contains("4096 hub (8192)"), "{shown}");
+}
+
+#[test]
+fn an_entry_without_a_profile_is_an_orphan() {
+    let dir = Dir::new();
+    set_values(&dir.0, "acme/app", "gone", &mem(1)).unwrap();
+    let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
+    assert_eq!(orphans(&layer, &["build".to_string()]), ["gone"]);
+}
+
+#[test]
+fn set_and_unset_parse() {
+    use clap::Parser;
+    let parsed = Cli::try_parse_from([
+        "localrunner",
+        "profile",
+        "set",
+        "build",
+        "--mem",
+        "6g",
+        "--timeout",
+        "90",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed.command,
+        Command::Profile {
+            action: ProfileAction::Set {
+                mem: Some(6144),
+                timeout: Some(90),
+                ..
+            }
+        }
+    ));
+    assert!(Cli::try_parse_from(["localrunner", "profile", "unset", "build", "tags"]).is_err());
+}
+
+#[test]
+fn the_job_rows_name_the_hub_values() {
+    let file = parse_profile_file(PROFILES).unwrap();
+    let mut requirements = lr_core::Requirements::from_profile(&file.profiles[0], None).unwrap();
+    requirements.hub_values = vec!["mem_mb".into(), "cpu".into()];
+    let rows = needs_rows(&lr_proto::JobNeeds {
+        requirements,
+        args: Default::default(),
+        bound_args: Vec::new(),
+        zones_default: true,
+    });
+    assert!(rows
+        .iter()
+        .any(|r| r.label == "hub values" && r.value == "mem_mb, cpu"));
+}
