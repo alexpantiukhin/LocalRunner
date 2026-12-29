@@ -329,16 +329,19 @@ fn the_windows_job_environment_has_the_processor_architecture_of_the_machine() {
 }
 
 #[cfg(windows)]
+const WINDOWS_VARIABLES: [&str; 5] = [
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+];
+
+#[cfg(windows)]
 #[tokio::test]
-async fn windows_system_variables_reach_the_step_from_the_runner_environment() {
-    let names = [
-        "SystemRoot",
-        "windir",
-        "ComSpec",
-        "PATHEXT",
-        "PROCESSOR_ARCHITECTURE",
-    ];
-    let steps = names
+#[ignore = "started by the tests below as a runner with an environment of their choice"]
+async fn a_job_that_shows_the_windows_variables() {
+    let steps = WINDOWS_VARIABLES
         .iter()
         .map(|n| step(&n.to_lowercase(), &show(n), 30))
         .collect();
@@ -346,14 +349,53 @@ async fn windows_system_variables_reach_the_step_from_the_runner_environment() {
     assert!(spec
         .env
         .iter()
-        .all(|(k, _)| !names.iter().any(|n| k.eq_ignore_ascii_case(n))));
+        .all(|(k, _)| !WINDOWS_VARIABLES.iter().any(|n| k.eq_ignore_ascii_case(n))));
     let (outcome, events) = run(spec).await;
     assert_eq!(outcome.state, JobState::Passed);
-    let text = text(&events);
-    for n in names {
+    println!("{}", text(&events));
+}
+
+#[cfg(windows)]
+fn shown_by_a_runner_with(architecture: Option<&str>) -> String {
+    let mut runner = std::process::Command::new(std::env::current_exe().unwrap());
+    runner.args([
+        "--exact",
+        "a_job_that_shows_the_windows_variables",
+        "--ignored",
+        "--nocapture",
+    ]);
+    match architecture {
+        Some(value) => runner.env("PROCESSOR_ARCHITECTURE", value),
+        None => runner.env_remove("PROCESSOR_ARCHITECTURE"),
+    };
+    let out = runner.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    text
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_system_variables_reach_the_step_from_the_runner_environment() {
+    let text = shown_by_a_runner_with(Some("arch-of-the-runner"));
+    assert!(text.contains("[arch-of-the-runner]"), "{text}");
+    for n in &WINDOWS_VARIABLES[..4] {
         let value = std::env::var(n).expect("set on Windows");
         assert!(text.contains(&format!("[{value}]")), "{n}: {text}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_runner_without_the_processor_architecture_gives_the_job_that_of_the_machine() {
+    let machine = match std::env::consts::ARCH {
+        "x86_64" => "[AMD64]",
+        "aarch64" => "[ARM64]",
+        other => panic!("no Windows build for {other}"),
+    };
+    let text = shown_by_a_runner_with(None);
+    assert!(text.contains(machine), "{text}");
 }
 
 #[tokio::test]
