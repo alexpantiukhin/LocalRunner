@@ -317,10 +317,27 @@ async fn environment_is_only_the_job_env_and_cache_vars_reach_the_step() {
     assert!(text.contains("[cache-dir-1]"), "{text}");
 }
 
+#[test]
+fn the_windows_job_environment_has_the_processor_architecture_of_the_machine() {
+    let parent = |n: &str| (n == "PROCESSOR_ARCHITECTURE").then(|| "AMD64".to_string());
+    assert_eq!(
+        lr_exec::windows_env(&[], parent),
+        vec![("PROCESSOR_ARCHITECTURE".to_string(), "AMD64".to_string())]
+    );
+    let given = [("processor_architecture".to_string(), "ARM64".to_string())];
+    assert!(lr_exec::windows_env(&given, parent).is_empty());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_system_variables_reach_the_step_from_the_runner_environment() {
-    let names = ["SystemRoot", "windir", "ComSpec", "PATHEXT"];
+    let names = [
+        "SystemRoot",
+        "windir",
+        "ComSpec",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+    ];
     let steps = names
         .iter()
         .map(|n| step(&n.to_lowercase(), &show(n), 30))
