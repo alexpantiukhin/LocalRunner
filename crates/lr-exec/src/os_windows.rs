@@ -192,16 +192,18 @@ fn open_started(pid: u32, start: u64, access: u32) -> Result<Owned, ControlError
     }
 }
 
-fn checked(pid: u32, start: u64, status: i32) -> Result<(), ControlError> {
-    if status >= 0 {
-        return Ok(());
-    }
+fn gone_or(pid: u32, start: u64, why: &str) -> ControlError {
     match probe(pid) {
-        Probe::Alive(now) if now == start => {
-            Err(ControlError::Failed(format!("NTSTATUS {status:#010x}")))
-        }
-        Probe::Unreadable => Err(ControlError::Failed(format!("NTSTATUS {status:#010x}"))),
-        _ => Err(ControlError::Gone),
+        Probe::Alive(now) if now != start => ControlError::Gone,
+        Probe::Gone => ControlError::Gone,
+        _ => ControlError::Failed(why.into()),
+    }
+}
+
+fn checked(pid: u32, start: u64, status: i32) -> Result<(), ControlError> {
+    match status >= 0 {
+        true => Ok(()),
+        false => Err(gone_or(pid, start, &format!("NTSTATUS {status:#010x}"))),
     }
 }
 
@@ -267,8 +269,10 @@ fn suspends(thread: u32) -> Suspends {
 fn all_counts(threads: impl IntoIterator<Item = Suspends>) -> Option<Vec<u32>> {
     let mut counts = Vec::new();
     for thread in threads {
-        if let Suspends::Of(count) = thread {
-            counts.push(count);
+        match thread {
+            Suspends::Of(count) => counts.push(count),
+            Suspends::ThreadGone => {}
+            Suspends::Unreadable => return None,
         }
     }
     Some(counts)
@@ -301,6 +305,9 @@ fn wait_until_stopped(pid: u32) {
 
 pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
     let handle = open_started(pid, start, PROCESS_SUSPEND_RESUME)?;
+    if suspend_counts(pid).is_none() {
+        return Err(gone_or(pid, start, "its threads cannot be read"));
+    }
     if stopped(pid) != Some(true) {
         checked(pid, start, unsafe { NtSuspendProcess(handle.0) })?;
     }
@@ -315,7 +322,13 @@ fn resume_all_threads(
     let runs = |counts: &[u32]| counts.iter().all(|count| *count == 0);
     for _ in 0..MOST_SUSPENDS {
         let Some(now) = counts() else {
-            return resume_once();
+            resume_once()?;
+            return match counts().is_some_and(|now| runs(&now)) {
+                true => Ok(()),
+                false => Err(ControlError::Failed(
+                    "whether its threads run cannot be read".into(),
+                )),
+            };
         };
         if runs(&now) {
             return Ok(());
@@ -342,6 +355,10 @@ pub(crate) fn resume(pid: u32, start: u64) -> Result<(), ControlError> {
         || suspend_counts(pid),
         || checked(pid, start, unsafe { NtResumeProcess(handle.0) }),
     )
+    .map_err(|e| match e {
+        ControlError::Gone => ControlError::Gone,
+        e => gone_or(pid, start, &e.to_string()),
+    })
 }
 
 pub(crate) fn kill(pid: u32, start: u64) -> Result<(), ControlError> {
