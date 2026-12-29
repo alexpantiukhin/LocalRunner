@@ -449,7 +449,7 @@ async fn wait_on(
     let mut check = later(clock.now(), READER_CHECK);
     loop {
         enum Step {
-            Got(Result<BrokerToHub, String>),
+            Got(Box<Result<BrokerToHub, String>>),
             Repeat,
             Check,
             Beat,
@@ -465,7 +465,7 @@ async fn wait_on(
         };
         let watched = hook.job.output.is_some();
         let step = tokio::select! {
-            m = link.recv() => Step::Got(m),
+            m = link.recv() => Step::Got(Box::new(m)),
             _ = clock.sleep_until(check), if watched => Step::Check,
             _ = clock.sleep_until(beat) => Step::Beat,
             _ = clock.sleep_until(repeat) => Step::Repeat,
@@ -473,28 +473,32 @@ async fn wait_on(
             _ = expired => Step::Expired,
         };
         match step {
-            Step::Got(Ok(BrokerToHub::SlotGranted(g))) if g.name == name => {
-                return Waited::Granted(g.expires_at)
-            }
-            Step::Got(Ok(BrokerToHub::SlotDenied(d))) if d.name == name => {
-                return if d.released {
-                    Waited::Released
-                } else {
-                    Waited::Denied(d.message)
+            Step::Got(message) => match *message {
+                Ok(BrokerToHub::SlotGranted(g)) if g.name == name => {
+                    return Waited::Granted(g.expires_at)
                 }
-            }
-            Step::Got(Ok(BrokerToHub::SlotWaiting(w))) if w.name == name => {
-                *contact = clock.now();
-                let line = hook.waiting_line(&w);
-                hook.say(line.clone());
-                if hook.gone {
-                    return Waited::Gone;
+                Ok(BrokerToHub::SlotDenied(d)) if d.name == name => {
+                    return if d.released {
+                        Waited::Released
+                    } else {
+                        Waited::Denied(d.message)
+                    }
                 }
-                hook.note(&line);
-                hook.waiting = Some(w);
-                hook.waiting_at = clock.now();
-                repeat = later(clock.now(), REPEAT);
-            }
+                Ok(BrokerToHub::SlotWaiting(w)) if w.name == name => {
+                    *contact = clock.now();
+                    let line = hook.waiting_line(&w);
+                    hook.say(line.clone());
+                    if hook.gone {
+                        return Waited::Gone;
+                    }
+                    hook.note(&line);
+                    hook.waiting = Some(w);
+                    hook.waiting_at = clock.now();
+                    repeat = later(clock.now(), REPEAT);
+                }
+                Ok(_) => *contact = clock.now(),
+                Err(e) => return Waited::Lost(e),
+            },
             Step::Repeat => {
                 repeat = later(clock.now(), REPEAT);
                 if let Some(w) = hook.waiting.clone() {
@@ -515,8 +519,6 @@ async fn wait_on(
                     return Waited::Gone;
                 }
             }
-            Step::Got(Ok(_)) => *contact = clock.now(),
-            Step::Got(Err(e)) => return Waited::Lost(e),
             Step::Beat => {
                 beat = beat.plus_secs(HEARTBEAT_INTERVAL_S);
                 if let Err(e) = link.send(&HubToBroker::Heartbeat).await {
