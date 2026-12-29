@@ -71,9 +71,11 @@ fn broker_service_runs_under_its_own_unprivileged_account_on_every_os() {
             }),
             "{os:?}: the installing user is not admitted"
         );
-        assert!(plan.contains(&Action::Copy {
-            from: PathBuf::from("/home/alex/.local/bin/localrunner"),
-            to: PathBuf::from("/usr/local/libexec/al-localrunner/localrunner"),
+        let from = PathBuf::from("/home/alex/.local/bin/localrunner");
+        let to = PathBuf::from("/usr/local/libexec/al-localrunner/localrunner");
+        assert!(plan.contains(&match os {
+            Os::Windows => Action::Copy { from, to },
+            Os::Linux | Os::MacOs => Action::ReplaceBinary { from, to },
         }));
         let runs = runs(&plan);
         match os {
@@ -519,7 +521,8 @@ fn updating_the_service_stops_it_copies_the_binary_and_starts_it_without_touchin
         let text: Vec<String> = plan.iter().map(|a| a.to_string()).collect();
         let steps = if os == Os::Windows { 3 } else { 6 };
         assert_eq!(plan.len(), steps, "{text:?}");
-        let placed = match (&plan[1], os) {
+        let at = if os == Os::Windows { 1 } else { 2 };
+        let placed = match (&plan[at], os) {
             (Action::Copy { from, to }, Os::Windows)
             | (Action::ReplaceBinary { from, to }, Os::Linux | Os::MacOs) => {
                 from == Path::new("/new/localrunner") && to == Path::new("/svc/localrunner")
@@ -2858,7 +2861,7 @@ fn root_runs_the_service_binary_only_as_the_service_account() {
         ran.borrow_mut().push(ids);
         Some("0.1.0".to_string())
     };
-    let ask = |root, account| service_version_as(Path::new("/svc/x"), root, account, &run);
+    let ask = |root, account| service_version_as(Path::new("/svc/x"), root, account, run);
     assert_eq!(ask(true, None), None);
     assert_eq!(ask(true, Some((0, 0))), None);
     assert!(ran.borrow().is_empty());

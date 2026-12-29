@@ -1249,7 +1249,7 @@ stage = []
 async fn a_remote_runner_is_allowed_once_and_taken_back() {
     let dir = TempDir::new("records-remote-runner");
     let layout = layout_with(&dir, TWO_SECRETS);
-    let roles = FakeControl::new(true, false);
+    let roles = FakeControl::new(false, false);
     let name = || "mac1".to_string();
     for _ in 0..2 {
         let allow = args(Record::AllowRemoteRunner { name: name() });
