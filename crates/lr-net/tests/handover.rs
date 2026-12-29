@@ -87,6 +87,9 @@ async fn joining_connections_are_capped_per_source() {
 
 #[tokio::test]
 async fn joining_connections_are_capped_globally() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(joining_limits()).await;
     b.issue(MachineKind::Runner, 5).await;
     let mut held = Vec::new();

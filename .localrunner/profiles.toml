@@ -179,8 +179,8 @@ cache     = ["target"]
 
 # Zones lan and remote: runners that fetch the code from GitHub (the Mac in lan, the VPS runners in
 # remote), so the branch must be pushed and passed as --arg ref=<branch> (or a commit SHA). The
-# variant `fetch` serves both zones. The test profiles keep only a remote block: parts of the tests
-# bind 127.0.0.2-127.0.0.9, which macOS does not have without loopback aliases (see ci.yml).
+# variant `fetch` serves both zones. On macOS without loopback aliases the few tests that bind
+# 127.0.0.2-127.0.0.9 return early (see ci.yml).
 
 [profile.rust-fmt.args.ref]
 pattern = "[A-Za-z0-9._/-]+"
@@ -220,13 +220,16 @@ command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.c
 when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings'
 
-[profile.rust-unit.zone.remote]
+[profile.rust-unit.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast'
 
-[profile.rust-test-all.zone.remote]
+[profile.rust-test-all.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --workspace --locked --no-fail-fast -j 2'
 
-[profile.rust-test.zone.remote]
+[profile.rust-test.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --locked --no-fail-fast -j 2 {? -p {pkg}} {? --features {features}} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-build.variant.fetch]
@@ -245,7 +248,8 @@ command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -r
 when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/docs_pair.py'
 
-[profile.rust-gate.zone.remote]
+[profile.rust-gate.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 steps = [
   { name = "fmt",    command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo fmt --check', timeout_s = 300 },
   { name = "clippy", command = 'umask 022 && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },

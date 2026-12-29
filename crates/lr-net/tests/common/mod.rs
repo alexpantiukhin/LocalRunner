@@ -184,6 +184,11 @@ pub async fn tcp_from(source: &str, addr: &str) -> TcpStream {
     socket.connect(addr.parse().unwrap()).await.unwrap()
 }
 
+/// macOS routes only `127.0.0.1` of the loopback range unless aliases are added, as CI does.
+pub fn loopback_aliases_missing() -> bool {
+    cfg!(target_os = "macos") && std::net::TcpListener::bind("127.0.0.2:0").is_err()
+}
+
 /// A key proof made from `source`: the broker's verdict, or `None` when the broker dropped
 /// the connection before answering. The stream is kept open while the caller holds it.
 pub async fn prove_from(
