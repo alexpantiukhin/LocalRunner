@@ -2595,13 +2595,8 @@ fn update_service_retries_its_last_step() {
 
 const SERVICE_BINARY: &str = "/usr/local/libexec/al-localrunner/localrunner";
 
-fn root_owned_steps(os: Os) -> Vec<String> {
-    let group = if os == Os::MacOs { "wheel" } else { "root" };
-    let dir = "/usr/local/libexec/al-localrunner";
-    vec![
-        format!("chown root:{group} {dir} {SERVICE_BINARY}"),
-        format!("chmod 0755 {dir} {SERVICE_BINARY}"),
-    ]
+fn given_to_root(path: &str) -> String {
+    format!("give {path} to root and close it to other writers, unless it is a link")
 }
 
 #[test]
@@ -2613,20 +2608,25 @@ fn the_service_binary_and_its_directory_belong_to_root_after_install_and_update(
             let replaced = position(&plan, |a| {
                 matches!(a, Action::Copy { .. } | Action::ReplaceBinary { .. })
             });
-            let owned = position(
-                &plan,
-                |a| matches!(a, Action::Run { program, .. } if program == "chown"),
-            );
+            let dir = "/usr/local/libexec/al-localrunner";
+            let given = |path: &str| position(&plan, |a| a.to_string() == given_to_root(path));
             let started = position(&plan, |a| {
                 matches!(a, Action::Run { program, args, .. }
                     if (program == "launchctl" && args[0] == "bootstrap")
                         || (program == "systemctl" && ["start", "enable"].contains(&args[0].as_str())))
             });
-            assert!(replaced[0] < owned[0], "{plan:#?}");
-            assert!(owned[0] < started[0], "{plan:#?}");
-            for step in root_owned_steps(os) {
-                assert!(runs(&plan).contains(&step), "{step}: {plan:#?}");
-            }
+            assert_eq!(
+                (given(dir).len(), given(SERVICE_BINARY).len()),
+                (1, 1),
+                "{plan:#?}"
+            );
+            assert!(given(dir)[0] < replaced[0], "{plan:#?}");
+            assert!(replaced[0] < given(SERVICE_BINARY)[0], "{plan:#?}");
+            assert!(given(SERVICE_BINARY)[0] < started[0], "{plan:#?}");
+            assert!(
+                !plan.iter().any(|a| matches!(a, Action::Copy { .. })),
+                "a copy writes through a link: {plan:#?}"
+            );
         }
     }
     let windows = update_service(
@@ -2786,4 +2786,36 @@ fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() 
         })
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_binary_behind_a_link_is_judged_by_what_the_link_leads_to() {
+    use lr_cli::os_service::trust::service_binary_problem;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let made = std::env::temp_dir().join(format!("lr-link-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&made).unwrap();
+    let root = std::fs::canonicalize(&made).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("open")).unwrap();
+    let target = root.join("open/real");
+    std::fs::write(&target, "x").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(
+        root.join("open"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    symlink("../open/hop", root.join("bin/localrunner")).unwrap();
+    symlink("real", root.join("open/hop")).unwrap();
+    let found = service_binary_problem(&root.join("bin/localrunner"), usize::MAX).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    for path in ["open", "open/hop", "open/real"] {
+        let path = root.join(path);
+        assert!(
+            found.contains(&format!("{} is ", path.display())),
+            "{}: {found}",
+            path.display()
+        );
+    }
 }

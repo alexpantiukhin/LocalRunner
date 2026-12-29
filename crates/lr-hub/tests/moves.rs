@@ -611,6 +611,47 @@ async fn an_order_that_stays_names_why_no_other_broker_takes_it() {
 }
 
 #[tokio::test]
+async fn an_order_waiting_for_a_slot_at_one_broker_starts_at_the_free_one() {
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker(
+        "far",
+        Zone::Remote,
+        Script::linux(Zone::Remote).start_now(false),
+    );
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan)
+            .would_wait("slot of ci: needs 512 MB, 0 free")
+            .on_withdraw(OnWithdraw::Return),
+    );
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan, "order placed", || lan.orders().len() == 1).await;
+    settle().await;
+    far.set(|s| s.start_now = Some(true));
+    rig.leap(16).await;
+    until(&far, "placed at the free broker", || {
+        far.orders().len() == 1
+    })
+    .await;
+    assert_eq!(far.orders()[0].job, job);
+    assert_eq!((lan.withdraws(), lan.orders().len()), (1, 1));
+    far.started(&job).await;
+    until(&far, "the start is taken", || {
+        far.acks().iter().any(|(j, _)| *j == job)
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_order_a_broker_keeps_says_that_it_is_not_asked_back_any_more() {
     let mut rig = Rig::new();
     rig.join("far").await;

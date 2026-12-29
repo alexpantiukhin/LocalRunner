@@ -776,14 +776,47 @@ fn a_service_already_on_this_version_is_not_stopped_but_its_binary_is_secured() 
     let report = update_with(&system, "0.1.1", "0.1.1").unwrap();
     assert!(report.unchanged && report.running_new);
     let done = system.0.lock().unwrap().join("\n");
-    assert!(
-        done.contains("chown root:root /svc /svc/localrunner"),
-        "{done}"
-    );
-    assert!(done.contains("chmod 0755 /svc /svc/localrunner"), "{done}");
+    let steps = [
+        "give /svc to root and close it to other writers, unless it is a link",
+        "replace /svc/localrunner with /new/localrunner",
+        "give /svc/localrunner to root and close it to other writers, unless it is a link",
+    ];
+    let at = steps.map(|s| done.find(s).unwrap_or_else(|| panic!("{s}: {done}")));
+    assert!(at.is_sorted(), "{done}");
     assert!(!done.contains("stop"), "{done}");
     let lines = report_lines(&report).join("\n");
     assert!(lines.contains("already current"), "{lines}");
+}
+
+#[test]
+fn the_open_file_limit_of_a_current_broker_service_is_raised_without_a_restart() {
+    struct Reloads(Mutex<Vec<String>>);
+    impl System for Reloads {
+        fn apply(&self, action: &Action) -> Result<(), String> {
+            if let Action::RaiseOpenFiles { reload, .. } = action {
+                let mut seen = self.0.lock().unwrap();
+                seen.push("raised".into());
+                seen.extend(reload.iter().map(ToString::to_string));
+            }
+            Ok(())
+        }
+    }
+    for (os, expected) in [
+        (Os::Linux, vec!["raised", "run: systemctl daemon-reload"]),
+        (Os::MacOs, vec!["raised"]),
+    ] {
+        let system = Reloads(Mutex::default());
+        update_service_on(
+            &system,
+            os,
+            Path::new("/new/localrunner"),
+            Path::new("/svc/localrunner"),
+            &|_: &Path| Some("0.1.1".to_string()),
+            "0.1.1",
+        )
+        .unwrap();
+        assert_eq!(*system.0.lock().unwrap(), expected, "{os:?}");
+    }
 }
 
 #[test]

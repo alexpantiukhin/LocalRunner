@@ -3990,3 +3990,33 @@ async fn an_upgrade_to_the_installed_version_restarts_idle_runner_services_below
     let report = report_of(&o);
     assert!(report.contains("runner restart-service r1"), "{report}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_file_limit() {
+    let low = || {
+        let mut c = service_case();
+        c.old = Some(c.new);
+        c.service_old = false;
+        c.service_runner = Some(Some(true));
+        c.runner_needs_limit = true;
+        c.activity = Activity::default();
+        c
+    };
+    let mut took = low();
+    took.listed = Some(vec![RunningJob {
+        job: "j9".into(),
+        runner: Some("local:r1".into()),
+        running_ms: Some(10),
+    }]);
+    let mut unknown = low();
+    unknown.listed = None;
+    let mut silent = low();
+    silent.unreadable = vec!["broker local is unreachable".into()];
+    for c in [took, unknown, silent] {
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(0), "{:?}", o.said);
+        assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+        let report = report_of(&o);
+        assert!(report.contains("runner restart-service r1"), "{report}");
+    }
+}
