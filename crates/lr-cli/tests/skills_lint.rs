@@ -516,6 +516,32 @@ fn repo_setup_changes_machine_files_through_the_cli() {
 }
 
 #[test]
+fn repo_setup_writes_portable_profiles() {
+    let text = skill("repo-setup");
+    for needle in [
+        "## Portable profiles",
+        "as many runners as possible",
+        r#"no "just in case" margin"#,
+        "only when the task cannot run without it",
+        "a variant for every operating system",
+        "a variant for every network zone",
+        "split a heavy run",
+        "Check every profile against this rule",
+        "offer to widen",
+        "existing profiles",
+        "`localrunner profile check <profile> --verbose`",
+        "fit more runners",
+        "большему числу раннеров",
+    ] {
+        assert!(text.contains(needle), "repo-setup: {needle}");
+    }
+    assert!(
+        !text.contains("half of the machine and `timeout_s = 900`"),
+        "a guess of half the machine shuts out the smaller runners"
+    );
+}
+
+#[test]
 fn run_skill_states_the_detach_rule() {
     let text = skill("run");
     assert!(text.contains("`submit` detaches by default"));
