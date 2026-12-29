@@ -161,6 +161,11 @@ var LRLoad = (function () {
     var rows = report[ask.group + "s"] || [], kids = [];
     var none = (report.without_load || []).filter(function (b) { return !isOld(report, b); });
     if (none.length) kids.push(el("p", { cls: "note", text: "No statistics from: " + none.join(", ") + "." }));
+    (report.brokers || []).forEach(function (b) {
+      if (!b.own_only) return;
+      kids.push(el("p", { cls: "note", text: b.name + ": only your own runs are counted (you do not own this broker)." }));
+      if (b.others) kids.push(el("p", { cls: "note", text: b.name + ": others: " + b.others.runs + " runs, busy " + dur(b.others.busy_ms) }));
+    });
     if (report.truncated) kids.push(el("p", { cls: "note", text: "The broker holds more runs than were counted; the oldest are left out." }));
     kids.push(loadBlock(report, rows, ask));
     if (ask.show.hub) kids.push(hubBlock(report));

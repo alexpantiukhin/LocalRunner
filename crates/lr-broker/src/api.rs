@@ -6,7 +6,7 @@ use crate::policy::OthersOrders;
 use lr_abstractions::{JobRecord, JobRow, SourceKind, Spread, Stats, StepRow};
 use lr_core::{JobState, StepState, Timestamp};
 use lr_proto::{
-    ClientUsageView, JobDetail, JobNeeds, JobSummary, MemoryStatsView, OrderSpec, ProfileStatsView,
+    ClientUsageView, JobDetail, JobNeeds, JobSummary, MemoryStatsView, OrderSpec, Others, ProfileStatsView,
     QueueEvent, ReasonCode, SpreadView, StatsView, StepStatsView, StepView, Topic, WireSource,
 };
 
@@ -368,6 +368,17 @@ fn spread(s: &Spread) -> SpreadView {
         median: s.median,
         p95: s.p95,
     }
+}
+
+/// The runs and busy time of the clients of `s` other than `own`.
+pub fn others_of(s: &Stats, own: &str) -> Others {
+    s.clients
+        .iter()
+        .filter(|c| c.client != own)
+        .fold(Others::default(), |sum, c| Others {
+            runs: sum.runs.saturating_add(c.runs),
+            busy_ms: sum.busy_ms.saturating_add(c.busy_ms),
+        })
 }
 
 /// The wire form of the statistics.

@@ -367,6 +367,16 @@ pub fn stats_lines_for(per: &[(String, StatsView)], out: &Out) -> Vec<String> {
     let mut lines = Vec::new();
     for (b, v) in per {
         lines.push(out.paint(&format!("broker {b}"), Tone::Head));
+        if v.own_only == Some(true) {
+            lines.push("  only your own runs are counted (you do not own this broker)".into());
+        }
+        if let Some(o) = &v.others {
+            lines.push(format!(
+                "  others: {} runs, busy {}",
+                o.runs,
+                format_ms(o.busy_ms)
+            ));
+        }
         if v.profiles.is_empty() && v.clients.is_empty() {
             lines.push("  (no finished runs)".into());
         }
