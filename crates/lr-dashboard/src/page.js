@@ -984,8 +984,19 @@
     return mark;
   }
   function showAwaited(ids, silent, what) { ids.forEach(function (id) { markAwaited($(id), silent, what); }); }
+  function renderQueueCount(cut) {
+    var lists = ["running", "queued", "outbox"];
+    var all = S.data.jobs.filter(function (j) { return lists.indexOf(j.list) >= 0; }).length, seen = S.rows.length;
+    var filtered = FILTERS.some(function (k) { return k !== "result" && !!S.filters[k]; });
+    var jobs = function (n) { return n + (n === 1 ? " job" : " jobs"); };
+    var of = filtered ? seen + " of " : "";
+    $("queue-count").textContent = !cut ? of + jobs(all)
+      : !filtered ? all + " of " + jobs(all + cut) + " listed"
+      : of + all + " listed " + (all === 1 ? "job" : "jobs") + ", " + jobs(all + cut) + " in all";
+  }
   function renderQueueNote() {
     var qc = S.data.queue_count, cut = !!qc && qc.total > qc.shown;
+    renderQueueCount(cut ? qc.total - qc.shown : 0);
     $("queue-note").hidden = !cut;
     $("queue-note").textContent = cut ? "shown " + qc.shown + " of " + qc.total + " queued orders; the broker's list limit cut the rest" : "";
   }

@@ -684,6 +684,59 @@ fn without_a_total_the_history_cannot_page_and_a_complete_queue_has_no_note() {
     assert_eq!(out["nextDisabled"], true, "{out}");
 }
 
+const COUNTED: &str = r##"
+  var set = function (id, value) { $(id).value = value; $(id).fire("input"); };
+  var count = function () { return $("queue-count").textContent; };
+  if (sources[0]) { sources[0].onopen(); await tick(); }
+  out.all = count();
+  set("f-project", "alpha");
+  out.filtered = count();
+  set("f-project", "nothing-matches");
+  out.none = count();
+  set("f-project", "");
+  set("f-text", "j-run");
+  out.searched = count();
+  set("f-text", "");
+  out.again = count();
+  out.note = $("queue-note").hidden ? "" : $("queue-note").textContent;
+"##;
+
+#[test]
+fn the_queue_tab_counts_its_jobs_and_follows_every_filter() {
+    let first = running(StepState::Queued, StepState::Queued, JobState::Running);
+    for (config, test) in [
+        ("{ live: true, logs: {} }", "queue_count_live"),
+        ("{ live: false, logs: {} }", "queue_count_saved"),
+    ] {
+        let out = run_snapshot(config, &first, COUNTED, test);
+        assert_eq!(out["all"], "3 jobs", "{out}");
+        assert_eq!(out["filtered"], "1 of 3 jobs", "{out}");
+        assert_eq!(out["none"], "0 of 3 jobs", "{out}");
+        assert_eq!(out["searched"], "1 of 3 jobs", "{out}");
+        assert_eq!(out["again"], "3 jobs", "{out}");
+        assert_eq!(out["note"], "", "{out}");
+    }
+}
+
+#[test]
+fn the_count_of_a_cut_queue_does_not_pass_the_listed_jobs_off_as_all() {
+    let mut v: Value = serde_json::from_str(&counted(7)).unwrap();
+    v["queue_count"] = serde_json::json!({"shown": 2, "total": 7});
+    let out = run_snapshot(
+        "{ live: false, logs: {} }",
+        &v.to_string(),
+        COUNTED,
+        "queue_count_cut",
+    );
+    assert_eq!(out["all"], "3 of 8 jobs listed", "{out}");
+    assert_eq!(out["filtered"], "1 of 3 listed jobs, 8 jobs in all", "{out}");
+    assert_eq!(out["none"], "0 of 3 listed jobs, 8 jobs in all", "{out}");
+    assert_eq!(
+        out["note"], "shown 2 of 7 queued orders; the broker's list limit cut the rest",
+        "{out}"
+    );
+}
+
 const FOLLOW_SETUP: &str = r#"
   var logFetches = 0;
   var plainFetch = globalThis.fetch;
