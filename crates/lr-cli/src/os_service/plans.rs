@@ -513,13 +513,14 @@ pub fn restart_runner_service(os: Os, service: &str) -> Vec<Action> {
             raise_open_files(os, service, vec![daemon_reload()]),
             Action::run("systemctl", &["restart", &format!("{service}.service")]),
         ],
-        Os::MacOs => vec![
-            raise_open_files(os, service, reload_launch_daemon(service)),
-            Action::run(
+        Os::MacOs => vec![Action::RaiseOpenFiles {
+            path: system_definition(os, service),
+            reload: reload_launch_daemon(service),
+            otherwise: vec![Action::run(
                 "launchctl",
                 &["kickstart", "-k", &format!("system/{service}")],
-            ),
-        ],
+            )],
+        }],
     }
 }
 

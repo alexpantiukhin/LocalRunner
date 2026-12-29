@@ -341,7 +341,11 @@ impl System for OsSystem {
                 std::fs::copy(from, to).map(|_| ()).map_err(|e| io(to, e))
             }
             Action::ReplaceBinary { from, to } => replace_binary(from, to),
-            Action::RaiseOpenFiles { path, reload, .. } => raise_open_files(self, path, reload),
+            Action::RaiseOpenFiles {
+                path,
+                reload,
+                otherwise,
+            } => raise_open_files(self, path, reload, otherwise),
             Action::RootOnly { path, dir } => super::trust::close_to(path, *dir, 0, 0),
             Action::RemoveFile(p) => match super::self_remove::remove_file(p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p, e)),
@@ -376,10 +380,17 @@ impl System for OsSystem {
     }
 }
 
-fn raise_open_files(system: &dyn System, path: &Path, reload: &[Action]) -> Result<(), String> {
+fn raise_open_files(
+    system: &dyn System,
+    path: &Path,
+    reload: &[Action],
+    otherwise: &[Action],
+) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return apply_all(system, otherwise);
+        }
         Err(e) => return Err(io(path, e)),
     };
     let os = match path.extension().is_some_and(|e| e == "plist") {
@@ -387,7 +398,7 @@ fn raise_open_files(system: &dyn System, path: &Path, reload: &[Action]) -> Resu
         false => Os::Linux,
     };
     let Some(raised) = with_open_files(os, &text) else {
-        return Ok(());
+        return apply_all(system, otherwise);
     };
     std::fs::write(path, raised).map_err(|e| io(path, e))?;
     apply_all(system, reload).map_err(|e| match std::fs::write(path, text) {
