@@ -22,6 +22,7 @@ struct HubState {
     failures: BTreeMap<&'static str, usize>,
     holds: BTreeMap<&'static str, Hold>,
     job_id_floor: u64,
+    seen: Vec<SeenProject>,
 }
 
 impl HubState {
@@ -275,11 +276,20 @@ impl HubStore for MemoryHubStore {
     }
 
     async fn see_project(&self, seen: SeenProject) -> Result<(), StoreError> {
-        todo!("{seen:?}")
+        let mut s = self.state.lock().unwrap();
+        s.injected("see_project")?;
+        s.seen
+            .retain(|p| (&p.project, &p.root) != (&seen.project, &seen.root));
+        s.seen.push(seen);
+        Ok(())
     }
 
     async fn projects(&self) -> Result<Vec<SeenProject>, StoreError> {
-        todo!()
+        let mut seen = self.state.lock().unwrap().seen.clone();
+        seen.sort_by(|a, b| {
+            (b.seen_at, &a.project, &a.root).cmp(&(a.seen_at, &b.project, &b.root))
+        });
+        Ok(seen)
     }
 }
 

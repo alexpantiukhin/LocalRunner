@@ -22,6 +22,8 @@ fn invalid(text: impl Into<String>) -> Refusal {
 
 pub(crate) struct Built {
     pub(crate) spec: OrderSpec,
+    pub(crate) project: String,
+    pub(crate) root: PathBuf,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -472,7 +474,12 @@ pub(crate) async fn build(
     if Frame::json(&probe).map_or(true, |f| f.len() > MAX_FRAME_BYTES / 2) {
         return Err(invalid("the order is too large for one protocol frame"));
     }
-    Ok(Built { spec, warnings })
+    Ok(Built {
+        project: project_key(id, &root),
+        root,
+        spec,
+        warnings,
+    })
 }
 
 pub(crate) fn order_payload(job: &JobId, spec: &OrderSpec) -> HubToBroker {

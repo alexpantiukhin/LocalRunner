@@ -442,10 +442,36 @@ impl HubStore for SqliteHubStore {
     }
 
     async fn see_project(&self, seen: SeenProject) -> Result<(), StoreError> {
-        todo!("{seen:?}")
+        self.db
+            .run(move |c| {
+                c.execute(
+                    "INSERT INTO seen_project (project, root, seen_at) VALUES (?1,?2,?3) \
+                     ON CONFLICT (project, root) DO UPDATE SET seen_at = excluded.seen_at",
+                    params![seen.project, seen.root, int(seen.seen_at.0)],
+                )?;
+                Ok(())
+            })
+            .await
     }
 
     async fn projects(&self) -> Result<Vec<SeenProject>, StoreError> {
-        todo!()
+        self.db
+            .run(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT project, root, seen_at FROM seen_project \
+                     ORDER BY seen_at DESC, project, root",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok(SeenProject {
+                            project: r.get(0)?,
+                            root: r.get(1)?,
+                            seen_at: Timestamp(col_u64(r, 2)?),
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
     }
 }

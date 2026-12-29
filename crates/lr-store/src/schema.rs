@@ -190,10 +190,21 @@ fn broker_v14(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 pub static HUB: Schema = Schema {
     name: "hub.db",
     application_id: 0x4c52_4832,
-    version: 2,
+    version: 3,
     create: include_str!("sql/hub.sql"),
-    migrations: &[hub_v2],
+    migrations: &[hub_v2, hub_v3],
 };
+
+fn hub_v3(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE seen_project (
+             project TEXT NOT NULL,
+             root    TEXT NOT NULL,
+             seen_at INTEGER NOT NULL,
+             PRIMARY KEY (project, root)
+         );",
+    )
+}
 
 fn hub_v2(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(

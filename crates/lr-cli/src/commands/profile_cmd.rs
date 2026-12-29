@@ -14,7 +14,7 @@ use crate::runner_config::SecretFrom;
 use lr_broker::policy::PolicyFile;
 use lr_core::{Profile, ResourceLayer, Zone};
 use lr_hub::NotDerived;
-use lr_proto::{JobNeeds, ReadReply, ReadRequest};
+use lr_proto::{CliReply, CliRequest, JobNeeds, ReadReply, ReadRequest};
 use lr_runner::secret_var;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -639,8 +639,36 @@ pub fn platforms_line(p: &Profile) -> String {
     }
 }
 
+/// Tells a running hub about the project of a `profile` command, so the dashboard can show its
+/// profiles. A hub that is not running, or too old to know the request, changes nothing.
+async fn remember(layout: &Layout, project: Option<&str>) {
+    let (project, Some(root)) = target(project) else {
+        return;
+    };
+    if !root.join(".localrunner").join("profiles.toml").is_file() {
+        return;
+    }
+    let Ok(client) = super::jobs::hub(layout).await else {
+        return;
+    };
+    let request = CliRequest::SeeProject {
+        project,
+        root: root.display().to_string(),
+    };
+    let _ = client.call::<_, CliReply>(&request).await;
+    client.close().await;
+}
+
 /// `profile check ...`: dispatches the action.
 pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> {
+    let project = match &action {
+        ProfileAction::Show { project, .. }
+        | ProfileAction::Check { project, .. }
+        | ProfileAction::List { project, .. }
+        | ProfileAction::Set { project, .. }
+        | ProfileAction::Unset { project, .. } => project.clone(),
+    };
+    remember(layout, project.as_deref()).await;
     match action {
         ProfileAction::Show {
             profile,

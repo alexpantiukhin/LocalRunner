@@ -654,6 +654,8 @@ message!(
         "wait",
         "cancel",
         "read",
+        "see_project",
+        "projects",
         "brokers",
         "jobs",
         "orders",
@@ -681,6 +683,8 @@ message!(
         "stopping",
         "reloaded",
         "watching",
+        "seen",
+        "projects",
         "event",
         "error"
     ]
