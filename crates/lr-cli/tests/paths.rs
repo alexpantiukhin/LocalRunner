@@ -10,6 +10,17 @@ use lr_cli::paths::{
     default_root, service_ipc_dir, service_root, writable_or, Layout, CONFIG_DIR_ENV, STATE_DIR_ENV,
 };
 use std::path::PathBuf;
+#[cfg(unix)]
+use {
+    lr_abstractions::fakes::{
+        FakeDiskSpace, FakeKeepAwake, FakeNetwork, FakeProcessRunner, ManualClock, MemoryFiles,
+        MemoryLogSink, MemoryMeter, MemoryRunnerStore, MemorySecrets,
+    },
+    lr_abstractions::{Peer, PeerAccess},
+    lr_cli::runner_config::RunnerConfig,
+    lr_cli::runner_reload::{RunnerReloader, Started},
+    lr_runner::{RunnerAgent, RunnerDeps, RunnerSettings},
+};
 
 fn os_table(base: &std::path::Path) {
     if cfg!(windows) {
@@ -223,5 +234,129 @@ async fn a_broker_service_that_appears_after_the_start_is_dialed_without_a_resta
         .unwrap();
     assert!(dialer.dial(&before.address, None).await.is_ok());
     assert_eq!(broker_address(&dir, &layout).unwrap(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+fn late_service_layout(name: &str) -> (PathBuf, PathBuf, Layout) {
+    let dir = std::env::temp_dir().join(format!("lr-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let service = dir.join("svc");
+    std::fs::create_dir_all(&service).unwrap();
+    let layout = Layout::new(dir.clone(), dir.clone()).with_service_ipc_dir(service.clone());
+    (dir, service.join("broker.sock"), layout)
+}
+
+#[cfg(unix)]
+fn runner_agent(
+    layout: &Layout,
+    clock: &ManualClock,
+    dialer: std::sync::Arc<dyn lr_abstractions::Dialer>,
+    log: std::sync::Arc<MemoryLogSink>,
+) -> RunnerAgent {
+    let shared: std::sync::Arc<dyn lr_abstractions::Clock> = std::sync::Arc::new(clock.clone());
+    let process = std::sync::Arc::new(FakeProcessRunner::new(shared.clone()));
+    let dir = layout.runner_dir("r1");
+    RunnerAgent::new(RunnerDeps {
+        clock: shared,
+        dialer: local_broker_dialer(layout, dialer),
+        broker: broker_address(&dir, layout).unwrap(),
+        store: std::sync::Arc::new(MemoryRunnerStore::new()),
+        inspector: std::sync::Arc::new(process.processes()),
+        process,
+        secrets: std::sync::Arc::new(MemorySecrets::new()),
+        files: std::sync::Arc::new(MemoryFiles::new()),
+        log,
+        meter: std::sync::Arc::new(MemoryMeter::new()),
+        settings: lr_runner::SettingsCell::new(RunnerSettings::new("r1", dir)),
+        disk: std::sync::Arc::new(FakeDiskSpace::new()),
+        awake: std::sync::Arc::new(FakeKeepAwake::new()),
+        load: None,
+        upgrade_live: None,
+    })
+}
+
+#[cfg(unix)]
+async fn yield_often() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runner_retries_and_reaches_a_broker_service_that_appears_later() {
+    let (dir, socket, layout) = late_service_layout("retry");
+    let clock = ManualClock::new(lr_core::Timestamp(1_700_000_000_000));
+    let net = FakeNetwork::new(std::sync::Arc::new(clock.clone()));
+    let peer = |key: Option<&str>| Peer {
+        endpoint: lr_core::Endpoint::Addr("10.0.0.1".parse().unwrap()),
+        key: key.map(String::from),
+        access: PeerAccess::Member,
+    };
+    let listener = net.listen(&socket.to_string_lossy(), peer(None));
+    let log = std::sync::Arc::new(MemoryLogSink::new());
+    let dialer = std::sync::Arc::new(net.dialer(peer(Some("runner-key"))));
+    let agent = tokio::spawn(runner_agent(&layout, &clock, dialer, log.clone()).run());
+    yield_often().await;
+    assert!(log
+        .records()
+        .iter()
+        .any(|r| r.message == "broker unreachable"));
+    assert_eq!(listener.pending(), 0);
+    std::fs::write(&socket, "").unwrap();
+    for _ in 0..3 {
+        clock.advance(std::time::Duration::from_secs(30));
+        yield_often().await;
+    }
+    assert_eq!(listener.pending(), 1);
+    agent.abort();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
+    let (dir, socket, layout) = late_service_layout("reload");
+    let clock = ManualClock::new(lr_core::Timestamp(1_700_000_000_000));
+    let net = FakeNetwork::new(std::sync::Arc::new(clock.clone()));
+    let dialer = std::sync::Arc::new(net.dialer(Peer {
+        endpoint: lr_core::Endpoint::Addr("10.0.0.2".parse().unwrap()),
+        key: None,
+        access: PeerAccess::Member,
+    }));
+    let runner_dir = layout.runner_dir("r1");
+    let agent = runner_agent(
+        &layout,
+        &clock,
+        dialer,
+        std::sync::Arc::new(MemoryLogSink::new()),
+    );
+    let config = RunnerConfig::parse(
+        "",
+        Some("r1"),
+        "r1",
+        runner_dir.clone(),
+        lr_broker::policy::HostResources {
+            mem_mb: 4096,
+            cpu: 4,
+        },
+    )
+    .unwrap();
+    let reloader = RunnerReloader::new(
+        layout.clone(),
+        "r1",
+        None,
+        Started {
+            config,
+            text: String::new(),
+            broker: broker_address(&runner_dir, &layout).unwrap(),
+        },
+        agent.control(),
+        std::sync::Arc::new(MemoryMeter::new()),
+    );
+    std::fs::write(&socket, "").unwrap();
+    let restart = reloader.reload().unwrap();
+    assert!(!restart.iter().any(|r| r == "broker address"), "{restart:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
