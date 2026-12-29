@@ -113,9 +113,16 @@ pub fn task_name(a: &AutostartInputs) -> String {
     format!("Al.LocalRunner {} {}", a.entry.name(), a.principal)
 }
 
+fn helper_trigger(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Freezer => "    <TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n      <StartBoundary>2020-01-01T00:00:00</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>\n",
+        Entry::Hub | Entry::Runner(_) => "",
+    }
+}
+
 /// The task: started at the user's logon in the user's session with the user's ordinary
 /// rights, restarted a minute after a failure, no time limit, on battery too; it runs the
-/// windowless launcher.
+/// windowless launcher. The freeze helper is also started every minute when it does not run.
 pub fn task_xml(a: &AutostartInputs) -> String {
     let launcher = a.exe.with_file_name(WINDOWS_LAUNCHER);
     let user = xml(&a.user);
@@ -123,12 +130,13 @@ pub fn task_xml(a: &AutostartInputs) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo>\n    <Description>Al.LocalRunner {entry}</Description>\n  </RegistrationInfo>\n\
-  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{user}</UserId>\n    </LogonTrigger>\n  </Triggers>\n\
+  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{user}</UserId>\n    </LogonTrigger>\n{helper_trigger}  </Triggers>\n\
   <Principals>\n    <Principal id=\"Author\">\n      <UserId>{user}</UserId>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n\
   <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n  </Settings>\n\
   <Actions Context=\"Author\">\n    <Exec>\n      <Command>{command}</Command>\n      <Arguments>{arguments}</Arguments>\n    </Exec>\n  </Actions>\n\
 </Task>\n",
         entry = xml(&a.entry.name()),
+        helper_trigger = helper_trigger(&a.entry),
         command = xml(&s(&launcher)),
         arguments = xml(&windows_command_line(&role_args(a))),
     )
@@ -192,7 +200,16 @@ fn restart_key(entry: &Entry) -> &'static str {
     }
 }
 
-/// Autostart on: the task, unit or agent of `a.entry`.
+fn unit_restart(entry: &Entry) -> (&'static str, &'static str) {
+    match entry {
+        Entry::Freezer => ("StartLimitIntervalSec=0\n", "Restart=always\nRestartSec=5\n"),
+        Entry::Hub | Entry::Runner(_) => ("", "Restart=on-failure\n"),
+    }
+}
+
+/// Autostart on: the task, unit or agent of `a.entry`. The manager starts a dead freeze helper again
+/// without a limit, since it may have left a listener frozen; the pause of systemd before that lets a
+/// command that ends the helper on purpose see that it ended.
 pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
     match a.os {
         Os::Windows => {
@@ -213,9 +230,10 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
         }
         Os::Linux => {
             let (unit, path) = user_unit(a);
+            let (limit, restart) = unit_restart(&a.entry);
             let contents = format!(
-                "[Unit]\nDescription=Al.LocalRunner {}\n\n[Service]\nType=simple\nExecStart={}\n\
-                 Restart=on-failure\n{}\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription=Al.LocalRunner {}\n{limit}\n[Service]\nType=simple\nExecStart={}\n\
+                 {restart}{}\n[Install]\nWantedBy=default.target\n",
                 a.entry.name(),
                 systemd_command_line(&with_exe(a)),
                 super::plans::unit_open_files()
@@ -411,7 +429,8 @@ fn decoded(bytes: &[u8]) -> String {
     }
 }
 
-/// Removes the autostart entry of `a.entry` and nothing else; one that does not exist is fine.
+/// Removes the autostart entry of `a.entry` and nothing else; one that does not exist is fine. The
+/// freeze helper is stopped too on Linux, since systemd starts it again whenever it ends.
 pub fn autostart_off(a: &AutostartInputs) -> Vec<Action> {
     match a.os {
         Os::Windows => {
@@ -422,9 +441,13 @@ pub fn autostart_off(a: &AutostartInputs) -> Vec<Action> {
         }
         Os::Linux => {
             let (unit, path) = user_unit(a);
+            let mut disable = vec!["--user", "disable"];
+            if a.entry == Entry::Freezer {
+                disable.push("--now");
+            }
+            disable.push(&unit);
             vec![
-                Action::run("systemctl", &["--user", "disable", &unit])
-                    .tolerating(Tolerate::Anything),
+                Action::run("systemctl", &disable).tolerating(Tolerate::Anything),
                 Action::RemoveFile(path),
                 Action::run("systemctl", &["--user", "daemon-reload"])
                     .tolerating(Tolerate::Anything),
