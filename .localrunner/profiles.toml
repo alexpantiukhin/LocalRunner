@@ -59,7 +59,7 @@ cpu       = 1
 tags      = ["cargo"]
 
 [profile.rust-stress]
-zones     = ["local", "shared"]
+zones     = ["local", "shared", "lan", "remote"]
 command   = "python .github/scripts/repeat.py {count} cargo test --locked -p {pkg} {? --{target}} {? --test {test}} {? {filter}}"
 timeout_s = 1800
 mem_mb    = 6144
@@ -84,7 +84,7 @@ pattern = "lib|bins|doc"
 pattern = "[A-Za-z0-9_:]+"
 
 [profile.rust-clean]
-zones     = ["local", "shared"]
+zones     = ["local", "shared", "lan", "remote"]
 steps = [
   { name = "tool",  command = "cargo sweep --version", timeout_s = 60 },
   { name = "sweep", command = "cargo sweep --time {days}", timeout_s = 900 },
@@ -100,7 +100,7 @@ pattern = "[0-9]+"
 default = "14"
 
 [profile.rust-fmt-fix]
-zones     = ["local"]
+zones     = ["local", "shared", "lan", "remote"]
 command   = "python .github/scripts/fmt_check.py --fix"
 timeout_s = 120
 mem_mb    = 1024
@@ -108,7 +108,7 @@ cpu       = 1
 tags      = ["cargo"]
 
 [profile.rust-lock]
-zones     = ["local"]
+zones     = ["local", "shared", "lan", "remote"]
 command   = "cargo update --workspace"
 timeout_s = 300
 mem_mb    = 1024
@@ -124,7 +124,7 @@ cpu       = 1
 tags      = ["cargo"]
 
 [profile.ci-workflows]
-zones     = ["local"]
+zones     = ["local", "shared", "lan", "remote"]
 timeout_s = 300
 mem_mb    = 512
 cpu       = 1
@@ -175,10 +175,12 @@ cpu       = 4
 tags      = ["cargo"]
 cache     = ["target"]
 
-# Zones lan and remote: runners that fetch the code from GitHub (the Mac in lan, the VPS runners in
-# remote), so the branch must be pushed and passed as --arg ref=<branch> (or a commit SHA). The
-# variant `fetch` serves both zones. The test profiles keep only a remote block: parts of the tests
-# bind 127.0.0.2-127.0.0.9, which macOS does not have without loopback aliases (see ci.yml).
+# Every profile runs in every zone. Zones lan and remote are runners that fetch the code from GitHub
+# (the Mac, the phone and a Windows machine in lan, the VPS runners in remote), so the branch must be pushed and passed
+# as --arg ref=<branch> (or a commit SHA); the variant `fetch` (Linux, macOS) and
+# `fetch-windows` (Windows) serve both zones. rust-fmt-fix and
+# rust-lock change files, which stay on that runner: their variant prints the patch into the log.
+# Parts of the tests bind 127.0.0.2-127.0.0.9, which macOS does not have without loopback aliases.
 
 [profile.rust-fmt.args.ref]
 pattern = "[A-Za-z0-9._/-]+"
@@ -218,13 +220,16 @@ command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.c
 when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings'
 
-[profile.rust-unit.zone.remote]
+[profile.rust-unit.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast'
 
-[profile.rust-test-all.zone.remote]
+[profile.rust-test-all.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --workspace --locked --no-fail-fast -j 2'
 
-[profile.rust-test.zone.remote]
+[profile.rust-test.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --locked --no-fail-fast -j 2 {? -p {pkg}} {? --features {features}} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-build.variant.fetch]
@@ -243,9 +248,125 @@ command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -r
 when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/docs_pair.py'
 
-[profile.rust-gate.zone.remote]
+[profile.rust-gate.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
 steps = [
   { name = "fmt",    command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo fmt --check', timeout_s = 300 },
   { name = "clippy", command = 'umask 022 && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },
   { name = "test",   command = 'umask 022 && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast', timeout_s = 1800 },
+]
+
+[profile.rust-stress.args.ref]
+pattern = "[A-Za-z0-9._/-]+"
+
+[profile.rust-clean.args.ref]
+pattern = "[A-Za-z0-9._/-]+"
+
+[profile.rust-fmt-fix.args.ref]
+pattern = "[A-Za-z0-9._/-]+"
+
+[profile.rust-lock.args.ref]
+pattern = "[A-Za-z0-9._/-]+"
+
+[profile.ci-workflows.args.ref]
+pattern = "[A-Za-z0-9._/-]+"
+
+[profile.rust-stress.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/repeat.py {count} cargo test --locked -p {pkg} {? --{target}} {? --test {test}} {? {filter}}'
+
+[profile.rust-fmt-fix.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/fmt_check.py --fix && git --no-pager diff'
+
+[profile.rust-lock.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo update --workspace && git --no-pager diff Cargo.lock'
+
+[profile.rust-clean.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+steps = [
+  { name = "tool",  command = 'cargo sweep --version', timeout_s = 60 },
+  { name = "sweep", command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo sweep --time {days}', timeout_s = 900 },
+]
+
+[profile.ci-workflows.variant.fetch]
+when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+steps = [
+  { name = "control-chars", command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/workflow_control_chars.py', timeout_s = 60 },
+  { name = "release-notes", command = 'python3 -m unittest discover -s .github/scripts -p test_release_notes.py', timeout_s = 60 },
+  { name = "version-only",  command = 'python3 -m unittest discover -s .github/scripts -p test_version_only.py', timeout_s = 60 },
+  { name = "actionlint",    command = 'd=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $d" EXIT && a=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/) && curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_$(uname -s | tr A-Z a-z)_$a.tar.gz | tar -xz -C $d actionlint && $d/actionlint -color', timeout_s = 240 },
+]
+
+[profile.rust-fmt.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/fmt_check.py'
+
+[profile.rust-clippy.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo clippy --workspace --all-targets --locked -- -D warnings'
+
+[profile.rust-unit.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast -j 3'
+
+[profile.rust-test-all.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test --workspace --locked --no-fail-fast -j 2'
+
+[profile.rust-test.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test --locked --no-fail-fast -j 2 {? -p {pkg}} {? --features {features}} {? --{target}} {? --test {test}} {? {filter}}'
+
+[profile.rust-build.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo build -p lr-cli --locked'
+
+[profile.rust-deny.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo deny check licenses'
+
+[profile.skills-lint.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test -p lr-cli --locked --test skills_lint'
+
+[profile.ci-docs.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/docs_pair.py'
+
+[profile.rust-gate.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+steps = [
+  { name = "fmt", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/fmt_check.py', timeout_s = 300 },
+  { name = "clippy", command = 'set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },
+  { name = "test", command = 'set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast', timeout_s = 1800 },
+]
+
+[profile.rust-stress.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/repeat.py {count} cargo test --locked -p {pkg} {? --{target}} {? --test {test}} {? {filter}}'
+
+[profile.rust-fmt-fix.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/fmt_check.py --fix && git --no-pager diff'
+
+[profile.rust-lock.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo update --workspace && git --no-pager diff Cargo.lock'
+
+[profile.rust-clean.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+steps = [
+  { name = "tool", command = 'cargo sweep --version', timeout_s = 60 },
+  { name = "sweep", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo sweep --time {days}', timeout_s = 900 },
+]
+
+[profile.ci-workflows.variant.fetch-windows]
+when = { zone = ["lan", "remote"], os = ["windows"] }
+steps = [
+  { name = "control-chars", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/workflow_control_chars.py', timeout_s = 60 },
+  { name = "release-notes", command = 'python -m unittest discover -s .github/scripts -p test_release_notes.py', timeout_s = 60 },
+  { name = "version-only", command = 'python -m unittest discover -s .github/scripts -p test_version_only.py', timeout_s = 60 },
+  { name = "actionlint", command = 'curl -fsSL -o actionlint.zip https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_windows_amd64.zip && "%SystemRoot%\System32\tar.exe" -xf actionlint.zip actionlint.exe && actionlint.exe -color', timeout_s = 240 },
 ]

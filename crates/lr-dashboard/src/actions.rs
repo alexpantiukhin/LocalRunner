@@ -3,7 +3,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use lr_abstractions::{CancelRequest, DataSource};
+use lr_abstractions::{CancelRequest, DataSource, ProfileEdit};
 use lr_core::JobId;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -53,6 +53,53 @@ where
     }
     let req = request(&state, body.reason);
     match state.source.cancel(&JobId(body.job), req).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+const PROFILE_KEYS: [&str; 4] = ["timeout_s", "mem_mb", "cpu", "disk_mb"];
+
+#[derive(Deserialize)]
+pub(crate) struct ProfileBody {
+    project: String,
+    profile: String,
+    key: String,
+    value: Option<u64>,
+}
+
+impl ProfileBody {
+    fn edit(self) -> Option<ProfileEdit> {
+        let fits = |v: u64| v > 0 && (self.key != "cpu" || v <= u64::from(u32::MAX));
+        let good = PROFILE_KEYS.contains(&self.key.as_str())
+            && !self.project.is_empty()
+            && !self.profile.is_empty()
+            && self.value.is_none_or(fits);
+        good.then_some(ProfileEdit {
+            project: self.project,
+            profile: self.profile,
+            key: self.key,
+            value: self.value,
+        })
+    }
+}
+
+/// Sets or resets one hub value of a profile: `POST` with the anti-forgery header.
+pub(crate) async fn set_profile<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+    Json(body): Json<ProfileBody>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    let Some(edit) = body.edit() else {
+        return (StatusCode::BAD_REQUEST, "unknown value or bad number").into_response();
+    };
+    match state.source.set_profile_value(edit).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => data_error(&e),
     }

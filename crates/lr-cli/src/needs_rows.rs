@@ -116,5 +116,6 @@ pub fn needs_rows(n: &JobNeeds) -> Vec<CardRow> {
             format!("{} (names only)", listed(&r.secrets)),
         );
     }
+    push(&mut rows, "hub values", listed(&r.hub_values));
     rows
 }

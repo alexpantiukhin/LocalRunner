@@ -98,6 +98,7 @@ fn request(wait: bool) -> SubmitRequest {
         wait,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     }
 }
 
@@ -186,6 +187,18 @@ fn no_intake_check_is_a_flag_of_submit() {
     .unwrap();
     match parsed.command {
         Command::Submit { order, .. } => assert!(order.no_intake_check),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn repo_only_is_a_flag_of_submit() {
+    use clap::Parser;
+    use lr_cli::commands::{Cli, Command};
+    let parsed =
+        Cli::try_parse_from(["localrunner", "submit", "unit", "--as", "x", "--repo-only"]).unwrap();
+    match parsed.command {
+        Command::Submit { order, .. } => assert!(order.repo_only),
         other => panic!("{other:?}"),
     }
 }

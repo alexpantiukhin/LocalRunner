@@ -26,6 +26,8 @@ pub struct HubDeps {
     pub log: Arc<dyn LogSink>,
     /// Metrics of spec 12.2.
     pub meter: Arc<dyn Meter>,
+    /// Folder of the hub layer files, unless the policy names another one.
+    pub profiles_dir: std::path::PathBuf,
     /// `hub-policy.toml`.
     pub policy: HubPolicy,
     /// Name of this hub in `hello`.

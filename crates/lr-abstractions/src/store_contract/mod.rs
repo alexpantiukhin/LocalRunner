@@ -150,6 +150,7 @@ macro_rules! hub_store_contract {
             hub::rebroker_restarts_both_streams_at_one,
             hub::broker_list_upsert_zone_and_remove,
             hub::outbox_backlog_counts_pending_and_oldest,
+            hub::a_project_seen_again_moves_to_the_front,
             seq::hub_seq_gap_is_refused,
         );
         $crate::__store_reopen_cases!($make, $reopen;

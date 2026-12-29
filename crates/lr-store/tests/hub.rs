@@ -80,5 +80,5 @@ async fn version_1_hub_db_is_migrated_keeping_active_orders() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, lr_store::schema::HUB.version);
 }

@@ -39,6 +39,7 @@ fn needs() -> JobNeeds {
             )]),
             env: Default::default(),
             exclusive_dir: Some("/work/repo".into()),
+            hub_values: Vec::new(),
         },
         args: BTreeMap::from([("ref".to_string(), "feat/android".to_string())]),
         bound_args: Vec::new(),

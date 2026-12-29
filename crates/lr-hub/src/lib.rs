@@ -21,7 +21,7 @@ pub use logs::not_found_hint;
 mod metrics;
 mod moves;
 mod orders;
-pub use orders::{order_needs, NotDerived, RunResources};
+pub use orders::{order_needs, read_layers, NotDerived, RunResources};
 mod outbox;
 pub mod policy;
 mod rank;

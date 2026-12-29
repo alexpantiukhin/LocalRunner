@@ -25,7 +25,7 @@
   <button type="button" role="tab" data-tab="queue">Queue</button>
   <button type="button" role="tab" data-tab="history">History</button>
   <button type="button" role="tab" data-tab="stats">Stats</button>
-  <button type="button" role="tab" data-tab="nodes">Nodes</button>
+{{PROFILES_BUTTON}}  <button type="button" role="tab" data-tab="nodes">Nodes</button>
 </nav>
 <div id="menu" class="menu">
 <div class="menu-box" role="group" aria-label="Filters and sorting">
@@ -97,7 +97,7 @@
     <p id="ld-note" class="note" role="status" hidden></p>
     <div id="ld-blocks"></div>
   </section>
-  <section id="tab-nodes" class="tab" hidden></section>
+{{PROFILES_TAB}}  <section id="tab-nodes" class="tab" hidden></section>
 </main>
 <aside id="card" class="card" hidden aria-label="Job card">
   <div class="bar"><button type="button" id="card-back" class="back" hidden></button></div>
@@ -136,7 +136,7 @@
 </dialog>
 <dialog id="help-dialog">
   <h2>Keyboard</h2>
-  <dl class="keys"><dt>/</dt><dd>search</dd><dt>j / k</dt><dd>next / previous row</dd><dt>Enter</dt><dd>open card</dd><dt>Esc</dt><dd>close</dd><dt>g q | h | s | n</dt><dd>queue, history, stats, nodes</dd><dt>?</dt><dd>this list</dd></dl>
+  <dl class="keys"><dt>/</dt><dd>search</dd><dt>j / k</dt><dd>next / previous row</dd><dt>Enter</dt><dd>open card</dd><dt>Esc</dt><dd>close</dd><dt>g q | h | s | p | n</dt><dd>queue, history, stats, profiles (live page), nodes</dd><dt>?</dt><dd>this list</dd></dl>
   <div class="bar"><span class="grow"></span><button type="button" id="help-close">Close</button></div>
 </dialog>
 <script type="application/json" id="lr-config">{{CONFIG}}</script>

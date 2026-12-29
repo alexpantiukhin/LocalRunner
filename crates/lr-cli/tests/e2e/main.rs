@@ -13,6 +13,7 @@ mod lifecycle;
 mod moved_broker;
 mod no_hub;
 mod platform_refusal;
+mod profiles_page;
 mod queue;
 mod secret_list;
 mod secret_refusal;

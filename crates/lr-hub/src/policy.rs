@@ -134,11 +134,14 @@ pub struct HubPolicy {
     pub brokers: BrokersPolicy,
     /// `[outbox]`.
     pub outbox: OutboxPolicy,
+    /// `profiles_dir`: the folder of the hub layer files; `None` leaves the default one.
+    pub profiles_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for HubPolicy {
     fn default() -> HubPolicy {
         HubPolicy {
+            profiles_dir: None,
             brokers: BrokersPolicy {
                 order: Vec::new(),
                 stages: None,
@@ -171,6 +174,7 @@ impl std::error::Error for HubPolicyError {}
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawFile {
+    profiles_dir: Option<std::path::PathBuf>,
     #[serde(default)]
     brokers: RawBrokers,
     #[serde(default)]
@@ -385,7 +389,14 @@ pub fn parse_hub_policy(text: &str) -> Result<HubPolicy, HubPolicyError> {
             ))
         }
     };
+    if let Some(dir) = raw.profiles_dir.as_ref().filter(|d| !d.is_absolute()) {
+        return Err(bad(
+            "profiles_dir",
+            format!("`{}` is not an absolute path", dir.display()),
+        ));
+    }
     Ok(HubPolicy {
+        profiles_dir: raw.profiles_dir,
         brokers: BrokersPolicy {
             order,
             stages,

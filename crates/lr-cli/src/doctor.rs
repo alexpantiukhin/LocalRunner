@@ -1503,6 +1503,7 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     brokers(layout, &mut out).await;
     runner_versions(layout, elevated, &mut out).await;
     out.extend(crate::link_report::checks(layout).await);
+    hub_values(layout, &mut out);
     for line in crate::config_drift::lines(layout).await {
         out.push(check(
             "runner settings file".to_string(),
@@ -1511,6 +1512,36 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
         ));
     }
     out
+}
+
+fn hub_values(layout: &Layout, out: &mut Vec<Check>) {
+    let dir = match crate::layer_store::profiles_dir(layout) {
+        Ok(dir) => dir,
+        Err(e) => return out.push(check("hub values", Status::Warn, e)),
+    };
+    let here = std::env::current_dir().ok().map(|cwd| {
+        let (project, root) = crate::facts::project_of(&cwd);
+        let file = root.join(".localrunner").join("profiles.toml");
+        let parsed = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| lr_core::parse_profile_file(&text).ok());
+        (project, parsed)
+    });
+    let known = here.as_ref().and_then(|(project, parsed)| {
+        parsed.as_ref().map(|file| {
+            let names: Vec<String> = file
+                .profiles
+                .iter()
+                .map(|p| p.name.clone())
+                .chain(file.broken.iter().map(|b| b.name.clone()))
+                .collect();
+            (project.clone(), names)
+        })
+    });
+    let current = known.as_ref().map(|(p, n)| (p.as_str(), n.as_slice()));
+    for line in crate::layer_store::findings(&dir, current) {
+        out.push(check("hub values", Status::Warn, line));
+    }
 }
 
 /// The report of `doctor`: a marked line per check, then the counts.

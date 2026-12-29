@@ -36,7 +36,7 @@ pub mod store_contract;
 pub use clock::{Clock, Sleep};
 pub use datasource::{
     CancelRequest, DataError, DataSource, EventStream, HistorySearch, HistoryWindow, LoadQuery,
-    OrderMoves, Verdicts,
+    OrderMoves, ProfileEdit, Verdicts,
 };
 pub use files::{Files, FilesError};
 pub use host::{DiskSpace, KeepAwake};
