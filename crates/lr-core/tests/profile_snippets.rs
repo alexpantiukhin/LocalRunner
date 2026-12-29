@@ -88,7 +88,10 @@ fn a_snippet_cannot_use_a_snippet() {
 #[test]
 fn what_is_not_a_name_in_braces_stays_as_written() {
     for literal in ["{@(1)}", "{@{a=1}}", "{@}", "${@}", "{@ fetch}", "{@fetch"] {
-        let text = format!("{HEAD}{}", UNIT.replace("{@fetch}", &format!("x {literal}")));
+        let text = format!(
+            "{HEAD}{}",
+            UNIT.replace("{@fetch}", &format!("x {literal}"))
+        );
         let command = only(&text).steps[0].command.clone();
         assert_eq!(command, format!("x {literal} cargo test"));
     }
