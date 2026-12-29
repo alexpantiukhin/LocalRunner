@@ -731,7 +731,7 @@ fn exit_code_is_zero_only_when_the_service_runs_the_new_version() {
         .unwrap();
         assert_eq!(report.running_new, running_new);
         assert_eq!(report.old.as_deref(), Some("0.1.0"));
-        assert_eq!(system.0.lock().unwrap().len(), 3);
+        assert_eq!(system.0.lock().unwrap().len(), 6);
     }
 }
 
@@ -771,13 +771,52 @@ fn update_with(system: &dyn System, old: &'static str, new: &str) -> Result<Upda
 }
 
 #[test]
-fn a_service_already_on_this_version_is_left_alone() {
+fn a_service_already_on_this_version_is_not_stopped_but_its_binary_is_secured() {
     let system = Recorder::default();
     let report = update_with(&system, "0.1.1", "0.1.1").unwrap();
     assert!(report.unchanged && report.running_new);
-    assert!(system.0.lock().unwrap().is_empty());
+    let done = system.0.lock().unwrap().join("\n");
+    let steps = [
+        "give /svc to root and close it to other writers, unless it is a link",
+        "replace /svc/localrunner with /new/localrunner",
+        "give /svc/localrunner to root and close it to other writers, unless it is a link",
+    ];
+    let at = steps.map(|s| done.find(s).unwrap_or_else(|| panic!("{s}: {done}")));
+    assert!(at.is_sorted(), "{done}");
+    assert!(!done.contains("stop"), "{done}");
     let lines = report_lines(&report).join("\n");
     assert!(lines.contains("already current"), "{lines}");
+}
+
+#[test]
+fn the_open_file_limit_of_a_current_broker_service_is_raised_without_a_restart() {
+    struct Reloads(Mutex<Vec<String>>);
+    impl System for Reloads {
+        fn apply(&self, action: &Action) -> Result<(), String> {
+            if let Action::RaiseOpenFiles { reload, .. } = action {
+                let mut seen = self.0.lock().unwrap();
+                seen.push("raised".into());
+                seen.extend(reload.iter().map(ToString::to_string));
+            }
+            Ok(())
+        }
+    }
+    for (os, expected) in [
+        (Os::Linux, vec!["raised", "run: systemctl daemon-reload"]),
+        (Os::MacOs, vec!["raised"]),
+    ] {
+        let system = Reloads(Mutex::default());
+        update_service_on(
+            &system,
+            os,
+            Path::new("/new/localrunner"),
+            Path::new("/svc/localrunner"),
+            &|_: &Path| Some("0.1.1".to_string()),
+            "0.1.1",
+        )
+        .unwrap();
+        assert_eq!(*system.0.lock().unwrap(), expected, "{os:?}");
+    }
 }
 
 #[test]
@@ -807,8 +846,8 @@ fn a_failed_copy_still_starts_the_stopped_service() {
     let err = update_with(&system, "0.1.0", "0.1.1").unwrap_err();
     assert!(err.contains("Text file busy"), "{err}");
     let done = system.0.lock().unwrap().clone();
-    assert_eq!(done.len(), 3, "{done:?}");
-    assert!(done[2].contains("start"), "{done:?}");
+    assert_eq!(done.len(), 4, "{done:?}");
+    assert!(done.last().unwrap().contains("start"), "{done:?}");
     assert!(err.contains("the service was started again"), "{err}");
 }
 
@@ -869,7 +908,7 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
     };
     let window = open();
     clock.advance(Duration::from_secs(300));
-    assert_eq!(update(Some(&window)).1, 3, "the last moment still counts");
+    assert_eq!(update(Some(&window)).1, 6, "the last moment still counts");
     let window = open();
     clock.advance(Duration::from_millis(300_001));
     let (late, applied) = update(Some(&window));
@@ -880,7 +919,7 @@ fn the_service_is_left_alone_once_the_deadline_has_passed() {
             && late.contains("localrunner broker update-service"),
         "{late}"
     );
-    assert_eq!(update(None).1, 3, "a step nobody waits for has no deadline");
+    assert_eq!(update(None).1, 6, "a step nobody waits for has no deadline");
 }
 
 #[derive(Default)]

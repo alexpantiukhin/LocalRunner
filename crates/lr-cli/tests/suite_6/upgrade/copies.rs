@@ -3,8 +3,9 @@ use lr_cli::commands::down_cmd::within_or_stopped;
 #[cfg(unix)]
 use lr_cli::commands::upgrade_copies::OsMachine;
 use lr_cli::commands::upgrade_copies::{
-    age, finish, look, roles_running, sudo_args, Age, Binaries, REPLACE,
+    age, finish, look, owners_copy, roles_running, sudo_args, Age, Binaries, REPLACE,
 };
+use lr_cli::doctor::OwnersCopy;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::mpsc;
@@ -76,6 +77,7 @@ impl Node {
             name: name.into(),
             dir,
             ttl_s: 60,
+            freeze: true,
         }
     }
 
@@ -398,6 +400,11 @@ async fn a_node_that_is_already_up_to_date_still_updates_the_copies_of_others() 
         assert_eq!(node.text(CI_BIN), if agrees { NEW } else { OLD });
         assert!(o.told.is_empty() && o.copies.is_empty(), "{:?}", o.told);
         assert_eq!(said(&o).contains("run: sudo -u ci -H"), !agrees);
+        assert!(
+            o.events.iter().any(|e| e.starts_with("helper of gh from ")),
+            "the helper is seen to although the versions match: {:?}",
+            o.events
+        );
     }
 }
 
@@ -695,4 +702,65 @@ fn the_script_keeps_the_old_file_when_the_new_one_is_another_version_or_cut() {
     assert!(!ran.status.success());
     assert_eq!(text(&file), "old");
     assert_eq!(names_in(dir.path()), ["localrunner"]);
+}
+
+fn judged(
+    node: &Node,
+    hook_uid: u32,
+    copy_uid: u32,
+    text: &str,
+    rights: bool,
+) -> Option<OwnersCopy> {
+    node.put("/srv/a/hooks/job-started.sh", hook_uid, "");
+    node.put(CI_BIN, copy_uid, text);
+    owners_copy(
+        node,
+        Path::new("/srv/a/hooks/job-started.sh"),
+        &installed_binary(),
+        Path::new(CI_BIN),
+        rights,
+    )
+}
+
+#[test]
+fn an_identical_copy_of_the_hooks_owner_is_not_run() {
+    let node = Node::new();
+    assert_eq!(
+        judged(&node, CI, CI, OLD, true),
+        Some(OwnersCopy::Identical)
+    );
+    assert!(node.ran.lock().unwrap().is_empty());
+}
+
+#[test]
+fn another_copy_of_the_hooks_owner_tells_its_version_as_that_user() {
+    let node = Node::new();
+    assert_eq!(
+        judged(&node, CI, CI, NEW, true),
+        Some(OwnersCopy::Version("0.1.1".into()))
+    );
+    let ran = node.ran.lock().unwrap().clone();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert!(ran[0].starts_with("ci: version of"), "{ran:?}");
+}
+
+#[test]
+fn a_copy_that_does_not_run_and_one_without_rights_are_unread() {
+    let node = Node::new();
+    let found = judged(&node, CI, CI, BROKEN, true);
+    assert!(matches!(found, Some(OwnersCopy::Unread(_))), "{found:?}");
+    let node = Node::new();
+    let found = judged(&node, CI, CI, NEW, false);
+    assert!(matches!(found, Some(OwnersCopy::Unread(_))), "{found:?}");
+    assert!(node.ran.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_copy_is_never_run_as_root_or_when_the_hooks_owner_does_not_own_it() {
+    let node = Node::new();
+    let found = judged(&node, 0, 0, NEW, true);
+    assert!(matches!(found, Some(OwnersCopy::Unread(_))), "{found:?}");
+    assert_eq!(judged(&node, CI, DEV, OLD, true), None);
+    assert_eq!(judged(&node, ALEX, ALEX, OLD, true), None);
+    assert!(node.ran.lock().unwrap().is_empty());
 }

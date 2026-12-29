@@ -83,6 +83,13 @@ fn unknown_error_code_is_not_a_command() {
 }
 
 #[test]
+fn a_refusal_of_a_runner_of_another_machine_is_not_a_command() {
+    let code = ProtocolErrorCode::OtherMachine;
+    assert_eq!(serde_json::to_string(&code).unwrap(), "\"other_machine\"");
+    assert!(!code.kills_running_jobs());
+}
+
+#[test]
 fn rejections_are_identified() {
     assert!(ReasonCode::Rejected(RejectReason::Timeout).is_rejection());
     assert!(!ReasonCode::SecretMissing.is_rejection());

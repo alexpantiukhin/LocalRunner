@@ -7,6 +7,7 @@ use super::rights::Need;
 use super::upgrade_cmd::parse_version;
 use super::upgrade_hooks::{refresh_one, Registration, Registrations};
 use crate::config_edit::command_words;
+use crate::doctor::OwnersCopy;
 use crate::os_service::Os;
 use crate::render::Level;
 use crate::unmanaged_hooks::{hook_binaries, review_hooks, same_binary, HookFlags, HookState};
@@ -165,6 +166,8 @@ pub struct Found {
 pub struct Finished {
     /// The registrations whose hooks belong to this installation.
     pub registrations: Registrations,
+    /// Every registration of the broker of this machine.
+    pub all: Registrations,
     /// What was done and what is left to the user.
     pub lines: Vec<(Level, String)>,
     /// A copy is still outdated.
@@ -177,6 +180,7 @@ impl Finished {
     /// Nothing was looked at.
     pub fn untouched(registrations: Registrations) -> Finished {
         Finished {
+            all: registrations.clone(),
             registrations,
             lines: Vec::new(),
             left: false,
@@ -461,6 +465,36 @@ fn version_as(m: &dyn Machine, path: &Path, who: &As) -> Result<String, String> 
         .ok_or_else(|| "it does not report a version of localrunner".into())
 }
 
+/// What `doctor` can tell about the binary `copy` that the hook file `hook` calls: `None` unless
+/// both belong to one user other than this one. A copy with the bytes of `exe` is not run; any
+/// other is asked for its version only with `rights`, as its owner and never as root.
+pub fn owners_copy(
+    m: &dyn Machine,
+    hook: &Path,
+    exe: &Path,
+    copy: &Path,
+    rights: bool,
+) -> Option<OwnersCopy> {
+    let owner = m.owner(hook).ok().filter(|uid| *uid != m.me())?;
+    if m.owner(copy).ok()? != owner {
+        return None;
+    }
+    let content = m.read(copy).ok();
+    if content.is_some() && content == m.read(exe).ok() {
+        return Some(OwnersCopy::Identical);
+    }
+    Some(match (owner, rights) {
+        (0, _) => OwnersCopy::Unread("it belongs to root, so it was not run".into()),
+        (_, false) => OwnersCopy::Unread(
+            "only `localrunner doctor` run as an administrator runs it, as its owner".into(),
+        ),
+        _ => match version_as(m, copy, &As::Uid(owner)) {
+            Ok(version) => OwnersCopy::Version(version),
+            Err(why) => OwnersCopy::Unread(why),
+        },
+    })
+}
+
 struct Known {
     content: Vec<u8>,
     version: String,
@@ -701,7 +735,7 @@ pub fn finish(
         unknown => return Finished::untouched(unknown),
     };
     let (mut copies, hidden) = look_at(m, os, b, &registered, rights);
-    let mut done = Finished::untouched(Registrations::Known(Vec::new()));
+    let mut done = Finished::untouched(Registrations::Known(registered.clone()));
     let mut handled: BTreeSet<String> = BTreeSet::new();
     for copy in &mut copies {
         if copy.version.is_none() && copy.unread.is_none() {

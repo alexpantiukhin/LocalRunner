@@ -24,7 +24,8 @@ mod version;
 pub use api::*;
 pub use auth::{AuthFromBroker, AuthToBroker};
 pub use caps::{
-    reports_names, RunnerEnvironment, WireCapabilities, WireLoad, WireSecret, WireServiceStatus,
+    reports_names, serves_own_machine_only, RunnerEnvironment, WireCapabilities, WireLoad,
+    WireSecret, WireServiceStatus,
 };
 pub use card_rows::{CardRow, CardTone};
 pub use common::*;

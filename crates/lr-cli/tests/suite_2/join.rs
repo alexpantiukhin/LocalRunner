@@ -167,3 +167,116 @@ fn names_of(reply: AdminReply) -> Vec<String> {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_runner_of_another_machine_does_not_join_and_its_code_stays_unused() {
+    use lr_abstractions::fakes::{FakeNetwork, ManualClock, MemoryBrokerStore};
+    use lr_abstractions::{
+        BrokerStore, Clock, Dialer, Frame, Listener, MachineKind, Peer, PeerAccess,
+    };
+    use lr_broker::own_address::{Interface, RunnerGate};
+    use lr_cli::join::JoinDesk;
+    use lr_core::{Endpoint, Timestamp};
+    use lr_net::{BrokerIdentity, ClientKey, CodeRequest, Registry};
+    use lr_proto::{
+        decode, BrokerToHub, BrokerToRunner, HubToBroker, Join, ProtocolErrorCode, Role,
+        RunnerToBroker, PROTOCOL_VERSION,
+    };
+    use std::sync::Arc;
+
+    let dir = TempDir::new("join-desk");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let clock = Arc::new(ManualClock::new(Timestamp(1_700_000_000_000)));
+    let store = Arc::new(MemoryBrokerStore::new());
+    let identity = BrokerIdentity::load_or_create(dir.path()).unwrap();
+    let registry = Arc::new(Registry::new(
+        store.clone(),
+        clock.clone(),
+        "broker-machine",
+        identity.fingerprint(),
+    ));
+    let gate = Arc::new(RunnerGate::new(
+        || {
+            vec![Interface {
+                name: "eth0".into(),
+                ip: "192.168.1.35".parse().unwrap(),
+                prefix: 24,
+            }]
+        },
+        false,
+    ));
+    let desk = JoinDesk::new(
+        registry.clone(),
+        store.clone(),
+        clock.clone(),
+        "broker-machine".into(),
+        gate.clone(),
+    );
+    let peer = |addr: &str, key: &str, access| Peer {
+        endpoint: Endpoint::Addr(addr.parse().unwrap()),
+        key: Some(key.into()),
+        access,
+    };
+    let net = FakeNetwork::new(clock.clone());
+    let listener = net.listen("b", peer("192.168.1.35", "fp", PeerAccess::PinnedBroker));
+    let join = |role, code: String, key: String, name: &str| Join {
+        version: PROTOCOL_VERSION,
+        role,
+        code,
+        public_key: key,
+        name: name.into(),
+        machine_id: format!("machine-{name}"),
+        capabilities: None,
+    };
+    let issue = |kind| {
+        let registry = registry.clone();
+        let now = clock.now();
+        async move {
+            let request = CodeRequest {
+                kind,
+                name: None,
+                label: None,
+                uses: 1,
+                ttl_min: 60,
+            };
+            registry.issue(request, now).await.unwrap().reveal()
+        }
+    };
+    let code = issue(MachineKind::Runner).await;
+    let key = ClientKey::generate().unwrap().public_key();
+    let attempt = || async {
+        let from = peer("10.0.0.7", &key, PeerAccess::Joining);
+        let t = net.dialer(from).dial("b", None).await.unwrap();
+        let sent = RunnerToBroker::Join(join(Role::Runner, code.clone(), key.clone(), "mac1"));
+        t.send(Frame::json(&sent).unwrap()).await.unwrap();
+        desk.serve(listener.accept().await.unwrap()).await;
+        decode::<BrokerToRunner>(t.recv().await.unwrap().as_bytes()).unwrap()
+    };
+    match attempt().await {
+        BrokerToRunner::Error(e) => {
+            assert_eq!(e.code, ProtocolErrorCode::OtherMachine);
+            assert!(e.message.contains("Install a broker"), "{}", e.message);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(registry.machines().await.unwrap().is_empty());
+    assert_eq!(store.join_codes().await.unwrap()[0].uses_left, 1);
+
+    let allowed = lr_broker::policy::load("[[remote_runner]]\nname = \"mac1\"\n").unwrap();
+    gate.apply(&allowed);
+    let joined = attempt().await;
+    assert!(matches!(joined, BrokerToRunner::Joined(_)), "{joined:?}");
+
+    let hub_key = ClientKey::generate().unwrap().public_key();
+    let hub_code = issue(MachineKind::Hub).await;
+    let t = net
+        .dialer(peer("10.0.0.7", &hub_key, PeerAccess::Joining))
+        .dial("b", None)
+        .await
+        .unwrap();
+    let sent = HubToBroker::Join(join(Role::Hub, hub_code, hub_key.clone(), "laptop"));
+    t.send(Frame::json(&sent).unwrap()).await.unwrap();
+    desk.serve(listener.accept().await.unwrap()).await;
+    let answer = decode::<BrokerToHub>(t.recv().await.unwrap().as_bytes()).unwrap();
+    assert!(matches!(answer, BrokerToHub::Joined(_)), "{answer:?}");
+}

@@ -192,6 +192,7 @@ async fn a_held_slot_counts_as_running_and_a_broker_without_runs_covers_nothing(
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
@@ -418,4 +419,129 @@ async fn every_window_a_hub_policy_may_have_is_answered() {
     assert!(reply.load.is_some());
     let windows: Vec<u64> = reply.more_loads.iter().map(|l| l.window_s).collect();
     assert_eq!(windows, further);
+}
+
+#[tokio::test]
+async fn a_probe_that_would_wait_says_what_for() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    let _r = h.local_runner("alex", "lr1", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.until_runner("local:lr1", true).await;
+    let probe = spec_of(order("probe", req(512, 1, 60)));
+    let idle = reply_to(&mut hub, 1, Some(probe.clone())).await;
+    assert_eq!(idle.wait, None);
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    let held = reply_to(&mut hub, 2, Some(probe)).await;
+    assert_eq!(held.start_now, Some(false));
+    let wait = held.wait.expect("why it would wait");
+    assert!(wait.starts_with("slot of ci: "), "{wait}");
+}
+
+fn wants_tag(job: &str) -> HubToBroker {
+    let mut needs = req(512, 1, 60);
+    needs.exclusive.insert("gpu".into());
+    order(job, needs)
+}
+
+#[tokio::test]
+async fn a_probe_names_no_slot_and_no_job_of_another_client() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    let mut a = h.local_runner("alex", "lr1", tagged("gpu")).await;
+    let _b = h.local_runner("alex", "lr2", tagged("gpu")).await;
+    let mut own = h.local_hub("alex").await;
+    let mut other = h.member_hub("laptop", "agent", "10.0.0.20").await;
+    own.until_runner("local:lr1", true).await;
+    own.until_runner("local:lr2", true).await;
+    own.send(&wants_tag("private-job")).await;
+    own.accepted().await;
+    let runner = a.assign().await;
+    assert_eq!(runner.job.0, "private-job");
+    let probe = || Some(spec_of(wants_tag("probe")));
+    let shown = reply_to(&mut own, 1, probe()).await.wait.unwrap();
+    assert!(shown.contains("private-job"), "{shown}");
+    let hidden = reply_to(&mut other, 2, probe()).await.wait.unwrap();
+    assert!(
+        hidden.contains("tag gpu is held") && !hidden.contains("private-job"),
+        "{hidden}"
+    );
+    a.send(&started("private-job", 1)).await;
+    a.send(&result("private-job", 2, JobState::Passed, 0)).await;
+    a.acked(2).await;
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "secret-ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "secret-ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    let hidden = reply_to(&mut other, 3, probe()).await.wait.unwrap();
+    assert!(
+        hidden.starts_with("a slot: ") && !hidden.contains("secret-ci"),
+        "{hidden}"
+    );
+}
+
+fn tagged(tag: &str) -> WireCapabilities {
+    let mut caps = linux();
+    caps.tags.insert(tag.into());
+    caps
+}
+
+#[tokio::test]
+async fn a_probe_that_waits_for_something_else_does_not_blame_the_slot() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    let r = h.local_runner("alex", "lr1", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.until_runner("local:lr1", true).await;
+    r.close().await;
+    hub.until_runner("local:lr1", false).await;
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    let probe = spec_of(order("probe", req(512, 1, 60)));
+    let wait = reply_to(&mut hub, 1, Some(probe)).await.wait.unwrap();
+    assert!(wait.contains("offline") && !wait.contains("slot"), "{wait}");
 }

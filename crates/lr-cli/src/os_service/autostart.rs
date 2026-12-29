@@ -4,7 +4,8 @@
 
 use super::quote::{systemd_command_line, windows_command_line, xml};
 use super::runner_service::split_command_line;
-use super::{Action, Os, Tolerate};
+use super::{Action, Os, System, Tolerate};
+use crate::render::Level;
 use std::path::{Path, PathBuf};
 
 /// The program on Windows that starts a role without any console window: a GUI-subsystem
@@ -18,6 +19,8 @@ pub enum Entry {
     Hub,
     /// A runner; `None` for the default runner (`runner run` without a name).
     Runner(Option<String>),
+    /// The helper that freezes idle unmanaged runners of the user.
+    Freezer,
 }
 
 impl Entry {
@@ -25,6 +28,7 @@ impl Entry {
     pub fn name(&self) -> String {
         match self {
             Entry::Hub => "hub".into(),
+            Entry::Freezer => "freezer".into(),
             Entry::Runner(None) => "runner".into(),
             Entry::Runner(Some(n)) => format!("runner-{n}"),
         }
@@ -67,6 +71,7 @@ fn s(p: &Path) -> String {
 fn role_args(a: &AutostartInputs) -> Vec<String> {
     let mut args = Vec::new();
     match &a.entry {
+        Entry::Freezer => args.extend(["unmanaged", "helper", "run"].map(String::from)),
         Entry::Hub => args.extend(["hub", "run"].map(String::from)),
         Entry::Runner(name) => {
             args.extend(["runner", "run"].map(String::from));
@@ -96,8 +101,9 @@ pub(crate) fn plist(label: &str, args: &[String], extra: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  \
-         <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n{extra}</dict>\n</plist>\n",
-        xml(label)
+         <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n{extra}{}</dict>\n</plist>\n",
+        xml(label),
+        super::plans::plist_open_files()
     )
 }
 
@@ -108,9 +114,16 @@ pub fn task_name(a: &AutostartInputs) -> String {
     format!("Al.LocalRunner {} {}", a.entry.name(), a.principal)
 }
 
+fn helper_trigger(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Freezer => "    <TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n      <StartBoundary>2020-01-01T00:00:00</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>\n",
+        Entry::Hub | Entry::Runner(_) => "",
+    }
+}
+
 /// The task: started at the user's logon in the user's session with the user's ordinary
 /// rights, restarted a minute after a failure, no time limit, on battery too; it runs the
-/// windowless launcher.
+/// windowless launcher. The freeze helper is also started every minute when it does not run.
 pub fn task_xml(a: &AutostartInputs) -> String {
     let launcher = a.exe.with_file_name(WINDOWS_LAUNCHER);
     let user = xml(&a.user);
@@ -118,12 +131,13 @@ pub fn task_xml(a: &AutostartInputs) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo>\n    <Description>Al.LocalRunner {entry}</Description>\n  </RegistrationInfo>\n\
-  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{user}</UserId>\n    </LogonTrigger>\n  </Triggers>\n\
+  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{user}</UserId>\n    </LogonTrigger>\n{helper_trigger}  </Triggers>\n\
   <Principals>\n    <Principal id=\"Author\">\n      <UserId>{user}</UserId>\n      <LogonType>InteractiveToken</LogonType>\n      <RunLevel>LeastPrivilege</RunLevel>\n    </Principal>\n  </Principals>\n\
   <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure>\n      <Interval>PT1M</Interval>\n      <Count>999</Count>\n    </RestartOnFailure>\n  </Settings>\n\
   <Actions Context=\"Author\">\n    <Exec>\n      <Command>{command}</Command>\n      <Arguments>{arguments}</Arguments>\n    </Exec>\n  </Actions>\n\
 </Task>\n",
         entry = xml(&a.entry.name()),
+        helper_trigger = helper_trigger(&a.entry),
         command = xml(&s(&launcher)),
         arguments = xml(&windows_command_line(&role_args(a))),
     )
@@ -180,7 +194,26 @@ fn with_exe(a: &AutostartInputs) -> Vec<String> {
     args
 }
 
-/// Autostart on: the task, unit or agent of `a.entry`.
+fn restart_key(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Freezer => "  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n",
+        Entry::Hub | Entry::Runner(_) => "",
+    }
+}
+
+fn unit_restart(entry: &Entry) -> (&'static str, &'static str) {
+    match entry {
+        Entry::Freezer => (
+            "StartLimitIntervalSec=0\n",
+            "Restart=always\nRestartSec=5\n",
+        ),
+        Entry::Hub | Entry::Runner(_) => ("", "Restart=on-failure\n"),
+    }
+}
+
+/// Autostart on: the task, unit or agent of `a.entry`. The manager starts a dead freeze helper again
+/// without a limit, since it may have left a listener frozen; the pause of systemd before that lets a
+/// command that ends the helper on purpose see that it ended.
 pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
     match a.os {
         Os::Windows => {
@@ -201,11 +234,13 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
         }
         Os::Linux => {
             let (unit, path) = user_unit(a);
+            let (limit, restart) = unit_restart(&a.entry);
             let contents = format!(
-                "[Unit]\nDescription=Al.LocalRunner {}\n\n[Service]\nType=simple\nExecStart={}\n\
-                 Restart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription=Al.LocalRunner {}\n{limit}\n[Service]\nType=simple\nExecStart={}\n\
+                 {restart}{}\n[Install]\nWantedBy=default.target\n",
                 a.entry.name(),
-                systemd_command_line(&with_exe(a))
+                systemd_command_line(&with_exe(a)),
+                super::plans::unit_open_files()
             );
             vec![
                 Action::WriteFile { path, contents },
@@ -219,7 +254,7 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             vec![
                 Action::WriteFile {
                     path: path.clone(),
-                    contents: plist(&label, &with_exe(a), ""),
+                    contents: plist(&label, &with_exe(a), restart_key(&a.entry)),
                 },
                 Action::run("launchctl", &["bootout", &format!("{domain}/{label}")])
                     .tolerating(Tolerate::Anything),
@@ -227,6 +262,126 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             ]
         }
     }
+}
+
+/// Raises the open-file limit in `definition`, the unit or agent an older version wrote, right
+/// before the entry is started; `running` is what the service manager says of it. launchd takes the
+/// new definition only when it loads the agent again, which ends its process and starts it, so an
+/// agent not known to be stopped is left alone.
+pub fn raise_before_start(
+    system: &dyn System,
+    os: Os,
+    definition: &Path,
+    uid: u32,
+    running: Option<bool>,
+) -> Result<(), String> {
+    if os == Os::MacOs && running != Some(false) {
+        return Ok(());
+    }
+    raise_definition(system, os, definition, reload(os, definition, uid))
+}
+
+fn raise_definition(
+    system: &dyn System,
+    os: Os,
+    definition: &Path,
+    reload: Vec<Action>,
+) -> Result<(), String> {
+    if os == Os::Windows {
+        return Ok(());
+    }
+    system.apply(&Action::RaiseOpenFiles {
+        path: definition.to_path_buf(),
+        reload,
+        otherwise: Vec::new(),
+    })
+}
+
+fn reload(os: Os, definition: &Path, uid: u32) -> Vec<Action> {
+    match os {
+        Os::Windows => Vec::new(),
+        Os::Linux => vec![Action::run("systemctl", &["--user", "daemon-reload"])],
+        Os::MacOs => {
+            let label = definition.file_stem().unwrap_or_default().to_string_lossy();
+            let domain = format!("gui/{uid}");
+            vec![
+                Action::run("launchctl", &["bootout", &format!("{domain}/{label}")])
+                    .tolerating(Tolerate::Anything),
+                Action::run("launchctl", &["bootstrap", &domain, &s(definition)]),
+            ]
+        }
+    }
+}
+
+/// Raises the open-file limit in the definitions of `entries` that an older version wrote for the
+/// same installation, and restarts nothing, since jobs may run: the limit applies from the next
+/// start of an entry. The lines for the report.
+pub fn raise_entries(system: &dyn System, entries: &[AutostartInputs]) -> Vec<(Level, String)> {
+    let mut lines = Vec::new();
+    for a in entries {
+        let (path, reload, by_hand) = match a.os {
+            Os::Windows => continue,
+            Os::Linux => {
+                let (unit, path) = user_unit(a);
+                let reload = reload(a.os, &path, a.uid);
+                (path, reload, format!("systemctl --user restart {unit}"))
+            }
+            Os::MacOs => {
+                let (label, path) = agent(a);
+                let by_hand = format!(
+                    "launchctl bootout gui/{uid}/{label}; launchctl bootstrap gui/{uid} {}",
+                    path.display(),
+                    uid = a.uid
+                );
+                (path, Vec::new(), by_hand)
+            }
+        };
+        let old = read_definition(a)
+            .is_some_and(|d| points_at(&d, a) && super::plans::with_open_files(a.os, &d).is_some());
+        if !old {
+            continue;
+        }
+        let name = a.entry.name();
+        let files = super::plans::OPEN_FILES;
+        lines.push(match raise_definition(system, a.os, &path, reload) {
+            Ok(()) => (
+                Level::Info,
+                format!(
+                    "autostart entry {name}: its limit of open files is raised to {files} from its next start; if it runs now, apply it when its jobs have ended: {by_hand}"
+                ),
+            ),
+            Err(e) => (
+                Level::Warn,
+                format!(
+                    "autostart entry {name}: its limit of open files stays below {files}: {e}; when its jobs have ended run `localrunner autostart on`"
+                ),
+            ),
+        });
+    }
+    lines
+}
+
+/// Starts the entry of `a` now, after [`autostart_on`]; a running one is started again.
+pub fn autostart_start(a: &AutostartInputs) -> Vec<Action> {
+    match a.os {
+        Os::Windows => vec![Action::run("schtasks", &["/Run", "/TN", &task_name(a)])],
+        Os::Linux => vec![Action::run(
+            "systemctl",
+            &["--user", "restart", &user_unit(a).0],
+        )],
+        Os::MacOs => Vec::new(),
+    }
+}
+
+/// Whether `definition` starts the installation of `a` with the very binary of `a`.
+pub fn starts(definition: &str, a: &AutostartInputs) -> bool {
+    let exe = match a.os {
+        Os::Windows => a.exe.with_file_name(WINDOWS_LAUNCHER),
+        _ => a.exe.clone(),
+    };
+    points_at(definition, a)
+        && definition_command(definition, a.os)
+            .is_some_and(|(program, _)| Path::new(program.trim_matches('"')) == exe)
 }
 
 /// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts
@@ -375,7 +530,8 @@ fn decoded(bytes: &[u8]) -> String {
     }
 }
 
-/// Removes the autostart entry of `a.entry` and nothing else; one that does not exist is fine.
+/// Removes the autostart entry of `a.entry` and nothing else; one that does not exist is fine. The
+/// freeze helper is stopped too on Linux, since systemd starts it again whenever it ends.
 pub fn autostart_off(a: &AutostartInputs) -> Vec<Action> {
     match a.os {
         Os::Windows => {
@@ -386,9 +542,13 @@ pub fn autostart_off(a: &AutostartInputs) -> Vec<Action> {
         }
         Os::Linux => {
             let (unit, path) = user_unit(a);
+            let mut disable = vec!["--user", "disable"];
+            if a.entry == Entry::Freezer {
+                disable.push("--now");
+            }
+            disable.push(&unit);
             vec![
-                Action::run("systemctl", &["--user", "disable", &unit])
-                    .tolerating(Tolerate::Anything),
+                Action::run("systemctl", &disable).tolerating(Tolerate::Anything),
                 Action::RemoveFile(path),
                 Action::run("systemctl", &["--user", "daemon-reload"])
                     .tolerating(Tolerate::Anything),

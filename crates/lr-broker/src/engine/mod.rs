@@ -22,6 +22,7 @@ mod lost;
 mod metrics;
 mod offline_wait;
 mod orders;
+mod paused;
 mod rate;
 mod read;
 mod recovery;
@@ -44,7 +45,7 @@ pub use events::{BusEvent, BusEvents};
 pub use local::{ExactLocalUsers, LocalAdmission, LocalClient};
 pub use retention::RETENTION_EVERY_S;
 
-use crate::own_address::{addresses_in, interface_addresses};
+use crate::own_address::{addresses_in, interface_addresses, RunnerGate};
 use crate::policy::{ActivePolicy, ListenValue, PolicyFile};
 use conn::{Command, ConnId, Outlet, COMMAND_QUEUE};
 use lr_abstractions::{
@@ -54,7 +55,7 @@ use lr_abstractions::{
 use lr_core::{Endpoint, JobId, QueueEntry, ServeLog, Site, Timestamp};
 use lr_proto::{OrderSpec, Topic};
 use runners::RunnerSlot;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -162,6 +163,8 @@ impl Broker {
                 slot_recipients: BTreeMap::new(),
                 slot_arrivals: slot::SlotArrivals::default(),
                 slot_positions: BTreeMap::new(),
+                pause_watchers: HashMap::new(),
+                left_frozen: BTreeSet::new(),
                 served: ServeLog::default(),
                 waits: HashMap::new(),
                 wait_codes: HashMap::new(),
@@ -183,6 +186,7 @@ impl Broker {
                 retention: retention::Retention::default(),
                 policy_path: String::new(),
                 service_policy: false,
+                gate: None,
             },
             listener: deps.listener,
             tx,
@@ -215,6 +219,14 @@ impl Broker {
     /// run as administrator.
     pub fn with_service_policy(mut self, service: bool) -> Broker {
         self.engine.service_policy = service;
+        self
+    }
+
+    /// Refuses the runners of other machines with `gate`, which follows the policy from now on;
+    /// without it a joined runner is served from any address.
+    pub fn with_runner_gate(mut self, gate: Arc<RunnerGate>) -> Broker {
+        gate.apply(self.engine.policy.file());
+        self.engine.gate = Some(gate);
         self
     }
 
@@ -293,6 +305,7 @@ impl Broker {
         let work = async move {
             while let Some(cmd) = rx.recv().await {
                 engine.handle(cmd).await;
+                engine.tell_paused();
             }
         };
         tokio::select! {
@@ -390,6 +403,8 @@ pub(crate) struct Engine {
     pub(crate) slot_recipients: BTreeMap<String, slot::SlotRecipients>,
     pub(crate) slot_arrivals: slot::SlotArrivals,
     pub(crate) slot_positions: BTreeMap<String, (u32, u32)>,
+    pub(crate) pause_watchers: HashMap<ConnId, paused::PauseWatcher>,
+    pub(crate) left_frozen: BTreeSet<String>,
     pub(crate) served: ServeLog,
     pub(crate) waits: HashMap<JobKey, String>,
     pub(crate) wait_codes: HashMap<JobKey, &'static str>,
@@ -409,6 +424,7 @@ pub(crate) struct Engine {
     pub(crate) unsaved_starts: bool,
     pub(crate) silenced: HashSet<JobKey>,
     retention: retention::Retention,
+    pub(crate) gate: Option<Arc<RunnerGate>>,
     pub(crate) policy_path: String,
     pub(crate) service_policy: bool,
 }
@@ -461,6 +477,7 @@ impl Engine {
             return;
         };
         self.follows.retain(|f| f.conn != conn);
+        self.watcher_gone(conn);
         self.note_closed(conn, &c.role);
         match c.role {
             Role::Hub(client) => {

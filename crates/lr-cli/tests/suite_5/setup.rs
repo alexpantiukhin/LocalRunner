@@ -192,6 +192,7 @@ fn autostart_of_one_named_runner_and_uninstall_take_off_only_their_entries() {
     );
     let all = text(&out);
     assert!(all.contains("from PATH"), "{all}");
+    assert!(all.contains("freezer"), "{all}");
     if cfg!(windows) {
         assert!(all.contains("localrunnerw.exe"), "{all}");
     }

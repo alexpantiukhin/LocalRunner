@@ -1654,6 +1654,7 @@ async fn a_held_slot_is_a_running_row_and_the_waiting_order_names_it() {
     assert_eq!(slot.detail.summary.runner.as_deref(), Some("ci"));
     assert_eq!(slot.detail.summary.timeout_s, Some(21600));
     assert_eq!(slot.slot.as_ref().map(|s| s.runner.as_str()), Some("ci"));
+    assert_eq!(slot.detail.summary.zone, Some(Zone::Lan));
     assert!(
         !log_targets(&snap)
             .iter()
@@ -1665,6 +1666,8 @@ async fn a_held_slot_is_a_running_row_and_the_waiting_order_names_it() {
         .iter()
         .find(|j| j.detail.summary.job == JobId("wait-home".into()))
         .expect("the waiting order");
+    assert_eq!(waiting.detail.summary.runner, None);
+    assert_eq!(waiting.detail.summary.zone, Some(Zone::Lan));
     let wait = waiting.detail.wait_reason.as_deref().unwrap();
     assert!(
         wait.starts_with("waits for the slot of ci (held 6 min): runner of home busy"),
@@ -1721,6 +1724,7 @@ async fn a_waiting_slot_is_a_queued_row_that_names_what_it_waits_for() {
     assert_eq!(slot.detail.summary.runner.as_deref(), Some("ci"));
     assert_eq!(slot.detail.summary.queued_at, Timestamp(1_700_000_000_000));
     assert!(slot.slot.is_none());
+    assert_eq!(slot.detail.summary.zone, Some(Zone::Lan));
     assert_eq!(
         slot.waiting_slot.as_ref().map(|s| s.runner.as_str()),
         Some("ci")

@@ -6,6 +6,8 @@ use async_trait::async_trait;
 use lr_abstractions::{
     BrokerStore, Clock, Dialer, Frame, Listener, MachineKind, PeerAccess, Transport, TransportError,
 };
+use lr_broker::own_address::RunnerGate;
+use lr_core::Endpoint;
 use lr_net::{ClientKey, JoinCode, JoinRequest, Registry, TlsDialer};
 use lr_proto::{
     decode, negotiate, BrokerToHub, BrokerToRunner, HubToBroker, Join, Joined, ProtocolError,
@@ -23,6 +25,7 @@ pub struct JoinDesk {
     store: Arc<dyn BrokerStore>,
     clock: Arc<dyn Clock>,
     machine_id: String,
+    gate: Arc<RunnerGate>,
 }
 
 fn refusal(code: ProtocolErrorCode, message: impl Into<String>) -> ProtocolError {
@@ -58,18 +61,21 @@ fn reply(role: Role, answer: Result<Joined, ProtocolError>) -> Option<Frame> {
 }
 
 impl JoinDesk {
-    /// The desk of the broker with this MachineId.
+    /// The desk of the broker with this MachineId; a runner that `gate` refuses does not join and
+    /// its code stays unused.
     pub fn new(
         registry: Arc<Registry>,
         store: Arc<dyn BrokerStore>,
         clock: Arc<dyn Clock>,
         machine_id: String,
+        gate: Arc<RunnerGate>,
     ) -> JoinDesk {
         JoinDesk {
             registry,
             store,
             clock,
             machine_id,
+            gate,
         }
     }
 
@@ -79,8 +85,18 @@ impl JoinDesk {
         codes.into_iter().find(|c| c.code_hash == hash)?.name
     }
 
-    async fn redeem(&self, join: Join, key: &str) -> Result<Joined, ProtocolError> {
+    async fn redeem(
+        &self,
+        join: Join,
+        key: &str,
+        from: &Endpoint,
+    ) -> Result<Joined, ProtocolError> {
         let version = negotiate(join.version).map_err(|r| r.into_error())?;
+        if let (Role::Runner, Endpoint::Addr(from)) = (join.role, from) {
+            if let Some(why) = self.gate.refusal(&join.name, *from) {
+                return Err(refusal(ProtocolErrorCode::OtherMachine, why));
+            }
+        }
         let kind = match join.role {
             Role::Runner => MachineKind::Runner,
             _ => MachineKind::Hub,
@@ -114,10 +130,11 @@ impl JoinDesk {
     /// Serves one joining connection.
     pub async fn serve(&self, t: Box<dyn Transport>) {
         let key = t.peer().key.clone();
+        let from = t.peer().endpoint.clone();
         let first = tokio::time::timeout(JOIN_WITHIN, t.recv()).await;
         let (role, answer) = match (key, first) {
             (Some(key), Ok(Ok(frame))) => match parse_join(frame.as_bytes()) {
-                Some(join) => (join.role, self.redeem(join, &key).await),
+                Some(join) => (join.role, self.redeem(join, &key, &from).await),
                 None => (
                     Role::Hub,
                     Err(refusal(

@@ -75,6 +75,7 @@
 </div>
 <main>
   <section id="tab-queue" class="tab">
+    <div class="bar"><span id="queue-count" role="status"></span></div>
     <div class="scroll"><table id="queue-table">
       <thead><tr><th data-sort="position">#</th><th data-sort="job">Job</th><th data-sort="state">State</th><th data-sort="priority">Priority</th><th data-sort="project">Project</th><th data-sort="source">Source</th><th data-sort="client_label">Client label</th><th data-sort="labels">Labels</th><th data-sort="profile">Profile</th><th data-sort="cwd">Directory</th><th data-sort="runner">Runner</th><th data-sort="zone">Zone</th><th data-sort="broker">Broker</th><th data-sort="wait">Waiting / elapsed</th></tr></thead>
       <tbody id="queue-body">{{QUEUE_ROWS}}</tbody>

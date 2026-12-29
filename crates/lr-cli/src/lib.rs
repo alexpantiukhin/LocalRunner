@@ -4,6 +4,7 @@
 #[macro_use]
 mod output;
 
+pub mod actions_runner;
 pub mod admin;
 pub mod broker_admin;
 pub mod broker_local;

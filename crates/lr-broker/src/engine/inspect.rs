@@ -4,7 +4,7 @@ use super::{Client, Engine};
 use crate::api::Viewer;
 use lr_core::{
     suitable, Free, JobId, Leftover, Plan, QueueEntry, Requirements, RunnerView, Scheduler,
-    Timestamp, Zone,
+    Timestamp, Wait, Zone,
 };
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, CapabilitiesReply, HeldTag, OrderSpec, PoolInfo, RunnerCaps,
@@ -160,7 +160,11 @@ impl Engine {
                     free_cpu,
                     held_tags: self.held_tags(viewer, Some(name)),
                     services: slot.services.clone(),
-                    unmet: low_disk.iter().cloned().collect(),
+                    unmet: low_disk
+                        .iter()
+                        .chain(slot.refused.iter().filter(|_| slot.conn.is_none()))
+                        .cloned()
+                        .collect(),
                     liveness: Some(liveness),
                     silent_for_s: Some(now.millis_since(slot.last_heard) / 1000),
                     kind: Some(if slot.persisted {
@@ -218,7 +222,7 @@ impl Engine {
         client: &Client,
         mut spec: OrderSpec,
         now: Timestamp,
-    ) -> (bool, Option<Leftover>) {
+    ) -> (bool, Option<Leftover>, Option<String>) {
         spec.requirements.commands = self.command_names(&client.key, &client.label, &spec);
         let id = JobId("#probe".into());
         let entry = self.queue_entry(client, &spec, id.clone());
@@ -227,12 +231,71 @@ impl Engine {
             return (
                 true,
                 self.leftover(&a.runner, &entry, self.free_after(&plan, now)),
+                None,
             );
         }
         let left = self
             .preferred_runner(&entry)
             .and_then(|name| self.leftover(&name, &entry, self.idle_pool()));
-        (false, left)
+        let wait = plan.waiting.iter().find(|(job, _)| *job == id);
+        let viewer = Self::viewer(client);
+        (
+            false,
+            left,
+            wait.map(|(_, wait)| self.probe_wait(&viewer, wait)),
+        )
+    }
+
+    /// The wait of a probed order as `viewer` may read it, led by the slots that hold the pool
+    /// when the pool is what it waits for.
+    fn probe_wait(&self, viewer: &Viewer, wait: &Wait) -> String {
+        let text = self.wait_text_with(wait, |id| self.named_for(viewer, id));
+        if !matches!(wait, Wait::Memory { .. } | Wait::Cpu { .. }) {
+            return text;
+        }
+        let slots: Vec<&str> = self
+            .reserves
+            .keys()
+            .map(String::as_str)
+            .filter(|name| self.is_slot_row(name))
+            .collect();
+        let hidden = slots.iter().any(|name| !self.sees_slot(viewer, name));
+        match slots.as_slice() {
+            [] => text,
+            [_] if hidden => format!("a slot: {text}"),
+            _ if hidden => format!("slots: {text}"),
+            [one] => format!("slot of {one}: {text}"),
+            many => format!("slots of {}: {text}", many.join(", ")),
+        }
+    }
+
+    fn sees_slot(&self, viewer: &Viewer, name: &str) -> bool {
+        viewer.owner
+            || self
+                .slot_holders
+                .get(name)
+                .is_some_and(|h| self.access_to(viewer, &h.client.key).sees_fields())
+    }
+
+    fn named_for(&self, viewer: &Viewer, id: &JobId) -> JobId {
+        let job = self
+            .active
+            .iter()
+            .chain(self.queue.iter())
+            .find(|j| &j.internal == id);
+        let seen = match job {
+            Some(job) => self.access_to(viewer, &job.key.client).sees_fields(),
+            None => {
+                viewer.owner
+                    || self.reserves.keys().any(|name| {
+                        super::reserve::holder_id(name) == *id && self.sees_slot(viewer, name)
+                    })
+            }
+        };
+        match seen {
+            true => self.public_id(id),
+            false => JobId("of another client".into()),
+        }
     }
 
     fn free_after(&self, plan: &Plan, now: Timestamp) -> Free {
@@ -289,12 +352,12 @@ impl Engine {
             .probe
             .as_ref()
             .and_then(|spec| self.intake_refusal(client, spec));
-        let (start_now, leftover) = match q.probe {
-            None => (None, None),
-            Some(_) if refusal.is_some() => (Some(false), None),
+        let (start_now, leftover, wait) = match q.probe {
+            None => (None, None, None),
+            Some(_) if refusal.is_some() => (Some(false), None, None),
             Some(spec) => {
-                let (now, left) = self.try_order(client, *spec, now);
-                (Some(now), left)
+                let (now, left, wait) = self.try_order(client, *spec, now);
+                (Some(now), left, wait)
             }
         };
         let runners = self
@@ -331,6 +394,7 @@ impl Engine {
                 load,
                 more_loads,
                 leftover,
+                wait,
             }),
         );
     }

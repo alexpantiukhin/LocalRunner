@@ -239,11 +239,20 @@ impl WireCapabilities {
 /// from 0.18.0 do. An older runner, or one that gives no version, reports none, which is not the
 /// same as declaring none.
 pub fn reports_names(version: &str) -> bool {
+    at_least(version, (0, 18))
+}
+
+/// Whether a broker of `version` refuses the runners of other machines: brokers from 0.41.0 do.
+pub fn serves_own_machine_only(version: &str) -> bool {
+    at_least(version, (0, 41))
+}
+
+fn at_least(version: &str, wanted: (u32, u32)) -> bool {
     let digits: String = version
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     let mut parts = digits.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    (major, minor) >= (0, 18)
+    (major, minor) >= wanted
 }

@@ -3,6 +3,7 @@
 use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::RoleArg;
+use crate::actions_runner::helper_control::{HelperHost, OsHelper};
 use crate::init::{self, NodeRole};
 use crate::os_service::autostart::WINDOWS_LAUNCHER;
 use crate::os_service::plans::Entry;
@@ -209,7 +210,7 @@ fn confirmed(root: &Path, yes: bool) -> Result<bool, String> {
     )
 }
 
-/// The plan of `uninstall` without stopping roles: autostart entries off, the broker service
+/// The plan of `uninstall` without stopping roles: autostart entries (the helper's too) off, the broker service
 /// removed when `with_service`, the binary of `dir` removed, and `purge`, the state directory
 /// [`crate::purge::purge_target`] allowed, deleted last.
 pub fn uninstall_plan(
@@ -221,6 +222,7 @@ pub fn uninstall_plan(
     let mut out = Vec::new();
     let mut all = entries(layout, NodeRole::Runner);
     all.push(Entry::Hub);
+    all.push(Entry::Freezer);
     if !all.contains(&Entry::Runner(None)) {
         all.push(Entry::Runner(None));
     }
@@ -296,7 +298,15 @@ pub async fn uninstall(
     dir: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<i32, String> {
-    let stop = super::down_cmd::down(layout, Vec::new(), true);
+    let stop = async {
+        let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
+        if stopped == Ok(0) {
+            for line in OsHelper.turn_off(layout)? {
+                println!("{line}");
+            }
+        }
+        stopped
+    };
     let installed = service_installed(Os::current());
     let rights = ServiceRights {
         installed,

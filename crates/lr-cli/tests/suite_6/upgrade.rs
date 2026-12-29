@@ -167,6 +167,7 @@ struct Case {
     unmanaged: Registrations,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
+    joined: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
     live: bool,
     broker_service: bool,
@@ -187,6 +188,9 @@ struct Case {
     closed_config: bool,
     dir: PathBuf,
     service_old: bool,
+    service_needs_repair: bool,
+    runner_needs_limit: bool,
+    old_autostart_entries: bool,
     machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
@@ -280,6 +284,9 @@ async fn run(case: Case) -> Outcome {
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.service_old = case.service_old;
+    roles.service_needs_repair = case.service_needs_repair;
+    roles.runner_needs_limit = case.runner_needs_limit;
+    roles.old_autostart_entries = case.old_autostart_entries;
     roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
@@ -308,6 +315,7 @@ async fn run(case: Case) -> Outcome {
     roles.unmanaged = case.unmanaged.clone();
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
+    *roles.joined.lock().unwrap() = case.joined.clone();
     *roles.outcomes.lock().unwrap() = case
         .outcomes
         .iter()
@@ -470,6 +478,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         unmanaged: Registrations::Known(Vec::new()),
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
+        joined: Vec::new(),
         outcomes: Vec::new(),
         live: false,
         broker_service: false,
@@ -489,6 +498,9 @@ fn case(old: &'static str, new: &'static str) -> Case {
         closed_config: false,
         dir: "bin".into(),
         service_old: true,
+        service_needs_repair: false,
+        runner_needs_limit: false,
+        old_autostart_entries: false,
         machine: None,
     }
 }
@@ -1814,6 +1826,85 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_joined_runners_the_new_broker_may_refuse_are_named_before_anything_stops() {
+    let joined = || {
+        let mut c = service_case();
+        c.joined = vec!["mac1".into(), "vps-2".into()];
+        c
+    };
+    let mut declined = joined();
+    declined.dry_run = true;
+    let o = run(declined).await;
+    let said = o.said.join("\n");
+    for part in ["mac1, vps-2", "will be refused", "allow-remote-runner"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let mut same = joined();
+    same.old = Some(same.new);
+    let o = run(same).await;
+    assert!(o.said.join("\n").contains("mac1, vps-2"), "{:?}", o.said);
+
+    let mut before = joined();
+    before.old = Some("0.40.0 (protocol 1.0)");
+    before.new = "0.41.0 (protocol 1.0)";
+    before.dry_run = true;
+    let o = run(before).await;
+    assert!(o.said.join("\n").contains("mac1, vps-2"), "{:?}", o.said);
+
+    let mut newer = joined();
+    newer.old = Some("0.41.0 (protocol 1.0)");
+    newer.new = "0.42.0 (protocol 1.0)";
+    newer.dry_run = true;
+    let o = run(newer).await;
+    assert!(!o.said.join("\n").contains("mac1"), "{:?}", o.said);
+}
+
+#[test]
+fn only_joined_runners_the_owner_did_not_allow_may_be_refused() {
+    use lr_cli::commands::upgrade_pool::joined_runners;
+    use lr_proto::RunnerKind;
+    let info = |name, kind| lr_proto::RunnerInfo {
+        kind,
+        ..runner_info(name, "m", Some("0.39.0"))
+    };
+    let infos = [
+        info("local:r1", Some(RunnerKind::Local)),
+        info("mac1", Some(RunnerKind::Joined)),
+        info("mac2", Some(RunnerKind::Joined)),
+        info("tls", Some(RunnerKind::Joined)),
+        info("ci", Some(RunnerKind::Unmanaged)),
+        info("old", None),
+    ];
+    let policy = "[[remote_runner]]\nname = \"mac2\"\n";
+    assert_eq!(joined_runners(&infos, policy, &["tls".into()]), ["mac1"]);
+}
+
+#[test]
+fn a_runner_its_broker_refuses_is_named_by_doctor_and_stays_listed() {
+    use lr_cli::commands::read_cmd::without_long_offline;
+    use lr_cli::doctor::{refused_runner_checks, Status};
+    let mut refused = runner_info("mac1", "m", Some("0.39.0"));
+    refused.online = false;
+    refused.liveness = Some(lr_proto::RunnerLiveness::Offline);
+    refused.silent_for_s = Some(lr_proto::LONG_OFFLINE_S * 2);
+    let gone = lr_proto::RunnerInfo {
+        name: "gone".into(),
+        ..refused.clone()
+    };
+    refused.unmet = vec!["runner mac1 connects from another machine".into()];
+    let per = vec![("local".to_string(), vec![refused.clone(), gone.clone()])];
+    let found = refused_runner_checks(&per);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].status, Status::Warn);
+    assert!(found[0].name.contains("mac1") && found[0].detail.contains("another machine"));
+    let (kept, hidden) =
+        without_long_offline(vec![("local".into(), vec![refused, gone], Vec::new())]);
+    assert_eq!(kept[0].1.len(), 1);
+    assert_eq!(kept[0].1[0].name, "mac1");
+    assert_eq!(hidden, [("local".to_string(), 1)]);
+}
+
 #[test]
 fn the_runners_of_this_installation_are_not_part_of_the_pool() {
     use lr_cli::commands::upgrade_pool::rows;
@@ -2293,11 +2384,7 @@ async fn a_refused_service_update_still_starts_the_node() {
     let mut c = service_case();
     c.update_fails = true;
     let o = run(c).await;
-    assert_eq!(
-        o.result,
-        Ok(0),
-        "the exit code 2 comes from the service version"
-    );
+    assert_eq!(o.result, Ok(2), "the node is not upgraded fully");
     assert!(
         o.said
             .iter()
@@ -2912,6 +2999,7 @@ fn registered(dir: &Path) -> Registrations {
         name: "gh".into(),
         dir: dir.display().to_string(),
         ttl_s: 7200,
+        freeze: true,
     }])
 }
 
@@ -2950,6 +3038,9 @@ async fn an_outdated_hook_is_written_again_with_its_directories_after_the_replac
     );
     let at = |what: &str| o.events.iter().position(|e| e == what).expect(what);
     assert!(at("replace") < at("read registrations"), "{:?}", o.events);
+    let helper = format!("helper of gh from {}", installed_binary().display());
+    assert!(at("read registrations") < at(&helper), "{:?}", o.events);
+    assert!(said.contains("the helper is set up"), "{said}");
     assert_eq!(o.unmanaged_asked, [true]);
 }
 
@@ -3154,6 +3245,7 @@ fn gh() -> Vec<Registration> {
         name: "gh".into(),
         dir: "/opt/runner".into(),
         ttl_s: 60,
+        freeze: true,
     }]
 }
 
@@ -3200,6 +3292,7 @@ async fn registrations_are_read_from_the_database_and_an_unreadable_one_is_an_er
         last_hook_at: None,
         last_hook: None,
         label: None,
+        freeze: "on".into(),
     };
     store.put_unmanaged(row).await.unwrap();
     drop(store);
@@ -3913,4 +4006,144 @@ async fn an_upgrade_that_replaced_nothing_starts_no_dashboard_when_none_ran() {
     let o = run(c).await;
     assert!(o.result.is_err());
     assert_eq!(o.dashboard_starts, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_service_update_is_in_the_summary_with_the_command_that_starts_it() {
+    let start = lr_cli::commands::service_cmd::start_service_by_hand(Os::current());
+    let mut upgraded = service_case();
+    upgraded.update_fails = true;
+    let mut current = service_case();
+    current.update_fails = true;
+    current.old = Some(current.new);
+    for c in [upgraded, current] {
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(2), "{:?}", o.said);
+        let report = report_of(&o);
+        assert!(report.contains("broker service not updated"), "{report}");
+        assert!(report.contains(&start), "{report}");
+    }
+}
+
+#[test]
+fn the_command_that_starts_the_broker_service_by_hand() {
+    use lr_cli::commands::service_cmd::start_service_by_hand;
+    assert_eq!(
+        start_service_by_hand(Os::MacOs),
+        "sudo launchctl bootstrap system /Library/LaunchDaemons/com.al-localrunner.broker.plist"
+    );
+    assert_eq!(
+        start_service_by_hand(Os::Linux),
+        "sudo systemctl start al-localrunner-broker.service"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_to_the_installed_version_still_repairs_the_broker_service() {
+    let mut c = service_case();
+    c.old = Some(c.new);
+    c.service_old = false;
+    c.service_needs_repair = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert!(
+        o.events
+            .contains(&"agree rights: broker update-service".to_string()),
+        "{:?}",
+        o.events
+    );
+    assert!(
+        o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_to_the_installed_version_restarts_idle_runner_services_below_the_file_limit() {
+    let mut idle = service_case();
+    idle.old = Some(idle.new);
+    idle.service_old = false;
+    idle.service_runner = Some(Some(true));
+    idle.runner_needs_limit = true;
+    idle.activity = Activity::default();
+    let o = run(idle).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+
+    let mut busy = service_case();
+    busy.old = Some(busy.new);
+    busy.service_old = false;
+    busy.service_runner = Some(Some(true));
+    busy.runner_needs_limit = true;
+    let o = run(busy).await;
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let report = report_of(&o);
+    assert!(report.contains("runner restart-service r1"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_file_limit() {
+    let low = || {
+        let mut c = service_case();
+        c.old = Some(c.new);
+        c.service_old = false;
+        c.service_runner = Some(Some(true));
+        c.runner_needs_limit = true;
+        c.activity = Activity::default();
+        c
+    };
+    let mut took = low();
+    took.listed = Some(vec![RunningJob {
+        job: "j9".into(),
+        runner: Some("local:r1".into()),
+        running_ms: Some(10),
+    }]);
+    let mut unknown = low();
+    unknown.listed = None;
+    let mut silent = low();
+    silent.unreadable = vec!["broker local is unreachable".into()];
+    for c in [took, unknown, silent] {
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(0), "{:?}", o.said);
+        assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+        let report = report_of(&o);
+        assert!(report.contains("runner restart-service r1"), "{report}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_run_does_not() {
+    let raised = |o: &Outcome| o.events.iter().position(|e| e == "raise autostart entries");
+    let old_entries = || {
+        let mut c = hub_case();
+        c.old_autostart_entries = true;
+        c
+    };
+    let o = run(old_entries()).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    let replaced = o.events.iter().position(|e| e == "replace").unwrap();
+    assert!(raised(&o).is_some_and(|at| at > replaced), "{:?}", o.events);
+    assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
+
+    let mut same = old_entries();
+    same.old = Some(same.new);
+    let o = run(same).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert!(raised(&o).is_some(), "{:?}", o.events);
+    assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
+    assert!(
+        o.told.is_empty() && o.started.is_empty(),
+        "nothing restarts"
+    );
+
+    for old in [None, Some(())] {
+        let mut dry = old_entries();
+        dry.dry_run = true;
+        if old.is_some() {
+            dry.old = Some(dry.new);
+        }
+        let o = run(dry).await;
+        assert_eq!(raised(&o), None, "{:?}", o.events);
+    }
 }

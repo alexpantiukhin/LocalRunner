@@ -221,6 +221,7 @@ fn the_snapshot_carries_the_nodes_tab_and_the_graph_code() {
     assert!(html.contains("id=\"node-card\""));
     assert!(html.contains("function buildGraph(") && html.contains("function layoutGraph("));
     assert!(html.contains("function renderNodes("));
+    assert!(html.contains("id=\"queue-count\""));
 }
 
 #[test]

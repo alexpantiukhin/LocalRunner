@@ -26,8 +26,8 @@ struct Service {
 /// Every command runs through the platform shell (`%ComSpec% /D /S /C` on Windows,
 /// `/bin/sh -c` elsewhere) in the job directory with exactly the environment of the spec plus
 /// the secrets of that step; nothing else of the runner environment is inherited (spec 3.13),
-/// except on Windows `SystemRoot`, `windir`, `ComSpec` and `PATHEXT`, without which the OS
-/// itself does not work (spec 13.4).
+/// except on Windows `SystemRoot`, `windir`, `ComSpec`, `PATHEXT` and `PROCESSOR_ARCHITECTURE`,
+/// without which the OS or the tools of a job do not work (spec 13.4).
 ///
 /// Containers: Windows puts the process, created suspended, into a Job Object that kills
 /// every descendant, detached ones included (full guarantee). Unix starts a new process group

@@ -504,6 +504,16 @@ pub trait Roles: Send + Sync {
     async fn unreadable_brokers(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The runners of `names` that surely run no job, read just now, see
+    /// [`super::upgrade_jobs::Activity::idle`].
+    async fn idle_runners(&self, _names: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+    /// The runners that joined the broker of this machine and are not allowed to work from
+    /// another one, see [`super::upgrade_pool::joined_runners`].
+    async fn joined_runners(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// How job `job` ended or where it stands, as [`outcome_text`] words it; `None` when the
     /// brokers do not say.
     async fn job_outcome(&self, _job: &str) -> Option<String> {
@@ -578,6 +588,20 @@ pub trait Roles: Send + Sync {
     async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
+    /// Sets up the helper that freezes the unmanaged runners `found`, for the binary `installed`;
+    /// the lines for the report.
+    fn freeze_helper(
+        &self,
+        _installed: &Path,
+        _found: &super::upgrade_hooks::Registrations,
+    ) -> Vec<(crate::render::Level, String)> {
+        Vec::new()
+    }
+    /// Raises the open-file limit of the autostart entries of this installation without restarting
+    /// anything, see [`crate::os_service::autostart::raise_entries`]; the lines for the report.
+    fn raise_autostart_entries(&self) -> Vec<(crate::render::Level, String)> {
+        Vec::new()
+    }
     /// The localrunner binaries of other installations that the job hooks of this machine call,
     /// looked up without any rights; `hub`: the hub runs and can be asked.
     async fn other_copies(
@@ -617,6 +641,15 @@ pub trait Roles: Send + Sync {
     }
     /// Whether the broker OS service is on another version than this binary.
     fn broker_service_is_old(&self) -> bool {
+        false
+    }
+    /// Whether the broker OS service on this version still needs `broker update-service`.
+    fn broker_service_needs_repair(&self) -> bool {
+        false
+    }
+    /// Whether the OS service of runner `name` gives its jobs a lower open-file limit than
+    /// `runner restart-service` sets.
+    fn runner_service_needs_limit(&self, _name: &str) -> bool {
         false
     }
     /// Asks once, before anything stops, whether `upgrade` may run all of `steps` with
@@ -738,6 +771,10 @@ impl Roles for IpcRoles<'_> {
         super::upgrade_jobs::activity(self.layout).await.unreadable
     }
 
+    async fn idle_runners(&self, names: &[String]) -> Vec<String> {
+        super::upgrade_jobs::activity(self.layout).await.idle(names)
+    }
+
     async fn hub_orders(&self) -> Option<usize> {
         let seen = super::upgrade_jobs::activity(self.layout).await;
         seen.note
@@ -811,12 +848,45 @@ impl Roles for IpcRoles<'_> {
         crate::os_service::broker_service_definition(crate::os_service::Os::current())
     }
 
+    async fn joined_runners(&self) -> Vec<String> {
+        let Ok(mut link) = crate::broker_local::open(self.layout).await else {
+            return Vec::new();
+        };
+        let read = link.read(lr_proto::ReadRequest::Runners).await;
+        link.close().await;
+        let Ok(lr_proto::ReadReply::Runners { runners, .. }) = read else {
+            return Vec::new();
+        };
+        let policy =
+            std::fs::read_to_string(self.layout.config_file("policy.toml")).unwrap_or_default();
+        super::upgrade_pool::joined_runners(&runners, &policy, &self.layout.runner_names())
+    }
+
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {
         super::upgrade_pool::all_runners(self.layout).await
     }
 
     async fn unmanaged_runners(&self, hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::registrations(self.layout, hub).await
+    }
+
+    fn freeze_helper(
+        &self,
+        installed: &Path,
+        found: &super::upgrade_hooks::Registrations,
+    ) -> Vec<(crate::render::Level, String)> {
+        use crate::actions_runner::helper_control::{after_upgrade, OsHelper};
+        after_upgrade(&OsHelper, self.layout, installed, found)
+    }
+
+    fn raise_autostart_entries(&self) -> Vec<(crate::render::Level, String)> {
+        use crate::init::NodeRole;
+        let entries: Vec<_> = [NodeRole::Hub, NodeRole::Runner]
+            .into_iter()
+            .flat_map(|role| super::service_cmd::entries(self.layout, role))
+            .filter_map(|entry| super::service_cmd::autostart_inputs(self.layout, entry).ok())
+            .collect();
+        crate::os_service::autostart::raise_entries(&crate::os_service::OsSystem, &entries)
     }
 
     async fn other_copies(
@@ -925,10 +995,30 @@ impl Roles for IpcRoles<'_> {
     fn broker_service_is_old(&self) -> bool {
         let os = Os::current();
         let asking = super::slow::step("reading the version of the broker service");
-        let current = super::upgrade_cmd::installed_version(&service_binary(os))
-            .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
+        let current = super::service_cmd::service_version(&service_binary(os))
+            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"));
         drop(asking);
         !current
+    }
+
+    fn broker_service_needs_repair(&self) -> bool {
+        let os = Os::current();
+        if os == Os::Windows {
+            return false;
+        }
+        let low = crate::os_service::broker_service_definition(os)
+            .is_some_and(|d| crate::os_service::plans::with_open_files(os, &d).is_some());
+        low || crate::os_service::trust::service_binary_problem(&service_binary(os), 2).is_some()
+            || (os == Os::MacOs
+                && crate::os_service::state::launchd_loaded(crate::os_service::service_name(os))
+                    == Some(false))
+    }
+
+    fn runner_service_needs_limit(&self, name: &str) -> bool {
+        let os = Os::current();
+        crate::os_service::runner_service::definition_path(os, name)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|d| crate::os_service::plans::with_open_files(os, &d).is_some())
     }
 
     fn agree_rights(

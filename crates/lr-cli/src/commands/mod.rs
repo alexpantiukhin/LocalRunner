@@ -681,6 +681,12 @@ async fn policy(
             (Record::AddLocalUser { name, label }, flags)
         }
         PolicyAction::RemoveLocalUser { name, flags } => (Record::RemoveLocalUser { name }, flags),
+        PolicyAction::AllowRemoteRunner { name, flags } => {
+            (Record::AllowRemoteRunner { name }, flags)
+        }
+        PolicyAction::RemoveRemoteRunner { name, flags } => {
+            (Record::RemoveRemoteRunner { name }, flags)
+        }
         PolicyAction::AddShared { members, flags } => (Record::AddShared { members }, flags),
         PolicyAction::RemoveShared { members, flags } => (Record::RemoveShared { members }, flags),
         PolicyAction::AddBrokerRule {
@@ -909,6 +915,11 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         },
         Command::Unmanaged { action } => match action {
             UnmanagedAction::Add { .. } => "unmanaged add: registering the runner",
+            UnmanagedAction::Helper { action } => match action {
+                HelperAction::On => "unmanaged helper on: setting the helper up",
+                HelperAction::Off => "unmanaged helper off: stopping the helper",
+                HelperAction::Run { .. } => return None,
+            },
             UnmanagedAction::Label { .. } => "unmanaged label: changing the label of the runner",
             UnmanagedAction::Registrations => "unmanaged registrations: reading the registrations",
             UnmanagedAction::Remove { .. } => "unmanaged remove: unregistering the runner",
@@ -1382,8 +1393,7 @@ pub async fn run(cli: Cli) -> i32 {
                     .then(|| {
                         let os = crate::os_service::Os::current();
                         let read =
-                            upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
-                                .map(|v| v.text);
+                            service_cmd::service_version(&crate::os_service::service_binary(os));
                         let installed = bin_dir
                             .map_or_else(setup::default_bin_dir, Ok)
                             .map(|d| d.join(setup::binary_name()))

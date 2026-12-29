@@ -2,17 +2,24 @@
 //! directories, tree containment (cgroup v2 on Linux), `policy.toml` and its ports, runners
 //! with their programs, and the reachability and certificate of every joined broker.
 
+use crate::actions_runner::helper::HelperFiles;
+use crate::actions_runner::{OsProcessTable, ProcessTable};
 use crate::build::{BROKER_FILE, KEY_FILE};
+use crate::commands::upgrade_copies::{self, Age};
 use crate::commands::upgrade_hooks::{from_db, hooks_root, HostServices, NodeServices};
 use crate::config_edit::elevated_command_line;
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
-use crate::unmanaged_hooks::{add_advice, review_hooks, Account, HookFlags, HookState, OtherOwner};
+use crate::unmanaged_hooks::{
+    add_advice, review_hooks, Account, HookFlags, HookReview, HookState, OtherOwner,
+};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
+use lr_exec::RunState;
 use lr_net::TlsDialer;
+use lr_proto::{FreezeState, UnmanagedState};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -145,6 +152,23 @@ pub fn stale_broker_db(
             ),
         )
     })
+}
+
+/// The warning for a broker service binary that a user other than root can replace.
+fn service_binary_check(layout: &Layout) -> Option<Check> {
+    let os = Os::current();
+    if os == Os::Windows || !layout.broker_is_service() {
+        return None;
+    }
+    let binary = crate::os_service::service_binary(os);
+    let found = crate::os_service::trust::service_binary_problem(&binary, usize::MAX)?;
+    Some(check(
+        "broker service binary",
+        Status::Warn,
+        format!(
+            "{found}: a user other than root can replace the program the broker service runs; `sudo localrunner broker update-service` repairs the binary and its directory, for any other path named here run `sudo chown root` and `sudo chmod go-w` on it"
+        ),
+    ))
 }
 
 async fn policy(layout: &Layout, out: &mut Vec<Check>) {
@@ -826,6 +850,25 @@ pub fn runner_program_checks(
         .collect()
 }
 
+/// One warning per joined runner that its broker does not serve, with the reason the broker gives:
+/// it is offline though it may be running, because the broker refuses it.
+pub fn refused_runner_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+    per.iter()
+        .flat_map(|(broker, runners)| {
+            runners
+                .iter()
+                .filter(|r| !r.online && !r.unmet.is_empty())
+                .map(move |r| {
+                    check(
+                        format!("broker {broker} runner {}", r.name),
+                        Status::Warn,
+                        r.unmet.join("; "),
+                    )
+                })
+        })
+        .collect()
+}
+
 fn floor_setting(floor: u64, own: Option<&lr_runner::RunnerSettings>) -> String {
     if let Some(s) = own {
         if s.accept_min_free_disk_mb == Some(floor) {
@@ -932,6 +975,17 @@ fn own_runner_settings(layout: &Layout) -> Vec<(String, lr_runner::RunnerSetting
         .collect()
 }
 
+/// A copy of `localrunner` the hooks call that belongs to the owner of the hook files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnersCopy {
+    /// Its bytes are those of the binary the hooks are to call.
+    Identical,
+    /// The version it reports.
+    Version(String),
+    /// Its version cannot be told; why.
+    Unread(String),
+}
+
 /// What `doctor` needs to know about the machine to judge the hook files of unmanaged runners.
 pub trait HookFacts {
     /// The OS whose hook file names apply.
@@ -946,6 +1000,12 @@ pub trait HookFacts {
     /// user of this process; `hooks_exe` is the binary the hooks call.
     fn other_owner(&self, dir: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
         let _ = (dir, hooks_exe);
+        None
+    }
+    /// The binary `copy` that the hooks of the runner directory `dir` call, when it belongs to the
+    /// user other than this one who owns those hook files.
+    fn owners_copy(&self, dir: &Path, copy: &Path) -> Option<OwnersCopy> {
+        let _ = (dir, copy);
         None
     }
     /// Whether this process has administrator rights.
@@ -993,6 +1053,16 @@ impl HookFacts for HostHookFacts {
     }
     fn env_sets_both_hooks(&self, dir: &Path) -> bool {
         crate::unmanaged_hooks::env_sets_both_hooks(dir)
+    }
+    fn owners_copy(&self, dir: &Path, copy: &Path) -> Option<OwnersCopy> {
+        let hook = crate::unmanaged_hooks::HookFiles::of(self.os(), dir).started;
+        upgrade_copies::owners_copy(
+            &upgrade_copies::OsMachine::default(),
+            &hook,
+            &self.exe(),
+            copy,
+            self.elevated(),
+        )
     }
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>> {
         use std::io::BufRead;
@@ -1042,6 +1112,99 @@ pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -
     unmanaged_checks_of(infos, true, facts)
 }
 
+/// Whether each unmanaged runner of the broker of this machine that may be frozen can be, and
+/// whether one is frozen while no slot is held.
+pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+    let Some((_, infos)) = per
+        .iter()
+        .find(|(broker, _)| broker == lr_hub::LOCAL_BROKER)
+    else {
+        return Vec::new();
+    };
+    let states = || {
+        infos
+            .iter()
+            .filter(|r| crate::commands::read_cmd::is_unmanaged(r))
+            .filter_map(|r| r.unmanaged.as_ref().map(|u| (r, u)))
+    };
+    let held = states().any(|(_, u)| u.state == UnmanagedState::Held);
+    let on = "`localrunner unmanaged helper on`";
+    states()
+        .filter_map(|(r, u)| {
+            let (status, detail) = match u.freeze? {
+                FreezeState::NoHelper => (
+                    Status::Warn,
+                    format!("no helper can freeze this runner: none is connected to the broker, so it may take a job while another runner holds the slot; as the OS user the runner runs under: {on}"),
+                ),
+                FreezeState::NotFound => (
+                    Status::Warn,
+                    format!("no helper can freeze this runner: its Runner.Listener is not among the processes a helper may stop. Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
+                ),
+                FreezeState::Frozen if !held => (
+                    Status::Warn,
+                    format!("it is frozen although no slot is held: check again in a few seconds, then let it run with {on}, which starts the helper again"),
+                ),
+                FreezeState::LeftFrozen => (
+                    Status::Warn,
+                    format!("it may still be frozen, and then it takes no jobs: its helper went away without letting it run; as the OS user the runner runs under: {on}"),
+                ),
+                FreezeState::Frozen => (
+                    Status::Ok,
+                    "frozen while another runner holds the slot".to_string(),
+                ),
+                FreezeState::Ready => (
+                    Status::Ok,
+                    "frozen when another runner takes the slot".to_string(),
+                ),
+                FreezeState::Container => (
+                    Status::Ok,
+                    "not freezable: it runs in a container".to_string(),
+                ),
+                FreezeState::Off => (Status::Ok, "off (--no-freeze)".to_string()),
+                FreezeState::NoDirectory | FreezeState::Unknown => return None,
+            };
+            Some(check(format!("freezing of runner {}", r.name), status, detail))
+        })
+        .collect()
+}
+
+/// The listeners a helper that does not run any more left frozen, from its record.
+pub fn left_frozen_checks(files: &HelperFiles, table: &dyn ProcessTable) -> Vec<Check> {
+    if files.runs() {
+        return Vec::new();
+    }
+    let on = "`localrunner unmanaged helper on`";
+    let left = match crate::actions_runner::record::read(&files.record()) {
+        Ok(left) => left,
+        Err(e) => {
+            return vec![check(
+                "freezing of runners",
+                Status::Warn,
+                format!("the record of the frozen listeners cannot be read, a runner may be left frozen: {e}; {on} says why it is not freezing"),
+            )]
+        }
+    };
+    left.into_iter()
+        .filter(|f| {
+            matches!(
+                table.state(f.pid, f.start),
+                RunState::Suspended | RunState::Unknown
+            )
+        })
+        .map(|f| {
+            check(
+                format!("freezing of runner {}", f.runner),
+                Status::Warn,
+                format!(
+                    "its listener (pid {}) is left frozen since {} and no helper runs to let it go, so it takes no jobs: run {on}, or `localrunner unmanaged helper off` to let it go without a helper",
+                    f.pid,
+                    crate::commands::timefmt::format_time(f.since)
+                ),
+            )
+        })
+        .collect()
+}
+
 /// [`unmanaged_checks`] over the runners of every broker in `per`: the hook files and the hook
 /// log are looked at only for the runners of the broker of this machine, never for a runner a
 /// remote broker reports in its own zone `local`.
@@ -1078,7 +1241,6 @@ fn unmanaged_checks_of(
             let dir = Path::new(dir);
             review_hooks(os, dir, &facts.exe(), &r.name, &facts.flags(), &read)
         });
-        let settings = review.as_ref().map(|v| v.settings.clone());
         let other = u.dir.as_deref().filter(|_| here).and_then(|dir| {
             let hooks_exe = review.as_ref().and_then(|v| hooks_binary(&v.state));
             facts.other_owner(Path::new(dir), hooks_exe)
@@ -1087,15 +1249,29 @@ fn unmanaged_checks_of(
             true => facts.exe(),
             false => PathBuf::from("localrunner"),
         };
-        let fix = add_advice(
-            os,
-            &exe,
-            &r.name,
-            u.dir.as_deref().unwrap_or("<dir>"),
-            u.ttl_s,
-            &settings.unwrap_or_default(),
-            other.as_ref(),
-        );
+        let shown = u.dir.as_deref().unwrap_or("<dir>");
+        let flags = facts.flags();
+        let registration = Reviewed {
+            name: &r.name,
+            dir: shown,
+            ttl_s: u.ttl_s,
+            flags: &flags,
+        };
+        let (judged, reviewed) = match review {
+            Some(review) => (judge(facts, &registration, review, &exe, other), true),
+            None => {
+                let settings = HookFlags::default();
+                let fix = add_advice(os, &exe, &r.name, shown, u.ttl_s, &settings, None);
+                let judged = Judged {
+                    state: HookState::Current,
+                    fix,
+                    other,
+                    copy: None,
+                };
+                (judged, false)
+            }
+        };
+        let fix = judged.fix.clone();
         let mut found = Vec::new();
         if u.hooks_seen_at.is_none() {
             found.push(format!(
@@ -1107,13 +1283,13 @@ fn unmanaged_checks_of(
                 }
             ));
         }
-        if let (Some(dir), Some(review)) = (u.dir.as_deref(), review) {
-            let dir = Path::new(dir);
+        if let (Some(dir), true) = (u.dir.as_deref(), reviewed) {
+            found.extend(judged.copy.clone());
             found.extend(hook_findings(
-                dir,
-                review.state,
+                Path::new(dir),
+                judged.state,
                 &fix,
-                other.as_ref(),
+                judged.other.as_ref(),
                 facts,
             ));
         }
@@ -1136,6 +1312,105 @@ fn unmanaged_checks_of(
         }
     }
     out
+}
+
+/// What the hooks of one registration are judged by, after the copy of their owner was looked at.
+struct Judged {
+    state: HookState,
+    fix: String,
+    other: Option<OtherOwner>,
+    copy: Option<String>,
+}
+
+/// The registration whose hooks are reviewed, with what a command that writes them needs.
+struct Reviewed<'a> {
+    name: &'a str,
+    dir: &'a str,
+    ttl_s: u64,
+    flags: &'a HookFlags,
+}
+
+/// The review of the hooks, where hooks that call their owner's own copy of `localrunner` are
+/// reviewed against that copy; an older or unreadable copy is what is wrong with them.
+fn judge(
+    facts: &dyn HookFacts,
+    r: &Reviewed<'_>,
+    review: HookReview,
+    exe: &Path,
+    other: Option<OtherOwner>,
+) -> Judged {
+    let os = facts.os();
+    let advice = |exe: &Path, other: Option<&OtherOwner>| {
+        add_advice(os, exe, r.name, r.dir, r.ttl_s, &review.settings, other)
+    };
+    let dir = Path::new(r.dir);
+    let owners = match (&other, hooks_binary(&review.state)) {
+        (Some(o), Some(path)) => match &o.account {
+            Account::Name(user) => facts
+                .owners_copy(dir, path)
+                .map(|found| (path.to_path_buf(), user.clone(), found)),
+            Account::Uid(_) => None,
+        },
+        _ => None,
+    };
+    let Some((path, user, found)) = owners else {
+        let fix = advice(exe, other.as_ref());
+        return Judged {
+            state: review.state,
+            fix,
+            other,
+            copy: None,
+        };
+    };
+    let as_user = |version: Option<String>| {
+        upgrade_copies::Copy {
+            path: path.clone(),
+            keeper: upgrade_copies::Keeper::Runner(0),
+            user: Some(user.clone()),
+            version,
+            unread: None,
+            runners: Vec::new(),
+            old_hooks: false,
+        }
+        .command(os, exe)
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    let called = format!(
+        "the job hooks call {}, the copy of {user}, ",
+        path.display()
+    );
+    let wrong = match &found {
+        OwnersCopy::Version(v) if upgrade_copies::age(Some(v), current) == Age::Old => Some(
+            format!("{called}which is version {v}, older than {current}; update it: {}", as_user(Some(v.clone()))),
+        ),
+        OwnersCopy::Unread(why) => Some(format!(
+            "{called}whose version could not be read ({why}); check that {user} can run `{} --version`, or replace it: {}",
+            path.display(),
+            as_user(None)
+        )),
+        _ => None,
+    };
+    if wrong.is_some() {
+        let fix = advice(exe, other.as_ref());
+        return Judged {
+            state: HookState::Current,
+            fix,
+            other,
+            copy: wrong,
+        };
+    }
+    let read = |p: &Path| facts.read(p);
+    let state = review_hooks(os, dir, &path, r.name, r.flags, &read).state;
+    let own = OtherOwner {
+        copy: None,
+        ..other.expect("a copy belongs to an owner")
+    };
+    Judged {
+        state,
+        fix: advice(&path, Some(&own)),
+        other: Some(own),
+        copy: None,
+    }
 }
 
 /// `fix` with the words that an elevated prompt on Windows, where the owner of the files is not
@@ -1286,16 +1561,21 @@ fn database_checks(
         let read = |path: &Path| facts.read(path);
         let review = review_hooks(facts.os(), dir, &facts.exe(), &r.name, &flags, &read);
         let other = facts.other_owner(dir, hooks_binary(&review.state));
-        let fix = add_advice(
-            facts.os(),
-            &facts.exe(),
-            &r.name,
-            &r.dir,
-            r.ttl_s,
-            &review.settings,
-            other.as_ref(),
-        );
-        let found = hook_findings(dir, review.state, &fix, other.as_ref(), facts);
+        let registration = Reviewed {
+            name: &r.name,
+            dir: &r.dir,
+            ttl_s: r.ttl_s,
+            flags: &flags,
+        };
+        let judged = judge(facts, &registration, review, &facts.exe(), other);
+        let mut found: Vec<String> = judged.copy.into_iter().collect();
+        found.extend(hook_findings(
+            dir,
+            judged.state,
+            &judged.fix,
+            judged.other.as_ref(),
+            facts,
+        ));
         if found.is_empty() {
             out.push(check(label, Status::Ok, "hook files in place"));
         } else {
@@ -1480,10 +1760,12 @@ pub async fn runner_listing_checks(
 ) -> Vec<Check> {
     let mut out = unmanaged_unreachable_for(layout, problems).await;
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
+    out.extend(refused_runner_checks(&per));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
     let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
     out.extend(unmanaged_checks_in(&per, &HostHookFacts { flags }));
+    out.extend(freeze_checks(&per));
     out
 }
 
@@ -1496,12 +1778,17 @@ pub async fn checks(layout: &Layout) -> Vec<Check> {
 pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     let mut out = Vec::new();
     basics(layout, elevated, &mut out);
+    out.extend(service_binary_check(layout));
     policy(layout, &mut out).await;
     out.extend(runner_checks(layout, &HostServices).await);
     out.extend(same_user_checks(layout, &HostServices));
     autostart(layout, &mut out);
     brokers(layout, &mut out).await;
     runner_versions(layout, elevated, &mut out).await;
+    out.extend(left_frozen_checks(
+        &HelperFiles::of(layout),
+        &OsProcessTable,
+    ));
     out.extend(crate::link_report::checks(layout).await);
     hub_values(layout, &mut out);
     for line in crate::config_drift::lines(layout).await {

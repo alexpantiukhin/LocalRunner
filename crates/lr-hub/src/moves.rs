@@ -1,5 +1,6 @@
 use crate::decide::unless_stopped;
 use crate::engine::{Due, Engine, Event, MAX_ASKED_BACK, MOVE_CHECK_S, MOVE_PAUSE_S};
+use crate::select::MoveLook;
 use crate::track::Stage;
 use crate::turns::Turn;
 use lr_abstractions::{Frame, Level};
@@ -98,33 +99,63 @@ impl Engine {
         let gen = track.gen;
         let excluded = track.excluded.clone();
         let choice = self.choice(job.clone(), None, spec, &excluded);
+        let refused: Vec<String> = excluded
+            .keys()
+            .filter(|b| **b != from)
+            .map(|b| format!("{b}: refused the order before"))
+            .collect();
         let tx = self.tx.clone();
         let stopped = self.asks_now(&job);
         tokio::spawn(async move {
-            let target = unless_stopped(stopped, choice.move_target(&from))
-                .await
-                .flatten();
+            let found = match unless_stopped(stopped, choice.move_target(&from)).await {
+                Some(MoveLook::Stays(why)) if !refused.is_empty() => {
+                    let lines: Vec<String> = why.into_iter().chain(refused).collect();
+                    MoveLook::Stays(Some(lines.join("; ")))
+                }
+                Some(found) => found,
+                None => MoveLook::Unknown,
+            };
             let _ = tx
                 .send(Event::MoveTarget {
                     job,
                     gen,
                     from,
-                    target,
+                    found,
                     turn,
                 })
                 .await;
         });
     }
 
-    pub(crate) fn on_move_target(
-        &mut self,
-        job: &JobId,
-        gen: u64,
-        from: &str,
-        target: Option<String>,
-    ) {
+    pub(crate) fn on_move_target(&mut self, job: &JobId, gen: u64, from: &str, found: MoveLook) {
         let until = self.now().plus_secs(MOVE_CHECK_S);
-        if target.is_some_and(|target| self.ask_back(job, gen, from, &target)) {
+        let current = self
+            .tracks
+            .get(job)
+            .is_some_and(|t| t.gen == gen && t.order.broker.as_deref() == Some(from));
+        let asked = match found {
+            MoveLook::To(target) => {
+                if current {
+                    self.s.ledger().not_moved(job, None);
+                }
+                self.ask_back(job, gen, from, &target)
+            }
+            MoveLook::Stays(why) => {
+                if current {
+                    self.s
+                        .ledger()
+                        .not_moved(job, why.map(|why| (from.to_string(), why)));
+                }
+                false
+            }
+            MoveLook::Unknown => {
+                if current {
+                    self.s.ledger().not_moved(job, None);
+                }
+                false
+            }
+        };
+        if asked {
             let job = job.clone();
             self.moves.step = Step::Returning { job, until };
         } else {
@@ -155,6 +186,12 @@ impl Engine {
         track.asked_back += 1;
         if track.asked_back >= MAX_ASKED_BACK {
             track.move_declined = Some(from.to_string());
+            let why = format!(
+                "{from} did not give it back after {MAX_ASKED_BACK} requests, so it is not asked again"
+            );
+            self.s
+                .ledger()
+                .not_moved(job, Some((from.to_string(), why)));
         }
         self.s.diag(
             Level::Info,

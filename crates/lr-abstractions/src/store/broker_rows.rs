@@ -453,6 +453,8 @@ pub struct UnmanagedRow {
     pub last_hook: Option<String>,
     /// Client label its slots are planned with; `None` keeps the label of the hook's client.
     pub label: Option<String>,
+    /// Whether it may be frozen while it must not take new work: `on`, `off` or `container`.
+    pub freeze: String,
 }
 
 /// A join with a code, recorded atomically with spending one use.

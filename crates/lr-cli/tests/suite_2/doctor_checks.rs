@@ -869,7 +869,7 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 }
 
 mod unmanaged_doctor {
-    use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
+    use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, OwnersCopy, Status};
     use lr_cli::os_service::Os;
     use lr_cli::unmanaged_hooks::{
         certainly_runs, hook_owner, hook_texts, Access, Account, HookFlags, OtherOwner,
@@ -892,6 +892,7 @@ mod unmanaged_doctor {
         log: Vec<String>,
         log_error: Option<std::io::ErrorKind>,
         other: Option<OtherOwner>,
+        copy: Option<OwnersCopy>,
         os: Os,
         elevated: bool,
     }
@@ -905,6 +906,7 @@ mod unmanaged_doctor {
                 log: Vec::new(),
                 log_error: None,
                 other: None,
+                copy: None,
                 os: Os::Linux,
                 elevated: false,
             }
@@ -955,6 +957,9 @@ mod unmanaged_doctor {
         }
         fn other_owner(&self, _: &Path, _: Option<&Path>) -> Option<OtherOwner> {
             self.other.clone()
+        }
+        fn owners_copy(&self, _: &Path, _: &Path) -> Option<OwnersCopy> {
+            self.copy.clone()
         }
         fn log_lines(&self, _: &Path) -> std::io::Result<Vec<String>> {
             match &self.log_error {
@@ -1017,6 +1022,7 @@ mod unmanaged_doctor {
                 hooks_seen_at: seen.map(Timestamp),
                 last_hook: None,
                 label: None,
+                freeze: None,
             }),
         }
     }
@@ -1049,6 +1055,7 @@ mod unmanaged_doctor {
             last_hook_at: None,
             last_hook: None,
             label: None,
+            freeze: "on".into(),
         };
         store.put_unmanaged(row).await.unwrap();
         drop(store);
@@ -1226,6 +1233,69 @@ mod unmanaged_doctor {
         );
         assert!(
             d.ends_with("run: sudo -u ci -H /home/ci/.local/bin/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+    }
+
+    const CI_COPY: &str = "/home/ci/.local/bin/localrunner";
+
+    fn hooks_of_another_user(copy: OwnersCopy) -> Facts {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks(CI_COPY, &HookFlags::default());
+        facts.other = Some(OtherOwner {
+            account: "ci".into(),
+            copy: Some(CI_COPY.into()),
+        });
+        facts.copy = Some(copy);
+        facts
+    }
+
+    #[test]
+    fn hooks_that_call_the_owners_copy_of_this_version_are_in_place() {
+        for copy in [
+            OwnersCopy::Identical,
+            OwnersCopy::Version(env!("CARGO_PKG_VERSION").into()),
+            OwnersCopy::Version("999.0.0".into()),
+        ] {
+            let facts = hooks_of_another_user(copy);
+            let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].status, Status::Ok, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn an_older_copy_of_the_owner_is_to_be_updated() {
+        let d = only_warning(&hooks_of_another_user(OwnersCopy::Version("0.0.1".into())));
+        assert!(d.contains("version 0.0.1, older than"), "{d}");
+        assert!(
+            d.contains(&format!("sudo -u ci -H {CI_COPY} upgrade ")),
+            "{d}"
+        );
+        assert!(!d.contains("unmanaged add"), "{d}");
+    }
+
+    #[test]
+    fn an_unreadable_copy_of_the_owner_is_named_with_the_reason() {
+        let d = only_warning(&hooks_of_another_user(OwnersCopy::Unread(
+            "exit code 126".into(),
+        )));
+        assert!(
+            d.contains("version could not be read (exit code 126)"),
+            "{d}"
+        );
+        assert!(d.contains(&format!("`{CI_COPY} --version`")), "{d}");
+        assert!(!d.contains("older than"), "{d}");
+    }
+
+    #[test]
+    fn differing_hooks_of_another_user_are_written_again_with_the_owners_copy() {
+        let mut facts = hooks_of_another_user(OwnersCopy::Identical);
+        facts.edit(" --max-wait 3600s", "");
+        let d = only_warning(&facts);
+        assert!(d.contains("differ from what this version writes"), "{d}");
+        assert!(
+            d.ends_with(&format!("run: sudo -u ci -H {CI_COPY} unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s")),
             "{d}"
         );
     }
@@ -1438,6 +1508,7 @@ mod unmanaged_doctor {
                     last_hook_at: None,
                     last_hook: None,
                     label: None,
+                    freeze: "on".into(),
                 })
                 .await
                 .unwrap();

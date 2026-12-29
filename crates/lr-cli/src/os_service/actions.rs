@@ -1,14 +1,54 @@
+use super::plans::with_open_files;
 use super::programs::program_path;
 use super::quote::shell_word;
 use super::trust::{require_trusted, secure_service_dir};
 use super::{service_account, Action, Os, System, Tolerate};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const BOOTSTRAP_ATTEMPTS: u32 = 60;
+const BOOTSTRAP_PAUSE: Duration = Duration::from_secs(1);
+
+/// Carries out one action. A `launchctl bootstrap` that fails is tried again for a bounded time,
+/// since launchd refuses it while it still removes the service that a `bootout` stopped.
+pub fn apply_one(system: &dyn System, action: &Action) -> Result<(), String> {
+    let Action::Run {
+        program,
+        args,
+        tolerate,
+    } = action
+    else {
+        return system.apply(action);
+    };
+    if program != "launchctl" || args.first().is_none_or(|a| a != "bootstrap") {
+        return system.apply(action);
+    }
+    let mut attempt = 1;
+    loop {
+        let Err(e) = system.apply(action) else {
+            return Ok(());
+        };
+        if let Tolerate::Loaded(target) = tolerate {
+            if system
+                .apply(&Action::run("launchctl", &["print", target]))
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if attempt == BOOTSTRAP_ATTEMPTS {
+            return Err(e);
+        }
+        attempt += 1;
+        system.pause(BOOTSTRAP_PAUSE);
+    }
+}
 
 /// Carries out `actions` in order and stops at the first failure.
 pub fn apply_all(system: &dyn System, actions: &[Action]) -> Result<(), String> {
     for a in actions {
-        system.apply(a).map_err(|e| format!("{a}: {e}"))?;
+        apply_one(system, a).map_err(|e| format!("{a}: {e}"))?;
     }
     Ok(())
 }
@@ -86,7 +126,7 @@ fn run(program: &str, args: &[String], tolerate: &Tolerate) -> Result<(), String
     };
     let code = out.status.code().unwrap_or(-1);
     let fine = match tolerate {
-        Tolerate::Nothing => code == 0,
+        Tolerate::Nothing | Tolerate::Loaded(_) => code == 0,
         Tolerate::Codes(c) => code == 0 || c.contains(&code),
         Tolerate::Anything => true,
     };
@@ -301,6 +341,12 @@ impl System for OsSystem {
                 std::fs::copy(from, to).map(|_| ()).map_err(|e| io(to, e))
             }
             Action::ReplaceBinary { from, to } => replace_binary(from, to),
+            Action::RaiseOpenFiles {
+                path,
+                reload,
+                otherwise,
+            } => raise_open_files(self, path, reload, otherwise),
+            Action::RootOnly { path, dir } => super::trust::close_to(path, *dir, 0, 0),
             Action::RemoveFile(p) => match super::self_remove::remove_file(p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p, e)),
                 _ => Ok(()),
@@ -332,6 +378,36 @@ impl System for OsSystem {
             Action::EnsureMacAccount { name, home } => ensure_mac_account(name, home),
         }
     }
+}
+
+fn raise_open_files(
+    system: &dyn System,
+    path: &Path,
+    reload: &[Action],
+    otherwise: &[Action],
+) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return apply_all(system, otherwise);
+        }
+        Err(e) => return Err(io(path, e)),
+    };
+    let os = match path.extension().is_some_and(|e| e == "plist") {
+        true => Os::MacOs,
+        false => Os::Linux,
+    };
+    let Some(raised) = with_open_files(os, &text) else {
+        return apply_all(system, otherwise);
+    };
+    std::fs::write(path, raised).map_err(|e| io(path, e))?;
+    apply_all(system, reload).map_err(|e| match std::fs::write(path, text) {
+        Ok(()) => e,
+        Err(kept) => format!(
+            "{e}; its old definition was not put back: {}",
+            io(path, kept)
+        ),
+    })
 }
 
 fn replace_binary(from: &Path, to: &Path) -> Result<(), String> {

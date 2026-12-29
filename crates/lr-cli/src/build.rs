@@ -5,7 +5,7 @@ use crate::broker_admin::{ipc_access, listen_addresses, BrokerAdmin, TlsListenin
 use crate::fs_files::StdFiles;
 use crate::host;
 use crate::host_load;
-use crate::net::{MergedListener, NetAdmission, RoutingDialer};
+use crate::net::{LocalBrokerDialer, MergedListener, NetAdmission, RoutingDialer};
 use crate::paths::Layout;
 use crate::runner_config::{check_runner_name, elevation_allowed, RunnerConfig};
 use crate::secrets::ConfigSecrets;
@@ -108,6 +108,16 @@ fn ipc_dialer() -> Result<Arc<dyn Dialer>, String> {
     )))
 }
 
+/// `inner` that looks up the broker of `layout` again before every dial of its default address.
+pub fn local_broker_dialer(layout: &Layout, inner: Arc<dyn Dialer>) -> Arc<dyn Dialer> {
+    let looked_up = layout.clone();
+    Arc::new(LocalBrokerDialer::new(
+        inner,
+        layout.default_broker_address(),
+        move || looked_up.broker_ipc(),
+    ))
+}
+
 fn socket_warnings(
     logger: &Arc<Logger>,
     clock: &Arc<dyn Clock>,
@@ -190,11 +200,17 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         machine_id.clone(),
         identity.fingerprint(),
     ));
+    let gate = Arc::new(lr_broker::own_address::RunnerGate::new(
+        lr_broker::own_address::interfaces,
+        in_container,
+    ));
+    gate.apply(policy.file());
     let desk = Arc::new(crate::join::JoinDesk::new(
         registry.clone(),
         store.clone(),
         clock.clone(),
         machine_id,
+        gate.clone(),
     ));
     let ipc = Arc::new(
         IpcListener::bind(&layout.broker_ipc(), access)
@@ -234,6 +250,7 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         NetAdmission::new(vec![owner]).with_admins(Arc::new(lr_net::is_machine_admin)),
     ))
     .with_log_sink(logger.clone())
+    .with_runner_gate(gate)
     .with_policy_path(policy_path.display().to_string())
     .with_service_policy(policy_path.parent() == Some(crate::paths::service_root().as_path()));
     let handle = broker.handle();
@@ -322,8 +339,8 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
         clock,
         store,
         ipc: ipc.clone(),
-        dialer: dialer(&layout.root.join(KEY_FILE), warnings)?,
-        local_broker: local_broker_configured(layout).then(|| layout.broker_ipc()),
+        dialer: local_broker_dialer(layout, dialer(&layout.root.join(KEY_FILE), warnings)?),
+        local_broker: local_broker_configured(layout).then(|| layout.default_broker_address()),
         inspector: Arc::new(OsProcessInspector),
         files: Arc::new(StdFiles),
         log: logger.clone(),
@@ -400,7 +417,7 @@ struct BrokerFile {
 pub fn broker_address(dir: &Path, layout: &Layout) -> Result<BrokerAddress, String> {
     match read_optional(&dir.join(BROKER_FILE))? {
         None => Ok(BrokerAddress {
-            address: layout.broker_ipc(),
+            address: layout.default_broker_address(),
             fingerprint: None,
         }),
         Some(text) => {
@@ -544,7 +561,7 @@ pub async fn runner(
     let warnings = socket_warnings(&logger, &clock, Role::Runner);
     let agent = RunnerAgent::new(RunnerDeps {
         clock: clock.clone(),
-        dialer: dialer(&dir.join(KEY_FILE), warnings)?,
+        dialer: local_broker_dialer(layout, dialer(&dir.join(KEY_FILE), warnings)?),
         broker: broker.clone(),
         store,
         process: Arc::new(ExecRunner::new(clock)),

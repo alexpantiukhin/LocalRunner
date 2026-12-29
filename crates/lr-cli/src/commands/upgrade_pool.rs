@@ -178,6 +178,39 @@ pub fn plan_lines(pool: &[PoolRunner], new: &str) -> Vec<String> {
     out
 }
 
+/// The joined runners in `infos` of the broker of this machine that its `policy` does not allow in
+/// `[[remote_runner]]`; those of this installation (`own`, by name) are left out.
+pub fn joined_runners(infos: &[RunnerInfo], policy: &str, own: &[String]) -> Vec<String> {
+    let allowed = lr_broker::policy::load(policy)
+        .map(|file| file.remote_runners)
+        .unwrap_or_default();
+    infos
+        .iter()
+        .filter(|r| r.kind == Some(lr_proto::RunnerKind::Joined))
+        .filter(|r| !allowed.contains(&r.name) && !own.contains(&r.name))
+        .map(|r| r.name.clone())
+        .collect()
+}
+
+/// The plan's lines about the `joined` runners of the broker of this machine: from `new` it refuses
+/// those of other machines. A broker of an older version keeps no address of a runner, so all of
+/// them are named. Empty when there are none.
+pub fn refusal_lines(joined: &[String], new: &str) -> Vec<String> {
+    if joined.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "warning: a broker of version {new} serves only the runners of its own machine (WSL, its virtual machines and containers included). These joined it over the network, and those on other machines will be refused:"
+    )];
+    out.extend(super::upgrade_jobs::listed(joined));
+    out.push(
+        "  their keys stay, but the result of an order that runs there now is lost: let it end first"
+            .into(),
+    );
+    out.push("  on each such machine install a broker and add it to the hub (localrunner hub join), or after this upgrade allow the runner here: localrunner policy allow-remote-runner <runner>".into());
+    out
+}
+
 /// The runners of `pool` that are not on version `new`.
 fn behind(pool: &[PoolRunner], new: &str) -> Vec<PoolRunner> {
     pool.iter()

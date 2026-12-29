@@ -55,6 +55,9 @@ fn default_limits_split_the_handshake_cap() {
 
 #[tokio::test]
 async fn one_address_cannot_take_more_than_its_share() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(small(8, 0, 2)).await;
     let k = key();
     b.register(&k, "light").await;
@@ -76,6 +79,9 @@ async fn one_address_cannot_take_more_than_its_share() {
 
 #[tokio::test]
 async fn full_slots_drop_newcomers_but_not_known_members() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(small(4, 2, 8)).await;
     let k = key();
     b.register(&k, "light").await;
@@ -101,6 +107,9 @@ async fn full_slots_drop_newcomers_but_not_known_members() {
 
 #[tokio::test]
 async fn reserved_slots_are_only_for_known_addresses() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(small(4, 2, 8)).await;
     let k = key();
     b.register(&k, "light").await;
@@ -135,6 +144,9 @@ async fn junk_from_a_member_address_cannot_lock_it_out() {
 
 #[tokio::test]
 async fn handshake_timeout_drops_idle_connections_and_frees_the_slot() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(Limits {
         general_slots: 1,
         reserved_slots: 0,
@@ -156,6 +168,9 @@ async fn handshake_timeout_drops_idle_connections_and_frees_the_slot() {
 
 #[tokio::test]
 async fn both_pools_full_of_junk_from_one_member_source_spare_other_members() {
+    if loopback_aliases_missing() {
+        return;
+    }
     let b = broker_with(Limits {
         general_slots: 4,
         reserved_slots: 3,

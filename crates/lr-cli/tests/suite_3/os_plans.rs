@@ -1,11 +1,14 @@
+use lr_cli::os_service::autostart::{raise_before_start, raise_entries};
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
-    install_service_undo, owned_by_another, start_service, task_name, uninstall_service,
-    AutostartInputs, Entry, ServiceInputs,
+    install_service_undo, owned_by_another, restart_runner_service, start_service, task_name,
+    uninstall_service, update_service, with_open_files, AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
+use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{
-    apply_or_undo, ensure_local_user, service_account, Action, Os, System, Tolerate,
+    apply_all, apply_or_undo, ensure_local_user, service_account, Action, Os, OsSystem, System,
+    Tolerate,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -69,9 +72,11 @@ fn broker_service_runs_under_its_own_unprivileged_account_on_every_os() {
             }),
             "{os:?}: the installing user is not admitted"
         );
-        assert!(plan.contains(&Action::Copy {
-            from: PathBuf::from("/home/alex/.local/bin/localrunner"),
-            to: PathBuf::from("/usr/local/libexec/al-localrunner/localrunner"),
+        let from = PathBuf::from("/home/alex/.local/bin/localrunner");
+        let to = PathBuf::from("/usr/local/libexec/al-localrunner/localrunner");
+        assert!(plan.contains(&match os {
+            Os::Windows => Action::Copy { from, to },
+            Os::Linux | Os::MacOs => Action::ReplaceBinary { from, to },
         }));
         let runs = runs(&plan);
         match os {
@@ -515,8 +520,10 @@ fn updating_the_service_stops_it_copies_the_binary_and_starts_it_without_touchin
             Path::new("/svc/localrunner"),
         );
         let text: Vec<String> = plan.iter().map(|a| a.to_string()).collect();
-        assert_eq!(plan.len(), 3, "{text:?}");
-        let placed = match (&plan[1], os) {
+        let steps = if os == Os::Windows { 3 } else { 6 };
+        assert_eq!(plan.len(), steps, "{text:?}");
+        let at = if os == Os::Windows { 1 } else { 2 };
+        let placed = match (&plan[at], os) {
             (Action::Copy { from, to }, Os::Windows)
             | (Action::ReplaceBinary { from, to }, Os::Linux | Os::MacOs) => {
                 from == Path::new("/new/localrunner") && to == Path::new("/svc/localrunner")
@@ -2315,11 +2322,22 @@ fn restarting_a_runner_service_is_the_service_managers_restart_on_each_os() {
         )),
         ["systemctl restart al-localrunner-runner-r1.service"]
     );
+    let mac = restart_runner_service(Os::MacOs, "com.al-localrunner.runner-r1");
+    let [Action::RaiseOpenFiles {
+        reload, otherwise, ..
+    }] = &mac[..]
+    else {
+        panic!("a loaded service starts once, not twice: {mac:?}");
+    };
     assert_eq!(
-        runs(&restart_runner_service(
-            Os::MacOs,
-            "com.al-localrunner.runner-r1"
-        )),
+        runs(reload),
+        [
+            "launchctl bootout system/com.al-localrunner.runner-r1",
+            "launchctl bootstrap system /Library/LaunchDaemons/com.al-localrunner.runner-r1.plist"
+        ]
+    );
+    assert_eq!(
+        runs(otherwise),
         ["launchctl kickstart -k system/com.al-localrunner.runner-r1"]
     );
     assert_eq!(
@@ -2349,7 +2367,7 @@ fn a_runner_service_that_does_not_restart_gives_exit_code_1_and_the_others_still
         restart_runner_services_on(&system, Os::Linux, &names, &quiet),
         1
     );
-    assert_eq!(system.0.borrow().len(), 2);
+    assert_eq!(system.0.borrow().len(), 3);
     let system = Seen(RefCell::new(Vec::new()));
     assert_eq!(
         restart_runner_services_on(&system, Os::Linux, &names[1..], &quiet),
@@ -2481,4 +2499,556 @@ fn only_a_definition_that_names_another_state_directory_is_foreign() {
     );
     let same = Path::new(r"c:\users\alex\appdata\local\al.localrunner\");
     assert!(!owned_by_another(Os::Windows, Some(&windows), same));
+}
+
+struct Launchd {
+    done: RefCell<Vec<String>>,
+    bootstrap_fails: std::cell::Cell<u32>,
+    loaded: bool,
+    pauses: std::cell::Cell<u32>,
+}
+
+impl Launchd {
+    fn failing(times: u32, loaded: bool) -> Launchd {
+        Launchd {
+            done: RefCell::new(Vec::new()),
+            bootstrap_fails: std::cell::Cell::new(times),
+            loaded,
+            pauses: std::cell::Cell::new(0),
+        }
+    }
+
+    fn bootstraps(&self) -> usize {
+        let done = self.done.borrow();
+        done.iter().filter(|a| a.contains("bootstrap")).count()
+    }
+}
+
+impl System for Launchd {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        self.done.borrow_mut().push(action.to_string());
+        let Action::Run { program, args, .. } = action else {
+            return Ok(());
+        };
+        match args.first().map(String::as_str) {
+            Some("bootstrap") if program == "launchctl" && self.bootstrap_fails.get() > 0 => {
+                self.bootstrap_fails.set(self.bootstrap_fails.get() - 1);
+                Err("exit code 5: Bootstrap failed: 5: Input/output error".into())
+            }
+            Some("print") if !self.loaded => Err("exit code 113: Could not find service".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn pause(&self, _by: std::time::Duration) {
+        self.pauses.set(self.pauses.get() + 1);
+    }
+}
+
+fn mac_plans_with_a_bootstrap() -> Vec<Vec<Action>> {
+    let exe = Path::new("/new/localrunner");
+    let binary = Path::new("/usr/local/libexec/al-localrunner/localrunner");
+    vec![
+        install_service(&inputs(Os::MacOs)),
+        update_service(Os::MacOs, exe, binary),
+        runner_service::install(&runner_service(Os::MacOs, "box")),
+        autostart_on(&autostart(Os::MacOs, Entry::Hub)),
+    ]
+}
+
+#[test]
+fn bootstrap_is_retried_until_launchd_has_removed_the_old_service() {
+    for plan in mac_plans_with_a_bootstrap() {
+        let system = Launchd::failing(3, false);
+        apply_all(&system, &plan).unwrap();
+        assert_eq!(system.bootstraps(), 4, "{plan:#?}");
+        assert_eq!(system.pauses.get(), 3);
+    }
+}
+
+#[test]
+fn a_bootstrap_that_keeps_failing_is_given_up_after_a_bounded_time() {
+    let system = Launchd::failing(u32::MAX, true);
+    let plan = &mac_plans_with_a_bootstrap()[1];
+    let err = apply_all(&system, plan).unwrap_err();
+    assert!(err.contains("Bootstrap failed"), "{err}");
+    assert_eq!(system.bootstraps(), 60);
+    assert_eq!(system.pauses.get(), 59);
+}
+
+#[test]
+fn start_service_accepts_a_failed_bootstrap_only_of_a_loaded_service() {
+    let plan = start_service(Os::MacOs);
+    let loaded = Launchd::failing(u32::MAX, true);
+    apply_all(&loaded, &plan).unwrap();
+    assert_eq!(loaded.bootstraps(), 1);
+    assert!(loaded
+        .done
+        .borrow()
+        .iter()
+        .any(|a| a.contains("print system/com.al-localrunner.broker")));
+    let absent = Launchd::failing(u32::MAX, false);
+    let err = apply_all(&absent, &plan).unwrap_err();
+    assert!(err.contains("Bootstrap failed"), "{err}");
+}
+
+#[test]
+fn update_service_retries_its_last_step() {
+    let system = Launchd::failing(2, false);
+    let report = lr_cli::commands::service_cmd::update_service_on(
+        &system,
+        Os::MacOs,
+        Path::new("/new/localrunner"),
+        Path::new("/svc/localrunner"),
+        &|_: &Path| Some("0.1.0".to_string()),
+        "0.1.1",
+    )
+    .unwrap();
+    assert!(!report.unchanged);
+    assert_eq!(system.bootstraps(), 3);
+}
+
+const SERVICE_BINARY: &str = "/usr/local/libexec/al-localrunner/localrunner";
+
+fn given_to_root(path: &str) -> String {
+    format!("give {path} to root and close it to other writers, unless it is a link")
+}
+
+#[test]
+fn the_service_binary_and_its_directory_belong_to_root_after_install_and_update() {
+    for os in [Os::Linux, Os::MacOs] {
+        let install = install_service(&inputs(os));
+        let update = update_service(os, Path::new("/new/localrunner"), Path::new(SERVICE_BINARY));
+        for plan in [install, update] {
+            let replaced = position(&plan, |a| {
+                matches!(a, Action::Copy { .. } | Action::ReplaceBinary { .. })
+            });
+            let dir = "/usr/local/libexec/al-localrunner";
+            let given = |path: &str| position(&plan, |a| a.to_string() == given_to_root(path));
+            let started = position(&plan, |a| {
+                matches!(a, Action::Run { program, args, .. }
+                    if (program == "launchctl" && args[0] == "bootstrap")
+                        || (program == "systemctl" && ["start", "enable"].contains(&args[0].as_str())))
+            });
+            assert_eq!(
+                (given(dir).len(), given(SERVICE_BINARY).len()),
+                (1, 1),
+                "{plan:#?}"
+            );
+            assert!(given(dir)[0] < replaced[0], "{plan:#?}");
+            assert!(replaced[0] < given(SERVICE_BINARY)[0], "{plan:#?}");
+            assert!(given(SERVICE_BINARY)[0] < started[0], "{plan:#?}");
+            assert!(
+                !plan.iter().any(|a| matches!(a, Action::Copy { .. })),
+                "a copy writes through a link: {plan:#?}"
+            );
+        }
+    }
+    let windows = update_service(
+        Os::Windows,
+        Path::new("/new/localrunner"),
+        Path::new("/svc/localrunner"),
+    );
+    assert!(!runs(&windows).iter().any(|r| r.starts_with("ch")));
+}
+
+fn facts_of(owner: &str, writers: &[&str]) -> Facts {
+    Facts {
+        link: false,
+        owner: Some(owner.into()),
+        writers: Some(writers.iter().map(|w| w.to_string()).collect()),
+        hard_links: 1,
+    }
+}
+
+#[test]
+fn a_service_binary_another_user_can_replace_is_named() {
+    let root = || facts_of("0", &[]);
+    let dir = PathBuf::from("/usr/local/libexec/al-localrunner");
+    let binary = dir.join("localrunner");
+    let chain = |binary_facts: Facts, dir_facts: Facts| {
+        vec![
+            (binary.clone(), binary_facts),
+            (dir.clone(), dir_facts),
+            (PathBuf::from("/usr/local/libexec"), root()),
+        ]
+    };
+    assert_eq!(judge_service_binary(&chain(root(), root())), None);
+    let owned = judge_service_binary(&chain(facts_of("501", &[]), root())).unwrap();
+    assert!(owned.contains("localrunner is owned by uid 501"), "{owned}");
+    let open = judge_service_binary(&chain(root(), facts_of("0", &["group"]))).unwrap();
+    assert!(
+        open.contains("al-localrunner is writable by group"),
+        "{open}"
+    );
+    let mut link = facts_of("0", &["group", "others"]);
+    link.link = true;
+    assert_eq!(judge_service_binary(&chain(root(), link)), None);
+}
+
+#[test]
+fn every_service_definition_gives_its_jobs_a_soft_open_file_limit_of_4096() {
+    let mac = "<key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>4096</integer>\n  </dict>";
+    let linux = "\nLimitNOFILE=4096:524288\n";
+    for os in [Os::Linux, Os::MacOs] {
+        let plans = [
+            install_service(&inputs(os)),
+            runner_service::install(&runner_service(os, "box")),
+            autostart_on(&autostart(os, Entry::Runner(Some("box".into())))),
+        ];
+        for plan in plans {
+            let (path, definition) = written(&plan).pop().unwrap();
+            let limit = if os == Os::MacOs { mac } else { linux };
+            assert!(
+                definition.contains(limit),
+                "{}: {definition}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_installed_definition_is_raised_to_4096_open_files_and_never_lowered() {
+    let unit = |limit: &str| format!("[Unit]\n\n[Service]\n{limit}ExecStart=x\n");
+    let added = with_open_files(Os::Linux, &unit("")).unwrap();
+    assert!(
+        added.contains("[Service]\nLimitNOFILE=4096:524288\n"),
+        "{added}"
+    );
+    assert_eq!(with_open_files(Os::Linux, &added), None);
+    let low = with_open_files(Os::Linux, &unit("LimitNOFILE=1024:1048576\n")).unwrap();
+    assert!(low.contains("\nLimitNOFILE=4096:1048576\n"), "{low}");
+    for kept in ["65536", "infinity", "8192:16384"] {
+        let text = unit(&format!("LimitNOFILE={kept}\n"));
+        assert_eq!(with_open_files(Os::Linux, &text), None, "{kept}");
+    }
+
+    let plist =
+        |extra: &str| format!("<plist version=\"1.0\">\n<dict>\n{extra}</dict>\n</plist>\n");
+    let limits = |n: u32| {
+        format!(
+            "  <key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>{n}</integer>\n  </dict>\n"
+        )
+    };
+    assert_eq!(
+        with_open_files(Os::MacOs, &plist("")),
+        Some(plist(&limits(4096)))
+    );
+    assert_eq!(
+        with_open_files(Os::MacOs, &plist(&limits(256))),
+        Some(plist(&limits(4096)))
+    );
+    assert_eq!(with_open_files(Os::MacOs, &plist(&limits(10240))), None);
+    let cpu_only = plist("  <key>SoftResourceLimits</key>\n  <dict>\n  </dict>\n");
+    let raised = with_open_files(Os::MacOs, &cpu_only).unwrap();
+    assert!(raised.contains("<integer>4096</integer>"), "{raised}");
+    assert_eq!(with_open_files(Os::MacOs, &raised), None);
+}
+
+#[test]
+fn update_and_restart_raise_the_limit_of_a_service_that_is_already_installed() {
+    let raises = |plan: &[Action], path: &str| {
+        position(
+            plan,
+            |a| matches!(a, Action::RaiseOpenFiles { path: p, .. } if p == Path::new(path)),
+        )
+    };
+    for (os, broker, runner) in [
+        (
+            Os::Linux,
+            "/etc/systemd/system/al-localrunner-broker.service",
+            "/etc/systemd/system/al-localrunner-runner-box.service",
+        ),
+        (
+            Os::MacOs,
+            "/Library/LaunchDaemons/com.al-localrunner.broker.plist",
+            "/Library/LaunchDaemons/com.al-localrunner.runner-box.plist",
+        ),
+    ] {
+        let update = update_service(os, Path::new("/new"), Path::new(SERVICE_BINARY));
+        assert_eq!(raises(&update, broker).len(), 1, "{update:#?}");
+        assert!(raises(&update, broker)[0] < update.len() - 1);
+        let service = runner_service::service_name(os, "box");
+        let restart = restart_runner_service(os, &service);
+        assert_eq!(raises(&restart, runner), [0], "{restart:#?}");
+    }
+}
+
+#[test]
+fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() {
+    let dir = std::env::temp_dir().join(format!("lr-nofile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.service");
+    std::fs::write(&path, "[Service]\nExecStart=x\n").unwrap();
+    let (reloaded, restarted) = (dir.join("reloaded"), dir.join("restarted"));
+    let raise = Action::RaiseOpenFiles {
+        path: path.clone(),
+        reload: vec![Action::CreateDir(reloaded.clone())],
+        otherwise: vec![Action::CreateDir(restarted.clone())],
+    };
+    OsSystem.apply(&raise).unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("LimitNOFILE=4096"));
+    assert!(reloaded.is_dir() && !restarted.exists());
+    std::fs::remove_dir(&reloaded).unwrap();
+    OsSystem.apply(&raise).unwrap();
+    assert!(restarted.is_dir() && !reloaded.exists());
+    OsSystem
+        .apply(&Action::RaiseOpenFiles {
+            path: dir.join("none.service"),
+            reload: Vec::new(),
+            otherwise: Vec::new(),
+        })
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_definition_that_was_not_reloaded_keeps_its_old_text_and_is_raised_again() {
+    let dir = std::env::temp_dir().join(format!("lr-nofile-again-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.service");
+    let old = "[Service]\nExecStart=x\n";
+    std::fs::write(&path, old).unwrap();
+    let (source, copied) = (dir.join("source"), dir.join("copied"));
+    let raise = Action::RaiseOpenFiles {
+        path: path.clone(),
+        reload: vec![Action::Copy {
+            from: source.clone(),
+            to: copied.clone(),
+        }],
+        otherwise: Vec::new(),
+    };
+    let e = OsSystem.apply(&raise).unwrap_err();
+    assert!(e.contains("copied"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    std::fs::write(&source, "").unwrap();
+    OsSystem.apply(&raise).unwrap();
+    assert!(copied.is_file(), "it is reloaded");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("LimitNOFILE=4096"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[derive(Default)]
+struct Raises(std::sync::Mutex<Vec<(PathBuf, Vec<String>)>>);
+
+impl System for Raises {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        let Action::RaiseOpenFiles { path, reload, .. } = action else {
+            panic!("only a definition is raised: {action}");
+        };
+        self.0.lock().unwrap().push((path.clone(), runs(reload)));
+        Ok(())
+    }
+}
+
+impl Raises {
+    fn take(&self) -> Vec<(PathBuf, Vec<String>)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+#[test]
+fn an_old_autostart_entry_is_raised_before_its_stopped_role_starts() {
+    let system = Raises::default();
+    let unit = Path::new("/home/alex/.config/systemd/user/al-localrunner-runner-box.service");
+    for running in [None, Some(false), Some(true)] {
+        raise_before_start(&system, Os::Linux, unit, 1000, running).unwrap();
+        assert_eq!(
+            system.take(),
+            [(
+                unit.to_path_buf(),
+                vec!["systemctl --user daemon-reload".to_string()]
+            )]
+        );
+    }
+    let agent = Path::new("/Users/alex/Library/LaunchAgents/com.al-localrunner.runner-box.plist");
+    raise_before_start(&system, Os::MacOs, agent, 501, Some(false)).unwrap();
+    assert_eq!(
+        system.take(),
+        [(
+            agent.to_path_buf(),
+            vec![
+                "launchctl bootout gui/501/com.al-localrunner.runner-box".to_string(),
+                format!("launchctl bootstrap gui/501 {}", agent.display()),
+            ]
+        )]
+    );
+    for running in [None, Some(true)] {
+        raise_before_start(&system, Os::MacOs, agent, 501, running).unwrap();
+        assert!(system.take().is_empty(), "{running:?}");
+    }
+    raise_before_start(&system, Os::Windows, agent, 0, Some(false)).unwrap();
+    assert!(system.take().is_empty());
+}
+
+#[test]
+fn an_upgrade_raises_old_autostart_entries_of_this_installation_and_restarts_none() {
+    let home = std::env::temp_dir().join(format!("lr-entries-{}", std::process::id()));
+    for (os, reload, by_hand) in [
+        (
+            Os::Linux,
+            vec!["systemctl --user daemon-reload".to_string()],
+            "systemctl --user restart al-localrunner-runner-old.service",
+        ),
+        (
+            Os::MacOs,
+            Vec::new(),
+            "launchctl bootout gui/1000/com.al-localrunner.runner-old; launchctl bootstrap gui/1000",
+        ),
+    ] {
+        let entry = |name: &str| AutostartInputs {
+            home: home.clone(),
+            ..autostart(os, Entry::Runner(Some(name.into())))
+        };
+        let put = |a: &AutostartInputs, old: bool| {
+            let (path, text) = written(&autostart_on(a)).pop().unwrap();
+            let text = match (old, os) {
+                (false, _) => text,
+                (true, Os::Linux) => text.replace("LimitNOFILE=4096:524288\n", ""),
+                (true, _) => text.replace("<integer>4096</integer>", "<integer>256</integer>"),
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let old = entry("old");
+        let path = put(&old, true);
+        let current = entry("current");
+        put(&current, false);
+        let foreign = entry("foreign");
+        put(
+            &AutostartInputs {
+                state_dir: PathBuf::from("/elsewhere"),
+                ..foreign.clone()
+            },
+            true,
+        );
+        let system = Raises::default();
+        let lines = raise_entries(&system, &[old, current, foreign, entry("none")]);
+        assert_eq!(system.take(), [(path, reload)], "{os:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].1.contains("runner-old"), "{lines:?}");
+        assert!(lines[0].1.contains(by_hand), "{lines:?}");
+    }
+    let windows = autostart(Os::Windows, Entry::Hub);
+    assert!(raise_entries(&Raises::default(), &[windows]).is_empty());
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_binary_behind_a_link_is_judged_by_what_the_link_leads_to() {
+    use lr_cli::os_service::trust::service_binary_problem;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let made = std::env::temp_dir().join(format!("lr-link-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&made).unwrap();
+    let root = std::fs::canonicalize(&made).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("open")).unwrap();
+    let target = root.join("open/real");
+    std::fs::write(&target, "x").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(root.join("open"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    symlink("../open/hop", root.join("bin/localrunner")).unwrap();
+    symlink("real", root.join("open/hop")).unwrap();
+    let found = service_binary_problem(&root.join("bin/localrunner"), usize::MAX).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    for path in ["open", "open/real"] {
+        let path = root.join(path);
+        assert!(
+            found.contains(&format!("{} is ", path.display())),
+            "{}: {found}",
+            path.display()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_path_changes_neither_what_a_link_leads_to_nor_a_file_with_a_second_name() {
+    use lr_cli::os_service::trust::close_to;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("lr-close-to-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("theirs")).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+    let victim = root.join("theirs/secret");
+    std::fs::write(&victim, "x").unwrap();
+    for p in [&root.join("theirs"), &victim] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let meta = std::fs::metadata(&victim).unwrap();
+    let close = |p: &Path, dir: bool| close_to(p, dir, meta.uid(), meta.gid());
+    let made = root.join("svc");
+    close(&made, true).unwrap();
+    assert_eq!(mode(&made), 0o755);
+    symlink(&victim, made.join("file")).unwrap();
+    symlink(root.join("theirs"), root.join("dir")).unwrap();
+    for (link, dir) in [(made.join("file"), false), (root.join("dir"), true)] {
+        let err = close(&link, dir).unwrap_err();
+        assert!(err.contains("is a link"), "{err}");
+    }
+    std::fs::hard_link(&victim, made.join("second")).unwrap();
+    let err = close(&made.join("second"), false).unwrap_err();
+    assert!(err.contains("2 hard links"), "{err}");
+    assert_eq!((mode(&victim), mode(&root.join("theirs"))), (0o700, 0o700));
+    std::fs::remove_file(made.join("second")).unwrap();
+    close(&victim, false).unwrap();
+    assert_eq!(mode(&victim), 0o755);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_path_follows_no_link_another_user_could_have_put_on_the_way() {
+    use lr_cli::os_service::trust::close_to;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("lr-close-way-{}", std::process::id()));
+    let theirs = root.join("theirs/bin");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let open = std::fs::Permissions::from_mode(0o777);
+    std::fs::set_permissions(&root, open).unwrap();
+    let victim = theirs.join("tool");
+    std::fs::write(&victim, "x").unwrap();
+    for p in [&theirs, &victim] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(root.join("theirs"), root.join("way")).unwrap();
+    let meta = std::fs::metadata(&victim).unwrap();
+    let close = |p: &str, dir: bool| close_to(&root.join(p), dir, meta.uid(), meta.gid());
+    for (path, dir) in [
+        ("way/bin/tool", false),
+        ("way/bin", true),
+        ("way/new", true),
+    ] {
+        let err = close(path, dir).unwrap_err();
+        assert!(err.contains("way is a link"), "{path}: {err}");
+    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+    assert_eq!((mode(&theirs), mode(&victim)), (0o700, 0o700));
+    assert!(!root.join("theirs/new").exists());
+    close("made/on/the/way", true).unwrap();
+    assert_eq!(mode(&root.join("made/on/the/way")), 0o755);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn root_runs_the_service_binary_only_as_the_service_account() {
+    use lr_cli::commands::service_cmd::service_version_as;
+    let ran = RefCell::new(Vec::new());
+    let run = |_: &Path, ids: Option<(u32, u32)>| {
+        ran.borrow_mut().push(ids);
+        Some("0.1.0".to_string())
+    };
+    let ask = |root, account| service_version_as(Path::new("/svc/x"), root, account, run);
+    assert_eq!(ask(true, None), None);
+    assert_eq!(ask(true, Some((0, 0))), None);
+    assert!(ran.borrow().is_empty());
+    assert!(ask(true, Some((250, 251))).is_some());
+    assert!(ask(false, Some((250, 251))).is_some());
+    assert_eq!(*ran.borrow(), [Some((250, 251)), None]);
 }

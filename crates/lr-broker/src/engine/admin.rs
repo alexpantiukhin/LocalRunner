@@ -61,6 +61,12 @@ impl Engine {
                 self.count_reload(result.is_ok());
                 if let Ok(applied) = &result {
                     self.site = site_of(self.policy.file());
+                    if let Some(gate) = &self.gate {
+                        gate.apply(self.policy.file());
+                        for (name, slot) in &mut self.runners {
+                            slot.refused.take_if(|_| gate.allows(name));
+                        }
+                    }
                     if let Some(update) = &applied.settings_update {
                         let conns: Vec<_> = self.runners.values().filter_map(|r| r.conn).collect();
                         for conn in conns {

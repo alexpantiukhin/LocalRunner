@@ -41,7 +41,8 @@ CREATE TABLE unmanaged (
     registered_at INTEGER NOT NULL,
     last_hook_at  INTEGER,
     last_hook     TEXT,
-    label         TEXT
+    label         TEXT,
+    freeze        TEXT NOT NULL DEFAULT 'on'
 );
 
 CREATE TABLE runner (

@@ -9,8 +9,8 @@ use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
 use crate::os_service::runner_service::{self, RunnerServiceInputs};
 use crate::os_service::state::{named_restart_command, named_status_command};
 use crate::os_service::{
-    apply_all, apply_or_undo, current_uid, home_dir, original_user, service_binary,
-    service_installed, Action, DryRun, Os, OsSystem, System,
+    apply_all, apply_one, apply_or_undo, current_uid, home_dir, original_user, service_binary,
+    service_installed, service_name, Action, DryRun, Os, OsSystem, System,
 };
 use crate::paths::{service_root, Layout};
 use crate::runner_config::SecretFrom;
@@ -233,17 +233,82 @@ pub fn update_service_with(
     }
     let new = env!("CARGO_PKG_VERSION");
     let binary = service_binary(os);
-    let read = |path: &Path| super::upgrade_cmd::installed_version(path).map(|v| v.text);
+    let read = |path: &Path| service_version(path);
     admin_marker(dry_run, elevated);
     if dry_run {
         println!("{}", version_line(read(&binary).as_deref(), new));
         return apply(&plans::update_service(os, &this, &binary), true).map(|()| 0);
     }
+    let low = crate::os_service::broker_service_definition(os)
+        .is_some_and(|d| plans::with_open_files(os, &d).is_some());
     let report = update_service_before(deadline, &OsSystem, os, &this, &binary, &read, new)?;
     for line in report_lines(&report) {
         println!("{line}");
     }
+    if low && report.unchanged {
+        println!("{}", limit_later_line(os));
+    }
     Ok(if report.running_new { 0 } else { 1 })
+}
+
+/// The version of the installed broker service binary `path`. A process of root does not run that
+/// file as root, since another user may have been able to replace it: it runs it as the account of
+/// the service, which runs it anyway.
+pub fn service_version(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    let (root, account) = (
+        unsafe { libc::geteuid() } == 0,
+        account_ids(crate::os_service::service_account(Os::current())),
+    );
+    #[cfg(not(unix))]
+    let (root, account) = (false, None);
+    service_version_as(path, root, account, version_run_as)
+}
+
+/// [`service_version`] in a process of `root` or not, where the service account has the user and
+/// group ids `account`; `run` runs the file as those ids, or as this user without them. `None`
+/// without a run when root finds no account.
+pub fn service_version_as(
+    path: &Path,
+    root: bool,
+    account: Option<(u32, u32)>,
+    run: impl Fn(&Path, Option<(u32, u32)>) -> Option<String>,
+) -> Option<String> {
+    match (root, account) {
+        (false, _) => run(path, None),
+        (true, Some(ids)) if ids.0 != 0 => run(path, Some(ids)),
+        (true, _) => None,
+    }
+}
+
+#[cfg(unix)]
+fn account_ids(name: &str) -> Option<(u32, u32)> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let entry = unsafe { libc::getpwnam(name.as_ptr()).as_ref() }?;
+    Some((entry.pw_uid, entry.pw_gid))
+}
+
+fn version_run_as(path: &Path, ids: Option<(u32, u32)>) -> Option<String> {
+    let mut command = std::process::Command::new(path);
+    command.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    if let Some((uid, gid)) = ids {
+        use std::os::unix::process::CommandExt;
+        command.uid(uid).gid(gid).env_clear().current_dir("/");
+    }
+    #[cfg(not(unix))]
+    let _ = ids;
+    let out = command.output().ok()?;
+    super::upgrade_cmd::parse_version(&String::from_utf8_lossy(&out.stdout)).map(|v| v.text)
+}
+
+/// Said when the open-file limit in the definition of a running broker service was raised.
+pub fn limit_later_line(os: Os) -> String {
+    format!(
+        "open-file limit: at least {} in the definition of the service, from its next start; it was not restarted, since jobs may run. When no job runs: {}",
+        plans::OPEN_FILES,
+        plans::reload_by_hand(os)
+    )
 }
 
 /// The line printed before the service restarts: how many jobs run now, so the person sees what
@@ -295,6 +360,16 @@ pub fn restart_runner_services_on(
     code
 }
 
+/// The command that starts the installed broker service of `os` by hand.
+pub fn start_service_by_hand(os: Os) -> String {
+    let name = service_name(os);
+    match os {
+        Os::Windows => format!("sc.exe start {name} (as administrator)"),
+        Os::Linux => format!("sudo systemctl start {name}.service"),
+        Os::MacOs => format!("sudo launchctl bootstrap system /Library/LaunchDaemons/{name}.plist"),
+    }
+}
+
 /// What `broker update-service` did to the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateReport {
@@ -306,7 +381,7 @@ pub struct UpdateReport {
     pub down: Duration,
     /// Whether the service binary reports the new version after the start.
     pub running_new: bool,
-    /// The service already had this version: nothing was stopped or replaced.
+    /// The service already had this version: it was not stopped.
     pub unchanged: bool,
 }
 
@@ -319,7 +394,7 @@ pub fn version_line(old: Option<&str>, new: &str) -> String {
 pub fn report_lines(report: &UpdateReport) -> Vec<String> {
     if report.unchanged {
         return vec![format!(
-            "service: {} is already current, nothing to do",
+            "service: {} is already current, not stopped",
             report.new
         )];
     }
@@ -369,6 +444,7 @@ pub fn update_service_on(
     if let Some(old_text) = old.as_deref() {
         let number = |t: &str| super::upgrade_cmd::parse_version(t).map(|v| v.number);
         if old_text == new {
+            repair_service(system, os, exe, binary)?;
             return Ok(UpdateReport {
                 old,
                 new: new.to_string(),
@@ -387,11 +463,11 @@ pub fn update_service_on(
     let plan = plans::update_service(os, exe, binary);
     let (mut stopped, mut down) = (None, Duration::ZERO);
     for (i, action) in plan.iter().enumerate() {
-        if let Err(e) = system.apply(action) {
+        if let Err(e) = apply_one(system, action) {
             let mut message = format!("{action}: {e}");
             if i > 0 && i + 1 < plan.len() {
                 let restart = &plan[plan.len() - 1];
-                message.push_str(&match system.apply(restart) {
+                message.push_str(&match apply_one(system, restart) {
                     Ok(()) => "; the service was started again with its old binary".to_string(),
                     Err(e2) => format!("; starting the service again failed too: {e2}"),
                 });
@@ -413,6 +489,22 @@ pub fn update_service_on(
         running_new,
         unchanged: false,
     })
+}
+
+/// What `broker update-service` does to a service that already has its version, without a restart:
+/// its directory is closed and its binary is replaced with `exe` (another user may have written the
+/// old one) and given to root, its open-file limit is raised for the next start when it is too low,
+/// and a macOS service that launchd does not hold is loaded.
+fn repair_service(system: &dyn System, os: Os, exe: &Path, binary: &Path) -> Result<(), String> {
+    let mut plan = match os {
+        Os::Windows => Vec::new(),
+        _ => plans::root_owned_binary(exe, binary),
+    };
+    plan.extend(plans::repair_open_files(os));
+    if os == Os::MacOs {
+        plan.extend(plans::start_service(os));
+    }
+    apply_all(system, &plan)
 }
 
 /// The plan that removes the broker service.
@@ -471,7 +563,7 @@ pub fn autostart_plan(layout: &Layout, entry: Entry, on: bool) -> Result<Vec<Act
     })
 }
 
-pub(super) fn autostart_inputs(layout: &Layout, entry: Entry) -> Result<AutostartInputs, String> {
+pub(crate) fn autostart_inputs(layout: &Layout, entry: Entry) -> Result<AutostartInputs, String> {
     Ok(AutostartInputs {
         os: Os::current(),
         exe: exe()?,
@@ -639,7 +731,7 @@ pub fn autostart_units(
         for entry in entries(layout, role) {
             let os = Os::current();
             let runner = match &entry {
-                Entry::Hub => None,
+                Entry::Hub | Entry::Freezer => None,
                 Entry::Runner(n) => Some(
                     n.clone()
                         .unwrap_or_else(|| crate::roles::runner_base_name(layout, None, None)),
@@ -1231,7 +1323,7 @@ pub fn autostart_status(layout: &Layout, role: Option<RoleArg>, json: bool) -> R
         }
         for entry in entries(layout, role) {
             let (role_name, name) = match &entry {
-                Entry::Hub => ("hub", "hub".to_string()),
+                Entry::Hub | Entry::Freezer => ("hub", entry.name()),
                 Entry::Runner(n) => (
                     "runner",
                     n.clone()

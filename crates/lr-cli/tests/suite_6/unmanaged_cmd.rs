@@ -1258,6 +1258,7 @@ async fn the_registrations_are_printed_from_the_database_for_upgrade() {
         last_hook_at: None,
         last_hook: None,
         label: None,
+        freeze: "on".into(),
     };
     store.put_unmanaged(row).await.unwrap();
     drop(store);
@@ -1284,6 +1285,7 @@ async fn the_registrations_are_printed_from_the_database_for_upgrade() {
             name: "gh".into(),
             dir: "/opt/runner".into(),
             ttl_s: 60,
+            freeze: true,
         }]
     );
 }

@@ -7,7 +7,7 @@ use lr_runner::AgentExit;
 use std::path::PathBuf;
 
 #[cfg(unix)]
-async fn terminated() {
+pub(crate) async fn terminated() {
     use tokio::signal::unix::{signal, SignalKind};
     match signal(SignalKind::terminate()) {
         Ok(mut s) => {

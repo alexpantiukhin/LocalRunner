@@ -10,6 +10,7 @@ use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
+use lr_cli::render::Level;
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,6 +75,8 @@ pub struct FakeRoles {
     pub jobs: Mutex<Option<Vec<String>>>,
     pub listed: Mutex<Option<Vec<lr_cli::commands::upgrade_jobs::RunningJob>>>,
     pub unreadable: Mutex<Vec<String>>,
+    /// The runners that joined the broker of this machine.
+    pub joined: Mutex<Vec<String>>,
     pub outcomes: Mutex<Vec<(String, String)>>,
     pub said: Mutex<Vec<String>>,
     pub said_err: Mutex<Vec<String>>,
@@ -121,6 +124,9 @@ pub struct FakeRoles {
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
     pub service_old: bool,
+    pub service_needs_repair: bool,
+    pub runner_needs_limit: bool,
+    pub old_autostart_entries: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -149,6 +155,7 @@ impl FakeRoles {
             jobs: Mutex::new(None),
             listed: Mutex::new(None),
             unreadable: Mutex::new(Vec::new()),
+            joined: Mutex::new(Vec::new()),
             outcomes: Mutex::new(Vec::new()),
             said: Mutex::new(Vec::new()),
             said_err: Mutex::new(Vec::new()),
@@ -182,6 +189,9 @@ impl FakeRoles {
             events: Arc::default(),
             agrees: true,
             service_old: true,
+            service_needs_repair: false,
+            runner_needs_limit: false,
+            old_autostart_entries: false,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
@@ -282,6 +292,30 @@ impl Roles for FakeRoles {
         self.unmanaged.clone()
     }
 
+    fn freeze_helper(&self, installed: &Path, found: &Registrations) -> Vec<(Level, String)> {
+        let Registrations::Known(known) = found else {
+            return Vec::new();
+        };
+        let names: Vec<&str> = known.iter().map(|r| r.name.as_str()).collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        self.event(format!(
+            "helper of {} from {}",
+            names.join(","),
+            installed.display()
+        ));
+        vec![(Level::Info, "the helper is set up".into())]
+    }
+
+    fn raise_autostart_entries(&self) -> Vec<(Level, String)> {
+        if !self.old_autostart_entries {
+            return Vec::new();
+        }
+        self.event("raise autostart entries");
+        vec![(Level::Info, "autostart entry runner-r1 is raised".into())]
+    }
+
     async fn other_copies(&self, binaries: &Binaries, _hub: bool) -> Found {
         match &self.machine {
             Some((m, known)) => look(m.as_ref(), Os::Linux, binaries, known.clone(), self.service),
@@ -331,6 +365,21 @@ impl Roles for FakeRoles {
 
     async fn unreadable_brokers(&self) -> Vec<String> {
         self.unreadable.lock().unwrap().clone()
+    }
+
+    async fn idle_runners(&self, names: &[String]) -> Vec<String> {
+        let listed = self.listed.lock().unwrap().clone();
+        let seen = lr_cli::commands::upgrade_jobs::Activity {
+            listing: listed.is_some(),
+            running_jobs: listed.unwrap_or_default(),
+            unreadable: self.unreadable.lock().unwrap().clone(),
+            ..Default::default()
+        };
+        seen.idle(names)
+    }
+
+    async fn joined_runners(&self) -> Vec<String> {
+        self.joined.lock().unwrap().clone()
     }
 
     async fn job_outcome(&self, job: &str) -> Option<String> {
@@ -406,6 +455,14 @@ impl Roles for FakeRoles {
 
     fn broker_service_is_old(&self) -> bool {
         self.service_old
+    }
+
+    fn broker_service_needs_repair(&self) -> bool {
+        self.service_needs_repair
+    }
+
+    fn runner_service_needs_limit(&self, _name: &str) -> bool {
+        self.runner_needs_limit
     }
 
     fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {

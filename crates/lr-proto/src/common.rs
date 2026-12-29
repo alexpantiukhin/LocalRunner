@@ -49,6 +49,9 @@ pub enum ProtocolErrorCode {
     NameTaken,
     /// The receiver could not do it now (its storage failed); the sender may retry later.
     Unavailable,
+    /// The runner is on another machine than the broker, which serves only its own. Not a refusal
+    /// of the key: the runner keeps it and its running jobs, and may try again.
+    OtherMachine,
     /// A code of a newer minor version; never a command.
     #[serde(other)]
     Other,

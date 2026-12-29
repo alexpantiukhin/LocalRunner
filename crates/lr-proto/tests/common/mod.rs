@@ -476,11 +476,19 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
             dir: Some("/opt/runner".into()),
             ttl_s: 3600,
             label: Some("ci".into()),
+            freeze: Some(FreezeMode::Off),
         }),
         HubToBroker::UnmanagedRemove(UnmanagedRemove { name: "ci".into() }),
         HubToBroker::UnmanagedLabel(UnmanagedLabel {
             name: "ci".into(),
             label: None,
+        }),
+        HubToBroker::WatchPaused,
+        HubToBroker::Freezing(Freezing {
+            runners: vec![Freezable {
+                name: "ci".into(),
+                frozen: true,
+            }],
         }),
         HubToBroker::Error(protocol_error()),
     ]
@@ -504,6 +512,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             load: None,
             more_loads: Vec::new(),
             leftover: None,
+            wait: None,
         }),
         BrokerToHub::Accepted(Accepted {
             job: job(1),
@@ -590,6 +599,18 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             name: "ci".into(),
             warnings: vec!["hook not set".into()],
             dir: Some("/opt/actions-runner".into()),
+        }),
+        BrokerToHub::Paused(PausedRunners {
+            runners: vec![PausedRunner {
+                name: "ci".into(),
+                kind: UnmanagedKind::Actions,
+                dir: "/opt/runner".into(),
+            }],
+            freezable: vec![PausedRunner {
+                name: "ci-2".into(),
+                kind: UnmanagedKind::Actions,
+                dir: "/opt/runner-2".into(),
+            }],
         }),
         BrokerToHub::Error(protocol_error()),
     ]

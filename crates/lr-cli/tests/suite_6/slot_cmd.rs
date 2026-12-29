@@ -962,14 +962,28 @@ fn the_identity_of_a_job_is_its_run_its_attempt_and_its_name() {
     assert_eq!(of(&[run, attempt, ("GITHUB_JOB", "")]), None);
 }
 
+async fn close_reader(
+    reader: std::io::PipeReader,
+    mut writer: std::io::PipeWriter,
+) -> std::io::PipeWriter {
+    use std::io::Write;
+    let (closed, last_reader_closed) = tokio::sync::oneshot::channel();
+    drop(reader);
+    std::thread::spawn(move || {
+        while writer.write_all(&[0; 4096]).is_ok() {}
+        let _ = closed.send(writer);
+    });
+    bounded(last_reader_closed).await.unwrap()
+}
+
 #[cfg(unix)]
-#[test]
-fn only_a_pipe_without_a_reader_has_a_gone_reader() {
+#[tokio::test]
+async fn only_a_pipe_without_a_reader_has_a_gone_reader() {
     use lr_cli::commands::slot_cmd::pipe_reader_gone;
     use std::os::fd::AsFd;
     let (reader, writer) = std::io::pipe().unwrap();
     assert!(!pipe_reader_gone(writer.as_fd()));
-    drop(reader);
+    let writer = close_reader(reader, writer).await;
     assert!(pipe_reader_gone(writer.as_fd()));
     let null = std::fs::File::options()
         .write(true)
@@ -978,7 +992,11 @@ fn only_a_pipe_without_a_reader_has_a_gone_reader() {
     assert!(!pipe_reader_gone(null.as_fd()));
 }
 
-fn hook_process(layout: &Layout, log: &Path) -> tokio::process::Child {
+fn hook_process(
+    layout: &Layout,
+    log: &Path,
+    stdout: impl Into<std::process::Stdio>,
+) -> tokio::process::Child {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
         .arg("--state-dir")
         .arg(&layout.root)
@@ -990,7 +1008,7 @@ fn hook_process(layout: &Layout, log: &Path) -> tokio::process::Child {
         .env("GITHUB_RUN_ATTEMPT", "2")
         .env("GITHUB_JOB", "build")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
+        .stdout(stdout)
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -1003,7 +1021,7 @@ async fn a_hook_process_whose_output_pipe_is_closed_withdraws_its_request() {
     let layout = layout(&dir);
     let log = log_of(&dir);
     let broker = Broker::listen(&layout).await;
-    let mut hook = hook_process(&layout, &log);
+    let mut hook = hook_process(&layout, &log, std::process::Stdio::piped());
     let conn = bounded(broker.accept()).await;
     bounded(acquired_by_the_job(&conn)).await;
     drop(hook.stdout.take());
@@ -1023,10 +1041,11 @@ async fn a_hook_process_granted_after_its_output_pipe_closed_releases_the_slot()
     let layout = layout(&dir);
     let log = log_of(&dir);
     let broker = Broker::listen(&layout).await;
-    let mut hook = hook_process(&layout, &log);
+    let (reader, writer) = std::io::pipe().unwrap();
+    let hook = hook_process(&layout, &log, writer.try_clone().unwrap());
     let conn = bounded(broker.accept()).await;
     bounded(acquired_by_the_job(&conn)).await;
-    drop(hook.stdout.take());
+    let _writer = close_reader(reader, writer).await;
     conn.send(BrokerToHub::SlotGranted(SlotGranted {
         name: "ci".into(),
         expires_at: at(3600),

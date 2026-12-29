@@ -1912,6 +1912,7 @@ fn waiting() -> (lr_proto::WaitParts, lr_proto::WaitDetail) {
         priority: Some("no rule sets a priority: 0".into()),
         runner_order: Some("rule `near`".into()),
         routing: Some("routing: default preference\n  1. local: configured order".into()),
+        not_moved: None,
     };
     let ahead = |job: &str, running, elapsed_s, timeout_s| lr_proto::BlockingJob {
         job: JobId(job.into()),
@@ -2072,6 +2073,7 @@ fn unmanaged(name: &str, state: UnmanagedState, seen: Option<u64>) -> RunnerInfo
         hooks_seen_at: seen.map(Timestamp),
         last_hook: seen.map(|_| "job-started".to_string()),
         label: None,
+        freeze: None,
     });
     r
 }
@@ -2112,6 +2114,50 @@ fn runners_table_shows_an_unmanaged_runner_with_its_state() {
     );
     assert!(!text.contains("behind"), "{text}");
     assert!(!text.contains("online"), "{text}");
+}
+
+fn freezing(state: UnmanagedState, freeze: lr_proto::FreezeState) -> RunnerInfo {
+    let mut r = unmanaged("gh", state, Some(SEEN));
+    r.unmanaged.as_mut().unwrap().freeze = Some(freeze);
+    r
+}
+
+#[test]
+fn a_frozen_runner_is_shown_as_frozen_and_the_card_says_how_each_is_kept_from_work() {
+    use lr_proto::FreezeState as F;
+    let state = |r: RunnerInfo| {
+        let view = vec![("office".to_string(), vec![r], vec![default_pool()])];
+        pool_runner_lines(&view).join("\n")
+    };
+    for freeze in [F::Frozen, F::LeftFrozen] {
+        let text = state(freezing(UnmanagedState::Idle, freeze));
+        assert!(has_cells(&text, &["gh", "frozen", "unmanaged"]), "{text}");
+        let text = state(freezing(UnmanagedState::Held, freeze));
+        assert!(has_cells(&text, &["gh", "holds the pool"]), "{text}");
+    }
+    let text = state(freezing(UnmanagedState::Idle, F::Ready));
+    assert!(has_cells(&text, &["gh", "idle", "unmanaged"]), "{text}");
+    for (freeze, said) in [
+        (F::Off, "off (--no-freeze)"),
+        (F::Container, "not freezable: it runs in a container"),
+        (F::NoDirectory, "not freezable: no directory is registered"),
+        (F::NoHelper, "no helper runs"),
+        (F::NotFound, "no helper finds its listener"),
+        (F::Ready, "ready"),
+        (F::Frozen, "frozen"),
+        (F::LeftFrozen, "left frozen"),
+    ] {
+        let card = runner_card(&freezing(UnmanagedState::Idle, freeze));
+        let text = card.lines(&Out::plain()).join("\n");
+        assert!(
+            text.lines()
+                .any(|l| l.trim_start().starts_with("freezing") && l.contains(said)),
+            "{freeze:?}: {text}"
+        );
+    }
+    let old = unmanaged("gh", UnmanagedState::Idle, Some(SEEN));
+    let text = runner_card(&old).lines(&Out::plain()).join("\n");
+    assert!(!text.contains("freezing"), "an older broker: {text}");
 }
 
 #[test]
@@ -2599,5 +2645,20 @@ async fn the_header_falls_back_to_the_given_args() {
     assert!(
         printed.starts_with("=== job j1 | profile unit | args ref=x ===\n"),
         "{printed}"
+    );
+}
+
+#[test]
+fn explain_of_a_waiting_order_says_why_it_is_not_moved() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let parts = lr_proto::WaitParts {
+        reason: "slot of ci".into(),
+        not_moved: Some("vps: would wait".into()),
+        ..Default::default()
+    };
+    let lines = waiting_card(&asked(false), "local", &parts, None, &[]).lines(&Out::plain());
+    assert!(
+        lines.contains(&"not moved  vps: would wait".to_string()),
+        "{lines:?}"
     );
 }

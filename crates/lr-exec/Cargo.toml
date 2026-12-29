@@ -12,7 +12,7 @@ async-trait.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "rt-multi-thread", "sync", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_JobObjects", "Win32_System_Console", "Win32_Security", "Win32_System_Power", "Win32_System_Registry"] }
+windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_JobObjects", "Win32_System_Console", "Win32_Security", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

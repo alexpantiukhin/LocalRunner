@@ -108,6 +108,56 @@ impl Dialer for RoutingDialer {
     }
 }
 
+/// Dials the broker of this machine where it is at the moment of each dial: the address
+/// `default` stands for it, and `resolve` says where it is now (the broker service's socket
+/// appears when the service starts). Every other address is dialed as it is.
+pub struct LocalBrokerDialer {
+    inner: Arc<dyn Dialer>,
+    default: String,
+    resolve: Box<dyn Fn() -> String + Send + Sync>,
+}
+
+impl LocalBrokerDialer {
+    /// A dialer over `inner`.
+    pub fn new(
+        inner: Arc<dyn Dialer>,
+        default: String,
+        resolve: impl Fn() -> String + Send + Sync + 'static,
+    ) -> LocalBrokerDialer {
+        LocalBrokerDialer {
+            inner,
+            default,
+            resolve: Box::new(resolve),
+        }
+    }
+}
+
+#[async_trait]
+impl Dialer for LocalBrokerDialer {
+    async fn dial(
+        &self,
+        address: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        if fingerprint.is_some() || address != self.default {
+            return self.inner.dial(address, fingerprint).await;
+        }
+        let now = (self.resolve)();
+        let named = |e: String| {
+            if now == address {
+                e
+            } else {
+                format!("{now}: {e}")
+            }
+        };
+        self.inner.dial(&now, None).await.map_err(|e| match e {
+            TransportError::Unreachable(e) => TransportError::Unreachable(named(e)),
+            TransportError::Io(e) => TransportError::Io(named(e)),
+            other => other,
+        })
+    }
+}
+
 /// Whether an OS user administers this machine.
 pub type AdminCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 

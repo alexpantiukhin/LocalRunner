@@ -599,6 +599,7 @@ fn policy_verbs_parse_on_the_command_line() {
         &["remove-service", "zzz", "--label", "dev"],
         &["remove-local-user", "nobody"],
         &["remove-shared", "x", "y"],
+        &["remove-remote-runner", "mac1"],
     ] {
         let out = cli(words);
         assert_eq!(out.status.code(), Some(1), "{words:?}");
@@ -613,6 +614,13 @@ fn policy_verbs_parse_on_the_command_line() {
     assert_eq!(out.status.code(), Some(0));
     let out = cli(&["allow-service", "db", "--label", "ci", "--dry-run"]);
     assert_eq!(out.status.code(), Some(0));
+    let out = cli(&["allow-remote-runner", "mac1", "--dry-run"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("+[[remote_runner]]") && text.contains("+name = \"mac1\""),
+        "{text}"
+    );
     assert_eq!(
         std::fs::read_to_string(policy(&layout)).unwrap(),
         TWO_SECRETS
@@ -1235,4 +1243,27 @@ order = ["a"] # first
 stage = []
 "#
     );
+}
+
+#[tokio::test]
+async fn a_remote_runner_is_allowed_once_and_taken_back() {
+    let dir = TempDir::new("records-remote-runner");
+    let layout = layout_with(&dir, TWO_SECRETS);
+    let roles = FakeControl::new(false, false);
+    let name = || "mac1".to_string();
+    for _ in 0..2 {
+        let allow = args(Record::AllowRemoteRunner { name: name() });
+        let r = run_with(&layout, allow, &roles, &FakeElevator::new(Ok(0))).await;
+        assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    }
+    let text = std::fs::read_to_string(policy(&layout)).unwrap();
+    assert_eq!(
+        lr_broker::policy::load(&text).unwrap().remote_runners,
+        ["mac1"]
+    );
+    let back = args(Record::RemoveRemoteRunner { name: name() });
+    let r = run_with(&layout, back, &roles, &FakeElevator::new(Ok(0))).await;
+    assert_eq!(r.code, Ok(0), "{} {}", r.out, r.err);
+    let text = std::fs::read_to_string(policy(&layout)).unwrap();
+    assert!(!text.contains("remote_runner"), "{text}");
 }

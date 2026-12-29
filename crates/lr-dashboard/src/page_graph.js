@@ -1,7 +1,7 @@
 var GRAPH_ZONES = ["shared", "lan", "remote"];
 var GRAPH_TAGS_SHOWN = 4;
 var GRAPH_LONG_OFFLINE_S = 7 * 24 * 3600;
-var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, more: 24, ringStep: 4, pad: 10, gap: 8, minW: 260, margin: 12 };
+var GRAPH_CARD = { runnerW: 200, runnerH: 52, head: 94, section: 18, more: 24, ringStep: 4, ringGap: 40, pad: 10, gap: 8, minW: 260, margin: 12 };
 
 function graphZone(zone) {
   return zone === "local" || zone === "shared" || zone === "lan" ? zone : "remote";
@@ -67,7 +67,7 @@ function graphRunner(r, reachable) {
     caps_os: caps.os || null,
     zone: r.zone || null,
     kind: r.kind || null,
-    unmanaged: r.kind === "unmanaged" && r.unmanaged ? { state: r.unmanaged.state, seen: !!r.unmanaged.hooks_seen_at } : null,
+    unmanaged: r.kind === "unmanaged" && r.unmanaged ? { state: r.unmanaged.state, seen: !!r.unmanaged.hooks_seen_at, frozen: r.unmanaged.freeze === "frozen" || r.unmanaged.freeze === "left_frozen" } : null,
     longOffline: reachable && graphLongOffline(r)
   };
 }
@@ -249,6 +249,7 @@ function layoutGraph(model, open) {
   around.forEach(function (m, i) { angles[m.broker] = i * 2 * Math.PI / around.length; });
   lists.forEach(function (ring) {
     var put, clash;
+    if (rings.length) rx += GRAPH_CARD.ringGap - GRAPH_CARD.ringStep;
     do {
       rx += GRAPH_CARD.ringStep;
       put = graphPlace(ring.list, sizes, angles, rx);

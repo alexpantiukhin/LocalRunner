@@ -34,18 +34,58 @@ pub(crate) struct Launch<'a> {
     pub(crate) limits: &'a ResourceLimits,
 }
 
-#[cfg(windows)]
-const OS_ENV: [&str; 4] = ["SystemRoot", "windir", "ComSpec", "PATHEXT"];
+const WINDOWS_ENV: [&str; 5] = [
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+];
 
-/// The variables without which the OS itself does not work (on Windows `SystemRoot`, `windir`,
-/// `ComSpec`, `PATHEXT`), taken from this process unless `given` already names them.
-#[cfg(windows)]
-pub fn os_env(given: &[(String, String)]) -> Vec<(String, String)> {
-    OS_ENV
+/// The Windows variables of the OS baseline with their values from `parent`, without those
+/// `given` already names (in any letter case).
+pub fn windows_env(
+    given: &[(String, String)],
+    parent: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    WINDOWS_ENV
         .iter()
         .filter(|n| !given.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)))
-        .filter_map(|n| std::env::var(n).ok().map(|v| (n.to_string(), v)))
+        .filter_map(|n| parent(n).map(|v| (n.to_string(), v)))
         .collect()
+}
+
+/// The variables without which the OS itself does not work (on Windows `SystemRoot`, `windir`,
+/// `ComSpec`, `PATHEXT` and `PROCESSOR_ARCHITECTURE`), taken from this process unless `given`
+/// already names them; a process without `PROCESSOR_ARCHITECTURE` gives that of the machine.
+#[cfg(windows)]
+pub fn os_env(given: &[(String, String)]) -> Vec<(String, String)> {
+    windows_env(given, |n| {
+        std::env::var(n).ok().or_else(|| match n {
+            "PROCESSOR_ARCHITECTURE" => machine_architecture(),
+            _ => None,
+        })
+    })
+}
+
+#[cfg(windows)]
+fn machine_architecture() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64,
+        PROCESSOR_ARCHITECTURE_INTEL, SYSTEM_INFO,
+    };
+    let architecture = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetNativeSystemInfo(&mut info);
+        info.Anonymous.Anonymous.wProcessorArchitecture
+    };
+    let name = match architecture {
+        PROCESSOR_ARCHITECTURE_AMD64 => "AMD64",
+        PROCESSOR_ARCHITECTURE_ARM64 => "ARM64",
+        PROCESSOR_ARCHITECTURE_INTEL => "x86",
+        _ => return None,
+    };
+    Some(name.to_string())
 }
 
 /// The variables without which the OS itself does not work: none outside Windows.

@@ -24,16 +24,21 @@ pub(crate) fn with_seq(payload: &str, seq: u64) -> Option<Frame> {
 
 impl Engine {
     pub(crate) fn wait_text(&self, wait: &Wait) -> String {
+        self.wait_text_with(wait, |id| self.public_id(id))
+    }
+
+    /// [`Engine::wait_text`] with the jobs it names worded by `named`.
+    pub(crate) fn wait_text_with(&self, wait: &Wait, named: impl Fn(&JobId) -> JobId) -> String {
         match wait.clone() {
             Wait::Exclusive { tag, holder } => Wait::Exclusive {
                 tag,
-                holder: self.public_id(&holder),
+                holder: named(&holder),
             },
             Wait::Directory { holder } => Wait::Directory {
-                holder: self.public_id(&holder),
+                holder: named(&holder),
             },
             Wait::HeadReserved { head, at } => Wait::HeadReserved {
-                head: self.public_id(&head),
+                head: named(&head),
                 at,
             },
             other => other,

@@ -14,8 +14,8 @@ use crate::runner_rows::{programs_text, runner_jobs, runner_rows, RunnerJob};
 use lr_abstractions::ceiling_rule;
 use lr_core::JobId;
 use lr_proto::{
-    CardTone, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo, RunnerKind,
-    RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
+    CardTone, FreezeState, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo,
+    RunnerKind, RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
     UnmanagedState, WaitDetail, WaitParts,
 };
 use serde_json::json;
@@ -561,12 +561,20 @@ pub(crate) fn is_unmanaged(r: &RunnerInfo) -> bool {
     r.kind == Some(RunnerKind::Unmanaged)
 }
 
-/// The state word of an unmanaged runner: what it does with the slot of the pool, or `unknown`
+/// The state word of an unmanaged runner: what it does with the slot of the pool, `frozen` while it is
+/// kept from taking a job, or `unknown`
 /// while no hook of it has reached the broker.
 pub(crate) fn unmanaged_state_text(u: &UnmanagedInfo) -> &'static str {
     match u.state {
         UnmanagedState::Held => "holds the pool",
         UnmanagedState::Waiting => "waiting",
+        _ if matches!(
+            u.freeze,
+            Some(FreezeState::Frozen | FreezeState::LeftFrozen)
+        ) =>
+        {
+            "frozen"
+        }
         UnmanagedState::Idle if u.hooks_seen_at.is_some() => "idle",
         UnmanagedState::Idle | UnmanagedState::Unknown => "unknown",
     }
@@ -574,7 +582,8 @@ pub(crate) fn unmanaged_state_text(u: &UnmanagedInfo) -> &'static str {
 
 pub(crate) fn unmanaged_tone(u: &UnmanagedInfo) -> Tone {
     match unmanaged_state_text(u) {
-        "unknown" => Tone::Warn,
+        "frozen" if u.freeze == Some(FreezeState::Frozen) => Tone::Plain,
+        "unknown" | "frozen" => Tone::Warn,
         "holds the pool" => Tone::Plain,
         _ => Tone::Ok,
     }
@@ -951,14 +960,15 @@ async fn running_on_local_broker(link: &mut BrokerLink) -> Vec<(String, Vec<JobS
 }
 
 /// Splits the runners that have been offline for [`lr_proto::LONG_OFFLINE_S`] or longer off `per`:
-/// what is left to list, and for each broker that lost some, how many.
+/// what is left to list, and for each broker that lost some, how many. One that its broker gives a
+/// reason for (it refuses the runner) stays.
 pub fn without_long_offline(per: Vec<RunnerView>) -> (Vec<RunnerView>, Vec<(String, usize)>) {
     let mut hidden = Vec::new();
     let kept = per
         .into_iter()
         .map(|(broker, mut runners, pools)| {
             let before = runners.len();
-            runners.retain(|r| !r.long_offline());
+            runners.retain(|r| !r.long_offline() || !r.unmet.is_empty());
             if runners.len() < before {
                 hidden.push((broker.clone(), before - runners.len()));
             }

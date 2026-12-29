@@ -9,6 +9,7 @@ use lr_abstractions::{
     BrokerStore, Clock, Dialer, Frame, Join, JoinCodeRow, Listener, MachineKind, MachineRow, Peer,
     PeerAccess, RunnerState, Transport,
 };
+use lr_broker::own_address::{Interface, RunnerGate};
 use lr_broker::policy::{ActivePolicy, HostResources};
 use lr_broker::{Broker, BrokerDeps, BrokerHandle, BusEvent, ExactLocalUsers};
 use lr_core::{Endpoint, Timestamp};
@@ -78,6 +79,7 @@ pub struct Harness {
     extra: String,
     owners: Vec<String>,
     policy_at: Option<(String, bool)>,
+    gate: Option<Arc<RunnerGate>>,
 }
 
 impl Drop for Harness {
@@ -104,6 +106,21 @@ impl Harness {
             |l| Arc::new(l),
             |_| {},
             Some((path.to_string(), service)),
+            None,
+        )
+    }
+
+    /// A broker on a host with `interfaces` that refuses the runners of other machines.
+    pub fn on_host(extra: &str, interfaces: Vec<Interface>) -> Harness {
+        Harness::over(
+            Arc::new(MemoryBrokerStore::new()),
+            ManualClock::new(Timestamp(START)),
+            extra,
+            &["root"],
+            |l| Arc::new(l),
+            |_| {},
+            None,
+            Some(Arc::new(RunnerGate::new(move || interfaces.clone(), false))),
         )
     }
 
@@ -130,6 +147,7 @@ impl Harness {
             wrap,
             |_| {},
             None,
+            None,
         )
     }
 
@@ -148,11 +166,13 @@ impl Harness {
             |l| Arc::new(l),
             prepare,
             self.policy_at.clone(),
+            self.gate.clone(),
         );
         h.poke().await;
         h
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn over(
         store: Arc<MemoryBrokerStore>,
         clock: ManualClock,
@@ -161,6 +181,7 @@ impl Harness {
         wrap: impl FnOnce(FakeListener) -> Arc<dyn Listener>,
         prepare: impl FnOnce(&FaultyStore),
         policy_at: Option<(String, bool)>,
+        gate: Option<Arc<RunnerGate>>,
     ) -> Harness {
         let net = FakeNetwork::new(Arc::new(clock.clone()));
         let listener = net.listen(
@@ -197,6 +218,10 @@ impl Harness {
                 .with_service_policy(*service),
             None => broker,
         };
+        let broker = match &gate {
+            Some(gate) => broker.with_runner_gate(gate.clone()),
+            None => broker,
+        };
         let events = broker.subscribe();
         let handle = broker.handle();
         let task = tokio::spawn(broker.run());
@@ -213,6 +238,7 @@ impl Harness {
             extra: extra.to_string(),
             owners: owners.iter().map(|s| s.to_string()).collect(),
             policy_at,
+            gate,
         }
     }
 

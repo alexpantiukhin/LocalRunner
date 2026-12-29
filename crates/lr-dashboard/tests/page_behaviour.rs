@@ -684,6 +684,62 @@ fn without_a_total_the_history_cannot_page_and_a_complete_queue_has_no_note() {
     assert_eq!(out["nextDisabled"], true, "{out}");
 }
 
+const COUNTED: &str = r##"
+  var set = function (id, value) { $(id).value = value; $(id).fire("input"); };
+  var count = function () { return $("queue-count").textContent; };
+  if (sources[0]) { sources[0].onopen(); await tick(); }
+  out.all = count();
+  set("f-project", "alpha");
+  out.filtered = count();
+  set("f-project", "nothing-matches");
+  out.none = count();
+  set("f-project", "");
+  set("f-text", "j-run");
+  out.searched = count();
+  set("f-text", "");
+  out.again = count();
+  out.note = $("queue-note").hidden ? "" : $("queue-note").textContent;
+"##;
+
+#[test]
+fn the_queue_tab_counts_its_jobs_and_follows_every_filter() {
+    let first = running(StepState::Queued, StepState::Queued, JobState::Running);
+    for (config, test) in [
+        ("{ live: true, logs: {} }", "queue_count_live"),
+        ("{ live: false, logs: {} }", "queue_count_saved"),
+    ] {
+        let out = run_snapshot(config, &first, COUNTED, test);
+        assert_eq!(out["all"], "3 jobs", "{out}");
+        assert_eq!(out["filtered"], "1 of 3 jobs", "{out}");
+        assert_eq!(out["none"], "0 of 3 jobs", "{out}");
+        assert_eq!(out["searched"], "1 of 3 jobs", "{out}");
+        assert_eq!(out["again"], "3 jobs", "{out}");
+        assert_eq!(out["note"], "", "{out}");
+    }
+}
+
+#[test]
+fn the_count_of_a_cut_queue_does_not_pass_the_listed_jobs_off_as_all() {
+    let mut v: Value = serde_json::from_str(&counted(7)).unwrap();
+    v["queue_count"] = serde_json::json!({"shown": 2, "total": 7});
+    let out = run_snapshot(
+        "{ live: false, logs: {} }",
+        &v.to_string(),
+        COUNTED,
+        "queue_count_cut",
+    );
+    assert_eq!(out["all"], "3 of 8 jobs listed", "{out}");
+    assert_eq!(
+        out["filtered"], "1 of 3 listed jobs, 8 jobs in all",
+        "{out}"
+    );
+    assert_eq!(out["none"], "0 of 3 listed jobs, 8 jobs in all", "{out}");
+    assert_eq!(
+        out["note"], "shown 2 of 7 queued orders; the broker's list limit cut the rest",
+        "{out}"
+    );
+}
+
 const FOLLOW_SETUP: &str = r#"
   var logFetches = 0;
   var plainFetch = globalThis.fetch;
@@ -1107,6 +1163,16 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     runners.push(unmanaged_runner("gh-held", "held", true));
     runners.push(unmanaged_runner("gh-idle", "idle", true));
     runners.push(unmanaged_runner("gh-new", "idle", false));
+    for (name, state, freeze) in [
+        ("gh-frozen", "idle", "frozen"),
+        ("gh-left", "idle", "left_frozen"),
+        ("gh-ready", "idle", "ready"),
+        ("gh-holder", "held", "frozen"),
+    ] {
+        let mut runner = unmanaged_runner(name, state, true);
+        runner["unmanaged"]["freeze"] = Value::from(freeze);
+        runners.push(runner);
+    }
     let scenario = r##"
   location.hash = "#tab=nodes";
   handlers.hashchange();
@@ -1136,6 +1202,18 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
         !idle.contains("pool fully held") && !idle.contains("cores"),
         "{idle}"
     );
+    for (name, word) in [
+        ("gh-frozen", "unmanagedfrozen"),
+        ("gh-left", "unmanagedfrozen"),
+        ("gh-ready", "unmanagedidle"),
+        ("gh-holder", "unmanagedholds the pool"),
+    ] {
+        let row = out["rows"][name]
+            .as_str()
+            .unwrap()
+            .replace("unmanaged ", "unmanaged");
+        assert!(row.contains(word), "{name}: {row}");
+    }
     let new = out["rows"]["gh-new"].as_str().unwrap();
     assert!(new.contains("unknown"), "{new}");
     assert!(!new.contains("no tags"), "{new}");

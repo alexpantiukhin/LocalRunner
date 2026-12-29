@@ -96,7 +96,8 @@ pub(crate) fn reserves(conn: &Connection) -> R<Vec<ReserveRow>> {
     Ok(rows)
 }
 
-const UNMANAGED: &str = "name, kind, dir, ttl_s, registered_at, last_hook_at, last_hook, label";
+const UNMANAGED: &str =
+    "name, kind, dir, ttl_s, registered_at, last_hook_at, last_hook, label, freeze";
 
 fn unmanaged_row(r: &Row<'_>) -> rusqlite::Result<UnmanagedRow> {
     Ok(UnmanagedRow {
@@ -108,6 +109,7 @@ fn unmanaged_row(r: &Row<'_>) -> rusqlite::Result<UnmanagedRow> {
         last_hook_at: col_opt_time(r, 5)?,
         last_hook: r.get(6)?,
         label: r.get(7)?,
+        freeze: r.get(8)?,
     })
 }
 
@@ -115,7 +117,7 @@ pub(crate) fn put_unmanaged(conn: &mut Connection, row: UnmanagedRow) -> R<()> {
     write(conn, |tx| {
         tx.execute(
             &format!(
-                "INSERT OR REPLACE INTO unmanaged ({UNMANAGED}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
+                "INSERT OR REPLACE INTO unmanaged ({UNMANAGED}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
             ),
             params![
                 row.name,
@@ -125,7 +127,8 @@ pub(crate) fn put_unmanaged(conn: &mut Connection, row: UnmanagedRow) -> R<()> {
                 time(row.registered_at),
                 opt_time(row.last_hook_at),
                 row.last_hook,
-                row.label
+                row.label,
+                row.freeze
             ],
         )?;
         Ok(())

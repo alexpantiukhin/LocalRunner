@@ -210,6 +210,7 @@ fn unmanaged_row(name: &str, ttl_s: u64) -> UnmanagedRow {
         last_hook_at: None,
         last_hook: None,
         label: Some("ci".into()),
+        freeze: "off".into(),
     }
 }
 

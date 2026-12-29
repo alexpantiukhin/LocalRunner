@@ -666,6 +666,7 @@ fn a_start_now_answer_round_trips() {
         load: None,
         more_loads: Vec::new(),
         leftover: None,
+        wait: None,
     }))
     .unwrap();
     assert_eq!(v["start_now"], true);
@@ -693,6 +694,7 @@ fn a_refusal_in_a_capabilities_reply_round_trips_and_is_absent_from_older_broker
         load: None,
         more_loads: Vec::new(),
         leftover: None,
+        wait: None,
     }))
     .unwrap();
     assert_eq!(v["refusal"]["code"], "rejected_secret_not_allowed");
@@ -844,4 +846,15 @@ fn the_fields_of_the_balancing_stages_are_absent_from_and_ignored_by_older_peers
     let spec: OrderSpec = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(spec.runner_stages.len(), 1);
     assert_eq!(serde_json::to_value(&spec).unwrap(), v);
+}
+
+#[test]
+fn the_wait_of_a_probe_is_absent_from_older_brokers() {
+    let old =
+        r#"{"type":"capabilities_reply","req":9,"zone":"remote","runners":[],"start_now":false}"#;
+    let back: BrokerToHub = serde_json::from_str(old).unwrap();
+    assert!(matches!(
+        back,
+        BrokerToHub::CapabilitiesReply(CapabilitiesReply { wait: None, .. })
+    ));
 }

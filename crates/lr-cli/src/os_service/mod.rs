@@ -20,8 +20,8 @@ pub mod trust;
 pub mod windows_host;
 
 pub use actions::{
-    apply_all, apply_or_undo, ensure_local_user, path_script, profile_line, profile_without,
-    DryRun, OsSystem,
+    apply_all, apply_one, apply_or_undo, ensure_local_user, path_script, profile_line,
+    profile_without, DryRun, OsSystem,
 };
 
 use lr_net::ServerIdentity;
@@ -290,6 +290,9 @@ pub enum Tolerate {
     Nothing,
     /// These exit codes succeed too (an account that exists, a service already stopped).
     Codes(Vec<i32>),
+    /// A launchd `bootstrap` whose failure is fine when `launchctl` shows the service of this
+    /// target loaded.
+    Loaded(String),
     /// Any outcome is fine (best-effort cleanup).
     Anything,
 }
@@ -342,6 +345,14 @@ pub enum Action {
         /// The installed binary.
         to: PathBuf,
     },
+    /// Gives a file or a directory (created when missing) to root with mode 0755, through an open
+    /// descriptor: a link in its place is refused, never followed (Unix).
+    RootOnly {
+        /// The file or the directory.
+        path: PathBuf,
+        /// It is a directory.
+        dir: bool,
+    },
     /// Removes a file if it exists.
     RemoveFile(PathBuf),
     /// Removes a directory tree if it exists.
@@ -373,6 +384,18 @@ pub enum Action {
         path: PathBuf,
         /// The service account.
         account: String,
+    },
+    /// Raises the soft open-file limit of an installed service definition (a systemd unit or a
+    /// `.plist`, see [`plans::with_open_files`]) and carries out `reload` when that changed the
+    /// file, or else `otherwise`. A missing file is fine. When `reload` fails the file gets its old
+    /// text back, so that the next try carries it out again.
+    RaiseOpenFiles {
+        /// The definition.
+        path: PathBuf,
+        /// What makes the service manager read the new definition.
+        reload: Vec<Action>,
+        /// What is done when the definition needs no change.
+        otherwise: Vec<Action>,
     },
     /// Creates the macOS service account and group when missing.
     EnsureMacAccount {
@@ -434,6 +457,17 @@ impl fmt::Display for Action {
             Action::ReplaceBinary { from, to } => {
                 write!(f, "replace {} with {}", to.display(), from.display())
             }
+            Action::RaiseOpenFiles { path, .. } => write!(
+                f,
+                "raise the open-file limit in {} when it is below {}",
+                path.display(),
+                plans::OPEN_FILES
+            ),
+            Action::RootOnly { path, .. } => write!(
+                f,
+                "give {} to root and close it to other writers, unless it is a link",
+                path.display()
+            ),
             Action::RemoveFile(p) => write!(f, "remove {}", p.display()),
             Action::RemoveDirAll(p) => write!(f, "remove directory {}", p.display()),
             Action::EnsureLocalUser { policy, user } => {
@@ -456,4 +490,9 @@ impl fmt::Display for Action {
 pub trait System {
     /// Carries out one action.
     fn apply(&self, action: &Action) -> Result<(), String>;
+
+    /// Waits before an action is tried again.
+    fn pause(&self, by: std::time::Duration) {
+        std::thread::sleep(by);
+    }
 }

@@ -208,7 +208,8 @@ pub(crate) fn installed_version(path: &Path) -> Option<Version> {
 /// A starter of roles for `upgrade`: a role that has a systemd user unit (`autostart on`) is
 /// started through `systemctl --user start`, and one that has a launchd agent on macOS through
 /// `launchctl start`, so it gets the environment of its unit or agent and the service manager
-/// keeps owning it; any other role is started as a detached process.
+/// keeps owning it; any other role is started as a detached process. A unit or agent an older
+/// version wrote gets the current open-file limit first.
 pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> + Sync {
     let plain = starter(exe);
     let owner = std::process::id();
@@ -228,6 +229,7 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             });
             if let (Some(unit), Some(file)) = (unit, file) {
                 if file.is_file() {
+                    raise_limit(crate::os_service::Os::Linux, &file, None);
                     let status = with_owner_env("linux", owner, || {
                         std::process::Command::new("systemctl")
                             .args(["--user", "start", &unit])
@@ -250,8 +252,11 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             let agent = crate::os_service::home_dir()
                 .ok()
                 .and_then(|h| crate::os_service::autostart::agent_for_argv(argv, &h));
-            if let Some((label, _)) = agent.filter(|(_, p)| p.is_file()) {
+            if let Some((label, plist)) = agent.filter(|(_, p)| p.is_file()) {
                 let status = with_owner_env("macos", owner, || {
+                    let uid = crate::os_service::current_uid();
+                    let running = crate::os_service::state::agent_running(uid, &label);
+                    raise_limit(crate::os_service::Os::MacOs, &plist, running);
                     std::process::Command::new("launchctl")
                         .args(["start", &label])
                         .status()
@@ -266,6 +271,18 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             }
         }
         plain(argv)
+    }
+}
+
+fn raise_limit(os: crate::os_service::Os, definition: &Path, running: Option<bool>) {
+    let uid = crate::os_service::current_uid();
+    if let Err(e) =
+        crate::os_service::autostart::raise_before_start(&OsSystem, os, definition, uid, running)
+    {
+        eprintln!(
+            "warning: {}: the limit of open files is not raised: {e}",
+            definition.display()
+        );
     }
 }
 
@@ -595,15 +612,22 @@ impl Job<'_> {
                     return Ok(Ended::current(0, Report::new()));
                 }
                 let update_due = self.service_update_due(roles);
+                if update_due {
+                    self.say_refused_runners(roles).await;
+                }
                 let why = found.why_rights(&self.new.text);
-                let steps = elevated_steps(update_due, false, why.as_deref());
+                let low = self.runner_services_below_limit(roles);
+                let busy = self.activity.blocking(&self.running.runners).busy();
+                let restart = !low.is_empty() && !busy;
+                let steps = elevated_steps(update_due, restart, why.as_deref());
                 let rights = self.rights_agreed(roles, &steps, console);
+                let mut not_updated = None;
                 if update_due && rights {
                     let settings = service_refusals(roles, &self.new.text);
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
                     }
-                    update_service(roles, &installed).await;
+                    not_updated = update_service(roles, &installed).await;
                 }
                 let done = self
                     .finish_copies(
@@ -614,12 +638,36 @@ impl Job<'_> {
                         rights && why.is_some(),
                     )
                     .await;
+                let idle = match restart && rights {
+                    true => roles.idle_runners(&low).await,
+                    false => Vec::new(),
+                };
+                let started = match idle.is_empty() {
+                    true => Vec::new(),
+                    false => roles.start_runner_services(&idle, &installed).await,
+                };
                 let mut summary = Report::new();
                 let partly = done.partly(found.service);
                 if partly {
                     summary.line(Level::Warn, PARTLY.to_string());
                 }
+                for name in low.iter().filter(|n| !started.contains(n)) {
+                    summary.line(
+                        Level::Warn,
+                        format!(
+                            "runner {name}: its OS service limits open files below {}; when its jobs have ended run: sudo {} runner restart-service {name}",
+                            crate::os_service::plans::OPEN_FILES,
+                            installed.display()
+                        ),
+                    );
+                }
                 for (level, line) in done.lines {
+                    summary.line(level, line);
+                }
+                for (level, line) in roles.freeze_helper(&installed, &done.all) {
+                    summary.line(level, line);
+                }
+                for (level, line) in roles.raise_autostart_entries() {
                     summary.line(level, line);
                 }
                 if matches!(done.registrations, Registrations::Unknown(_)) {
@@ -627,7 +675,15 @@ impl Job<'_> {
                         summary.line(level, line);
                     }
                 }
-                return Ok(Ended::current(if partly { 2 } else { 0 }, summary));
+                if let Some(why) = &not_updated {
+                    summary.line(Level::Fail, service_failure_line(why));
+                }
+                let code = if partly || not_updated.is_some() {
+                    2
+                } else {
+                    0
+                };
+                return Ok(Ended::current(code, summary));
             }
             Verdict::Downgrade => {
                 return Err("the new binary is older than the installed one: database schemas do not go back; nothing changed".into());
@@ -688,6 +744,12 @@ impl Job<'_> {
         }
         for line in plan_lines(self.pool, &self.new.text) {
             println!("{line}");
+        }
+        let old_serves_all = self
+            .old
+            .is_none_or(|v| !lr_proto::serves_own_machine_only(&v.text));
+        if self.running.broker && old_serves_all {
+            self.say_refused_runners(roles).await;
         }
         for name in self
             .running
@@ -790,9 +852,10 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
-        if update_agreed && replaced.is_ok() {
-            update_service(roles, &installed).await;
-        }
+        let not_updated = match update_agreed && replaced.is_ok() {
+            true => update_service(roles, &installed).await,
+            false => None,
+        };
         let mut code = i32::from(!policy_written);
         let mut started_any = false;
         for role in again {
@@ -884,7 +947,9 @@ impl Job<'_> {
                 rights && why.is_some(),
             )
             .await;
-        let hooks = self.refresh_hooks(&installed, &copies.registrations);
+        let mut hooks = self.refresh_hooks(&installed, &copies.registrations);
+        hooks.extend(roles.freeze_helper(&installed, &copies.all));
+        hooks.extend(roles.raise_autostart_entries());
         drop(checking);
         if left.is_empty() {
             roles.say(&format!("upgraded to {}", self.new.text));
@@ -892,6 +957,9 @@ impl Job<'_> {
         let partly = copies.partly(found.service);
         if partly {
             code = if code == 0 { 2 } else { code };
+        }
+        if not_updated.is_some() && code == 0 {
+            code = 2;
         }
         let mut summary = Report::new();
         match left.is_empty() {
@@ -917,6 +985,9 @@ impl Job<'_> {
                     left.iter().cloned().collect::<Vec<_>>().join(", ")
                 ),
             ),
+        }
+        if let Some(why) = &not_updated {
+            summary.line(Level::Fail, service_failure_line(why));
         }
         if !policy_written {
             summary.line(
@@ -955,6 +1026,16 @@ impl Job<'_> {
             );
         }
         Ok(Ended::current(code, summary))
+    }
+
+    fn runner_services_below_limit(&self, roles: &dyn Roles) -> Vec<String> {
+        let mut names: std::collections::BTreeSet<String> =
+            self.layout.runner_names().into_iter().collect();
+        names.extend(self.running.runners.iter().cloned());
+        names
+            .into_iter()
+            .filter(|n| roles.runner_service_needs_limit(n))
+            .collect()
     }
 
     fn binaries(&self, installed: &Path, source: &Path) -> Binaries {
@@ -1073,7 +1154,8 @@ impl Job<'_> {
     }
 
     fn service_update_due(&self, roles: &dyn Roles) -> bool {
-        self.own_broker_service(roles) && roles.broker_service_is_old()
+        self.own_broker_service(roles)
+            && (roles.broker_service_is_old() || roles.broker_service_needs_repair())
     }
 
     /// The one question about administrator rights, covering every elevated step of this run.
@@ -1449,11 +1531,30 @@ fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
     }
 }
 
-async fn update_service(roles: &dyn Roles, installed: &Path) {
+impl Job<'_> {
+    async fn say_refused_runners(&self, roles: &dyn Roles) {
+        let joined = roles.joined_runners().await;
+        for line in super::upgrade_pool::refusal_lines(&joined, &self.new.text) {
+            roles.say(&line);
+        }
+    }
+}
+
+/// Updates the broker service; why it was not updated.
+async fn update_service(roles: &dyn Roles, installed: &Path) -> Option<String> {
     let _step = roles.step(Ticker::new("updating the broker service"));
-    if let Err(e) = roles.update_broker_service(installed).await {
+    let failed = roles.update_broker_service(installed).await.err();
+    if let Some(e) = &failed {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
+    failed
+}
+
+fn service_failure_line(why: &str) -> String {
+    format!(
+        "broker service not updated: {why}; if it does not run, start it: {}",
+        super::service_cmd::start_service_by_hand(crate::os_service::Os::current())
+    )
 }
 
 /// How long a job may stay listed as running after its runner has gone before `upgrade` stops

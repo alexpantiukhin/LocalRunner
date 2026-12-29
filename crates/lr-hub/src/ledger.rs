@@ -34,11 +34,13 @@ pub(crate) struct Ledger {
     claims: BTreeMap<JobId, Claim>,
     placements: BTreeMap<JobId, (String, Placement)>,
     placed: VecDeque<JobId>,
+    not_moved: BTreeMap<JobId, (String, String)>,
 }
 
 impl Ledger {
     pub(crate) fn begin(&mut self, job: JobId, gen: u64) {
         self.unplace(&job);
+        self.not_moved.remove(&job);
         self.claims.insert(job, Claim { gen, broker: None });
     }
 
@@ -92,8 +94,22 @@ impl Ledger {
         self.claims.insert(job, Claim { gen, broker });
     }
 
+    /// Records why the broker that holds the order keeps it, or that nothing is known.
+    pub(crate) fn not_moved(&mut self, job: &JobId, why: Option<(String, String)>) {
+        match why {
+            Some(why) => self.not_moved.insert(job.clone(), why),
+            None => self.not_moved.remove(job),
+        };
+    }
+
+    pub(crate) fn why_not_moved(&self, job: &JobId, broker: &str) -> Option<&str> {
+        let (held, why) = self.not_moved.get(job)?;
+        (held == broker).then_some(why.as_str())
+    }
+
     pub(crate) fn forget(&mut self, job: &JobId) {
         self.claims.remove(job);
+        self.not_moved.remove(job);
     }
 
     pub(crate) fn give_back(&mut self, job: &JobId) {

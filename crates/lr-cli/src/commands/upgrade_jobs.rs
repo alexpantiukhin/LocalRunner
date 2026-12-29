@@ -37,12 +37,33 @@ pub struct Activity {
     pub listing: bool,
     /// A line per broker that could not be read, with the reason.
     pub unreadable: Vec<String>,
+    /// The runners that answered, when the running jobs were read from the runners of this
+    /// machine; `None` when the brokers were asked, which know the jobs of every runner.
+    pub answered: Option<BTreeSet<String>>,
 }
 
 impl Activity {
     /// Whether a job runs now.
     pub fn busy(&self) -> bool {
         !self.running.is_empty()
+    }
+
+    /// The runners of `names` that surely run no job: none when a broker could not be read, and
+    /// not one that did not answer when the runners themselves were asked.
+    pub fn idle(&self, names: &[String]) -> Vec<String> {
+        if !self.listing || !self.unreadable.is_empty() {
+            return Vec::new();
+        }
+        let works = |name: &str| {
+            let mut runners = self.running_jobs.iter().filter_map(|j| j.runner.as_deref());
+            runners.any(|r| is_own_name(r, name))
+        };
+        let answered = |name: &String| self.answered.as_ref().is_none_or(|a| a.contains(name));
+        names
+            .iter()
+            .filter(|name| answered(name) && !works(name))
+            .cloned()
+            .collect()
     }
 
     /// What `upgrade --cancel` does to the jobs, each as a full list: the running jobs of the
@@ -116,6 +137,7 @@ impl Activity {
             note: self.note.clone(),
             listing: self.listing,
             unreadable: self.unreadable.clone(),
+            answered: self.answered.clone(),
         }
     }
 
@@ -261,6 +283,7 @@ pub fn activity_from_runners(
                 .into(),
         ),
         listing: true,
+        answered: Some(reports.iter().map(|(name, _)| name.clone()).collect()),
         ..Activity::default()
     };
     for (name, reported) in reports {

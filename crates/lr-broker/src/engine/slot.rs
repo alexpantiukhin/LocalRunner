@@ -6,6 +6,7 @@
 use super::conn::ConnId;
 use super::fits::client_view;
 use super::local::LOCAL_RUNNER_PREFIX;
+use super::paused::mode_text;
 use super::reserve::requirements_of;
 use super::{Client, Engine, Role};
 use lr_abstractions::{Level, ReserveRow, UnmanagedRow};
@@ -14,9 +15,10 @@ use lr_core::{
     Zone, SLOT_PREFIX,
 };
 use lr_proto::{
-    BlockingJob, BrokerToHub, HeldSlot, ProtocolError, ProtocolErrorCode, QueueEvent, RunnerInfo,
-    RunnerKind, RunnerLiveness, SlotAcquire, SlotDenied, SlotGranted, SlotReleased, SlotWaiting,
-    UnmanagedAdd, UnmanagedInfo, UnmanagedKind, UnmanagedState, WaitingSlot, WireCapabilities,
+    BlockingJob, BrokerToHub, FreezeMode, HeldSlot, ProtocolError, ProtocolErrorCode, QueueEvent,
+    RunnerInfo, RunnerKind, RunnerLiveness, SlotAcquire, SlotDenied, SlotGranted, SlotReleased,
+    SlotWaiting, UnmanagedAdd, UnmanagedInfo, UnmanagedKind, UnmanagedState, WaitingSlot,
+    WireCapabilities,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,7 +191,7 @@ fn kind_text(kind: UnmanagedKind) -> String {
         .unwrap_or_default()
 }
 
-fn kind_of(text: &str) -> UnmanagedKind {
+pub(super) fn kind_of(text: &str) -> UnmanagedKind {
     serde_json::from_value(serde_json::Value::String(text.to_string()))
         .unwrap_or(UnmanagedKind::Unknown)
 }
@@ -364,6 +366,13 @@ impl Engine {
             last_hook_at,
             last_hook,
             label: req.label.or_else(|| old.and_then(|o| o.label.clone())),
+            freeze: match req.freeze {
+                None | Some(FreezeMode::Unknown) => old.map_or_else(
+                    || mode_text(FreezeMode::On).to_string(),
+                    |o| o.freeze.clone(),
+                ),
+                Some(mode) => mode_text(mode).to_string(),
+            },
         };
         let keep_slot = self.held_slot(&name).is_some();
         self.store
@@ -429,6 +438,7 @@ impl Engine {
             return Err(refusal(ProtocolErrorCode::Unavailable, message));
         }
         self.unmanaged.remove(name);
+        self.left_frozen.remove(name);
         self.end_waits(
             name,
             &format!("unmanaged runner {name} was removed"),
@@ -698,6 +708,7 @@ impl Engine {
 
     async fn touch_unmanaged(&mut self, name: &str, event: &str) {
         let now = self.now();
+        self.left_frozen.remove(name);
         if let Some(row) = self.unmanaged.get_mut(name) {
             row.last_hook_at = Some(now);
             row.last_hook = Some(event.to_string());
@@ -1235,6 +1246,7 @@ impl Engine {
                         hooks_seen_at: row.last_hook_at,
                         last_hook: row.last_hook.clone(),
                         label: row.label.clone(),
+                        freeze: Some(self.freeze_state(row)),
                     }),
                 }
             })
