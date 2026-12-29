@@ -1,7 +1,8 @@
 use super::actions_freeze::{Broker, Machine};
 use crate::common::loopback::layout;
 use crate::common::TempDir;
-use lr_abstractions::{Frame, Listener, Transport};
+use clap::Parser;
+use lr_abstractions::{Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
 use lr_cli::actions_runner::helper_control::{after_upgrade, stop, turn_on, HelperHost};
 use lr_cli::actions_runner::record;
