@@ -200,7 +200,7 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
     sql(
         &hub_db,
         "ALTER TABLE active_order DROP COLUMN spec_json; DROP TABLE hub_meta; \
-         PRAGMA user_version = 1;",
+         DROP TABLE seen_project; PRAGMA user_version = 1;",
     );
     sql(&broker_db, "PRAGMA user_version = 99;");
     let refused = start_broker(&main, false)
@@ -223,7 +223,7 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
     let backup = main.root.join("hub.db.bak-1");
     assert!(backup.is_file(), "a backup before the migration");
     assert_eq!(schema_version(&backup), 1);
-    assert_eq!(schema_version(&hub_db), 2);
+    assert_eq!(schema_version(&hub_db), lr_store::schema::HUB.version);
     assert!(main.root.join("broker.db.bak-1").is_file());
     assert_eq!(schema_version(&broker_db), lr_store::schema::BROKER.version);
     passes(&main, &repo, "quick").await;
