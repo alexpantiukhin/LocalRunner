@@ -1,4 +1,4 @@
-use crate::api::UnmanagedKind;
+use crate::api::{FreezeMode, UnmanagedKind};
 use crate::api::{QueueEvent, ReadReply, ReadRequest};
 use crate::caps::WireCapabilities;
 use crate::common::{Ack, Bye, Hello, Join, Joined, ProtocolError, Resume, Welcome};

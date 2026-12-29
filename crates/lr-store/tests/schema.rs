@@ -54,7 +54,7 @@ fn broker_db_has_the_tables_and_columns_of_the_er_diagram() {
         ("machine", "name, machine_id, kind, label, public_key, registered_at, last_seen, revoked_at"),
         ("join_code", "code_hash, kind, name, label, uses_left, issued_at, expires_at, redeemed_at, machine_name"),
         ("reserve", "name, mem_mb, cpu, tags, exclusive, taken_at, expires_at, slot"),
-        ("unmanaged", "name, kind, dir, ttl_s, registered_at, last_hook_at, last_hook, label"),
+        ("unmanaged", "name, kind, dir, ttl_s, registered_at, last_hook_at, last_hook, label, freeze"),
         ("runner", "name, machine_name, programs, platforms, tags, max_timeout_s, cache_max_mb, cache_used_mb, free_disk_mb, services, accept, last_seen, state, enforcement, version, environment, os, program_versions"),
         ("result_outbox", "client_machine, job_id, seq, kind, payload_json, created_at, acked_at"),
         ("order", "client_key, job_id, client_machine, spec_json, platform, priority_hint, enqueued_at, state"),
@@ -632,6 +632,7 @@ fn a_version_11_file_gets_the_label_column_of_unmanaged_runners_and_keeps_its_ro
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE unmanaged DROP COLUMN label;
+         ALTER TABLE unmanaged DROP COLUMN freeze;
          INSERT INTO unmanaged (name, kind, dir, ttl_s, registered_at) VALUES ('ci', 'github-actions', NULL, 60, 1);
          PRAGMA user_version = 11;",
     )
