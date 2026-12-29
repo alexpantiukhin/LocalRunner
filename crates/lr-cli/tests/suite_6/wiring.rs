@@ -104,6 +104,7 @@ cpu = 1
         wait: true,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     });
     let job = match client
         .call::<_, CliReply>(&submit)

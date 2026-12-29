@@ -335,6 +335,7 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
             let layout = layout.clone();
             Arc::new(move || crate::upgrade_lock::live_here(&layout).is_some())
         }),
+        profiles_dir: layout.root.join("profiles"),
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));

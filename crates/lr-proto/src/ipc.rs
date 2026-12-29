@@ -125,6 +125,10 @@ pub struct SubmitRequest {
     /// senders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    /// `--repo-only`: the profile as the repository has it, without the hub layer. Absent from
+    /// older senders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repo_only: bool,
 }
 
 /// What the hub found out about an order that was not placed (`submit --dry-run`).

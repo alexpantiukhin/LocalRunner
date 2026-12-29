@@ -92,6 +92,7 @@ pub async fn place(layout: &Layout, identity: lr_core::Identity) -> JobId {
         wait: false,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     });
     let job = match client.call::<_, CliReply>(&req).await.expect("submit") {
         CliReply::Submitted { job, .. } => job,

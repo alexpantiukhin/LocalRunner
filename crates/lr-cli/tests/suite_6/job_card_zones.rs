@@ -41,6 +41,7 @@ fn card(zones_default: bool, zones: &[Zone]) -> String {
                 variant_gate: BTreeMap::new(),
                 exclusive_dir: None,
                 env: Default::default(),
+                hub_values: Vec::new(),
             },
             args: BTreeMap::new(),
             bound_args: Vec::new(),

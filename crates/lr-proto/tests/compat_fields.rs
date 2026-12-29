@@ -258,3 +258,21 @@ fn the_exclusive_directory_is_optional_on_the_wire() {
     let new = serde_json::to_value(&hello).unwrap();
     assert_eq!(serde_json::from_value::<Welcome>(new).unwrap(), hello);
 }
+
+#[test]
+fn the_hub_values_are_optional_on_the_wire() {
+    let mut needs = requirements();
+    let old = serde_json::to_value(&needs).unwrap();
+    assert!(!keys(&old).contains(&"hub_values".to_string()));
+    assert_eq!(
+        serde_json::from_value::<lr_core::Requirements>(old).unwrap(),
+        needs
+    );
+    needs.hub_values = vec!["mem_mb".into()];
+    let new = serde_json::to_value(&needs).unwrap();
+    assert_eq!(new["hub_values"], json!(["mem_mb"]));
+    assert_eq!(
+        serde_json::from_value::<lr_core::Requirements>(new).unwrap(),
+        needs
+    );
+}

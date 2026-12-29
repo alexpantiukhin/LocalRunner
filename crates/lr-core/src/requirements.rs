@@ -57,6 +57,9 @@ pub struct Requirements {
     /// The sender fills it; absent from senders of an earlier minor version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_dir: Option<String>,
+    /// The keys the hub layer set over the profile, for display only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hub_values: Vec<String>,
 }
 
 /// [`Requirements`] as it is read: a record written before zones were a collection carries the
@@ -86,6 +89,8 @@ struct WireRequirements {
     variant_gate: BTreeMap<Zone, Vec<VariantWhen>>,
     #[serde(default)]
     exclusive_dir: Option<String>,
+    #[serde(default)]
+    hub_values: Vec<String>,
 }
 
 impl From<WireRequirements> for Requirements {
@@ -107,6 +112,7 @@ impl From<WireRequirements> for Requirements {
             commands: w.commands,
             variant_gate: w.variant_gate,
             exclusive_dir: w.exclusive_dir,
+            hub_values: w.hub_values,
         }
     }
 }
@@ -200,6 +206,7 @@ impl Requirements {
             commands: BTreeSet::new(),
             variant_gate,
             exclusive_dir: None,
+            hub_values: Vec::new(),
         })
     }
 }

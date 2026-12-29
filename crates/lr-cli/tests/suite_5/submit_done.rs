@@ -98,6 +98,7 @@ fn request(wait: bool) -> SubmitRequest {
         wait,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     }
 }
 

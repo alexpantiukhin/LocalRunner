@@ -31,6 +31,7 @@ pub(crate) fn requirements_of(row: &ReserveRow, timeout_s: u64) -> Requirements 
         commands: Default::default(),
         variant_gate: Default::default(),
         exclusive_dir: None,
+        hub_values: Vec::new(),
     }
 }
 

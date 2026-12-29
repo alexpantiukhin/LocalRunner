@@ -17,6 +17,7 @@ pub fn cli_requests() -> Vec<CliRequest> {
             wait: false,
             intake_wait_s: None,
             dry_run: false,
+            repo_only: false,
         }),
         CliRequest::Done { job: job(1) },
         CliRequest::Wait { job: job(1) },

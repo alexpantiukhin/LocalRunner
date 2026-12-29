@@ -134,10 +134,13 @@ pub struct HubPolicy {
     pub brokers: BrokersPolicy,
     /// `[outbox]`.
     pub outbox: OutboxPolicy,
+    /// `profiles_dir`: the folder of the hub layer files; `None` leaves the default one.
+    pub profiles_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for HubPolicy {
     fn default() -> HubPolicy {
+            profiles_dir: None,
         HubPolicy {
             brokers: BrokersPolicy {
                 order: Vec::new(),
@@ -386,6 +389,7 @@ pub fn parse_hub_policy(text: &str) -> Result<HubPolicy, HubPolicyError> {
         }
     };
     Ok(HubPolicy {
+        profiles_dir: None,
         brokers: BrokersPolicy {
             order,
             stages,

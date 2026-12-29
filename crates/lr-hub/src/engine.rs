@@ -786,6 +786,7 @@ mod tests {
                 commands: Default::default(),
                 variant_gate: Default::default(),
                 exclusive_dir: None,
+                hub_values: Vec::new(),
             },
             steps: Vec::new(),
             zone_steps: Default::default(),

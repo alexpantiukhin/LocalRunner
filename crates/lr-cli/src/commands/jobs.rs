@@ -561,6 +561,7 @@ pub async fn submit(
         wait,
         intake_wait_s: intake_wait(wait, args.no_intake_check),
         dry_run: args.dry_run,
+        repo_only: false,
     };
     let mut stdout = super::slow::stdout();
     let mut placed: Option<String> = None;

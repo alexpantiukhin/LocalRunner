@@ -350,6 +350,7 @@ pub fn requirements(timeout_s: u64) -> Requirements {
         variant_gate: Default::default(),
         exclusive_dir: None,
         env: Default::default(),
+        hub_values: Vec::new(),
     }
 }
 
