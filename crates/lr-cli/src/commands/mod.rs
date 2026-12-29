@@ -142,6 +142,9 @@ pub struct OrderArgs {
     /// accepted (or would wait for a broker) and 1 when it would be refused.
     #[arg(long)]
     pub dry_run: bool,
+    /// Take the profile as the repository has it, without the values the hub sets over it.
+    #[arg(long)]
+    pub repo_only: bool,
 }
 
 /// `--source` of `status`.

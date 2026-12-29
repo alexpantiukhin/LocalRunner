@@ -191,6 +191,18 @@ fn no_intake_check_is_a_flag_of_submit() {
     }
 }
 
+#[test]
+fn repo_only_is_a_flag_of_submit() {
+    use clap::Parser;
+    use lr_cli::commands::{Cli, Command};
+    let parsed =
+        Cli::try_parse_from(["localrunner", "submit", "unit", "--as", "x", "--repo-only"]).unwrap();
+    match parsed.command {
+        Command::Submit { order, .. } => assert!(order.repo_only),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_refusal_answers_the_submit_and_prints_no_job_id() {
     let peer = Peer {

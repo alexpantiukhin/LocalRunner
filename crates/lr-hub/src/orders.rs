@@ -1,8 +1,9 @@
 use crate::handles::checked_dir;
 use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
-    bind_args, dropped_zones_warning, parse_profile_file, resolve_for_platform, validate_label,
-    BrokenProfile, JobId, Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
+    apply_layer, bind_args, dropped_zones_warning, parse_profile_file, pick_layer, project_key,
+    resolve_for_platform, validate_label, BrokenProfile, Identity, JobId, Profile, ProfileFile,
+    Requirements, StepSpec, Timestamp, Zone,
 };
 use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
@@ -345,9 +346,45 @@ pub fn order_needs(
     Ok(requirements)
 }
 
+/// The layer files of `dir` as (path, text); a missing folder has none.
+pub async fn read_layers(files: &dyn Files, dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let names = files.list_files(dir).await.map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for name in names.into_iter().filter(|n| n.ends_with(".toml")) {
+        let path = dir.join(name);
+        let shown = path.display().to_string();
+        let bytes = files.read(&path).await.map_err(|e| e.to_string())?;
+        let Some(bytes) = bytes else { continue };
+        let text = String::from_utf8(bytes).map_err(|_| format!("{shown} is not UTF-8"))?;
+        out.push((shown, text));
+    }
+    Ok(out)
+}
+
+/// Puts the hub layer of the project over `profile`; names the keys set.
+async fn layered(
+    profile: &mut Profile,
+    identity: &Identity,
+    root: &Path,
+    files: &dyn Files,
+    layers: &Path,
+) -> Result<Vec<String>, Refusal> {
+    let found = read_layers(files, layers).await.map_err(invalid)?;
+    let key = project_key(identity, root);
+    let picked = pick_layer(&found, &key).map_err(|e| invalid(e.to_string()))?;
+    let Some(values) = picked.and_then(|(_, f)| f.profiles.get(&profile.name).cloned()) else {
+        return Ok(Vec::new());
+    };
+    Ok(apply_layer(profile, &values)
+        .into_iter()
+        .map(str::to_string)
+        .collect())
+}
+
 pub(crate) async fn build(
     req: &SubmitRequest,
     files: &dyn Files,
+    layers: &Path,
     now: Timestamp,
 ) -> Result<Built, Refusal> {
     let id = &req.identity;
@@ -371,7 +408,11 @@ pub(crate) async fn build(
                 "{origin} does not exist: profiles are read from the repository root, or from the current directory outside a repository"
             ))
         })?;
-    let tree_profile = pick(parse(&bytes, &origin)?, req.profile.as_deref(), &origin)?;
+    let mut tree_profile = pick(parse(&bytes, &origin)?, req.profile.as_deref(), &origin)?;
+    let mut hub_values = match req.repo_only {
+        true => Vec::new(),
+        false => layered(&mut tree_profile, id, &root, files, layers).await?,
+    };
     let warnings = dropped_zones_warning(&tree_profile)
         .map(|w| format!("warning: {w}"))
         .into_iter()
@@ -394,6 +435,13 @@ pub(crate) async fn build(
     requirements.exclusive_dir = profile.exclusive_dir.then(|| directory_key(&root));
     let run = RunResources::of(req);
     require_flags(&resolved, run)?;
+    hub_values.retain(|key| match key.as_str() {
+        "timeout_s" => run.timeout_s.is_none(),
+        "mem_mb" => run.mem_mb.is_none(),
+        "cpu" => run.cpu.is_none(),
+        _ => true,
+    });
+    requirements.hub_values = hub_values;
     let bound_args =
         lr_core::bound_values(&profile.args, &req.args).map_err(|e| invalid(e.to_string()))?;
     let job_timeout_s = resolved.job_timeout_s();

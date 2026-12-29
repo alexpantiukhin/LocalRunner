@@ -72,7 +72,12 @@ impl Engine {
     ) -> Option<CliReply> {
         req.identity.os_user = os_user.to_string();
         let now = self.now();
-        let built = match build(&req, self.s.files.as_ref(), now).await {
+        let layers = self
+            .policy
+            .profiles_dir
+            .as_ref()
+            .unwrap_or(&self.s.profiles_dir);
+        let built = match build(&req, self.s.files.as_ref(), layers, now).await {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
