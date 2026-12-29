@@ -12,8 +12,8 @@ use crate::paths::Layout;
 use crate::render::{Card, Cell, Out, Table, Tone};
 use lr_core::{JobId, JobState, Timestamp};
 use lr_proto::{
-    ending_words, HistoryFilter, JobDetail, JobSummary, ReadReply, ReadRequest, ReasonCode,
-    WireSource, HISTORY_LIMIT_MAX,
+    ending_words, HistoryFilter, HistorySelect, JobDetail, JobSummary, ReadReply, ReadRequest,
+    ReasonCode, WireSource, HISTORY_LIMIT_MAX,
 };
 pub use lr_proto::{is_moved, is_rejected};
 use serde_json::{json, Value};
@@ -47,7 +47,12 @@ pub fn history_filter(f: &HistoryFilters, now: Timestamp) -> HistoryFilter {
             super::read_args::KindArg::Slot => lr_proto::RunKind::Slot,
         }),
         moved: matches!(f.result, Some(ResultArg::Cancelled | ResultArg::Failed)).then_some(false),
-        search: None,
+        search: (f.result == Some(ResultArg::Rejected)).then(|| {
+            Box::new(HistorySelect {
+                result: Some("rejected".into()),
+                ..HistorySelect::default()
+            })
+        }),
         jobs: None,
     }
 }
@@ -506,40 +511,38 @@ struct Found {
     problems: Vec<String>,
     limit: usize,
     total: u64,
+    cut: bool,
 }
 
 async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result<Found, String> {
     let filter = history_filter(f, now);
     let (per, problems, total) =
         fetch_history_counted(client, f.broker.as_deref(), &filter).await?;
-    let per = if f.result == Some(ResultArg::Rejected) {
-        per.into_iter()
-            .map(|(b, jobs)| (b, jobs.into_iter().filter(is_rejected).collect()))
-            .collect()
-    } else {
-        per
-    };
-    let per = if filter.ran_since.is_some() || filter.ran_until.is_some() {
-        per.into_iter()
-            .map(|(b, jobs)| {
-                let kept = jobs
-                    .into_iter()
-                    .filter(|s| overlaps(s, filter.ran_since, filter.ran_until))
-                    .collect();
-                (b, kept)
-            })
-            .collect()
-    } else {
-        per
-    };
+    let fetched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
+    let cut = total.is_some_and(|t| t > fetched);
+    let rejected_only = f.result == Some(ResultArg::Rejected);
+    let (mut dropped, mut dropped_at_hub) = (0, 0);
+    let per: Vec<_> = per
+        .into_iter()
+        .map(|(b, mut jobs)| {
+            let answered = jobs.len();
+            jobs.retain(|s| {
+                (!rejected_only || is_rejected(s))
+                    && overlaps(s, filter.ran_since, filter.ran_until)
+            });
+            let left_out = (answered - jobs.len()) as u64;
+            match b.as_str() {
+                "hub" => dropped_at_hub += left_out,
+                _ => dropped += left_out,
+            }
+            (b, jobs)
+        })
+        .collect();
     let matched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
     let limit = filter.effective_limit() as usize;
     let rows = newest_first(per, limit);
-    let narrowed_here = f.result == Some(ResultArg::Rejected)
-        || filter.ran_since.is_some()
-        || filter.ran_until.is_some();
-    let total = match (narrowed_here, total) {
-        (false, Some(t)) => t.max(matched),
+    let total = match total {
+        Some(t) if dropped == 0 => t.saturating_sub(dropped_at_hub).max(matched),
         _ => matched,
     };
     Ok(Found {
@@ -547,6 +550,7 @@ async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result
         problems,
         limit,
         total,
+        cut: cut && dropped > 0,
     })
 }
 
@@ -607,8 +611,10 @@ async fn moves_behind(
 }
 
 /// The warning for a `--limit` above the most a broker gives back.
-pub fn limit_warning(_limit: Option<u64>) -> Option<String> {
-    None
+pub fn limit_warning(limit: Option<u64>) -> Option<String> {
+    limit
+        .is_some_and(|l| l > HISTORY_LIMIT_MAX)
+        .then(|| format!("--limit above {HISTORY_LIMIT_MAX}: showing at most {HISTORY_LIMIT_MAX}"))
 }
 
 /// The answer of `history --json`. With a result the moves are read apart, so that the entry of
@@ -623,6 +629,7 @@ pub async fn history_json(
         mut problems,
         limit,
         total,
+        cut,
     } = found(client, f, now).await?;
     let shown = rows.len() as u64;
     if f.result.is_some() {
@@ -639,12 +646,15 @@ pub async fn history_json(
         "problems": problems,
         "limit": limit,
         "total": total,
-        "truncated": total > shown,
+        "truncated": cut || total > shown,
     }))
 }
 
 /// `history [filters]`.
 pub async fn history(layout: &Layout, f: HistoryFilters) -> Result<i32, String> {
+    if let Some(warning) = limit_warning(f.limit) {
+        eprintln!("{warning}");
+    }
     let client = hub(layout).await?;
     if f.json {
         let answer = history_json(&client, &f, now()).await;

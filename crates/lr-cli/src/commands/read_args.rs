@@ -106,7 +106,7 @@ pub struct HistoryFilters {
     /// the runs that overlap it. An age or a UTC date.
     #[arg(long, value_parser = parse_since, value_name = "UNTIL")]
     pub ran_until: Option<Since>,
-    /// At most this many runs.
+    /// At most this many runs: 100 by default, 500 at most.
     #[arg(long)]
     pub limit: Option<u64>,
     /// Only this platform.
