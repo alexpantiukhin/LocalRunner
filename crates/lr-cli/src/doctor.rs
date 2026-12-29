@@ -949,6 +949,17 @@ fn own_runner_settings(layout: &Layout) -> Vec<(String, lr_runner::RunnerSetting
         .collect()
 }
 
+/// A copy of `localrunner` the hooks call that belongs to the owner of the hook files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnersCopy {
+    /// Its bytes are those of the binary the hooks are to call.
+    Identical,
+    /// The version it reports.
+    Version(String),
+    /// Its version cannot be told; why.
+    Unread(String),
+}
+
 /// What `doctor` needs to know about the machine to judge the hook files of unmanaged runners.
 pub trait HookFacts {
     /// The OS whose hook file names apply.
@@ -963,6 +974,12 @@ pub trait HookFacts {
     /// user of this process; `hooks_exe` is the binary the hooks call.
     fn other_owner(&self, dir: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
         let _ = (dir, hooks_exe);
+        None
+    }
+    /// The binary `copy` that the hooks of the runner directory `dir` call, when it belongs to the
+    /// user other than this one who owns those hook files.
+    fn owners_copy(&self, dir: &Path, copy: &Path) -> Option<OwnersCopy> {
+        let _ = (dir, copy);
         None
     }
     /// Whether this process has administrator rights.

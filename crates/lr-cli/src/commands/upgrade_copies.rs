@@ -5,6 +5,7 @@
 
 use super::rights::Need;
 use super::upgrade_cmd::parse_version;
+use crate::doctor::OwnersCopy;
 use super::upgrade_hooks::{refresh_one, Registration, Registrations};
 use crate::config_edit::command_words;
 use crate::os_service::Os;
@@ -459,6 +460,20 @@ fn version_as(m: &dyn Machine, path: &Path, who: &As) -> Result<String, String> 
         .and_then(parse_version)
         .map(|version| version.text)
         .ok_or_else(|| "it does not report a version of localrunner".into())
+}
+
+/// What `doctor` can tell about the binary `copy` that the hook file `hook` calls: `None` unless
+/// both belong to one user other than this one. A copy with the bytes of `exe` is not run; any
+/// other is asked for its version only with `rights`, as its owner and never as root.
+pub fn owners_copy(
+    m: &dyn Machine,
+    hook: &Path,
+    exe: &Path,
+    copy: &Path,
+    rights: bool,
+) -> Option<OwnersCopy> {
+    let _ = (m, hook, exe, copy, rights);
+    None
 }
 
 struct Known {
