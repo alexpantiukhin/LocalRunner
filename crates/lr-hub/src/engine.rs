@@ -955,6 +955,7 @@ mod tests {
                     load: None,
                     more_loads: Vec::new(),
                     leftover: None,
+                    wait: None,
                 };
                 let pending = &self.engine.s.pending;
                 pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));

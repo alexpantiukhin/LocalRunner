@@ -502,7 +502,8 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
             refusal: None,
             load: None,
             more_loads: Vec::new(),
-            leftover: None,
+            leftover: None,,
+            wait: None,
         }),
         BrokerToHub::Accepted(Accepted {
             job: job(1),

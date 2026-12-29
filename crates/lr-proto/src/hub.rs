@@ -83,6 +83,10 @@ pub struct CapabilitiesReply {
     /// version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftover: Option<Leftover>,
+    /// Why the order of the query would not start now: what it would wait for. Absent when it
+    /// would start, without an order and from brokers of an earlier minor version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
 }
 
 /// The load of a broker over one of the further windows of a query.

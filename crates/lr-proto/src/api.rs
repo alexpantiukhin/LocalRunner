@@ -596,6 +596,10 @@ pub struct WaitParts {
     /// How the hub chose the broker; filled by the hub, never by the broker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<String>,
+    /// Why the hub has not moved the order to another broker; filled by the hub, never by the
+    /// broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_moved: Option<String>,
 }
 
 /// Who a waiting order waits for and for how long at most.

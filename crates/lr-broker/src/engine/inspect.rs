@@ -330,6 +330,7 @@ impl Engine {
                 load,
                 more_loads,
                 leftover,
+                wait: None,
             }),
         );
     }

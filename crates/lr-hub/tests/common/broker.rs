@@ -39,6 +39,7 @@ pub struct Script {
     pub leftover: Option<Leftover>,
     pub capacity: Option<usize>,
     pub exclusive_dir: bool,
+    pub wait: Option<String>,
 }
 
 fn more_loads(q: &CapabilitiesQuery, script: &Script) -> Vec<WindowLoad> {
@@ -96,6 +97,7 @@ impl Script {
             leftover: None,
             capacity: None,
             exclusive_dir: true,
+            wait: None,
         }
     }
 
@@ -118,6 +120,7 @@ impl Script {
             leftover: None,
             capacity: None,
             exclusive_dir: true,
+            wait: None,
         }
     }
 
@@ -145,6 +148,13 @@ impl Script {
     /// orders it holds then, as a broker that plans each order as it comes.
     pub fn capacity(mut self, capacity: usize) -> Script {
         self.capacity = Some(capacity);
+        self
+    }
+
+    /// The probe is answered "not now" with what the order would wait for.
+    pub fn would_wait(mut self, wait: &str) -> Script {
+        self.start_now = Some(false);
+        self.wait = Some(wait.into());
         self
     }
 
@@ -296,7 +306,8 @@ impl FakeBroker {
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
                         load: q.load_window_s.and(script.load.clone()),
                         more_loads: more_loads(&q, &script),
-                        leftover: q.probe.as_ref().and(script.leftover),
+                        leftover: q.probe.as_ref().and(script.leftover),,
+                        wait: q.probe.as_ref().and(script.wait.clone()),
                     });
                     Self::reply(&t, &reply).await;
                 }

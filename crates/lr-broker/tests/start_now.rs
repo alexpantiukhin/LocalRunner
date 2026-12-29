@@ -419,3 +419,35 @@ async fn every_window_a_hub_policy_may_have_is_answered() {
     let windows: Vec<u64> = reply.more_loads.iter().map(|l| l.window_s).collect();
     assert_eq!(windows, further);
 }
+
+#[tokio::test]
+async fn a_probe_that_would_wait_says_what_for() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    let _r = h.local_runner("alex", "lr1", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.until_runner("local:lr1", true).await;
+    let probe = spec_of(order("probe", req(512, 1, 60)));
+    let idle = reply_to(&mut hub, 1, Some(probe.clone())).await;
+    assert_eq!(idle.wait, None);
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    let held = reply_to(&mut hub, 2, Some(probe)).await;
+    assert_eq!(held.start_now, Some(false));
+    let wait = held.wait.expect("why it would wait");
+    assert!(wait.starts_with("slot of ci: "), "{wait}");
+}

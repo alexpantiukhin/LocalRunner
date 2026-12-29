@@ -3,7 +3,11 @@ mod common;
 use common::broker::{OnOrder, OnWithdraw, Script};
 use common::*;
 use lr_core::Zone;
-use lr_proto::{CancelRequest, CancelTarget, CliReply, CliRequest, ReasonCode};
+use lr_core::JobId;
+use lr_proto::{
+    BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest, HubToBroker,
+    ReadAnswer, ReadReply, ReadRequest, ReasonCode, WaitParts,
+};
 
 async fn wait_connected(brokers: &[&common::broker::FakeBroker]) {
     for b in brokers {
@@ -498,4 +502,113 @@ async fn a_cancel_while_a_move_is_looked_for_lets_the_next_order_ask_at_once() {
     assert!(matches!(cli.reply().await, CliReply::Cancelled { .. }));
     settle().await;
     assert_eq!(q.far.queries(), before + 2, "no time passed");
+}
+
+async fn explain(rig: &Rig, broker: &common::broker::FakeBroker, job: &JobId) -> (String, String) {
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Read(CliRead {
+        broker: None,
+        request: ReadRequest::Explain {
+            job: job.clone(),
+            client: None,
+        },
+    }))
+    .await;
+    let asked = || {
+        broker.received().into_iter().find_map(|m| match m {
+            HubToBroker::Read(c) => match c.request {
+                ReadRequest::Explain { .. } => Some(c.req),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    until(broker, "the explain reaches the broker", || asked().is_some()).await;
+    broker
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req: asked().unwrap(),
+            reply: ReadReply::Explain {
+                job: job.clone(),
+                text: "waits: slot of ci".into(),
+                detail: None,
+                fits: None,
+                wait: Some(Box::new(WaitParts {
+                    reason: "slot of ci".into(),
+                    ..Default::default()
+                })),
+            },
+        }))
+        .await;
+    loop {
+        if let CliReply::Read {
+            broker: from,
+            reply: ReadReply::Explain { text, wait, .. },
+        } = cli.reply().await
+        {
+            if from == "lan-a" {
+                return (text, wait.and_then(|w| w.not_moved).unwrap_or_default());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_order_that_stays_names_why_no_other_broker_takes_it() {
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    rig.join("win").await;
+    let far = rig.broker(
+        "far",
+        Zone::Remote,
+        Script::linux(Zone::Remote).would_wait("slot of vps2: needs 512 MB, 0 free"),
+    );
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan)
+            .would_wait("slot of ci: needs 512 MB, 0 free")
+            .on_withdraw(OnWithdraw::Return),
+    );
+    let mut windows = Script::linux(Zone::Remote).start_now(false);
+    windows.runners[0].caps = common::broker::caps(&["windows"], None);
+    let win = rig.broker("win", Zone::Remote, windows);
+    rig.start();
+    wait_connected(&[&far, &lan, &win]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan, "order placed", || lan.orders().len() == 1).await;
+    rig.leap(16).await;
+    let (text, not_moved) = explain(&rig, &lan, &job).await;
+    assert!(
+        not_moved.contains("far: would wait (slot of vps2: needs 512 MB, 0 free)"),
+        "{not_moved}"
+    );
+    assert!(
+        not_moved.contains("win: ") && not_moved.contains("linux"),
+        "{not_moved}"
+    );
+    assert!(!not_moved.contains("lan-a"), "{not_moved}");
+    assert!(text.contains(&format!("not moved: {not_moved}")), "{text}");
+    far.set(|s| s.start_now = Some(true));
+    rig.leap(16).await;
+    until(&far, "placed again", || far.orders().len() == 1).await;
+    settle().await;
+    let (text, not_moved) = explain(&rig, &lan, &job).await;
+    assert!(not_moved.is_empty() && !text.contains("not moved"), "{text}");
+}
+
+#[tokio::test]
+async fn an_order_a_broker_keeps_says_that_it_is_not_asked_back_any_more() {
+    let q = three_waiting_at_lan(OnWithdraw::Ignore).await;
+    q.far.set(|s| s.start_now = Some(true));
+    let job = q.lan.orders()[0].job.clone();
+    for _ in 0..12 {
+        q.rig.leap(45).await;
+    }
+    let (_, not_moved) = explain(&q.rig, &q.lan, &job).await;
+    assert!(not_moved.contains("lan-a did not give it back"), "{not_moved}");
 }

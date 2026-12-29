@@ -1912,6 +1912,7 @@ fn waiting() -> (lr_proto::WaitParts, lr_proto::WaitDetail) {
         priority: Some("no rule sets a priority: 0".into()),
         runner_order: Some("rule `near`".into()),
         routing: Some("routing: default preference\n  1. local: configured order".into()),
+        not_moved: None,
     };
     let ahead = |job: &str, running, elapsed_s, timeout_s| lr_proto::BlockingJob {
         job: JobId(job.into()),
@@ -2598,5 +2599,20 @@ async fn the_header_falls_back_to_the_given_args() {
     assert!(
         printed.starts_with("=== job j1 | profile unit | args ref=x ===\n"),
         "{printed}"
+    );
+}
+
+#[test]
+fn explain_of_a_waiting_order_says_why_it_is_not_moved() {
+    use lr_cli::commands::explain_view::waiting_card;
+    let parts = lr_proto::WaitParts {
+        reason: "slot of ci".into(),
+        not_moved: Some("vps: would wait".into()),
+        ..Default::default()
+    };
+    let lines = waiting_card(&asked(false), "local", &parts, None, &[]).lines(&Out::plain());
+    assert!(
+        lines.contains(&"not moved  vps: would wait".to_string()),
+        "{lines:?}"
     );
 }
