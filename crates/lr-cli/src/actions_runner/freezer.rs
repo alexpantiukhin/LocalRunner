@@ -111,6 +111,7 @@ pub struct Freezer {
     held: Vec<Frozen>,
     recovered: bool,
     told: BTreeMap<Id, String>,
+    denied: BTreeSet<Id>,
 }
 
 impl Freezer {
@@ -129,6 +130,7 @@ impl Freezer {
             held: Vec::new(),
             recovered: false,
             told: BTreeMap::new(),
+            denied: BTreeSet::new(),
         };
         let events = freezer.recover();
         (freezer, events)
@@ -140,8 +142,33 @@ impl Freezer {
     }
 
     /// Which of `runners` have a listener that can be frozen, and whether it is now.
-    pub fn coverage(&self, _runners: &[PausedRunner]) -> Vec<Freezable> {
-        Vec::new()
+    pub fn coverage(&self, runners: &[PausedRunner]) -> Vec<Freezable> {
+        let processes = self.table.processes();
+        let held = |p: &RunningProcess| self.held.iter().any(|h| (h.pid, h.start) == (p.pid, p.start));
+        runners
+            .iter()
+            .filter(|r| r.kind == UnmanagedKind::Actions)
+            .filter_map(|r| {
+                let dir = Path::new(&r.dir);
+                let mut frozen = None;
+                for p in &processes {
+                    if !runs_in(self.os, dir, &p.exe, LISTENER) {
+                        continue;
+                    }
+                    if held(p) {
+                        frozen = Some(true);
+                    } else if !self.denied.contains(&(p.pid, p.start))
+                        && self.table.state(p.pid, p.start) != RunState::Unknown
+                    {
+                        frozen = frozen.or(Some(false));
+                    }
+                }
+                Some(Freezable {
+                    name: r.name.clone(),
+                    frozen: frozen?,
+                })
+            })
+            .collect()
     }
 
     fn recover(&mut self) -> Vec<Event> {
@@ -197,6 +224,7 @@ impl Freezer {
             }));
             let live: Vec<Id> = processes.iter().map(|p| (p.pid, p.start)).collect();
             self.told.retain(|id, _| live.contains(id));
+            self.denied.retain(|id| live.contains(id));
         }
         let held: Vec<Id> = self.held.iter().map(|h| (h.pid, h.start)).collect();
         let next = wanted.into_iter().find_map(|(runner, dir)| {
@@ -341,7 +369,12 @@ impl Freezer {
             self.held.pop();
             return self.once(id, skipped(e)).into_iter().collect();
         }
-        let why = match self.table.suspend(p.pid, p.start) {
+        let stopped = self.table.suspend(p.pid, p.start);
+        match &stopped {
+            Err(ControlError::Failed(_)) => self.denied.insert(id),
+            _ => self.denied.remove(&id),
+        };
+        let why = match stopped {
             Ok(()) => match self.busy(dir, &self.table.processes()) {
                 Some(why) => why,
                 None => {

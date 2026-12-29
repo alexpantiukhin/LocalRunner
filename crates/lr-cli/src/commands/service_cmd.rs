@@ -563,7 +563,7 @@ pub fn autostart_plan(layout: &Layout, entry: Entry, on: bool) -> Result<Vec<Act
     })
 }
 
-pub(super) fn autostart_inputs(layout: &Layout, entry: Entry) -> Result<AutostartInputs, String> {
+pub(crate) fn autostart_inputs(layout: &Layout, entry: Entry) -> Result<AutostartInputs, String> {
     Ok(AutostartInputs {
         os: Os::current(),
         exe: exe()?,

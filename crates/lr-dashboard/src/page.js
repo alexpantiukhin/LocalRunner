@@ -350,6 +350,7 @@
   function unmanagedWord(u) {
     if (u.state === "held") return "holds the pool";
     if (u.state === "waiting") return "waiting";
+    if (u.frozen) return "frozen";
     return u.state === "idle" && u.seen ? "idle" : "unknown";
   }
   function nodeRunner(m, r) {

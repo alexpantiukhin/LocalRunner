@@ -185,6 +185,13 @@ fn with_exe(a: &AutostartInputs) -> Vec<String> {
     args
 }
 
+fn restart_key(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Freezer => "  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n",
+        Entry::Hub | Entry::Runner(_) => "",
+    }
+}
+
 /// Autostart on: the task, unit or agent of `a.entry`.
 pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
     match a.os {
@@ -225,7 +232,7 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             vec![
                 Action::WriteFile {
                     path: path.clone(),
-                    contents: plist(&label, &with_exe(a), ""),
+                    contents: plist(&label, &with_exe(a), restart_key(&a.entry)),
                 },
                 Action::run("launchctl", &["bootout", &format!("{domain}/{label}")])
                     .tolerating(Tolerate::Anything),
@@ -236,8 +243,26 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
 }
 
 /// Starts the entry of `a` now, after [`autostart_on`]; a running one is started again.
-pub fn autostart_start(_a: &AutostartInputs) -> Vec<Action> {
-    Vec::new()
+pub fn autostart_start(a: &AutostartInputs) -> Vec<Action> {
+    match a.os {
+        Os::Windows => vec![Action::run("schtasks", &["/Run", "/TN", &task_name(a)])],
+        Os::Linux => vec![Action::run(
+            "systemctl",
+            &["--user", "restart", &user_unit(a).0],
+        )],
+        Os::MacOs => Vec::new(),
+    }
+}
+
+/// Whether `definition` starts the installation of `a` with the very binary of `a`.
+pub fn starts(definition: &str, a: &AutostartInputs) -> bool {
+    let exe = match a.os {
+        Os::Windows => a.exe.with_file_name(WINDOWS_LAUNCHER),
+        _ => a.exe.clone(),
+    };
+    points_at(definition, a)
+        && definition_command(definition, a.os)
+            .is_some_and(|(program, _)| Path::new(program.trim_matches('"')) == exe)
 }
 
 /// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts

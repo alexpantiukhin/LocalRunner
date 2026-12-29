@@ -6,7 +6,7 @@ use crate::commands::read_cmd::{
 use crate::commands::timefmt::format_time;
 use lr_core::{JobId, JobState};
 use lr_proto::{
-    CardRow, CardTone, JobSummary, RunnerInfo, ServiceState, UnmanagedInfo, UnmanagedKind,
+    CardRow, CardTone, FreezeState, JobSummary, RunnerInfo, ServiceState, UnmanagedInfo, UnmanagedKind,
     UnmanagedState, WireCapabilities, WireServiceStatus,
 };
 use std::collections::BTreeSet;
@@ -152,10 +152,38 @@ fn enforcement_text(r: &RunnerInfo) -> String {
     format!("{}{older}", c.enforcement.as_deref().unwrap_or("unknown"))
 }
 
+/// How an unmanaged runner is kept from taking a job while another one holds the slot.
+fn freezing_text(freeze: FreezeState) -> Option<(&'static str, CardTone)> {
+    Some(match freeze {
+        FreezeState::Off => ("off (--no-freeze)", CardTone::Plain),
+        FreezeState::Container => ("not freezable: it runs in a container", CardTone::Plain),
+        FreezeState::NoDirectory => (
+            "not freezable: no directory is registered",
+            CardTone::Plain,
+        ),
+        FreezeState::NoHelper => (
+            "no helper runs: localrunner unmanaged helper on",
+            CardTone::Warn,
+        ),
+        FreezeState::NotFound => (
+            "no helper finds its listener: see localrunner doctor",
+            CardTone::Warn,
+        ),
+        FreezeState::Ready => ("ready", CardTone::Ok),
+        FreezeState::Frozen => ("frozen: another runner holds the slot", CardTone::Plain),
+        FreezeState::LeftFrozen => (
+            "left frozen by a helper that is gone: localrunner unmanaged helper on",
+            CardTone::Warn,
+        ),
+        FreezeState::Unknown => return None,
+    })
+}
+
 fn unmanaged_rows(r: &RunnerInfo, u: &UnmanagedInfo, jobs: &[RunnerJob]) -> Vec<CardRow> {
     let state = unmanaged_state_text(u);
     let tone = match state {
-        "unknown" => CardTone::Warn,
+        "frozen" if u.freeze == Some(FreezeState::Frozen) => CardTone::Plain,
+        "unknown" | "frozen" => CardTone::Warn,
         "holds the pool" => CardTone::Plain,
         _ => CardTone::Ok,
     };
@@ -197,6 +225,9 @@ fn unmanaged_rows(r: &RunnerInfo, u: &UnmanagedInfo, jobs: &[RunnerJob]) -> Vec<
         Some(at) => CardRow::new("hooks seen", format_time(at), CardTone::Plain),
         None => CardRow::new("hooks seen", "never", CardTone::Warn),
     });
+    if let Some((text, tone)) = u.freeze.and_then(freezing_text) {
+        rows.push(CardRow::new("freezing", text, tone));
+    }
     if let Some(hook) = &u.last_hook {
         rows.push(CardRow::new("last hook", hook.clone(), CardTone::Plain));
     }

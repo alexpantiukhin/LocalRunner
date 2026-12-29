@@ -856,6 +856,15 @@ impl Roles for IpcRoles<'_> {
         super::upgrade_hooks::registrations(self.layout, hub).await
     }
 
+    fn freeze_helper(
+        &self,
+        installed: &Path,
+        found: &super::upgrade_hooks::Registrations,
+    ) -> Vec<(crate::render::Level, String)> {
+        use crate::actions_runner::helper_control::{after_upgrade, OsHelper};
+        after_upgrade(&OsHelper, self.layout, installed, found)
+    }
+
     async fn other_copies(
         &self,
         binaries: &super::upgrade_copies::Binaries,

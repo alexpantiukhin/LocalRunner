@@ -10,7 +10,7 @@ use crate::render::Level;
 use crate::unmanaged_hooks::{
     add_advice, other_owner, review_hooks, rewrite_hooks, HookFlags, HookState,
 };
-use lr_proto::RunnerInfo;
+use lr_proto::{FreezeState, RunnerInfo};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,7 +55,10 @@ pub fn from_pool(per: &[(String, Vec<RunnerInfo>)]) -> Option<Vec<Registration>>
             name: r.name.clone(),
             dir: u.dir.clone()?,
             ttl_s: u.ttl_s,
-            freeze: true,
+            freeze: !matches!(
+                u.freeze,
+                Some(FreezeState::Off | FreezeState::Container)
+            ),
         })
     });
     Some(found.collect())
@@ -77,7 +80,7 @@ pub fn from_db(root: &Path) -> Result<Vec<Registration>, String> {
             name: r.name,
             dir: r.dir?,
             ttl_s: r.ttl_s,
-            freeze: true,
+            freeze: r.freeze == "on",
         })
     });
     Ok(found.collect())

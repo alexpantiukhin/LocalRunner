@@ -538,7 +538,7 @@ pub fn add_runners(doc: &mut Value, per: &[(String, Vec<RunnerInfo>)]) {
         let unmanaged: Vec<Value> = runners
             .iter()
             .filter(|r| super::read_cmd::is_unmanaged(r))
-            .filter_map(|r| r.unmanaged.as_ref().map(|u| json!({ "name": r.name, "state": u.state, "held_since": u.held_since, "hooks_seen_at": u.hooks_seen_at })))
+            .filter_map(|r| r.unmanaged.as_ref().map(|u| json!({ "name": r.name, "state": u.state, "held_since": u.held_since, "hooks_seen_at": u.hooks_seen_at, "freeze": u.freeze })))
             .collect();
         if !unmanaged.is_empty() {
             b["unmanaged"] = json!(unmanaged);

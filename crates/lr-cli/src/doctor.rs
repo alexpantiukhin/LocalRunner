@@ -2,6 +2,8 @@
 //! directories, tree containment (cgroup v2 on Linux), `policy.toml` and its ports, runners
 //! with their programs, and the reachability and certificate of every joined broker.
 
+use crate::actions_runner::helper::HelperFiles;
+use crate::actions_runner::{OsProcessTable, ProcessTable};
 use crate::build::{BROKER_FILE, KEY_FILE};
 use crate::commands::upgrade_copies::{self, Age};
 use crate::commands::upgrade_hooks::{from_db, hooks_root, HostServices, NodeServices};
@@ -15,7 +17,9 @@ use crate::unmanaged_hooks::{
 };
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
+use lr_exec::RunState;
 use lr_net::TlsDialer;
+use lr_proto::{FreezeState, UnmanagedState};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1110,16 +1114,95 @@ pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -
 
 /// Whether each unmanaged runner of the broker of this machine that may be frozen can be, and
 /// whether one is frozen while no slot is held.
-pub fn freeze_checks(_per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
-    Vec::new()
+pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+    let Some((_, infos)) = per.iter().find(|(broker, _)| broker == lr_hub::LOCAL_BROKER) else {
+        return Vec::new();
+    };
+    let states = || {
+        infos
+            .iter()
+            .filter(|r| crate::commands::read_cmd::is_unmanaged(r))
+            .filter_map(|r| r.unmanaged.as_ref().map(|u| (r, u)))
+    };
+    let held = states().any(|(_, u)| u.state == UnmanagedState::Held);
+    let on = "`localrunner unmanaged helper on`";
+    states()
+        .filter_map(|(r, u)| {
+            let (status, detail) = match u.freeze? {
+                FreezeState::NoHelper => (
+                    Status::Warn,
+                    format!("no helper can freeze this runner: none is connected to the broker, so it may take a job while another runner holds the slot; as the OS user the runner runs under: {on}"),
+                ),
+                FreezeState::NotFound => (
+                    Status::Warn,
+                    format!("no helper can freeze this runner: its Runner.Listener is not among the processes a helper may stop. Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
+                ),
+                FreezeState::Frozen if !held => (
+                    Status::Warn,
+                    format!("it is frozen although no slot is held: check again in a few seconds, then let it run with {on}, which starts the helper again"),
+                ),
+                FreezeState::LeftFrozen => (
+                    Status::Warn,
+                    format!("it may still be frozen, and then it takes no jobs: its helper went away without letting it run; as the OS user the runner runs under: {on}"),
+                ),
+                FreezeState::Frozen => (
+                    Status::Ok,
+                    "frozen while another runner holds the slot".to_string(),
+                ),
+                FreezeState::Ready => (
+                    Status::Ok,
+                    "frozen when another runner takes the slot".to_string(),
+                ),
+                FreezeState::Container => (
+                    Status::Ok,
+                    "not freezable: it runs in a container".to_string(),
+                ),
+                FreezeState::Off => (Status::Ok, "off (--no-freeze)".to_string()),
+                FreezeState::NoDirectory | FreezeState::Unknown => return None,
+            };
+            Some(check(format!("freezing of runner {}", r.name), status, detail))
+        })
+        .collect()
 }
 
 /// The listeners a helper that does not run any more left frozen, from its record.
 pub fn left_frozen_checks(
-    _files: &crate::actions_runner::helper::HelperFiles,
-    _table: &dyn crate::actions_runner::ProcessTable,
+    files: &HelperFiles,
+    table: &dyn ProcessTable,
 ) -> Vec<Check> {
-    Vec::new()
+    if files.runs() {
+        return Vec::new();
+    }
+    let on = "`localrunner unmanaged helper on`";
+    let left = match crate::actions_runner::record::read(&files.record()) {
+        Ok(left) => left,
+        Err(e) => {
+            return vec![check(
+                "freezing of runners",
+                Status::Warn,
+                format!("the record of the frozen listeners cannot be read, a runner may be left frozen: {e}; {on} says why it is not freezing"),
+            )]
+        }
+    };
+    left.into_iter()
+        .filter(|f| {
+            matches!(
+                table.state(f.pid, f.start),
+                RunState::Suspended | RunState::Unknown
+            )
+        })
+        .map(|f| {
+            check(
+                format!("freezing of runner {}", f.runner),
+                Status::Warn,
+                format!(
+                    "its listener (pid {}) is left frozen since {} and no helper runs to let it go, so it takes no jobs: run {on}, or `localrunner unmanaged helper off` to let it go without a helper",
+                    f.pid,
+                    crate::commands::timefmt::format_time(f.since)
+                ),
+            )
+        })
+        .collect()
 }
 
 /// [`unmanaged_checks`] over the runners of every broker in `per`: the hook files and the hook
@@ -1682,6 +1765,7 @@ pub async fn runner_listing_checks(
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
     let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
     out.extend(unmanaged_checks_in(&per, &HostHookFacts { flags }));
+    out.extend(freeze_checks(&per));
     out
 }
 
@@ -1701,6 +1785,10 @@ pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     autostart(layout, &mut out);
     brokers(layout, &mut out).await;
     runner_versions(layout, elevated, &mut out).await;
+    out.extend(left_frozen_checks(
+        &HelperFiles::of(layout),
+        &OsProcessTable,
+    ));
     out.extend(crate::link_report::checks(layout).await);
     for line in crate::config_drift::lines(layout).await {
         out.push(check(

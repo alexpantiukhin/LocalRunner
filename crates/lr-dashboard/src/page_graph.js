@@ -67,7 +67,7 @@ function graphRunner(r, reachable) {
     caps_os: caps.os || null,
     zone: r.zone || null,
     kind: r.kind || null,
-    unmanaged: r.kind === "unmanaged" && r.unmanaged ? { state: r.unmanaged.state, seen: !!r.unmanaged.hooks_seen_at } : null,
+    unmanaged: r.kind === "unmanaged" && r.unmanaged ? { state: r.unmanaged.state, seen: !!r.unmanaged.hooks_seen_at, frozen: r.unmanaged.freeze === "frozen" || r.unmanaged.freeze === "left_frozen" } : null,
     longOffline: reachable && graphLongOffline(r)
   };
 }

@@ -5,7 +5,7 @@ use super::freezer::{Event, Freezer, Round};
 use crate::broker_local::BrokerLink;
 use lr_abstractions::Clock;
 use lr_proto::{
-    BrokerToHub, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE,
+    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE,
 };
 use std::future::Future;
 use std::time::Duration;
@@ -36,7 +36,8 @@ pub enum Ended {
 /// Asks the broker behind `link` for its set and applies every change of it to `freezer` until
 /// `stop`, telling `report` what was done. Listeners are frozen one by one, and a newer set of the
 /// broker comes before the rest of an older one. However it ends, every listener is let go before it
-/// returns; one that could not be is still in [`Freezer::held`].
+/// returns; one that could not be is still in [`Freezer::held`]. The broker is told which listeners
+/// can be frozen and which are, on every change.
 pub async fn watch(
     clock: &dyn Clock,
     link: &mut BrokerLink,
@@ -44,9 +45,32 @@ pub async fn watch(
     report: &mut (dyn FnMut(Event) + Send),
     stop: impl Future<Output = ()>,
 ) -> Ended {
-    let ended = follow(clock, link, freezer, report, stop).await;
+    let mut told = Told::default();
+    let ended = follow(clock, link, freezer, report, stop, &mut told).await;
     freezer.resume_all().into_iter().for_each(report);
+    if ended == Ended::Stopped {
+        let _ = told.tell(link, freezer).await;
+    }
     ended
+}
+
+/// What the broker was told about the listeners that can be frozen.
+#[derive(Default)]
+struct Told {
+    freezable: Vec<PausedRunner>,
+    last: Option<Vec<Freezable>>,
+}
+
+impl Told {
+    async fn tell(&mut self, link: &mut BrokerLink, freezer: &Freezer) -> Result<(), String> {
+        let runners = freezer.coverage(&self.freezable);
+        if self.last.as_ref() == Some(&runners) {
+            return Ok(());
+        }
+        self.last = Some(runners.clone());
+        link.send(&HubToBroker::Freezing(Freezing { runners }))
+            .await
+    }
 }
 
 async fn follow(
@@ -55,6 +79,7 @@ async fn follow(
     freezer: &mut Freezer,
     report: &mut (dyn FnMut(Event) + Send),
     stop: impl Future<Output = ()>,
+    told: &mut Told,
 ) -> Ended {
     if let Err(e) = link.send(&HubToBroker::WatchPaused).await {
         return Ended::Lost(e);
@@ -74,6 +99,7 @@ async fn follow(
             message = link.recv() => {
                 match message {
                     Ok(BrokerToHub::Paused(set)) => {
+                        told.freezable = set.freezable;
                         paused = Some(set.runners);
                         round = Some(Round::default());
                     }
@@ -83,7 +109,7 @@ async fn follow(
                 }
                 silent = clock.now().plus_secs(SILENCE_S);
             }
-            _ = clock.sleep_until(rescan), if looking && round.is_none() => {
+            _ = clock.sleep_until(rescan), if (looking || !told.freezable.is_empty()) && round.is_none() => {
                 round = Some(Round::default());
             }
             _ = clock.sleep_until(beat) => {
@@ -102,7 +128,12 @@ async fn follow(
                     Some(events) => events.into_iter().for_each(&mut *report),
                     None => {
                         round = None;
-                        rescan = clock.now().plus_secs(RESCAN.as_secs());
+                        if let Err(e) = told.tell(link, freezer).await {
+                            return Ended::Lost(e);
+                        }
+                        let idle = set.is_empty() && freezer.held().is_empty();
+                        let pause = if idle { IDLE_RESCAN } else { RESCAN };
+                        rescan = clock.now().plus_secs(pause.as_secs());
                     }
                 }
             }

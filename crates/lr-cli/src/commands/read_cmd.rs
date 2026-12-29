@@ -14,7 +14,7 @@ use crate::runner_rows::{programs_text, runner_jobs, runner_rows, RunnerJob};
 use lr_abstractions::ceiling_rule;
 use lr_core::JobId;
 use lr_proto::{
-    CardTone, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo, RunnerKind,
+    CardTone, FreezeState, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo, RunnerKind,
     RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
     UnmanagedState, WaitDetail, WaitParts,
 };
@@ -561,12 +561,20 @@ pub(crate) fn is_unmanaged(r: &RunnerInfo) -> bool {
     r.kind == Some(RunnerKind::Unmanaged)
 }
 
-/// The state word of an unmanaged runner: what it does with the slot of the pool, or `unknown`
+/// The state word of an unmanaged runner: what it does with the slot of the pool, `frozen` while it is
+/// kept from taking a job, or `unknown`
 /// while no hook of it has reached the broker.
 pub(crate) fn unmanaged_state_text(u: &UnmanagedInfo) -> &'static str {
     match u.state {
         UnmanagedState::Held => "holds the pool",
         UnmanagedState::Waiting => "waiting",
+        _ if matches!(
+            u.freeze,
+            Some(FreezeState::Frozen | FreezeState::LeftFrozen)
+        ) =>
+        {
+            "frozen"
+        }
         UnmanagedState::Idle if u.hooks_seen_at.is_some() => "idle",
         UnmanagedState::Idle | UnmanagedState::Unknown => "unknown",
     }
@@ -574,7 +582,8 @@ pub(crate) fn unmanaged_state_text(u: &UnmanagedInfo) -> &'static str {
 
 pub(crate) fn unmanaged_tone(u: &UnmanagedInfo) -> Tone {
     match unmanaged_state_text(u) {
-        "unknown" => Tone::Warn,
+        "frozen" if u.freeze == Some(FreezeState::Frozen) => Tone::Plain,
+        "unknown" | "frozen" => Tone::Warn,
         "holds the pool" => Tone::Plain,
         _ => Tone::Ok,
     }

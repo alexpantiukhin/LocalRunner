@@ -117,7 +117,9 @@ async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
         .unwrap();
     let broker = Broker { listener };
     let mut h = Helper::start(&m, files(&m), Some(layout));
-    let conn = broker.accept().await;
+    let conn = tokio::time::timeout(HANG, broker.accept())
+        .await
+        .expect("the helper connects");
     conn.paused(std::slice::from_ref(&a)).await;
     h.says("listener 11 is frozen").await;
     conn.0.close().await;
@@ -125,7 +127,9 @@ async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
     h.says("the broker is gone").await;
     m.clock.wait_for_sleepers(2).await;
     m.clock.advance(RETRY);
-    let conn = broker.accept().await;
+    let conn = tokio::time::timeout(HANG, broker.accept())
+        .await
+        .expect("the helper connects again");
     conn.paused(&[a]).await;
     h.says("listener 11 is frozen").await;
     assert_eq!(h.ends().await, Ok(true));
@@ -456,15 +460,21 @@ async fn unmanaged(
         None,
         None,
     );
+    let first = Mutex::new(None);
     let broker = async {
-        let first = answer(&listener, done).await;
+        let asked = answer(&listener, done).await;
+        *first.lock().unwrap() = Some(asked);
         let listed = answer(&listener, list).await;
         assert!(matches!(listed, HubToBroker::Read(_)), "{listed:?}");
-        first
+        std::future::pending::<()>().await
     };
-    tokio::time::timeout(HANG, async { tokio::join!(cmd, broker) })
-        .await
-        .unwrap()
+    let out = tokio::select! {
+        out = cmd => out,
+        _ = broker => unreachable!(),
+        _ = tokio::time::sleep(HANG) => panic!("the command never ended"),
+    };
+    let asked = first.lock().unwrap().take();
+    (out, asked.expect("a request to the broker"))
 }
 
 fn freeze_of(msg: &HubToBroker) -> Option<FreezeMode> {

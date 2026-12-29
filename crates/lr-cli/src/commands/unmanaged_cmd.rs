@@ -1,9 +1,9 @@
 //! `unmanaged add` and `unmanaged remove`: register a GitHub Actions runner the broker does not
 //! start, and write or take back the hook files and `.env` lines that tie it to the broker.
 
-use crate::actions_runner::helper_control::HelperHost;
+use crate::actions_runner::helper_control::{on_command, other_user_line, HelperHost, OsHelper};
 use crate::broker_local::{self, BrokerLink};
-use crate::commands::args::{UnmanagedAction, UnmanagedKindArg};
+use crate::commands::args::{HelperAction, UnmanagedAction, UnmanagedKindArg};
 use crate::commands::slot_cmd::REPLY_WAIT;
 use crate::os_service::Os;
 use crate::paths::Layout;
@@ -12,8 +12,8 @@ use crate::unmanaged_hooks::{
     HookFiles, HookFlags, HooksRemoval, JOB_COMPLETED_VAR, JOB_STARTED_VAR,
 };
 use lr_proto::{
-    BrokerToHub, HubToBroker, UnmanagedAdd, UnmanagedDone, UnmanagedKind, UnmanagedLabel,
-    UnmanagedRemove,
+    BrokerToHub, FreezeMode, FreezeState, HubToBroker, ReadReply, ReadRequest, RunnerInfo,
+    UnmanagedAdd, UnmanagedDone, UnmanagedKind, UnmanagedLabel, UnmanagedRemove,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -92,8 +92,9 @@ pub async fn run(
     config_flag: Option<PathBuf>,
 ) -> i32 {
     match std::env::current_exe() {
-        Ok(exe) => run_with(
+        Ok(exe) => run_for(
             layout,
+            &OsHelper,
             &exe,
             Os::current(),
             action,
@@ -109,7 +110,7 @@ pub async fn run(
 }
 
 /// [`run`] with the binary, the OS, the environment state directory and the default root named:
-/// the one place where the parsed arguments of `unmanaged add` (`--max-wait` among them) become
+/// it sets no helper up. The one place where the parsed arguments of `unmanaged add` (`--max-wait` among them) become
 /// the flags of the hook scripts.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_with(
@@ -139,6 +140,9 @@ pub async fn run_with(
 struct NoHost;
 
 impl HelperHost for NoHost {
+    fn manages(&self) -> bool {
+        false
+    }
     fn in_container(&self) -> bool {
         false
     }
@@ -157,7 +161,7 @@ impl HelperHost for NoHost {
 #[allow(clippy::too_many_arguments)]
 pub async fn run_for(
     layout: &Layout,
-    _host: &dyn HelperHost,
+    host: &dyn HelperHost,
     exe: &Path,
     os: Os,
     action: UnmanagedAction,
@@ -174,13 +178,20 @@ pub async fn run_for(
             ttl,
             max_wait,
             label,
-            ..
+            freeze,
+            no_freeze,
         } => {
+            let freeze = match (host.in_container(), freeze, no_freeze) {
+                (true, ..) => Some(FreezeMode::Container),
+                (_, true, _) => Some(FreezeMode::On),
+                (_, _, true) => Some(FreezeMode::Off),
+                _ => None,
+            };
             let flags = HookFlags {
                 max_wait,
                 ..HookFlags::resolved(layout, state_flag, config_flag, env_state, default_root)
             };
-            add_labelled(
+            let mut out = add_registration(
                 layout,
                 exe,
                 os,
@@ -190,13 +201,133 @@ pub async fn run_for(
                 ttl,
                 &flags,
                 label.as_deref(),
+                freeze,
             )
-            .await
+            .await;
+            if out.code != 0 {
+                return out;
+            }
+            match freeze {
+                Some(FreezeMode::Container) => out.stdout.push(format!(
+                    "{name} runs in a container, where no helper can freeze it: it may take a job from GitHub while another runner holds the slot, and the job then waits in its hook"
+                )),
+                Some(FreezeMode::Off) => out.stdout.push(format!(
+                    "{name} is never frozen (--no-freeze): it may take a job from GitHub while another runner holds the slot, and the job then waits in its hook"
+                )),
+                _ => {}
+            }
+            settle_helper(layout, host, exe, Some(&name), &mut out).await;
+            out
         }
         UnmanagedAction::Label { name, label } => label_with(layout, &name, label).await,
-        UnmanagedAction::Helper { .. } => Reported::fail("not implemented"),
+        UnmanagedAction::Helper { action } => helper(layout, host, exe, action).await,
         UnmanagedAction::Registrations => registrations(layout),
-        UnmanagedAction::Remove { name } => remove_with(layout, os, &name).await,
+        UnmanagedAction::Remove { name } => {
+            let mut out = remove_with(layout, os, &name).await;
+            settle_helper(layout, host, exe, None, &mut out).await;
+            out
+        }
+    }
+}
+
+async fn helper(
+    layout: &Layout,
+    host: &dyn HelperHost,
+    exe: &Path,
+    action: HelperAction,
+) -> Reported {
+    let done = match action {
+        HelperAction::On if host.in_container() => Err(
+            "a helper in a container cannot freeze runners; run it on the machine itself, as the OS user of the runners".into(),
+        ),
+        HelperAction::On => host.turn_on(layout, exe).map(|lines| match lines.is_empty() {
+            true => vec!["the helper runs already".to_string()],
+            false => lines,
+        }),
+        HelperAction::Off => host.turn_off(layout).map(|lines| match lines.is_empty() {
+            true => vec!["no helper is set up for this OS user".to_string()],
+            false => lines,
+        }),
+        HelperAction::Run { background } => {
+            return match crate::actions_runner::helper::run(layout, background).await {
+                Ok(code) => Reported {
+                    code,
+                    ..Reported::default()
+                },
+                Err(e) => Reported::fail(e),
+            }
+        }
+    };
+    match done {
+        Ok(stdout) => Reported {
+            stdout,
+            ..Reported::default()
+        },
+        Err(e) => Reported::fail(e),
+    }
+}
+
+async fn registered(layout: &Layout) -> Result<Vec<RunnerInfo>, String> {
+    let mut link = broker_local::open(layout).await?;
+    let reply = link.read(ReadRequest::Runners).await;
+    link.close().await;
+    match reply? {
+        ReadReply::Runners { runners, .. } => Ok(runners),
+        other => Err(format!("the broker answered with {other:?}")),
+    }
+}
+
+/// Sets the helper up when this OS user has a registered runner to freeze, else removes it. A
+/// failure is a warning: the registration itself stands. `added` is the runner just registered.
+async fn settle_helper(
+    layout: &Layout,
+    host: &dyn HelperHost,
+    exe: &Path,
+    added: Option<&str>,
+    out: &mut Reported,
+) {
+    if !host.manages() || host.in_container() {
+        return;
+    }
+    let warning = |e: String| {
+        format!(
+            "warning: idle runners are not frozen while another one holds the slot: {e}; to set the helper up run: {}",
+            on_command(exe)
+        )
+    };
+    let runners = match registered(layout).await {
+        Ok(runners) => runners,
+        Err(e) if added.is_some() => return out.stderr.push(warning(e)),
+        Err(_) => return,
+    };
+    let mut other = None;
+    let mut mine = false;
+    for r in &runners {
+        let Some(u) = r.unmanaged.as_ref() else {
+            continue;
+        };
+        let never = matches!(u.freeze, Some(FreezeState::Off | FreezeState::Container));
+        let Some(dir) = u.dir.as_deref().filter(|_| !never) else {
+            continue;
+        };
+        match host.other_user(Path::new(dir)) {
+            None => mine = true,
+            Some(user) if added == Some(r.name.as_str()) => other = Some((&r.name, user)),
+            Some(_) => {}
+        }
+    }
+    let done = match (mine, added.is_some()) {
+        (true, true) => host.turn_on(layout, exe),
+        (true, false) => return,
+        (false, _) => host.turn_off(layout),
+    };
+    match done {
+        Ok(lines) => out.stdout.extend(lines),
+        Err(e) => out.stderr.push(warning(e)),
+    }
+    if let Some((name, user)) = other {
+        out.stderr
+            .push(format!("warning: {}", other_user_line(name, &user)));
     }
 }
 
@@ -258,6 +389,22 @@ pub async fn add_labelled(
     flags: &HookFlags,
     label: Option<&str>,
 ) -> Reported {
+    add_registration(layout, exe, os, name, kind, dir, ttl, flags, label, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_registration(
+    layout: &Layout,
+    exe: &Path,
+    os: Os,
+    name: &str,
+    kind: UnmanagedKindArg,
+    dir: Option<&Path>,
+    ttl: Duration,
+    flags: &HookFlags,
+    label: Option<&str>,
+    freeze: Option<FreezeMode>,
+) -> Reported {
     let UnmanagedKindArg::Actions = kind;
     let flags = match (
         flags.state_dir.as_deref().map(absolute).transpose(),
@@ -296,7 +443,7 @@ pub async fn add_labelled(
         dir: Some(dir.display().to_string()),
         ttl_s: ttl.as_secs(),
         label: label.map(str::to_string),
-        freeze: None,
+        freeze,
     });
     let done = match ask(layout, request).await {
         Ok(done) => done,
@@ -326,8 +473,13 @@ pub async fn add_labelled(
             let label_flag = label
                 .map(|l| format!(" --label {}", quote(os, l)))
                 .unwrap_or_default();
+            let freeze_flag = match freeze {
+                Some(FreezeMode::Off) => " --no-freeze",
+                Some(FreezeMode::On) => " --freeze",
+                _ => "",
+            };
             let retry = format!(
-                "localrunner{} unmanaged add {name} --dir {}{ttl_flag}{wait_flag}{label_flag}",
+                "localrunner{} unmanaged add {name} --dir {}{ttl_flag}{wait_flag}{label_flag}{freeze_flag}",
                 flags.quoted(os),
                 quote(os, &dir.display().to_string())
             );
