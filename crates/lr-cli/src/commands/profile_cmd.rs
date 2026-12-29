@@ -362,9 +362,11 @@ pub async fn hub_fits(
 }
 
 /// Which hub values `profile check` takes.
-struct HubValues {
-    project: Option<String>,
-    repo_only: bool,
+pub struct HubValues {
+    /// The project named with `--project`.
+    pub project: Option<String>,
+    /// Whether the hub values are left out.
+    pub repo_only: bool,
 }
 
 /// The project a command works with and the folder of its profiles, unknown for a project
