@@ -1,3 +1,5 @@
+# Linux/macOS profiles: mem_mb <= 8192; rust-test orders --mem <= 8g.
+
 [profile.rust-unit]
 zones     = ["local", "shared", "lan", "remote"]
 command   = "python .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast -j 3"
