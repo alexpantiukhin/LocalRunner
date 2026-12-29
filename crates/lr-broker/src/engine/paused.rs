@@ -5,7 +5,7 @@
 use super::conn::ConnId;
 use super::slot::kind_of;
 use super::Engine;
-use lr_proto::{BrokerToHub, PausedRunner, PausedRunners};
+use lr_proto::{BrokerToHub, Freezing, PausedRunner, PausedRunners};
 
 impl Engine {
     fn paused_runners(&self) -> Vec<PausedRunner> {
@@ -29,8 +29,11 @@ impl Engine {
     pub(crate) fn watch_paused(&mut self, conn: ConnId) {
         let runners = self.paused_runners();
         self.pause_watchers.insert(conn, runners.clone());
-        self.send(conn, &BrokerToHub::Paused(PausedRunners { runners }));
+        self.send(conn, &BrokerToHub::Paused(PausedRunners { runners, freezable: Vec::new() }));
     }
+
+    /// Takes what the client of `conn` says it can freeze.
+    pub(crate) fn freezing(&mut self, _conn: ConnId, _report: Freezing) {}
 
     /// Tells the watchers whose set is no longer the one they were told.
     pub(crate) fn tell_paused(&mut self) {
@@ -47,7 +50,7 @@ impl Engine {
         for conn in behind {
             self.pause_watchers.insert(conn, runners.clone());
             let runners = runners.clone();
-            self.send(conn, &BrokerToHub::Paused(PausedRunners { runners }));
+            self.send(conn, &BrokerToHub::Paused(PausedRunners { runners, freezable: Vec::new() }));
         }
     }
 }

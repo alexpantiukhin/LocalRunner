@@ -246,6 +246,7 @@ impl Engine {
             | HubToBroker::UnmanagedRemove(_)
             | HubToBroker::UnmanagedLabel(_)
             | HubToBroker::WatchPaused
+            | HubToBroker::Freezing(_)
                 if client.machine.is_some() =>
             {
                 self.error(
@@ -259,7 +260,8 @@ impl Engine {
             | HubToBroker::UnmanagedAdd(_)
             | HubToBroker::UnmanagedRemove(_)
             | HubToBroker::UnmanagedLabel(_)
-            | HubToBroker::WatchPaused) => self.slot_message(conn, m).await,
+            | HubToBroker::WatchPaused
+            | HubToBroker::Freezing(_)) => self.slot_message(conn, m).await,
             HubToBroker::Error(_) => {}
         }
     }
@@ -299,7 +301,8 @@ impl Engine {
             | HubToBroker::UnmanagedAdd(_)
             | HubToBroker::UnmanagedRemove(_)
             | HubToBroker::UnmanagedLabel(_)
-            | HubToBroker::WatchPaused) => self.slot_message(conn, m).await,
+            | HubToBroker::WatchPaused
+            | HubToBroker::Freezing(_)) => self.slot_message(conn, m).await,
             _ => self.error(
                 conn,
                 ProtocolErrorCode::Unauthorized,
@@ -311,6 +314,7 @@ impl Engine {
     async fn slot_message(&mut self, conn: ConnId, msg: HubToBroker) {
         match msg {
             HubToBroker::WatchPaused => self.watch_paused(conn),
+            HubToBroker::Freezing(report) => self.freezing(conn, report),
             HubToBroker::SlotAcquire(s) => self.slot_acquire(conn, s).await,
             HubToBroker::SlotRelease(s) => self.slot_release(conn, &s.name, s.job.as_deref()).await,
             HubToBroker::UnmanagedAdd(a) => {

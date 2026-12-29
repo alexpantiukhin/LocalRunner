@@ -239,6 +239,7 @@ async fn database_with_an_unmanaged_runner(root: &Path, name: &str, dir: &Path) 
         last_hook_at: None,
         last_hook: None,
         label: None,
+        freeze: "on".into(),
     };
     store.put_unmanaged(row).await.unwrap();
 }

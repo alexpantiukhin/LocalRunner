@@ -879,6 +879,47 @@ pub enum UnmanagedState {
     Unknown,
 }
 
+/// Whether an unmanaged runner may be frozen, as its registration says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreezeMode {
+    /// It may.
+    On,
+    /// Its owner switched it off.
+    Off,
+    /// It runs in a container, where nothing outside can freeze it.
+    Container,
+    /// A mode this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How an unmanaged runner is kept from taking new work while another one holds the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreezeState {
+    /// It is not: its owner switched it off.
+    Off,
+    /// It is not: it runs in a container.
+    Container,
+    /// It is not: its registration names no directory to recognize it by.
+    NoDirectory,
+    /// It is not: no client that freezes runners is connected.
+    NoHelper,
+    /// It is not: the connected clients do not find the runner among the processes of their user.
+    NotFound,
+    /// It will be frozen when it must not take new work.
+    Ready,
+    /// It is frozen now.
+    Frozen,
+    /// It was frozen when the client that froze it went away, and nobody has said since that it
+    /// runs again.
+    LeftFrozen,
+    /// A state this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What the broker knows about an unmanaged runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnmanagedInfo {
@@ -899,6 +940,9 @@ pub struct UnmanagedInfo {
     /// Client label its slots are planned with, when the registration sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// How it is kept from taking new work; absent from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<FreezeState>,
 }
 
 /// Seconds of silence after which an offline runner counts as long offline and is left out of

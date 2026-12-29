@@ -364,6 +364,7 @@ impl Engine {
             last_hook_at,
             last_hook,
             label: req.label.or_else(|| old.and_then(|o| o.label.clone())),
+            freeze: "on".into(),
         };
         let keep_slot = self.held_slot(&name).is_some();
         self.store
@@ -1235,6 +1236,7 @@ impl Engine {
                         hooks_seen_at: row.last_hook_at,
                         last_hook: row.last_hook.clone(),
                         label: row.label.clone(),
+                        freeze: None,
                     }),
                 }
             })

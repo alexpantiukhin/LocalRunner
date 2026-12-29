@@ -3277,6 +3277,7 @@ async fn registrations_are_read_from_the_database_and_an_unreadable_one_is_an_er
         last_hook_at: None,
         last_hook: None,
         label: None,
+        freeze: "on".into(),
     };
     store.put_unmanaged(row).await.unwrap();
     drop(store);

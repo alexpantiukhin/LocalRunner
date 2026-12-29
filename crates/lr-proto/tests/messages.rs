@@ -504,6 +504,7 @@ fn slot_and_unmanaged_messages_round_trip() {
                     | HubToBroker::UnmanagedRemove(_)
                     | HubToBroker::UnmanagedLabel(_)
                     | HubToBroker::WatchPaused
+                    | HubToBroker::Freezing(_)
             )
         })
         .collect();
@@ -535,6 +536,7 @@ fn slot_and_unmanaged_messages_round_trip() {
             "unmanaged_remove",
             "unmanaged_label",
             "watch_paused",
+            "freezing",
             "slot_granted",
             "slot_denied",
             "slot_waiting",
@@ -579,4 +581,29 @@ fn an_unmanaged_done_without_a_directory_leaves_the_field_out_and_reads_an_old_o
     let old = json!({"type": "unmanaged_done", "name": "ci", "warnings": []});
     let back: BrokerToHub = decode(old.to_string().as_bytes()).unwrap();
     assert_eq!(back, BrokerToHub::UnmanagedDone(done));
+}
+
+#[test]
+fn the_freeze_fields_are_left_out_when_unset_and_an_unknown_mode_or_state_is_read() {
+    let paused = BrokerToHub::Paused(PausedRunners::default());
+    let v = serde_json::to_value(&paused).unwrap();
+    assert!(v.get("freezable").is_none(), "{v}");
+    let old = json!({"type": "paused", "runners": []});
+    assert_eq!(
+        decode::<BrokerToHub>(old.to_string().as_bytes()).unwrap(),
+        paused
+    );
+    let add = json!({"type": "unmanaged_add", "name": "ci", "kind": "actions", "dir": null, "ttl_s": 60});
+    let HubToBroker::UnmanagedAdd(add) = decode(add.to_string().as_bytes()).unwrap() else {
+        panic!("not an add");
+    };
+    assert_eq!(add.freeze, None);
+    assert_eq!(
+        serde_json::from_value::<FreezeMode>(json!("thaw")).unwrap(),
+        FreezeMode::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<FreezeState>(json!("thawing")).unwrap(),
+        FreezeState::Unknown
+    );
 }

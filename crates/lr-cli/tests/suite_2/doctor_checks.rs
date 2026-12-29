@@ -1022,6 +1022,7 @@ mod unmanaged_doctor {
                 hooks_seen_at: seen.map(Timestamp),
                 last_hook: None,
                 label: None,
+                freeze: None,
             }),
         }
     }
@@ -1054,6 +1055,7 @@ mod unmanaged_doctor {
             last_hook_at: None,
             last_hook: None,
             label: None,
+            freeze: "on".into(),
         };
         store.put_unmanaged(row).await.unwrap();
         drop(store);
@@ -1506,6 +1508,7 @@ mod unmanaged_doctor {
                     last_hook_at: None,
                     last_hook: None,
                     label: None,
+                    freeze: "on".into(),
                 })
                 .await
                 .unwrap();

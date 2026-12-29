@@ -617,7 +617,8 @@ fn a_version_9_file_gets_the_table_of_unmanaged_runners() {
             "registered_at",
             "last_hook_at",
             "last_hook",
-            "label"
+            "label",
+            "freeze"
         ]
     );
     assert!(path.with_file_name("broker.db.bak-9").is_file());
@@ -726,9 +727,32 @@ async fn a_version_13_file_gets_the_program_versions_column_of_its_runners() {
     .unwrap();
     drop(conn);
     let store = SqliteBrokerStore::open(&path).unwrap();
-    assert_eq!(version_of(&path), 14);
+    assert_eq!(version_of(&path), schema::BROKER.version);
     let runners = store.runners().await.unwrap();
     assert_eq!(runners[0].name, "r1");
     assert!(runners[0].program_versions.is_empty());
     assert!(path.with_file_name("broker.db.bak-13").is_file());
+}
+
+#[tokio::test]
+async fn a_version_14_file_gets_the_freeze_column_and_its_runners_may_be_frozen() {
+    use lr_abstractions::BrokerStore;
+    let d = common::dir();
+    let path = d.path().join("broker.db");
+    SqliteBrokerStore::open(&path).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE unmanaged DROP COLUMN freeze;
+         INSERT INTO unmanaged (name, kind, dir, ttl_s, registered_at) VALUES ('ci', 'actions', NULL, 60, 1);
+         PRAGMA user_version = 14;",
+    )
+    .unwrap();
+    drop(conn);
+    let fresh = d.path().join("fresh.db");
+    SqliteBrokerStore::open(&fresh).unwrap();
+    let store = SqliteBrokerStore::open(&path).unwrap();
+    assert_eq!(columns(&path), columns(&fresh));
+    assert_eq!(version_of(&path), schema::BROKER.version);
+    assert_eq!(store.unmanaged().await.unwrap()[0].freeze, "on");
+    assert!(path.with_file_name("broker.db.bak-14").is_file());
 }

@@ -10,6 +10,7 @@ use std::time::Duration;
 const CAROL_CI: &str = "[[local_user]]\nname = \"carol\"\nlabel = \"ci\"\n";
 const CI_FIRST: &str =
     "[[rule]]\nname = \"ci-first\"\nwhen = { client_label = \"ci\" }\npriority = 50\n";
+const LEFT_FROZEN: &str = "a client that froze runners went away before it let them go";
 const DROPPED: &str = "a waiting slot is dropped: its connection closed";
 
 fn add_kind(name: &str, kind: UnmanagedKind, ttl_s: u64) -> HubToBroker {
@@ -19,6 +20,7 @@ fn add_kind(name: &str, kind: UnmanagedKind, ttl_s: u64) -> HubToBroker {
         dir: Some("/opt/actions-runner".into()),
         ttl_s,
         label: None,
+        freeze: None,
     })
 }
 
@@ -2029,6 +2031,7 @@ async fn re_adding_with_another_directory_is_refused_and_the_same_one_keeps_the_
         dir: Some("/opt/other-runner".into()),
         ttl_s: 3600,
         label: None,
+        freeze: None,
     });
     let e = refused(&mut hook, &other).await;
     assert_eq!(e.code, ProtocolErrorCode::NameTaken);
@@ -2306,6 +2309,7 @@ async fn while_a_slot_is_held_the_runners_that_neither_hold_nor_wait_are_paused(
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
@@ -2401,5 +2405,185 @@ async fn the_paused_runners_are_told_to_local_clients_only() {
     assert_eq!(paused(&mut hub).await, of(&[]));
     let mut far = h.member_hub("laptop", "agent", "10.0.0.20").await;
     let e = refused(&mut far, &HubToBroker::WatchPaused).await;
+    assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
+}
+
+async fn added_with(c: &mut Conn, name: &str, freeze: Option<FreezeMode>) {
+    let mut msg = add(name, 3600);
+    if let HubToBroker::UnmanagedAdd(a) = &mut msg {
+        a.freeze = freeze;
+    }
+    c.send(&msg).await;
+    assert!(matches!(c.hub().await, BrokerToHub::UnmanagedDone(_)));
+}
+
+async fn freezable(c: &mut Conn) -> Vec<String> {
+    match c.hub().await {
+        BrokerToHub::Paused(set) => set.freezable.into_iter().map(|r| r.name).collect(),
+        other => panic!("expected paused, got {other:?}"),
+    }
+}
+
+async fn reports(c: &mut Conn, runners: &[(&str, bool)]) {
+    c.send(&HubToBroker::Freezing(Freezing {
+        runners: runners
+            .iter()
+            .map(|(name, frozen)| Freezable {
+                name: name.to_string(),
+                frozen: *frozen,
+            })
+            .collect(),
+    }))
+    .await;
+    listing(c).await;
+}
+
+async fn freeze_of(c: &mut Conn, name: &str) -> FreezeState {
+    let info = unmanaged_of(c, name).await.expect("registered").1;
+    info.freeze.expect("this broker says it")
+}
+
+#[tokio::test]
+async fn a_runner_that_may_not_be_frozen_is_neither_paused_nor_freezable() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 3600).await;
+    added_with(&mut hook, "b", Some(FreezeMode::Off)).await;
+    added_with(&mut hook, "c", Some(FreezeMode::Container)).await;
+    added_with(&mut hook, "d", Some(FreezeMode::On)).await;
+    hook.send(&acquire("a")).await;
+    granted(&mut hook).await;
+    let mut w = watcher(&h).await;
+    assert_eq!(paused(&mut w).await, of(&["d"]));
+    added_with(&mut hook, "b", None).await;
+    added_with(&mut hook, "b", Some(FreezeMode::On)).await;
+    assert_eq!(paused(&mut w).await, of(&["b", "d"]));
+    let mut again = watcher(&h).await;
+    assert_eq!(freezable(&mut again).await, ["a", "b", "d"]);
+    let h = h.restart().await;
+    let mut w = watcher(&h).await;
+    assert_eq!(freezable(&mut w).await, ["a", "b", "d"]);
+}
+
+#[tokio::test]
+async fn the_freezable_runners_are_told_while_no_slot_is_held() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    let mut w = watcher(&h).await;
+    assert!(freezable(&mut w).await.is_empty());
+    added(&mut hook, "a", 3600).await;
+    assert_eq!(freezable(&mut w).await, ["a"]);
+    hook.send(&remove("a")).await;
+    assert!(freezable(&mut w).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_listing_says_how_each_runner_is_kept_from_taking_work() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    for name in ["a", "b"] {
+        added(&mut hook, name, 3600).await;
+    }
+    added_with(&mut hook, "off", Some(FreezeMode::Off)).await;
+    added_with(&mut hook, "docker", Some(FreezeMode::Container)).await;
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "nowhere".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::NoHelper);
+    assert_eq!(freeze_of(&mut hook, "off").await, FreezeState::Off);
+    assert_eq!(
+        freeze_of(&mut hook, "docker").await,
+        FreezeState::Container
+    );
+    assert_eq!(
+        freeze_of(&mut hook, "nowhere").await,
+        FreezeState::NoDirectory
+    );
+    let mut w = watcher(&h).await;
+    freezable(&mut w).await;
+    assert_eq!(
+        freeze_of(&mut hook, "a").await,
+        FreezeState::NoHelper,
+        "a client that only watches freezes nobody"
+    );
+    reports(&mut w, &[("a", false)]).await;
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::Ready);
+    assert_eq!(freeze_of(&mut hook, "b").await, FreezeState::NotFound);
+    reports(&mut w, &[("a", true)]).await;
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::Frozen);
+    reports(&mut w, &[("a", false)]).await;
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::Ready);
+}
+
+#[tokio::test]
+async fn a_runner_frozen_when_its_client_went_away_is_left_frozen_until_someone_says_it_runs() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    for name in ["a", "b", "c"] {
+        added(&mut hook, name, 3600).await;
+    }
+    let mut w = watcher(&h).await;
+    freezable(&mut w).await;
+    reports(&mut w, &[("a", true), ("b", true), ("c", false)]).await;
+    w.close().await;
+    until_log(&h.log, "the frozen runners are noted", || {
+        h.log.records().iter().any(|r| r.message == LEFT_FROZEN)
+    })
+    .await;
+    let mut other = watcher(&h).await;
+    freezable(&mut other).await;
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::LeftFrozen);
+    assert_eq!(freeze_of(&mut hook, "c").await, FreezeState::NoHelper);
+    reports(&mut other, &[]).await;
+    assert_eq!(
+        freeze_of(&mut hook, "a").await,
+        FreezeState::LeftFrozen,
+        "a client that does not see it says nothing about it"
+    );
+    reports(&mut other, &[("a", false)]).await;
+    assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::Ready);
+    hook.send(&acquire("b")).await;
+    granted(&mut hook).await;
+    assert!(released(&mut hook, "b").await);
+    assert_eq!(
+        freeze_of(&mut hook, "b").await,
+        FreezeState::NotFound,
+        "a runner that starts a job runs"
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_what_is_frozen_is_an_event_of_the_runner() {
+    let h = Harness::start("");
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "a", 3600).await;
+    let mut w = watcher(&h).await;
+    freezable(&mut w).await;
+    let mut seen = h.local_hub("alex").await;
+    let watching = seen
+        .read(ReadRequest::Subscribe {
+            topics: vec![Topic::Runners],
+        })
+        .await;
+    assert!(matches!(watching, ReadReply::Subscribed { .. }));
+    reports(&mut w, &[("a", true)]).await;
+    let BrokerToHub::Event(e) = seen.hub().await else {
+        panic!("not an event");
+    };
+    assert_eq!(e.event, QueueEvent::RunnerChanged { name: "a".into() });
+}
+
+#[tokio::test]
+async fn what_is_frozen_is_taken_from_local_clients_only() {
+    let h = Harness::start("");
+    let mut far = h.member_hub("laptop", "agent", "10.0.0.20").await;
+    let e = refused(&mut far, &HubToBroker::Freezing(Freezing::default())).await;
     assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
 }

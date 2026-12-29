@@ -2073,6 +2073,7 @@ fn unmanaged(name: &str, state: UnmanagedState, seen: Option<u64>) -> RunnerInfo
         hooks_seen_at: seen.map(Timestamp),
         last_hook: seen.map(|_| "job-started".to_string()),
         label: None,
+        freeze: None,
     });
     r
 }

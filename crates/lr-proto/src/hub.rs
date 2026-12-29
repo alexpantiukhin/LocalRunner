@@ -263,6 +263,9 @@ pub struct UnmanagedAdd {
     /// Client label the slots of the runner are planned with, so a `[[rule]]` can match them; absent keeps the label of the OS user that runs the hooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Whether the runner may be frozen while it must not take new work; absent keeps what the registration says, and a new one may be frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<FreezeMode>,
 }
 
 /// Remove an unmanaged runner.
@@ -306,11 +309,31 @@ pub struct PausedRunner {
 }
 
 /// The registered runners with a directory that must not take new work now: while a slot is held,
-/// all that neither hold a slot nor wait for one. Always the whole set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// all that neither hold a slot nor wait for one, but for those that may not be frozen. Always the
+/// whole set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PausedRunners {
     /// The runners, by name.
     pub runners: Vec<PausedRunner>,
+    /// All registered runners with a directory that may be frozen, also while none must stop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub freezable: Vec<PausedRunner>,
+}
+
+/// A runner the sender can freeze.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Freezable {
+    /// Name of the runner.
+    pub name: String,
+    /// Whether it is frozen now.
+    pub frozen: bool,
+}
+
+/// What a client that watches the paused runners can freeze. Always the whole set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Freezing {
+    /// The runners, by name.
+    pub runners: Vec<Freezable>,
 }
 
 /// Messages a hub sends to a broker.
@@ -352,6 +375,9 @@ pub enum HubToBroker {
     /// Ask to be told, now and on every change, which registered runners must not take new work.
     /// An older broker does not answer.
     WatchPaused,
+    /// Tell which runners the sender can freeze and which are frozen; sent after `watch_paused` and
+    /// on every change. Not answered.
+    Freezing(Freezing),
     /// A refusal.
     Error(ProtocolError),
 }
@@ -435,6 +461,7 @@ message!(
         "unmanaged_remove",
         "unmanaged_label",
         "watch_paused",
+        "freezing",
         "error"
     ],
     check: |m: &HubToBroker| match m {

@@ -249,6 +249,7 @@ pub async fn add_labelled(
         dir: Some(dir.display().to_string()),
         ttl_s: ttl.as_secs(),
         label: label.map(str::to_string),
+        freeze: None,
     });
     let done = match ask(layout, request).await {
         Ok(done) => done,

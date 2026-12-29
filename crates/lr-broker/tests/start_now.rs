@@ -192,6 +192,7 @@ async fn a_held_slot_counts_as_running_and_a_broker_without_runs_covers_nothing(
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
@@ -436,6 +437,7 @@ async fn a_probe_that_would_wait_says_what_for() {
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
@@ -489,6 +491,7 @@ async fn a_probe_names_no_slot_and_no_job_of_another_client() {
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
@@ -527,6 +530,7 @@ async fn a_probe_that_waits_for_something_else_does_not_blame_the_slot() {
         dir: None,
         ttl_s: 3600,
         label: None,
+        freeze: None,
     }))
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
