@@ -190,6 +190,7 @@ struct Case {
     service_old: bool,
     service_needs_repair: bool,
     runner_needs_limit: bool,
+    old_autostart_entries: bool,
     machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
@@ -285,6 +286,7 @@ async fn run(case: Case) -> Outcome {
     roles.service_old = case.service_old;
     roles.service_needs_repair = case.service_needs_repair;
     roles.runner_needs_limit = case.runner_needs_limit;
+    roles.old_autostart_entries = case.old_autostart_entries;
     roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
@@ -498,6 +500,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_old: true,
         service_needs_repair: false,
         runner_needs_limit: false,
+        old_autostart_entries: false,
         machine: None,
     }
 }
@@ -4105,13 +4108,18 @@ async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_fil
 #[tokio::test(start_paused = true)]
 async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_run_does_not() {
     let raised = |o: &Outcome| o.events.iter().position(|e| e == "raise autostart entries");
-    let o = run(hub_case()).await;
+    let old_entries = || {
+        let mut c = hub_case();
+        c.old_autostart_entries = true;
+        c
+    };
+    let o = run(old_entries()).await;
     assert!(o.result.is_ok(), "{:?}", o.result);
     let replaced = o.events.iter().position(|e| e == "replace").unwrap();
     assert!(raised(&o).is_some_and(|at| at > replaced), "{:?}", o.events);
     assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
 
-    let mut same = hub_case();
+    let mut same = old_entries();
     same.old = Some(same.new);
     let o = run(same).await;
     assert_eq!(o.result, Ok(0), "{:?}", o.said);
@@ -4123,7 +4131,7 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
     );
 
     for old in [None, Some(())] {
-        let mut dry = hub_case();
+        let mut dry = old_entries();
         dry.dry_run = true;
         if old.is_some() {
             dry.old = Some(dry.new);

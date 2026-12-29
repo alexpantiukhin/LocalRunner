@@ -126,6 +126,7 @@ pub struct FakeRoles {
     pub service_old: bool,
     pub service_needs_repair: bool,
     pub runner_needs_limit: bool,
+    pub old_autostart_entries: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -190,6 +191,7 @@ impl FakeRoles {
             service_old: true,
             service_needs_repair: false,
             runner_needs_limit: false,
+            old_autostart_entries: false,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
@@ -307,6 +309,9 @@ impl Roles for FakeRoles {
     }
 
     fn raise_autostart_entries(&self) -> Vec<(Level, String)> {
+        if !self.old_autostart_entries {
+            return Vec::new();
+        }
         self.event("raise autostart entries");
         vec![(Level::Info, "autostart entry runner-r1 is raised".into())]
     }
