@@ -53,9 +53,9 @@ use lr_abstractions::{
     TransportError,
 };
 use lr_core::{Endpoint, JobId, QueueEntry, ServeLog, Site, Timestamp};
-use lr_proto::{OrderSpec, PausedRunner, Topic};
+use lr_proto::{OrderSpec, Topic};
 use runners::RunnerSlot;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -164,6 +164,7 @@ impl Broker {
                 slot_arrivals: slot::SlotArrivals::default(),
                 slot_positions: BTreeMap::new(),
                 pause_watchers: HashMap::new(),
+                left_frozen: BTreeSet::new(),
                 served: ServeLog::default(),
                 waits: HashMap::new(),
                 wait_codes: HashMap::new(),
@@ -402,7 +403,8 @@ pub(crate) struct Engine {
     pub(crate) slot_recipients: BTreeMap<String, slot::SlotRecipients>,
     pub(crate) slot_arrivals: slot::SlotArrivals,
     pub(crate) slot_positions: BTreeMap<String, (u32, u32)>,
-    pub(crate) pause_watchers: HashMap<ConnId, Vec<PausedRunner>>,
+    pub(crate) pause_watchers: HashMap<ConnId, paused::PauseWatcher>,
+    pub(crate) left_frozen: BTreeSet<String>,
     pub(crate) served: ServeLog,
     pub(crate) waits: HashMap<JobKey, String>,
     pub(crate) wait_codes: HashMap<JobKey, &'static str>,
@@ -475,7 +477,7 @@ impl Engine {
             return;
         };
         self.follows.retain(|f| f.conn != conn);
-        self.pause_watchers.remove(&conn);
+        self.watcher_gone(conn);
         self.note_closed(conn, &c.role);
         match c.role {
             Role::Hub(client) => {
