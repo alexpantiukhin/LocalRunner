@@ -438,28 +438,43 @@ pub async fn fetch_history(
     Ok((per, problems))
 }
 
-/// [`fetch_history`] and how many records the brokers match in all (their `total` summed with
-/// the refused orders of the hub); `None` when a broker did not say. A broker that is too old to
-/// know the filter `moved` answers with the moved records too, and they are left out here.
-pub async fn fetch_history_counted(
+/// What one broker answered to a history read.
+struct Answer {
+    broker: String,
+    jobs: Vec<JobSummary>,
+    total: Option<u64>,
+    selected: bool,
+    full: bool,
+}
+
+/// The answer of every reachable broker and of the hub with its refused orders, and a line per
+/// broker that failed. A broker that is too old to know the filter `moved` answers with the moved
+/// records too, and they are left out here.
+async fn answers(
     client: &IpcClient,
     broker: Option<&str>,
     filter: &HistoryFilter,
-) -> Result<(Vec<(String, Vec<JobSummary>)>, Vec<String>, Option<u64>), String> {
+) -> Result<(Vec<Answer>, Vec<String>), String> {
     let (names, mut problems) = reachable(client, broker).await?;
-    let mut per = Vec::new();
-    let mut total = Some(0u64);
+    let mut answers = Vec::new();
     for b in names {
         match read(client, &b, ReadRequest::History(filter.clone())).await {
             Ok(ReadReply::History {
-                mut jobs, total: t, ..
+                mut jobs,
+                total,
+                selected,
+                ..
             }) => {
                 let answered = jobs.len();
                 jobs.retain(|s| !(filter.moved == Some(false) && is_moved(s)));
                 let left_out = (answered - jobs.len()) as u64;
-                let t = t.map(|t| t.saturating_sub(left_out));
-                total = total.zip(t).map(|(a, b)| a + b);
-                per.push((b, jobs));
+                answers.push(Answer {
+                    broker: b,
+                    jobs,
+                    total: total.map(|t| t.saturating_sub(left_out)),
+                    selected,
+                    full: answered as u64 >= filter.effective_limit(),
+                });
             }
             Ok(other) => problems.push(problem(&b, &other)),
             Err(e) => problems.push(e),
@@ -468,10 +483,30 @@ pub async fn fetch_history_counted(
     if broker.is_none_or(|b| b == "hub") {
         let refused = super::view::refused_at_intake(client, filter.clone()).await;
         if !refused.is_empty() {
-            total = total.map(|t| t + refused.len() as u64);
-            per.push(("hub".to_string(), refused));
+            answers.push(Answer {
+                broker: "hub".to_string(),
+                total: Some(refused.len() as u64),
+                jobs: refused,
+                selected: false,
+                full: false,
+            });
         }
     }
+    Ok((answers, problems))
+}
+
+/// [`fetch_history`] and how many records the brokers match in all (their `total` summed with
+/// the refused orders of the hub); `None` when a broker did not say.
+pub async fn fetch_history_counted(
+    client: &IpcClient,
+    broker: Option<&str>,
+    filter: &HistoryFilter,
+) -> Result<(Vec<(String, Vec<JobSummary>)>, Vec<String>, Option<u64>), String> {
+    let (answers, problems) = answers(client, broker, filter).await?;
+    let total = answers
+        .iter()
+        .try_fold(0, |sum, a| a.total.map(|t| sum + t));
+    let per = answers.into_iter().map(|a| (a.broker, a.jobs)).collect();
     Ok((per, problems, total))
 }
 
@@ -516,41 +551,49 @@ struct Found {
 
 async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result<Found, String> {
     let filter = history_filter(f, now);
-    let (per, problems, total) =
-        fetch_history_counted(client, f.broker.as_deref(), &filter).await?;
-    let fetched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
-    let cut = total.is_some_and(|t| t > fetched);
+    let (answers, problems) = answers(client, f.broker.as_deref(), &filter).await?;
     let rejected_only = f.result == Some(ResultArg::Rejected);
-    let (mut dropped, mut dropped_at_hub) = (0, 0);
-    let per: Vec<_> = per
-        .into_iter()
-        .map(|(b, mut jobs)| {
-            let answered = jobs.len();
-            jobs.retain(|s| {
-                (!rejected_only || is_rejected(s))
-                    && overlaps(s, filter.ran_since, filter.ran_until)
-            });
-            let left_out = (answered - jobs.len()) as u64;
-            match b.as_str() {
-                "hub" => dropped_at_hub += left_out,
-                _ => dropped += left_out,
+    let (mut total, mut cut) = (0, false);
+    let mut per = Vec::new();
+    for Answer {
+        broker,
+        mut jobs,
+        total: said,
+        selected,
+        full,
+    } in answers
+    {
+        let answered = jobs.len();
+        jobs.retain(|s| {
+            (!rejected_only || is_rejected(s))
+                && overlaps(s, filter.ran_since, filter.ran_until)
+        });
+        let kept = jobs.len() as u64;
+        let dropped = jobs.len() < answered;
+        let applied = !dropped && (!rejected_only || selected);
+        match said {
+            _ if broker == "hub" => total += kept,
+            Some(t) if t <= answered as u64 => total += kept,
+            Some(t) if applied => total += t,
+            Some(_) => {
+                total += kept;
+                cut = true;
             }
-            (b, jobs)
-        })
-        .collect();
-    let matched = per.iter().map(|(_, j)| j.len() as u64).sum::<u64>();
+            None => {
+                total += kept;
+                cut |= full;
+            }
+        }
+        per.push((broker, jobs));
+    }
     let limit = filter.effective_limit() as usize;
     let rows = newest_first(per, limit);
-    let total = match total {
-        Some(t) if dropped == 0 => t.saturating_sub(dropped_at_hub).max(matched),
-        _ => matched,
-    };
     Ok(Found {
         rows,
         problems,
         limit,
         total,
-        cut: cut && dropped > 0,
+        cut,
     })
 }
 
