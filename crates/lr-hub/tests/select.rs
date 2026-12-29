@@ -683,7 +683,7 @@ async fn a_late_answer_makes_the_hub_wait_for_the_broker_again() {
         refusal: None,
         load: None,
         more_loads: Vec::new(),
-        leftover: None,,
+        leftover: None,
         wait: None,
     }))
     .await;

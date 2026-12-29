@@ -306,7 +306,7 @@ impl FakeBroker {
                         refusal: q.probe.as_ref().and(script.refusal.clone()),
                         load: q.load_window_s.and(script.load.clone()),
                         more_loads: more_loads(&q, &script),
-                        leftover: q.probe.as_ref().and(script.leftover),,
+                        leftover: q.probe.as_ref().and(script.leftover),
                         wait: q.probe.as_ref().and(script.wait.clone()),
                     });
                     Self::reply(&t, &reply).await;

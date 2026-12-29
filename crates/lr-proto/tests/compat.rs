@@ -665,7 +665,7 @@ fn a_start_now_answer_round_trips() {
         refusal: None,
         load: None,
         more_loads: Vec::new(),
-        leftover: None,,
+        leftover: None,
         wait: None,
     }))
     .unwrap();
@@ -693,7 +693,7 @@ fn a_refusal_in_a_capabilities_reply_round_trips_and_is_absent_from_older_broker
         }),
         load: None,
         more_loads: Vec::new(),
-        leftover: None,,
+        leftover: None,
         wait: None,
     }))
     .unwrap();
