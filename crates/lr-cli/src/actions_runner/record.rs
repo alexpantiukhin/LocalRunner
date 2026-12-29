@@ -38,7 +38,8 @@ pub fn read(path: &Path) -> Result<Vec<Frozen>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Makes `path` name exactly `frozen`; with none the file is removed.
+/// Makes `path` name exactly `frozen`; with none the file is removed. What was written is on the
+/// disk when this returns.
 pub fn write(path: &Path, frozen: &[Frozen]) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     if frozen.is_empty() {
@@ -54,5 +55,22 @@ pub fn write(path: &Path, frozen: &[Frozen]) -> Result<(), String> {
         frozen: frozen.to_vec(),
     };
     let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
-    crate::config_edit::replace_text(path, &text, |_| Ok(()))
+    crate::config_edit::replace_text(path, &text, |temp| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(temp)?
+            .sync_all()
+    })?;
+    sync_dir(path).map_err(fail)
+}
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    path.parent()
+        .map_or(Ok(()), |dir| std::fs::File::open(dir)?.sync_all())
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
