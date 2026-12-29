@@ -2,8 +2,8 @@ use super::conn::ConnId;
 use super::wire::log_read_pieces;
 use super::{Client, Engine};
 use crate::api::{
-    access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, source_kind,
-    others_of, stats_view, summary_of_job, Access, Viewer,
+    access, detail_of, mask_detail, mask_summary, others_of, peaks_text, record_summary,
+    source_kind, stats_view, summary_of_job, Access, Viewer,
 };
 use crate::policy::OthersOrders;
 use crate::MAX_SUBSCRIPTIONS;
@@ -12,8 +12,8 @@ use lr_core::{JobId, JobState};
 use lr_proto::{
     BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad, QueueItem,
     ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
-    RunnerLiveness, RunningView, StatsFilter, StatsView, StatusFilter, StatusView, WaitDetail, WaitParts,
-    WireSource,
+    RunnerLiveness, RunningView, StatsFilter, StatsView, StatusFilter, StatusView, WaitDetail,
+    WaitParts, WireSource,
 };
 
 const CAPACITY_WAITS: [&str; 5] = ["runner_busy", "memory", "cpu", "tag", "directory"];

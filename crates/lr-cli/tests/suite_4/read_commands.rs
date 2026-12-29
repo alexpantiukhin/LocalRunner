@@ -2925,7 +2925,10 @@ fn stats_say_that_others_are_left_out_and_add_them_up() {
     assert!(both.contains("only your own runs are counted"), "{both}");
     assert!(both.contains("others: 162 runs, busy 1m02s"), "{both}");
     let hidden = text(Some(true), None);
-    assert!(hidden.contains("only your own runs are counted"), "{hidden}");
+    assert!(
+        hidden.contains("only your own runs are counted"),
+        "{hidden}"
+    );
     assert!(!hidden.contains("others:"), "{hidden}");
     for unmarked in [text(Some(false), None), text(None, None)] {
         assert!(!unmarked.contains("your own"), "{unmarked}");

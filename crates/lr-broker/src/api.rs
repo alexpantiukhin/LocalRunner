@@ -6,8 +6,9 @@ use crate::policy::OthersOrders;
 use lr_abstractions::{JobRecord, JobRow, SourceKind, Spread, Stats, StepRow};
 use lr_core::{JobState, StepState, Timestamp};
 use lr_proto::{
-    ClientUsageView, JobDetail, JobNeeds, JobSummary, MemoryStatsView, OrderSpec, Others, ProfileStatsView,
-    QueueEvent, ReasonCode, SpreadView, StatsView, StepStatsView, StepView, Topic, WireSource,
+    ClientUsageView, JobDetail, JobNeeds, JobSummary, MemoryStatsView, OrderSpec, Others,
+    ProfileStatsView, QueueEvent, ReasonCode, SpreadView, StatsView, StepStatsView, StepView,
+    Topic, WireSource,
 };
 
 /// How much of a run a reader may see.

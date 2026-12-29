@@ -1962,7 +1962,11 @@ async fn others_of_a_filter_by_a_hidden_field_are_left_out() {
         let h = Harness::start("");
         let (_alex, mut bob, _root) = others_fixture(&h).await;
         let stats = stats_of(&mut bob, filter.clone()).await;
-        assert_eq!((stats.own_only, stats.others), (Some(true), None), "{filter:?}");
+        assert_eq!(
+            (stats.own_only, stats.others),
+            (Some(true), None),
+            "{filter:?}"
+        );
 
         let h = Harness::start("[visibility]\nothers_orders = \"full\"\n");
         let (_alex, mut bob, _root) = others_fixture(&h).await;

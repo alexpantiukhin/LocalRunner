@@ -192,8 +192,7 @@ fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
 
 #[test]
 fn an_older_broker_says_nothing_about_others_in_its_figures() {
-    let stats: StatsView =
-        serde_json::from_value(json!({"profiles": [], "clients": []})).unwrap();
+    let stats: StatsView = serde_json::from_value(json!({"profiles": [], "clients": []})).unwrap();
     assert_eq!((stats.own_only, stats.others), (None, None));
     let load: LoadView = serde_json::from_value(json!({"now": 9, "since": 1})).unwrap();
     assert_eq!((load.own_only, load.others), (None, None));
