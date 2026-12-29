@@ -101,6 +101,19 @@ pub struct LoadQuery {
     pub client: Option<String>,
 }
 
+/// A change of one hub value from the profiles tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileEdit {
+    /// The key of the project.
+    pub project: String,
+    /// The profile.
+    pub profile: String,
+    /// `timeout_s`, `mem_mb`, `cpu` or `disk_mb`.
+    pub key: String,
+    /// The new value; `None` returns the repository one.
+    pub value: Option<u64>,
+}
+
 /// Why the data source could not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
@@ -175,6 +188,24 @@ pub trait DataSource: Send + Sync {
         let _ = query;
         Err(DataError::Unavailable(
             "statistics are not served by this source".into(),
+        ))
+    }
+
+    /// The profiles of `project` (of the first known project without one) as the JSON the
+    /// profiles tab shows. A source that does not serve them answers [`DataError::Unavailable`],
+    /// which this default does.
+    async fn profiles(&self, project: Option<String>) -> Result<serde_json::Value, DataError> {
+        let _ = project;
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
+    /// Sets or resets one hub value of a profile.
+    async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
+        let _ = edit;
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
         ))
     }
 

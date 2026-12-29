@@ -3,7 +3,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use common::http::{dashboard, host, login, send};
-use lr_abstractions::CancelRequest;
+use lr_abstractions::{CancelRequest, ProfileEdit};
 use lr_core::JobId;
 use lr_dashboard::{CSRF_HEADER, LOG_TAIL_BYTES};
 
@@ -82,4 +82,76 @@ async fn log_answer_is_a_bounded_tail() {
     let cut: usize = headers["x-lr-log-cut"].to_str().unwrap().parse().unwrap();
     assert!(cut > 0);
     assert_eq!(&text[text.find('\n').unwrap() + 1..], &log[cut..]);
+}
+
+async fn profile_post(csrf_given: bool, body: serde_json::Value) -> (StatusCode, Vec<ProfileEdit>) {
+    let source = common::source().with_profiles(serde_json::json!({"rows": []}));
+    let dash = dashboard(source.clone());
+    let router = dash.router(common::http::PORT);
+    let (cookie, csrf) = login(&router, dash.launch_token()).await;
+    let csrf = csrf_given.then_some(csrf.as_str());
+    let request = post("/api/profiles", &cookie, csrf, body.to_string());
+    let (status, _, _) = send(&router, request).await;
+    (status, source.edits())
+}
+
+fn edit_of(key: &str, value: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"project": "o/r", "profile": "build", "key": key, "value": value})
+}
+
+#[tokio::test]
+async fn a_profile_post_without_the_header_is_refused() {
+    let (status, edits) = profile_post(false, edit_of("mem_mb", 1.into())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(edits.is_empty());
+}
+
+#[tokio::test]
+async fn a_profile_post_of_an_unknown_key_or_a_bad_value_is_400() {
+    for body in [
+        edit_of("command", 1.into()),
+        edit_of("mem_mb", 0.into()),
+        edit_of("cpu", (1u64 << 40).into()),
+    ] {
+        let (status, edits) = profile_post(true, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(edits.is_empty(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_profile_post_reaches_the_source() {
+    for (value, want) in [
+        (serde_json::json!(4096), Some(4096)),
+        (serde_json::Value::Null, None),
+    ] {
+        let (status, edits) = profile_post(true, edit_of("mem_mb", value)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            edits,
+            [ProfileEdit {
+                project: "o/r".into(),
+                profile: "build".into(),
+                key: "mem_mb".into(),
+                value: want,
+            }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn profiles_are_served_for_the_asked_project() {
+    let source = common::source().with_profiles(serde_json::json!({"project": "o/r"}));
+    let dash = dashboard(source.clone());
+    let router = dash.router(common::http::PORT);
+    let (cookie, _) = login(&router, dash.launch_token()).await;
+    let req = Request::get("/api/profiles?project=o%2Fr")
+        .header(header::HOST, host())
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, text) = send(&router, req).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("\"o/r\""), "{text}");
+    assert_eq!(source.projects_asked(), [Some("o/r".to_string())]);
 }

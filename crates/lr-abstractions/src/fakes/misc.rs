@@ -1,6 +1,6 @@
 use crate::datasource::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
-    Verdicts,
+    ProfileEdit, Verdicts,
 };
 use crate::logsink::{LogSink, Record};
 use crate::meter::Meter;
@@ -312,6 +312,9 @@ struct Feed<S, E, F> {
     loads: Vec<LoadQuery>,
     moves: OrderMoves,
     unavailable: Option<String>,
+    profiles: Option<serde_json::Value>,
+    projects_asked: Vec<Option<String>>,
+    edits: Vec<ProfileEdit>,
 }
 
 /// A data source serving a settable snapshot, published events, logs, runner verdicts of type
@@ -338,6 +341,9 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 loads: Vec::new(),
                 moves: OrderMoves::default(),
                 unavailable: None,
+                profiles: None,
+                projects_asked: Vec::new(),
+                edits: Vec::new(),
             })),
         }
     }
@@ -346,6 +352,22 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     pub fn with_load(self, report: serde_json::Value) -> FakeDataSource<S, E, F> {
         self.feed.lock().unwrap().load = Some(report);
         self
+    }
+
+    /// Makes `profiles` answer `page` and accepts edits.
+    pub fn with_profiles(self, page: serde_json::Value) -> FakeDataSource<S, E, F> {
+        self.feed.lock().unwrap().profiles = Some(page);
+        self
+    }
+
+    /// The projects asked for through `profiles`, in order.
+    pub fn projects_asked(&self) -> Vec<Option<String>> {
+        self.feed.lock().unwrap().projects_asked.clone()
+    }
+
+    /// The profile edits made so far.
+    pub fn edits(&self) -> Vec<ProfileEdit> {
+        self.feed.lock().unwrap().edits.clone()
     }
 
     /// Sets the way that `moves` answers for every job.
@@ -452,6 +474,21 @@ where
         let (tx, rx) = mpsc::unbounded_channel();
         self.feed.lock().unwrap().subscribers.push(tx);
         Ok(Box::new(ChannelStream(rx)))
+    }
+
+    async fn profiles(&self, project: Option<String>) -> Result<serde_json::Value, DataError> {
+        self.check()?;
+        let mut feed = self.feed.lock().unwrap();
+        feed.projects_asked.push(project);
+        feed.profiles
+            .clone()
+            .ok_or_else(|| DataError::Unavailable("no profiles".into()))
+    }
+
+    async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
+        self.check()?;
+        self.feed.lock().unwrap().edits.push(edit);
+        Ok(())
     }
 
     async fn log(&self, job: &JobId) -> Result<Vec<u8>, DataError> {
