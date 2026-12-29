@@ -1,6 +1,6 @@
 //! The resource values a hub sets over the profiles of a repository.
 
-use crate::{Identity, Profile};
+use crate::{Identity, Profile, StepSpec};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,7 +53,28 @@ pub enum LayerError {
 
 /// Parses one layer file; `file` names it in errors.
 pub fn parse_layer_file(file: &str, text: &str) -> Result<LayerFile, LayerError> {
-    todo!("{file}{text}")
+    let invalid = |reason: String| LayerError::Invalid {
+        file: file.to_string(),
+        reason,
+    };
+    let parsed: LayerFile = toml::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    if parsed.project.trim().is_empty() {
+        return Err(invalid("project is empty".into()));
+    }
+    for (name, values) in &parsed.profiles {
+        let zero = [
+            ("timeout_s", values.timeout_s == Some(0)),
+            ("mem_mb", values.mem_mb == Some(0)),
+            ("cpu", values.cpu == Some(0)),
+            ("disk_mb", values.disk_mb == Some(0)),
+        ]
+        .into_iter()
+        .find(|(_, zero)| *zero);
+        if let Some((key, _)) = zero {
+            return Err(invalid(format!("profile {name}: {key} must be at least 1")));
+        }
+    }
+    Ok(parsed)
 }
 
 /// The file of `project` among `files` (name, text); any file that cannot be read is an error.
@@ -61,23 +82,115 @@ pub fn pick_layer(
     files: &[(String, String)],
     project: &str,
 ) -> Result<Option<(String, LayerFile)>, LayerError> {
-    todo!("{files:?}{project}")
+    let mut found: Vec<(String, LayerFile)> = Vec::new();
+    for (name, text) in files {
+        let parsed = parse_layer_file(name, text)?;
+        if same_project(&parsed.project, project) {
+            found.push((name.clone(), parsed));
+        }
+    }
+    if found.len() > 1 {
+        return Err(LayerError::Duplicate {
+            project: project.to_string(),
+            files: found.into_iter().map(|(name, _)| name).collect(),
+        });
+    }
+    Ok(found.pop())
 }
 
 /// The project an order belongs to: the origin name, else the folder of the repository, else
 /// the folder of the profiles file.
 pub fn project_key(identity: &Identity, profiles_root: &Path) -> String {
-    todo!("{identity:?}{profiles_root:?}")
+    if identity.project.contains('/') {
+        return identity.project.clone();
+    }
+    let root = identity.repo_root.as_deref().unwrap_or(profiles_root);
+    root.display().to_string()
 }
 
 /// Whether two project keys name one project.
 pub fn same_project(a: &str, b: &str) -> bool {
-    todo!("{a}{b}")
+    let (x, y) = (Path::new(a), Path::new(b));
+    if !x.is_absolute() || !y.is_absolute() {
+        return a == b;
+    }
+    let normal = |p: &Path| {
+        let text = p.components().collect::<PathBuf>().display().to_string();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    normal(x) == normal(y)
 }
 
 /// Puts the values of `layer` into `profile` and names the keys set.
 pub fn apply_layer(profile: &mut Profile, layer: &ResourceLayer) -> Vec<&'static str> {
-    todo!("{profile:?}{layer:?}")
+    let mut applied = Vec::new();
+    let overrides = &mut profile.platform_overrides;
+    if let Some(timeout) = layer.timeout_s {
+        applied.push("timeout_s");
+        profile.timeout_s = Some(timeout);
+        overrides.values_mut().for_each(|o| o.timeout_s = None);
+        let commands = std::iter::once((profile.from_command, &mut profile.steps))
+            .chain(
+                profile
+                    .zone_steps
+                    .values_mut()
+                    .map(|z| (z.from_command, &mut z.steps)),
+            )
+            .chain(
+                profile
+                    .variants
+                    .iter_mut()
+                    .map(|v| (v.from_command, &mut v.steps)),
+            );
+        for (from_command, steps) in commands {
+            if from_command {
+                steps.iter_mut().for_each(|s| s.timeout_s = timeout);
+            }
+        }
+    }
+    if let Some(mem) = layer.mem_mb {
+        applied.push("mem_mb");
+        profile.mem_mb = Some(mem);
+        overrides.values_mut().for_each(|o| o.mem_mb = None);
+        each_step(profile, |s| s.mem_mb = None);
+    }
+    if let Some(cpu) = layer.cpu {
+        applied.push("cpu");
+        profile.cpu = Some(cpu);
+        profile
+            .platform_overrides
+            .values_mut()
+            .for_each(|o| o.cpu = None);
+        each_step(profile, |s| s.cpu = None);
+    }
+    if let Some(disk) = layer.disk_mb {
+        applied.push("disk_mb");
+        profile.disk_mb = Some(disk);
+        profile
+            .platform_overrides
+            .values_mut()
+            .for_each(|o| o.disk_mb = None);
+    }
+    applied
+}
+
+fn each_step(profile: &mut Profile, change: impl Fn(&mut StepSpec)) {
+    profile
+        .steps
+        .iter_mut()
+        .chain(profile.zone_steps.values_mut().flat_map(|z| &mut z.steps))
+        .chain(profile.variants.iter_mut().flat_map(|v| &mut v.steps))
+        .chain(
+            profile
+                .platform_overrides
+                .values_mut()
+                .flat_map(|o| o.steps.iter_mut().flatten()),
+        )
+        .for_each(change);
 }
 
 #[cfg(test)]
