@@ -4,7 +4,7 @@ use super::{Client, Engine};
 use crate::api::Viewer;
 use lr_core::{
     suitable, Free, JobId, Leftover, Plan, QueueEntry, Requirements, RunnerView, Scheduler,
-    Timestamp, Zone,
+    Timestamp, Wait, Zone,
 };
 use lr_proto::{
     BrokerToHub, CapabilitiesQuery, CapabilitiesReply, HeldTag, OrderSpec, PoolInfo, RunnerCaps,
@@ -217,7 +217,7 @@ impl Engine {
         client: &Client,
         mut spec: OrderSpec,
         now: Timestamp,
-    ) -> (bool, Option<Leftover>) {
+    ) -> (bool, Option<Leftover>, Option<String>) {
         spec.requirements.commands = self.command_names(&client.key, &client.label, &spec);
         let id = JobId("#probe".into());
         let entry = self.queue_entry(client, &spec, id.clone());
@@ -226,12 +226,25 @@ impl Engine {
             return (
                 true,
                 self.leftover(&a.runner, &entry, self.free_after(&plan, now)),
+                None,
             );
         }
         let left = self
             .preferred_runner(&entry)
             .and_then(|name| self.leftover(&name, &entry, self.idle_pool()));
-        (false, left)
+        let wait = plan.waiting.iter().find(|(job, _)| *job == id);
+        (false, left, wait.map(|(_, wait)| self.probe_wait(wait)))
+    }
+
+    /// The wait of a probed order, led by the slots that hold the pool.
+    fn probe_wait(&self, wait: &Wait) -> String {
+        let text = self.wait_text(wait);
+        let slots: Vec<&str> = self.reserves.values().map(|r| r.name.as_str()).collect();
+        match slots.len() {
+            0 => text,
+            1 => format!("slot of {}: {text}", slots[0]),
+            _ => format!("slots of {}: {text}", slots.join(", ")),
+        }
     }
 
     fn free_after(&self, plan: &Plan, now: Timestamp) -> Free {
@@ -288,12 +301,12 @@ impl Engine {
             .probe
             .as_ref()
             .and_then(|spec| self.intake_refusal(client, spec));
-        let (start_now, leftover) = match q.probe {
-            None => (None, None),
-            Some(_) if refusal.is_some() => (Some(false), None),
+        let (start_now, leftover, wait) = match q.probe {
+            None => (None, None, None),
+            Some(_) if refusal.is_some() => (Some(false), None, None),
             Some(spec) => {
-                let (now, left) = self.try_order(client, *spec, now);
-                (Some(now), left)
+                let (now, left, wait) = self.try_order(client, *spec, now);
+                (Some(now), left, wait)
             }
         };
         let runners = self
@@ -330,7 +343,7 @@ impl Engine {
                 load,
                 more_loads,
                 leftover,
-                wait: None,
+                wait,
             }),
         );
     }

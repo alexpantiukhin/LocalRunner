@@ -21,6 +21,7 @@ pub fn waiting_card(
     card.row("why", parts.reason.as_str());
     card.row("job", job);
     card.row("broker", broker);
+    card.row_opt("not moved", parts.not_moved.as_deref());
     if let Some(detail) = detail {
         block(&mut card, "queue ahead", queue_lines(detail));
         if verbose {

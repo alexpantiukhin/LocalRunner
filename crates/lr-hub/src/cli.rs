@@ -615,17 +615,39 @@ impl Engine {
 }
 
 fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_proto::ReadReply {
-    if let lr_proto::ReadReply::Explain {
-        job, text, wait, ..
-    } = &mut reply
-    {
-        if let Some(routing) = s.ledger().routing(job, broker) {
-            if let Some(parts) = wait {
-                parts.routing = Some(routing.clone());
-            }
-            text.push('\n');
-            text.push_str(&routing);
+    let ledger = s.ledger();
+    let annotate = |job: &JobId, reason: &mut Option<String>| {
+        if let (Some(reason), Some(why)) = (reason, ledger.why_not_moved(job, broker)) {
+            reason.push_str(&format!(" (not moved: {why})"));
         }
+    };
+    match &mut reply {
+        lr_proto::ReadReply::Explain {
+            job, text, wait, ..
+        } => {
+            if let Some(why) = ledger.why_not_moved(job, broker) {
+                if let Some(parts) = wait {
+                    parts.not_moved = Some(why.to_string());
+                    text.push_str(&format!("\nnot moved: {why}"));
+                }
+            }
+            if let Some(routing) = ledger.routing(job, broker) {
+                if let Some(parts) = wait {
+                    parts.routing = Some(routing.clone());
+                }
+                text.push('\n');
+                text.push_str(&routing);
+            }
+        }
+        lr_proto::ReadReply::Status(view) => {
+            for q in &mut view.queue {
+                annotate(&q.summary.job, &mut q.wait_reason);
+            }
+        }
+        lr_proto::ReadReply::Job(detail) => {
+            annotate(&detail.summary.job, &mut detail.wait_reason);
+        }
+        _ => {}
     }
     reply
 }

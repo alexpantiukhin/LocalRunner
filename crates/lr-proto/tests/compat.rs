@@ -850,7 +850,8 @@ fn the_fields_of_the_balancing_stages_are_absent_from_and_ignored_by_older_peers
 
 #[test]
 fn the_wait_of_a_probe_is_absent_from_older_brokers() {
-    let old = r#"{"type":"capabilities_reply","req":9,"zone":"remote","runners":[],"start_now":false}"#;
+    let old =
+        r#"{"type":"capabilities_reply","req":9,"zone":"remote","runners":[],"start_now":false}"#;
     let back: BrokerToHub = serde_json::from_str(old).unwrap();
     assert!(matches!(
         back,

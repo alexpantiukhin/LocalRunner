@@ -113,6 +113,8 @@ pub struct Figures {
     pub loads: BTreeMap<u64, BrokerLoad>,
     /// What the probed order would leave free.
     pub leftover: Option<Leftover>,
+    /// What the probed order would wait for.
+    pub wait: Option<String>,
 }
 
 /// Outcome of a broker choice.
@@ -149,6 +151,16 @@ pub(crate) struct Candidate {
     pub(crate) name: String,
     pub(crate) zone: Zone,
     pub(crate) out: Option<mpsc::Sender<Frame>>,
+}
+
+/// What a look for another broker for a waiting order found.
+pub(crate) enum MoveLook {
+    /// This broker would start it now.
+    To(String),
+    /// No other broker would; why each would not, when there is another one.
+    Stays(Option<String>),
+    /// The broker that holds it did not answer.
+    Unknown,
 }
 
 #[derive(Clone, Copy)]
@@ -304,6 +316,7 @@ impl Choice {
         let figures = Figures {
             loads: first.into_iter().chain(more).collect(),
             leftover: reply.leftover,
+            wait: reply.wait,
         };
         Answer::Runners(runners, reply.start_now, figures)
     }
@@ -556,17 +569,50 @@ impl Choice {
 
     /// The broker, other than `from`, that would start the order now, the preferred zone group
     /// first. Only when `from` itself answers `start_now` (it knows `Withdraw`, as it knows the probe).
-    pub(crate) async fn move_target(&self, from: &str) -> Option<String> {
+    pub(crate) async fn move_target(&self, from: &str) -> MoveLook {
         let groups = self.groups();
         let all: Vec<Candidate> = groups.iter().flatten().cloned().collect();
         let answers = self.query(&all).await;
-        if !matches!(answers.get(from), Some(Answer::Runners(_, Some(_), _))) {
-            return None;
+        match answers.get(from) {
+            Some(Answer::Runners(_, Some(_), _)) => {}
+            Some(Answer::Runners(..)) => {
+                return MoveLook::Stays(Some(format!(
+                    "{from} does not say whether it would start the order now, so it is not asked to give it back"
+                )))
+            }
+            _ => return MoveLook::Unknown,
         }
-        groups.iter().find_map(|group| {
+        let found = groups.iter().find_map(|group| {
             let others: Vec<Candidate> = group.iter().filter(|c| c.name != from).cloned().collect();
             self.pick(&others, &answers, Fit::Now)
-        })
+        });
+        match found {
+            Some(broker) => MoveLook::To(broker),
+            None => {
+                let why: Vec<String> = all
+                    .iter()
+                    .filter(|c| c.name != from)
+                    .map(|c| self.why_not(&c.name, answers.get(&c.name)))
+                    .collect();
+                MoveLook::Stays((!why.is_empty()).then(|| why.join("; ")))
+            }
+        }
+    }
+
+    fn why_not(&self, broker: &str, answer: Option<&Answer>) -> String {
+        let why = match answer {
+            Some(Answer::Runners(runners, now, figures)) => match suitable(runners, &self.req) {
+                Err(why) => why.to_string(),
+                Ok(_) if now.is_none() => "does not say whether it would start it".into(),
+                Ok(_) => match &figures.wait {
+                    Some(wait) => format!("would wait ({wait})"),
+                    None => "would wait".into(),
+                },
+            },
+            Some(Answer::Refused(_, detail)) => format!("would refuse it: {detail}"),
+            _ => "did not answer".into(),
+        };
+        format!("{broker}: {}", why.replace('\n', " "))
     }
 
     /// One round of questions, the `attempt`-th of the order. A broker that was not waited for

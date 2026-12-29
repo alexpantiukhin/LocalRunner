@@ -2,8 +2,8 @@ mod common;
 
 use common::broker::{OnOrder, OnWithdraw, Script};
 use common::*;
-use lr_core::Zone;
 use lr_core::JobId;
+use lr_core::Zone;
 use lr_proto::{
     BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest, HubToBroker,
     ReadAnswer, ReadReply, ReadRequest, ReasonCode, WaitParts,
@@ -523,7 +523,10 @@ async fn explain(rig: &Rig, broker: &common::broker::FakeBroker, job: &JobId) ->
             _ => None,
         })
     };
-    until(broker, "the explain reaches the broker", || asked().is_some()).await;
+    until(broker, "the explain reaches the broker", || {
+        asked().is_some()
+    })
+    .await;
     broker
         .send(BrokerToHub::ReadReply(ReadAnswer {
             req: asked().unwrap(),
@@ -598,7 +601,10 @@ async fn an_order_that_stays_names_why_no_other_broker_takes_it() {
     until(&far, "placed again", || far.orders().len() == 1).await;
     settle().await;
     let (text, not_moved) = explain(&rig, &lan, &job).await;
-    assert!(not_moved.is_empty() && !text.contains("not moved"), "{text}");
+    assert!(
+        not_moved.is_empty() && !text.contains("not moved"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -610,5 +616,8 @@ async fn an_order_a_broker_keeps_says_that_it_is_not_asked_back_any_more() {
         q.rig.leap(45).await;
     }
     let (_, not_moved) = explain(&q.rig, &q.lan, &job).await;
-    assert!(not_moved.contains("lan-a did not give it back"), "{not_moved}");
+    assert!(
+        not_moved.contains("lan-a did not give it back"),
+        "{not_moved}"
+    );
 }

@@ -7,7 +7,7 @@ use crate::orders::JobIds;
 use crate::policy::HubPolicy;
 use crate::rank::{BrokerRanker, PolicyRanker};
 use crate::reaper::{Reaper, Timing, Watched};
-use crate::select::Attempt;
+use crate::select::{Attempt, MoveLook};
 use crate::track::{Finished, Link, Stage, Track};
 use crate::turns::{Turn, Turns};
 use lr_abstractions::{
@@ -142,7 +142,7 @@ pub(crate) enum Event {
         job: JobId,
         gen: u64,
         from: String,
-        target: Option<String>,
+        found: MoveLook,
         turn: Turn,
     },
     OrderElsewhere {
@@ -588,10 +588,10 @@ impl Engine {
                 job,
                 gen,
                 from,
-                target,
+                found,
                 turn,
             } => {
-                self.on_move_target(&job, gen, &from, target);
+                self.on_move_target(&job, gen, &from, found);
                 drop(turn);
             }
             Event::OrderElsewhere {
