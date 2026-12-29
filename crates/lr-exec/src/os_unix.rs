@@ -1,6 +1,9 @@
 use crate::boot::may_kill_left_group;
 use crate::probe::Probe;
+use crate::suspend::ControlError;
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn boot_id() -> Option<String> {
@@ -76,6 +79,7 @@ pub(crate) fn kill_left_group(pgid: u32, start: u64) {
 mod imp {
     use super::Probe;
     use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::OnceLock;
 
     struct Stat {
@@ -151,6 +155,34 @@ mod imp {
         }
         map
     }
+
+    pub(crate) fn stopped(pid: u32) -> Option<bool> {
+        let mut any = false;
+        for task in std::fs::read_dir(format!("/proc/{pid}/task"))
+            .ok()?
+            .flatten()
+        {
+            let Ok(text) = std::fs::read_to_string(task.path().join("stat")) else {
+                continue;
+            };
+            match parse(&text)?.state {
+                'T' | 't' => any = true,
+                'Z' | 'X' => {}
+                _ => return Some(false),
+            }
+        }
+        any.then_some(true)
+    }
+
+    pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        match path.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+            Some(name) => Some(PathBuf::from(OsStr::from_bytes(name))),
+            None => Some(path),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -158,9 +190,11 @@ mod imp {
     use super::Probe;
     use std::collections::HashMap;
     use std::mem::{size_of, zeroed};
+    use std::path::PathBuf;
 
     use crate::boot::Boot;
 
+    const SSTOP: u32 = 4;
     const SZOMB: u32 = 5;
 
     pub(crate) fn boot() -> Boot {
@@ -234,12 +268,34 @@ mod imp {
         }
         map
     }
+
+    pub(crate) fn stopped(pid: u32) -> Option<bool> {
+        info(pid).ok().map(|info| info.pbi_status == SSTOP)
+    }
+
+    pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let len = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                path.as_mut_ptr() as *mut libc::c_void,
+                path.len() as u32,
+            )
+        };
+        if len <= 0 {
+            return None;
+        }
+        path.truncate(len as usize);
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 mod imp {
     use super::Probe;
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     pub(crate) fn boot() -> crate::boot::Boot {
         crate::boot::Boot::Unknown
@@ -252,6 +308,14 @@ mod imp {
     pub(crate) fn parents() -> HashMap<u32, u32> {
         HashMap::new()
     }
+
+    pub(crate) fn stopped(_pid: u32) -> Option<bool> {
+        None
+    }
+
+    pub(crate) fn exe(_pid: u32) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub(crate) fn probe(pid: u32) -> Probe {
@@ -260,4 +324,65 @@ pub(crate) fn probe(pid: u32) -> Probe {
 
 pub(crate) fn parents() -> HashMap<u32, u32> {
     imp::parents()
+}
+
+const STOP_LIMIT: Duration = Duration::from_secs(1);
+
+fn signalled(pid: u32, start: u64, signal: libc::c_int) -> Result<(), ControlError> {
+    match probe(pid) {
+        Probe::Alive(now) if now == start => {}
+        Probe::Unreadable => {
+            return Err(ControlError::Failed(format!(
+                "the start time of process {pid} cannot be read"
+            )))
+        }
+        _ => return Err(ControlError::Gone),
+    }
+    if unsafe { libc::kill(pid as libc::pid_t, signal) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Err(ControlError::Gone),
+        _ => Err(ControlError::Failed(error.to_string())),
+    }
+}
+
+pub(crate) fn suspend(pid: u32, start: u64) -> Result<(), ControlError> {
+    signalled(pid, start, libc::SIGSTOP)?;
+    let since = Instant::now();
+    loop {
+        match probe(pid) {
+            Probe::Alive(now) if now == start => {}
+            Probe::Unreadable => {}
+            _ => return Err(ControlError::Gone),
+        }
+        if stopped(pid) == Some(true) {
+            return Ok(());
+        }
+        if since.elapsed() > STOP_LIMIT {
+            signalled(pid, start, libc::SIGCONT)?;
+            return Err(ControlError::Failed(format!(
+                "process {pid} did not stop within {} s",
+                STOP_LIMIT.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+pub(crate) fn resume(pid: u32, start: u64) -> Result<(), ControlError> {
+    signalled(pid, start, libc::SIGCONT)
+}
+
+pub(crate) fn kill(pid: u32, start: u64) -> Result<(), ControlError> {
+    signalled(pid, start, libc::SIGKILL)
+}
+
+pub(crate) fn stopped(pid: u32) -> Option<bool> {
+    imp::stopped(pid)
+}
+
+pub(crate) fn exe(pid: u32) -> Option<PathBuf> {
+    imp::exe(pid)
 }

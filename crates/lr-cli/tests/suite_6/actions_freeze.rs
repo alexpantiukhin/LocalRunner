@@ -1,7 +1,7 @@
 use crate::common::loopback::layout;
 use crate::common::TempDir;
 use lr_abstractions::fakes::ManualClock;
-use lr_abstractions::{Clock, Frame, Listener, Transport};
+use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::actions_runner::freezer::{Event, Freezer};
 use lr_cli::actions_runner::record::{self, Frozen};
 use lr_cli::actions_runner::watch::{watch, Ended, ANSWER_WAIT, RESCAN};

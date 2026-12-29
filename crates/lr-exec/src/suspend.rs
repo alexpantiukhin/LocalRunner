@@ -1,3 +1,8 @@
+#[cfg(unix)]
+use crate::os_unix as os;
+#[cfg(windows)]
+use crate::os_windows as os;
+use crate::probe::{probe, Probe};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -45,18 +50,59 @@ impl fmt::Display for ControlError {
 
 impl std::error::Error for ControlError {}
 
+fn not_this_process(pid: u32) -> Result<(), ControlError> {
+    if pid == 0 || pid == std::process::id() {
+        return Err(ControlError::Failed(format!(
+            "process {pid} is not to be controlled from here"
+        )));
+    }
+    Ok(())
+}
+
+/// The processes whose program this user can read.
 pub fn running_processes() -> Vec<RunningProcess> {
-    Vec::new()
+    os::parents()
+        .into_keys()
+        .filter_map(|pid| {
+            let Probe::Alive(start) = probe(pid) else {
+                return None;
+            };
+            let exe = os::exe(pid)?;
+            Some(RunningProcess { pid, start, exe })
+        })
+        .collect()
 }
-pub fn run_state(_: u32, _: u64) -> RunState {
-    RunState::Unknown
+
+/// Whether the process `pid` started at `start` runs or is suspended.
+pub fn run_state(pid: u32, start: u64) -> RunState {
+    match probe(pid) {
+        Probe::Alive(now) if now == start => match os::stopped(pid) {
+            Some(true) => RunState::Suspended,
+            Some(false) => RunState::Running,
+            None => RunState::Unknown,
+        },
+        Probe::Alive(_) | Probe::Gone => RunState::Gone,
+        Probe::Unreadable => RunState::Unknown,
+    }
 }
-pub fn suspend_process(_: u32, _: u64) -> Result<(), ControlError> {
-    Ok(())
+
+/// Suspends the process `pid` started at `start`, not its children, and returns when it has
+/// stopped; a process that is suspended already stays as it is, so one [`resume_process`] undoes
+/// any number of calls. After an error the process is not left suspended by this call.
+pub fn suspend_process(pid: u32, start: u64) -> Result<(), ControlError> {
+    not_this_process(pid)?;
+    os::suspend(pid, start)
 }
-pub fn resume_process(_: u32, _: u64) -> Result<(), ControlError> {
-    Ok(())
+
+/// Lets the process `pid` started at `start` run again; nothing happens to one that runs.
+pub fn resume_process(pid: u32, start: u64) -> Result<(), ControlError> {
+    not_this_process(pid)?;
+    os::resume(pid, start)
 }
-pub fn kill_process(_: u32, _: u64) -> Result<(), ControlError> {
-    Ok(())
+
+/// Kills the process `pid` started at `start`, suspended or not, and not its children. On Windows
+/// its exit code is 137, as a shell reports a kill elsewhere.
+pub fn kill_process(pid: u32, start: u64) -> Result<(), ControlError> {
+    not_this_process(pid)?;
+    os::kill(pid, start)
 }

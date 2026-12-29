@@ -56,9 +56,6 @@ async fn follow(
     if let Err(e) = link.send(&HubToBroker::WatchPaused).await {
         return Ended::Lost(e);
     }
-    if paused_is_unwritten() {
-        return Ended::Stopped;
-    }
     let mut stop = std::pin::pin!(stop);
     let mut paused: Option<Vec<PausedRunner>> = None;
     let answer_by = clock.now().plus_secs(ANSWER_WAIT.as_secs());
@@ -99,8 +96,4 @@ async fn follow(
             }
         }
     }
-}
-
-fn paused_is_unwritten() -> bool {
-    true
 }

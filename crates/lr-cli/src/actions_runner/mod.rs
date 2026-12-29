@@ -71,9 +71,6 @@ fn same_dir(os: Os, a: &Path, b: &Path) -> bool {
 /// Whether `exe` is `program` of the runner installed in `dir`: in its `bin` or, after the runner
 /// updated itself, in a `bin.<version>` beside it. `dir` may be a link.
 pub fn runs_in(os: Os, dir: &Path, exe: &Path, program: &str) -> bool {
-    if true {
-        return false;
-    }
     let bin = exe.parent();
     let (Some(file), Some(bin), Some(root)) = (
         exe.file_name(),

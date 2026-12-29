@@ -122,7 +122,7 @@ impl Freezer {
             recovered: false,
             told: BTreeMap::new(),
         };
-        let events = Vec::new();
+        let events = freezer.recover();
         (freezer, events)
     }
 
@@ -146,9 +146,6 @@ impl Freezer {
     /// others and those that got a job, and freezes the idle ones, also those started since the last
     /// call. Nothing is frozen while the record of an earlier process cannot be read.
     pub fn apply(&mut self, paused: &[PausedRunner]) -> Vec<Event> {
-        if !paused.is_empty() || paused.is_empty() {
-            return Vec::new();
-        }
         let mut events = Vec::new();
         if !self.recovered {
             events = self.recover();

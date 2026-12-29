@@ -55,9 +55,6 @@ fn ended(message: &str) -> Option<&str> {
 /// when it is idle. An error when the text is not the log of a listener that waits for jobs as this
 /// version knows it: then nothing is known about its requests.
 pub fn parse(text: &str) -> Result<Option<Timestamp>, String> {
-    if !text.is_empty() {
-        return Ok(None);
-    }
     if !text.ends_with('\n') {
         return Err("the last line of the runner log is not complete".into());
     }

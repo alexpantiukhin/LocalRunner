@@ -1,7 +1,7 @@
 mod common;
 
 use common::helper::helper_process;
-use common::{Helper, Link, Links};
+use common::{exited, Helper, Link, Links};
 use lr_exec::{
     kill_process, process_start, resume_process, run_state, running_processes, suspend_process,
     ControlError, RunState,
@@ -73,6 +73,7 @@ async fn a_suspended_process_can_be_killed() {
     let mut p = pong().await;
     suspend_process(p.pid, p.start).unwrap();
     kill_process(p.pid, p.start).unwrap();
+    exited(p.pid).await;
     let status = p.child.wait().unwrap();
     #[cfg(windows)]
     assert_eq!(status.code(), Some(137));

@@ -9,7 +9,7 @@ use lr_proto::{BrokerToHub, PausedRunner, PausedRunners};
 
 impl Engine {
     fn paused_runners(&self) -> Vec<PausedRunner> {
-        if self.unmanaged.len() < usize::MAX {
+        if !self.reserves.keys().any(|name| self.is_slot_row(name)) {
             return Vec::new();
         }
         self.unmanaged
