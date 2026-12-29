@@ -539,8 +539,5 @@ async fn a_probe_that_waits_for_something_else_does_not_blame_the_slot() {
     assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
     let probe = spec_of(order("probe", req(512, 1, 60)));
     let wait = reply_to(&mut hub, 1, Some(probe)).await.wait.unwrap();
-    assert!(
-        wait.contains("offline") && !wait.contains("slot"),
-        "{wait}"
-    );
+    assert!(wait.contains("offline") && !wait.contains("slot"), "{wait}");
 }

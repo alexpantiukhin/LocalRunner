@@ -233,17 +233,63 @@ impl Engine {
             .preferred_runner(&entry)
             .and_then(|name| self.leftover(&name, &entry, self.idle_pool()));
         let wait = plan.waiting.iter().find(|(job, _)| *job == id);
-        (false, left, wait.map(|(_, wait)| self.probe_wait(wait)))
+        let viewer = Self::viewer(client);
+        (
+            false,
+            left,
+            wait.map(|(_, wait)| self.probe_wait(&viewer, wait)),
+        )
     }
 
-    /// The wait of a probed order, led by the slots that hold the pool.
-    fn probe_wait(&self, wait: &Wait) -> String {
-        let text = self.wait_text(wait);
-        let slots: Vec<&str> = self.reserves.values().map(|r| r.name.as_str()).collect();
-        match slots.len() {
-            0 => text,
-            1 => format!("slot of {}: {text}", slots[0]),
-            _ => format!("slots of {}: {text}", slots.join(", ")),
+    /// The wait of a probed order as `viewer` may read it, led by the slots that hold the pool
+    /// when the pool is what it waits for.
+    fn probe_wait(&self, viewer: &Viewer, wait: &Wait) -> String {
+        let text = self.wait_text_with(wait, |id| self.named_for(viewer, id));
+        if !matches!(wait, Wait::Memory { .. } | Wait::Cpu { .. }) {
+            return text;
+        }
+        let slots: Vec<&str> = self
+            .reserves
+            .keys()
+            .map(String::as_str)
+            .filter(|name| self.is_slot_row(name))
+            .collect();
+        let hidden = slots.iter().any(|name| !self.sees_slot(viewer, name));
+        match slots.as_slice() {
+            [] => text,
+            [_] if hidden => format!("a slot: {text}"),
+            _ if hidden => format!("slots: {text}"),
+            [one] => format!("slot of {one}: {text}"),
+            many => format!("slots of {}: {text}", many.join(", ")),
+        }
+    }
+
+    fn sees_slot(&self, viewer: &Viewer, name: &str) -> bool {
+        viewer.owner
+            || self
+                .slot_holders
+                .get(name)
+                .is_some_and(|h| self.access_to(viewer, &h.client.key).sees_fields())
+    }
+
+    fn named_for(&self, viewer: &Viewer, id: &JobId) -> JobId {
+        let job = self
+            .active
+            .iter()
+            .chain(self.queue.iter())
+            .find(|j| &j.internal == id);
+        let seen = match job {
+            Some(job) => self.access_to(viewer, &job.key.client).sees_fields(),
+            None => {
+                viewer.owner
+                    || self.reserves.keys().any(|name| {
+                        super::reserve::holder_id(name) == *id && self.sees_slot(viewer, name)
+                    })
+            }
+        };
+        match seen {
+            true => self.public_id(id),
+            false => JobId("of another client".into()),
         }
     }
 
