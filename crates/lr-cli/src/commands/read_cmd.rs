@@ -14,8 +14,8 @@ use crate::runner_rows::{programs_text, runner_jobs, runner_rows, RunnerJob};
 use lr_abstractions::ceiling_rule;
 use lr_core::JobId;
 use lr_proto::{
-    CardTone, FreezeState, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo, RunnerKind,
-    RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
+    CardTone, FreezeState, HistoryFilter, JobSummary, PoolInfo, ReadReply, ReadRequest, RunnerInfo,
+    RunnerKind, RunnerLiveness, SpreadView, StatsFilter, StatsView, StatusFilter, UnmanagedInfo,
     UnmanagedState, WaitDetail, WaitParts,
 };
 use serde_json::json;

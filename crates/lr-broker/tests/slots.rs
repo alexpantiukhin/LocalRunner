@@ -2498,10 +2498,7 @@ async fn the_listing_says_how_each_runner_is_kept_from_taking_work() {
     assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
     assert_eq!(freeze_of(&mut hook, "a").await, FreezeState::NoHelper);
     assert_eq!(freeze_of(&mut hook, "off").await, FreezeState::Off);
-    assert_eq!(
-        freeze_of(&mut hook, "docker").await,
-        FreezeState::Container
-    );
+    assert_eq!(freeze_of(&mut hook, "docker").await, FreezeState::Container);
     assert_eq!(
         freeze_of(&mut hook, "nowhere").await,
         FreezeState::NoDirectory

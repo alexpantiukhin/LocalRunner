@@ -1208,7 +1208,10 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
         ("gh-ready", "unmanagedidle"),
         ("gh-holder", "unmanagedholds the pool"),
     ] {
-        let row = out["rows"][name].as_str().unwrap().replace("unmanaged ", "unmanaged");
+        let row = out["rows"][name]
+            .as_str()
+            .unwrap()
+            .replace("unmanaged ", "unmanaged");
         assert!(row.contains(word), "{name}: {row}");
     }
     let new = out["rows"]["gh-new"].as_str().unwrap();

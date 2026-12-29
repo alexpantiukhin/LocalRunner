@@ -2871,7 +2871,11 @@ fn closing_a_path_follows_no_link_another_user_could_have_put_on_the_way() {
     symlink(root.join("theirs"), root.join("way")).unwrap();
     let meta = std::fs::metadata(&victim).unwrap();
     let close = |p: &str, dir: bool| close_to(&root.join(p), dir, meta.uid(), meta.gid());
-    for (path, dir) in [("way/bin/tool", false), ("way/bin", true), ("way/new", true)] {
+    for (path, dir) in [
+        ("way/bin/tool", false),
+        ("way/bin", true),
+        ("way/new", true),
+    ] {
         let err = close(path, dir).unwrap_err();
         assert!(err.contains("way is a link"), "{path}: {err}");
     }

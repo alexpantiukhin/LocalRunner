@@ -593,7 +593,8 @@ fn the_freeze_fields_are_left_out_when_unset_and_an_unknown_mode_or_state_is_rea
         decode::<BrokerToHub>(old.to_string().as_bytes()).unwrap(),
         paused
     );
-    let add = json!({"type": "unmanaged_add", "name": "ci", "kind": "actions", "dir": null, "ttl_s": 60});
+    let add =
+        json!({"type": "unmanaged_add", "name": "ci", "kind": "actions", "dir": null, "ttl_s": 60});
     let HubToBroker::UnmanagedAdd(add) = decode(add.to_string().as_bytes()).unwrap() else {
         panic!("not an add");
     };

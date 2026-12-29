@@ -148,7 +148,12 @@ fn a_log_that_is_not_understood_is_an_error() {
         ),
         (
             "other words about a request",
-            idle(at(0)) + &line(at(5), "BrokerMessageListener", "Acknowledging the request x."),
+            idle(at(0))
+                + &line(
+                    at(5),
+                    "BrokerMessageListener",
+                    "Acknowledging the request x.",
+                ),
         ),
         (
             "other words about a job",

@@ -8,7 +8,7 @@ use super::slot::kind_of;
 use super::Engine;
 use lr_abstractions::{Level, UnmanagedRow};
 use lr_proto::{
-    BrokerToHub, FreezeMode, FreezeState, Freezable, Freezing, PausedRunner, PausedRunners,
+    BrokerToHub, Freezable, FreezeMode, FreezeState, Freezing, PausedRunner, PausedRunners,
 };
 use std::collections::BTreeMap;
 

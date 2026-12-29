@@ -5,7 +5,8 @@ use super::freezer::{Event, Freezer, Round};
 use crate::broker_local::BrokerLink;
 use lr_abstractions::Clock;
 use lr_proto::{
-    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE,
+    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S,
+    MISSED_HEARTBEATS_OFFLINE,
 };
 use std::future::Future;
 use std::time::Duration;

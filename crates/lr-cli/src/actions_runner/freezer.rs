@@ -144,7 +144,11 @@ impl Freezer {
     /// Which of `runners` have a listener that can be frozen, and whether it is now.
     pub fn coverage(&self, runners: &[PausedRunner]) -> Vec<Freezable> {
         let processes = self.table.processes();
-        let held = |p: &RunningProcess| self.held.iter().any(|h| (h.pid, h.start) == (p.pid, p.start));
+        let held = |p: &RunningProcess| {
+            self.held
+                .iter()
+                .any(|h| (h.pid, h.start) == (p.pid, p.start))
+        };
         runners
             .iter()
             .filter(|r| r.kind == UnmanagedKind::Actions)

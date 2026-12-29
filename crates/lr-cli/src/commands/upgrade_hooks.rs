@@ -55,10 +55,7 @@ pub fn from_pool(per: &[(String, Vec<RunnerInfo>)]) -> Option<Vec<Registration>>
             name: r.name.clone(),
             dir: u.dir.clone()?,
             ttl_s: u.ttl_s,
-            freeze: !matches!(
-                u.freeze,
-                Some(FreezeState::Off | FreezeState::Container)
-            ),
+            freeze: !matches!(u.freeze, Some(FreezeState::Off | FreezeState::Container)),
         })
     });
     Some(found.collect())

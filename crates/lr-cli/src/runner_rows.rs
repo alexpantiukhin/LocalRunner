@@ -6,8 +6,8 @@ use crate::commands::read_cmd::{
 use crate::commands::timefmt::format_time;
 use lr_core::{JobId, JobState};
 use lr_proto::{
-    CardRow, CardTone, FreezeState, JobSummary, RunnerInfo, ServiceState, UnmanagedInfo, UnmanagedKind,
-    UnmanagedState, WireCapabilities, WireServiceStatus,
+    CardRow, CardTone, FreezeState, JobSummary, RunnerInfo, ServiceState, UnmanagedInfo,
+    UnmanagedKind, UnmanagedState, WireCapabilities, WireServiceStatus,
 };
 use std::collections::BTreeSet;
 
@@ -157,10 +157,7 @@ fn freezing_text(freeze: FreezeState) -> Option<(&'static str, CardTone)> {
     Some(match freeze {
         FreezeState::Off => ("off (--no-freeze)", CardTone::Plain),
         FreezeState::Container => ("not freezable: it runs in a container", CardTone::Plain),
-        FreezeState::NoDirectory => (
-            "not freezable: no directory is registered",
-            CardTone::Plain,
-        ),
+        FreezeState::NoDirectory => ("not freezable: no directory is registered", CardTone::Plain),
         FreezeState::NoHelper => (
             "no helper runs: localrunner unmanaged helper on",
             CardTone::Warn,

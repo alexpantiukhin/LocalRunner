@@ -1115,7 +1115,10 @@ pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -
 /// Whether each unmanaged runner of the broker of this machine that may be frozen can be, and
 /// whether one is frozen while no slot is held.
 pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
-    let Some((_, infos)) = per.iter().find(|(broker, _)| broker == lr_hub::LOCAL_BROKER) else {
+    let Some((_, infos)) = per
+        .iter()
+        .find(|(broker, _)| broker == lr_hub::LOCAL_BROKER)
+    else {
         return Vec::new();
     };
     let states = || {
@@ -1166,10 +1169,7 @@ pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> 
 }
 
 /// The listeners a helper that does not run any more left frozen, from its record.
-pub fn left_frozen_checks(
-    files: &HelperFiles,
-    table: &dyn ProcessTable,
-) -> Vec<Check> {
+pub fn left_frozen_checks(files: &HelperFiles, table: &dyn ProcessTable) -> Vec<Check> {
     if files.runs() {
         return Vec::new();
     }

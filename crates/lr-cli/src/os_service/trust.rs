@@ -175,10 +175,7 @@ fn open_dir_at(
 /// The target of the link `name` in `dir`; `None` when it is no link. The flag says whether only
 /// root can have put it there.
 #[cfg(unix)]
-fn link_at(
-    dir: &std::fs::File,
-    name: &std::ffi::CStr,
-) -> std::io::Result<Option<(PathBuf, bool)>> {
+fn link_at(dir: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<Option<(PathBuf, bool)>> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::MetadataExt;
@@ -221,13 +218,15 @@ fn link_at(
 /// exchanged meanwhile. A link on the way is followed only when none but root can have put it there
 /// (`/var` of macOS). With `create` missing directories are made.
 #[cfg(unix)]
-fn open_holder(
-    path: &Path,
-    create: bool,
-) -> Result<(std::fs::File, std::ffi::CString), String> {
+fn open_holder(path: &Path, create: bool) -> Result<(std::fs::File, std::ffi::CString), String> {
     let names = |p: &Path| -> Vec<std::ffi::OsString> {
         p.components()
-            .filter(|c| !matches!(c, std::path::Component::RootDir | std::path::Component::CurDir))
+            .filter(|c| {
+                !matches!(
+                    c,
+                    std::path::Component::RootDir | std::path::Component::CurDir
+                )
+            })
             .map(|c| c.as_os_str().to_os_string())
             .collect()
     };

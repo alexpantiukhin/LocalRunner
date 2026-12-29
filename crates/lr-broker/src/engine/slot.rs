@@ -15,9 +15,10 @@ use lr_core::{
     Zone, SLOT_PREFIX,
 };
 use lr_proto::{
-    BlockingJob, BrokerToHub, FreezeMode, HeldSlot, ProtocolError, ProtocolErrorCode, QueueEvent, RunnerInfo,
-    RunnerKind, RunnerLiveness, SlotAcquire, SlotDenied, SlotGranted, SlotReleased, SlotWaiting,
-    UnmanagedAdd, UnmanagedInfo, UnmanagedKind, UnmanagedState, WaitingSlot, WireCapabilities,
+    BlockingJob, BrokerToHub, FreezeMode, HeldSlot, ProtocolError, ProtocolErrorCode, QueueEvent,
+    RunnerInfo, RunnerKind, RunnerLiveness, SlotAcquire, SlotDenied, SlotGranted, SlotReleased,
+    SlotWaiting, UnmanagedAdd, UnmanagedInfo, UnmanagedKind, UnmanagedState, WaitingSlot,
+    WireCapabilities,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -366,9 +367,10 @@ impl Engine {
             last_hook,
             label: req.label.or_else(|| old.and_then(|o| o.label.clone())),
             freeze: match req.freeze {
-                None | Some(FreezeMode::Unknown) => {
-                    old.map_or_else(|| mode_text(FreezeMode::On).to_string(), |o| o.freeze.clone())
-                }
+                None | Some(FreezeMode::Unknown) => old.map_or_else(
+                    || mode_text(FreezeMode::On).to_string(),
+                    |o| o.freeze.clone(),
+                ),
                 Some(mode) => mode_text(mode).to_string(),
             },
         };

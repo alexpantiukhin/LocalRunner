@@ -101,7 +101,14 @@ impl HelperHost for OsHelper {
         let inputs = autostart_inputs(layout, Entry::Freezer)?;
         let files = HelperFiles::of(layout);
         let definition = read_definition(&inputs);
-        let end = || stop(&files, Arc::new(OsProcessTable), Arc::new(SystemClock), WITHIN);
+        let end = || {
+            stop(
+                &files,
+                Arc::new(OsProcessTable),
+                Arc::new(SystemClock),
+                WITHIN,
+            )
+        };
         let ran = files.runs();
         let mut lines = end()?;
         match definition {

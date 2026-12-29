@@ -159,9 +159,8 @@ async fn a_helper_that_is_asked_to_stop_lets_go_and_ends() {
     let mut h = Helper::start(&m, f.clone(), None);
     h.says("no broker").await;
     let (table, clock) = (m.table.clone(), m.clock.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        stop(&f, table, Arc::new(SystemClock), HANG).unwrap()
-    });
+    let asked =
+        tokio::task::spawn_blocking(move || stop(&f, table, Arc::new(SystemClock), HANG).unwrap());
     let beat = async {
         loop {
             clock.advance(Duration::from_secs(1));
@@ -180,13 +179,7 @@ fn what_a_killed_helper_left_frozen_is_let_go_by_the_command_that_stops_it() {
     let m = Machine::new();
     m.runner("a", 11);
     m.left_frozen("a", 11);
-    let lines = stop(
-        &files(&m),
-        m.table.clone(),
-        Arc::new(m.clock.clone()),
-        HANG,
-    )
-    .unwrap();
+    let lines = stop(&files(&m), m.table.clone(), Arc::new(m.clock.clone()), HANG).unwrap();
     assert!(lines[0].contains("listener 11 runs again"), "{lines:?}");
     assert_eq!(m.table.state_of(11), RunState::Running);
     assert!(record::read(&m.record()).unwrap().is_empty());
@@ -432,7 +425,10 @@ async fn unmanaged(
         .unwrap();
     let runner = runner.display().to_string();
     let mut argv = vec!["localrunner", "unmanaged"];
-    argv.extend(args.iter().map(|a| if *a == "DIR" { runner.as_str() } else { a }));
+    argv.extend(
+        args.iter()
+            .map(|a| if *a == "DIR" { runner.as_str() } else { a }),
+    );
     let Command::Unmanaged { action } = Cli::try_parse_from(argv).unwrap().command else {
         panic!("not unmanaged");
     };
@@ -493,7 +489,10 @@ async fn an_added_runner_gets_a_helper_that_freezes_it() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(freeze_of(&asked), None);
     assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
-    assert!(out.stdout.iter().any(|l| l.contains("helper on")), "{out:?}");
+    assert!(
+        out.stdout.iter().any(|l| l.contains("helper on")),
+        "{out:?}"
+    );
 }
 
 #[tokio::test]
@@ -512,7 +511,15 @@ async fn the_owner_can_opt_a_runner_out_and_in_again() {
     let (_, asked) = unmanaged(&host, &args, left).await;
     assert_eq!(freeze_of(&asked), Some(FreezeMode::On));
     assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
-    assert!(Cli::try_parse_from(["localrunner", "unmanaged", "add", "ci", "--freeze", "--no-freeze"]).is_err());
+    assert!(Cli::try_parse_from([
+        "localrunner",
+        "unmanaged",
+        "add",
+        "ci",
+        "--freeze",
+        "--no-freeze"
+    ])
+    .is_err());
 }
 
 #[tokio::test]
@@ -526,7 +533,10 @@ async fn a_runner_in_a_container_is_registered_as_one_that_cannot_be_frozen() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(freeze_of(&asked), Some(FreezeMode::Container));
     assert!(host.calls().is_empty(), "a container has no helper");
-    assert!(out.stdout.iter().any(|l| l.contains("container")), "{out:?}");
+    assert!(
+        out.stdout.iter().any(|l| l.contains("container")),
+        "{out:?}"
+    );
 }
 
 #[tokio::test]
@@ -631,9 +641,15 @@ fn an_upgrade_sets_the_helper_up_for_the_registrations_that_are_there() {
         after_upgrade(host, &layout, exe, &Registrations::Known(found))
     };
     let host = FakeHost::default();
-    let lines = run(&host, vec![registration("a", true), registration("b", false)]);
+    let lines = run(
+        &host,
+        vec![registration("a", true), registration("b", false)],
+    );
     assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
-    assert!(lines.iter().all(|(level, _)| *level == Level::Info), "{lines:?}");
+    assert!(
+        lines.iter().all(|(level, _)| *level == Level::Info),
+        "{lines:?}"
+    );
 
     let host = FakeHost::default();
     assert!(run(&host, vec![registration("b", false)]).is_empty());

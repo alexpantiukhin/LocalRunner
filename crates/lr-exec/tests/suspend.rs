@@ -106,9 +106,7 @@ async fn a_process_is_suspended_only_with_all_its_threads_and_a_resume_leaves_no
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
-    use windows_sys::Win32::System::Threading::{
-        OpenThread, SuspendThread, THREAD_SUSPEND_RESUME,
-    };
+    use windows_sys::Win32::System::Threading::{OpenThread, SuspendThread, THREAD_SUSPEND_RESUME};
     let mut p = pong().await;
     let mut threads = Vec::new();
     unsafe {
