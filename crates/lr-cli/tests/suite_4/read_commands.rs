@@ -2688,6 +2688,14 @@ fn runs_outside_the_window() -> Vec<JobSummary> {
 }
 
 async fn history_hub(search_known: bool, counts: bool) -> IpcClient {
+    fake_history_hub(search_known, counts, true).await
+}
+
+async fn history_hub_ignoring_the_window() -> IpcClient {
+    fake_history_hub(true, true, false).await
+}
+
+async fn fake_history_hub(search_known: bool, counts: bool, window_known: bool) -> IpcClient {
     let peer = |user: &str| Peer {
         endpoint: Endpoint::Ipc {
             os_user: user.into(),
@@ -2743,7 +2751,7 @@ async fn history_hub(search_known: bool, counts: bool) -> IpcClient {
                     jobs.retain(|s| {
                         f.state.is_none_or(|state| s.state == state)
                             && f.since.is_none_or(|t| s.queued_at >= t)
-                            && overlaps(s, f.ran_since, f.ran_until)
+                            && (!window_known || overlaps(s, f.ran_since, f.ran_until))
                     });
                     let selects = search_known
                         && f.search
@@ -2784,6 +2792,11 @@ async fn counted(search_known: bool, flags: &[&str]) -> (u64, u64, bool) {
 }
 
 async fn counted_by(client: IpcClient, flags: &[&str]) -> (u64, u64, bool) {
+    let (jobs, total, truncated) = listed_by(client, flags).await;
+    (jobs.len() as u64, total, truncated)
+}
+
+async fn listed_by(client: IpcClient, flags: &[&str]) -> (Vec<String>, u64, bool) {
     let mut argv = vec!["history", "--json", "--all"];
     argv.extend_from_slice(flags);
     let Command::History(a) = parse(&argv) else {
@@ -2793,7 +2806,12 @@ async fn counted_by(client: IpcClient, flags: &[&str]) -> (u64, u64, bool) {
         .await
         .expect("the history is read");
     (
-        answer["jobs"].as_array().unwrap().len() as u64,
+        answer["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j["job"].as_str().unwrap().to_string())
+            .collect(),
         answer["total"].as_u64().unwrap(),
         answer["truncated"].as_bool().unwrap(),
     )
@@ -2809,12 +2827,9 @@ async fn a_cut_history_counts_every_match_and_says_so() {
     ] {
         let mut argv = flags.to_vec();
         argv.extend_from_slice(&["--limit", "3"]);
-        let (shown, counted_total, truncated) = counted(true, &argv).await;
-        assert_eq!(
-            (counted_total, truncated),
-            (total, true),
-            "{flags:?}: {shown} shown"
-        );
+        let answer = listed_by(history_hub(true, true).await, &argv).await;
+        let newest = ["j2", "j1", "j0"].map(String::from).to_vec();
+        assert_eq!(answer, (newest, total, true), "{flags:?}");
     }
 }
 
@@ -2824,6 +2839,13 @@ async fn a_cut_history_narrowed_here_is_truncated() {
     assert_eq!(answer, (4, 4, true));
     let answer = counted(false, &["--result", "rejected"]).await;
     assert_eq!(answer, (4, 4, false));
+}
+
+#[tokio::test]
+async fn a_page_with_rows_outside_the_window_does_not_vouch_for_the_total() {
+    let client = history_hub_ignoring_the_window().await;
+    let answer = counted_by(client, &["--ran-since", "11h", "--limit", "9"]).await;
+    assert_eq!(answer, (8, 8, true));
 }
 
 #[tokio::test]
@@ -2847,4 +2869,35 @@ fn a_limit_above_the_maximum_is_warned_about() {
     );
     assert_eq!(limit_warning(Some(500)), None);
     assert_eq!(limit_warning(None), None);
+}
+
+fn history_command(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("history")
+        .args(args)
+        .env_remove("GITHUB_ACTIONS")
+        .env(
+            "LOCALRUNNER_STATE_DIR",
+            std::env::temp_dir().join("lr-cli-no-state"),
+        )
+        .output()
+        .expect("the binary runs")
+}
+
+#[test]
+fn history_warns_about_a_limit_above_the_maximum() {
+    let warning = "--limit above 500: showing at most 500";
+    let above = history_command(&["--all", "--limit", "501"]);
+    let err = String::from_utf8_lossy(&above.stderr);
+    assert!(err.contains(warning), "{err}");
+    let within = history_command(&["--all", "--limit", "500"]);
+    let err = String::from_utf8_lossy(&within.stderr);
+    assert!(!err.contains("--limit above"), "{err}");
+}
+
+#[test]
+fn history_help_names_the_maximum_of_limit() {
+    let help = history_command(&["--help"]);
+    let out = String::from_utf8_lossy(&help.stdout);
+    assert!(out.contains("500 at most"), "{out}");
 }
