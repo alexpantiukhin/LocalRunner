@@ -187,3 +187,21 @@ fn a_dry_run_names_the_own_programs_of_a_variant() {
         serde_json::json!({ "mac": ["python3"] })
     );
 }
+
+#[test]
+fn a_silent_broker_reads_no_answer_and_not_as_an_unfit_runner() {
+    let silent = [DryRunRunner {
+        broker: "lan-a".into(),
+        runner: None,
+        fits: false,
+        note: "no answer".into(),
+    }];
+    let verdict = DryRunVerdict::Waits {
+        reason: "the brokers did not answer in 3 attempts: lan-a".into(),
+    };
+    let text = lines(&spec(), &verdict, &silent, &[], &Redactor::new(&[]));
+    assert!(
+        text.contains(&"  broker lan-a: no answer".to_string()),
+        "{text:?}"
+    );
+}
