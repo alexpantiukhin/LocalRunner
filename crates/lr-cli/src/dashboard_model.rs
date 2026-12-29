@@ -383,7 +383,15 @@ pub(crate) fn assemble(
             continue;
         };
         let mut jobs = live_jobs(name, &live.status, redactor);
-        jobs.iter_mut().for_each(|j| j.stale = missing.is_some());
+        let zone = snap
+            .brokers
+            .iter()
+            .find(|b| &b.name == name)
+            .and_then(|b| b.zone);
+        jobs.iter_mut().for_each(|j| {
+            j.stale = missing.is_some();
+            j.detail.summary.zone = zone.or(j.detail.summary.zone);
+        });
         shown += live.status.queue.len() as u64;
         let held = live.status.queue_total.map(u64::from);
         total = total.zip(held).map(|(sum, held)| sum + held);
