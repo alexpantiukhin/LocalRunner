@@ -4,7 +4,8 @@
 
 use super::quote::{systemd_command_line, windows_command_line, xml};
 use super::runner_service::split_command_line;
-use super::{Action, Os, Tolerate};
+use super::{Action, Os, System, Tolerate};
+use crate::render::Level;
 use std::path::{Path, PathBuf};
 
 /// The program on Windows that starts a role without any console window: a GUI-subsystem
@@ -258,6 +259,27 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             ]
         }
     }
+}
+
+/// Raises the open-file limit in `definition`, the unit or agent an older version wrote, right
+/// before the entry is started; `running` is what the service manager says of it. launchd takes the
+/// new definition only when it loads the agent again, which ends its process and starts it, so an
+/// agent not known to be stopped is left alone.
+pub fn raise_before_start(
+    _system: &dyn System,
+    _os: Os,
+    _definition: &Path,
+    _uid: u32,
+    _running: Option<bool>,
+) -> Result<(), String> {
+    Ok(())
+}
+
+/// Raises the open-file limit in the definitions of `entries` that an older version wrote for the
+/// same installation, and restarts nothing, since jobs may run: the limit applies from the next
+/// start of an entry. The lines for the report.
+pub fn raise_entries(_system: &dyn System, _entries: &[AutostartInputs]) -> Vec<(Level, String)> {
+    Vec::new()
 }
 
 /// Starts the entry of `a` now, after [`autostart_on`]; a running one is started again.

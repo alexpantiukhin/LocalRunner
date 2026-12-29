@@ -306,6 +306,11 @@ impl Roles for FakeRoles {
         vec![(Level::Info, "the helper is set up".into())]
     }
 
+    fn raise_autostart_entries(&self) -> Vec<(Level, String)> {
+        self.event("raise autostart entries");
+        vec![(Level::Info, "autostart entry runner-r1 is raised".into())]
+    }
+
     async fn other_copies(&self, binaries: &Binaries, _hub: bool) -> Found {
         match &self.machine {
             Some((m, known)) => look(m.as_ref(), Os::Linux, binaries, known.clone(), self.service),

@@ -592,6 +592,11 @@ pub trait Roles: Send + Sync {
     ) -> Vec<(crate::render::Level, String)> {
         Vec::new()
     }
+    /// Raises the open-file limit of the autostart entries of this installation without restarting
+    /// anything, see [`crate::os_service::autostart::raise_entries`]; the lines for the report.
+    fn raise_autostart_entries(&self) -> Vec<(crate::render::Level, String)> {
+        Vec::new()
+    }
     /// The localrunner binaries of other installations that the job hooks of this machine call,
     /// looked up without any rights; `hub`: the hub runs and can be asked.
     async fn other_copies(

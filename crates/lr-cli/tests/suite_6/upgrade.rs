@@ -4101,3 +4101,37 @@ async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_fil
         assert!(report.contains("runner restart-service r1"), "{report}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_run_does_not() {
+    let raised = |o: &Outcome| {
+        o.events
+            .iter()
+            .position(|e| e == "raise autostart entries")
+    };
+    let mut full = hub_case();
+    full.running = running(true, false, &["r1"]);
+    let o = run(full).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    let replaced = o.events.iter().position(|e| e == "replace").unwrap();
+    assert!(raised(&o).is_some_and(|at| at > replaced), "{:?}", o.events);
+    assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
+
+    let mut same = hub_case();
+    same.old = Some(same.new);
+    let o = run(same).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert!(raised(&o).is_some(), "{:?}", o.events);
+    assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
+    assert!(o.told.is_empty() && o.started.is_empty(), "nothing restarts");
+
+    for old in [None, Some(())] {
+        let mut dry = hub_case();
+        dry.dry_run = true;
+        if old.is_some() {
+            dry.old = Some(dry.new);
+        }
+        let o = run(dry).await;
+        assert_eq!(raised(&o), None, "{:?}", o.events);
+    }
+}

@@ -3,6 +3,7 @@ use lr_cli::os_service::plans::{
     install_service_undo, owned_by_another, restart_runner_service, start_service, task_name,
     uninstall_service, update_service, with_open_files, AutostartInputs, Entry, ServiceInputs,
 };
+use lr_cli::os_service::autostart::{raise_before_start, raise_entries};
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{
@@ -2789,6 +2790,113 @@ fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() 
         })
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[derive(Default)]
+struct Raises(std::sync::Mutex<Vec<(PathBuf, Vec<String>)>>);
+
+impl System for Raises {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        let Action::RaiseOpenFiles { path, reload } = action else {
+            panic!("only a definition is raised: {action}");
+        };
+        self.0.lock().unwrap().push((path.clone(), runs(reload)));
+        Ok(())
+    }
+}
+
+impl Raises {
+    fn take(&self) -> Vec<(PathBuf, Vec<String>)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+#[test]
+fn an_old_autostart_entry_is_raised_before_its_stopped_role_starts() {
+    let system = Raises::default();
+    let unit = Path::new("/home/alex/.config/systemd/user/al-localrunner-runner-box.service");
+    for running in [None, Some(false), Some(true)] {
+        raise_before_start(&system, Os::Linux, unit, 1000, running).unwrap();
+        assert_eq!(
+            system.take(),
+            [(
+                unit.to_path_buf(),
+                vec!["systemctl --user daemon-reload".to_string()]
+            )]
+        );
+    }
+    let agent = Path::new("/Users/alex/Library/LaunchAgents/com.al-localrunner.runner-box.plist");
+    raise_before_start(&system, Os::MacOs, agent, 501, Some(false)).unwrap();
+    assert_eq!(
+        system.take(),
+        [(
+            agent.to_path_buf(),
+            vec![
+                "launchctl bootout gui/501/com.al-localrunner.runner-box".to_string(),
+                format!("launchctl bootstrap gui/501 {}", agent.display()),
+            ]
+        )]
+    );
+    for running in [None, Some(true)] {
+        raise_before_start(&system, Os::MacOs, agent, 501, running).unwrap();
+        assert!(system.take().is_empty(), "{running:?}");
+    }
+    raise_before_start(&system, Os::Windows, agent, 0, Some(false)).unwrap();
+    assert!(system.take().is_empty());
+}
+
+#[test]
+fn an_upgrade_raises_old_autostart_entries_of_this_installation_and_restarts_none() {
+    let home = std::env::temp_dir().join(format!("lr-entries-{}", std::process::id()));
+    for (os, reload, by_hand) in [
+        (
+            Os::Linux,
+            vec!["systemctl --user daemon-reload".to_string()],
+            "systemctl --user restart al-localrunner-runner-old.service",
+        ),
+        (
+            Os::MacOs,
+            Vec::new(),
+            "launchctl bootout gui/1000/com.al-localrunner.runner-old; launchctl bootstrap gui/1000",
+        ),
+    ] {
+        let entry = |name: &str| AutostartInputs {
+            home: home.clone(),
+            ..autostart(os, Entry::Runner(Some(name.into())))
+        };
+        let put = |a: &AutostartInputs, old: bool| {
+            let (path, text) = written(&autostart_on(a)).pop().unwrap();
+            let text = match (old, os) {
+                (false, _) => text,
+                (true, Os::Linux) => text.replace("LimitNOFILE=4096:524288\n", ""),
+                (true, _) => text.replace("<integer>4096</integer>", "<integer>256</integer>"),
+            };
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let old = entry("old");
+        let path = put(&old, true);
+        let current = entry("current");
+        put(&current, false);
+        let foreign = entry("foreign");
+        put(
+            &AutostartInputs {
+                state_dir: PathBuf::from("/elsewhere"),
+                ..foreign.clone()
+            },
+            true,
+        );
+        let system = Raises::default();
+        let lines = raise_entries(&system, &[old, current, foreign, entry("none")]);
+        assert_eq!(system.take(), [(path, reload)], "{os:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].1.contains("runner-old"), "{lines:?}");
+        assert!(lines[0].1.contains(by_hand), "{lines:?}");
+    }
+    let windows = autostart(Os::Windows, Entry::Hub);
+    assert!(raise_entries(&Raises::default(), &[windows]).is_empty());
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 #[cfg(unix)]
