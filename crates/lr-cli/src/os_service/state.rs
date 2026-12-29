@@ -61,6 +61,17 @@ fn output_of(program: &str, args: &[&str]) -> Option<String> {
     Some(lr_abstractions::console::console_text(&out.stdout))
 }
 
+/// Whether launchd holds the system service `name`: `None` when it cannot be asked. `launchctl
+/// print` of a service that is not loaded prints no state, so only its exit code tells.
+pub fn launchd_loaded(name: &str) -> Option<bool> {
+    let path = programs::program_path("launchctl").ok()?;
+    let out = Command::new(path)
+        .args(["print", &format!("system/{name}")])
+        .output()
+        .ok()?;
+    Some(out.status.success())
+}
+
 /// Whether the broker service is running according to the service manager: `None` when that is
 /// not known (not installed, the manager cannot be asked).
 pub fn service_running(os: Os) -> Option<bool> {

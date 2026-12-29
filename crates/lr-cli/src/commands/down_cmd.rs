@@ -948,7 +948,9 @@ impl Roles for IpcRoles<'_> {
         let low = crate::os_service::broker_service_definition(os)
             .is_some_and(|d| crate::os_service::plans::with_open_files(os, &d).is_some());
         low || crate::os_service::trust::service_binary_problem(&service_binary(os), 2).is_some()
-            || (os == Os::MacOs && service_running(os) == Some(false))
+            || (os == Os::MacOs
+                && crate::os_service::state::launchd_loaded(crate::os_service::service_name(os))
+                    == Some(false))
     }
 
     fn runner_service_needs_limit(&self, name: &str) -> bool {
