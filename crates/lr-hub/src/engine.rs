@@ -877,6 +877,7 @@ mod tests {
                 dialer: Arc::new(dialer),
                 inspector: Arc::new(FakeProcessInspector::new()),
                 files: Arc::new(MemoryFiles::new()),
+                profiles_dir: Default::default(),
                 log: Arc::new(MemoryLogSink::new()),
                 meter: Arc::new(MemoryMeter::new()),
                 name: "laptop".into(),
