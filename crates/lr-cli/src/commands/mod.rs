@@ -1376,8 +1376,7 @@ pub async fn run(cli: Cli) -> i32 {
                     .then(|| {
                         let os = crate::os_service::Os::current();
                         let read =
-                            upgrade_cmd::installed_version(&crate::os_service::service_binary(os))
-                                .map(|v| v.text);
+                            service_cmd::service_version(&crate::os_service::service_binary(os));
                         let installed = bin_dir
                             .map_or_else(setup::default_bin_dir, Ok)
                             .map(|d| d.join(setup::binary_name()))

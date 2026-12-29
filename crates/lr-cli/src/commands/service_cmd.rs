@@ -233,7 +233,7 @@ pub fn update_service_with(
     }
     let new = env!("CARGO_PKG_VERSION");
     let binary = service_binary(os);
-    let read = |path: &Path| super::upgrade_cmd::installed_version(path).map(|v| v.text);
+    let read = |path: &Path| service_version(path);
     admin_marker(dry_run, elevated);
     if dry_run {
         println!("{}", version_line(read(&binary).as_deref(), new));
@@ -244,6 +244,57 @@ pub fn update_service_with(
         println!("{line}");
     }
     Ok(if report.running_new { 0 } else { 1 })
+}
+
+/// The version of the installed broker service binary `path`. A process of root does not run that
+/// file as root, since another user may have been able to replace it: it runs it as the account of
+/// the service, which runs it anyway.
+pub fn service_version(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    let (root, account) = (
+        unsafe { libc::geteuid() } == 0,
+        account_ids(crate::os_service::service_account(Os::current())),
+    );
+    #[cfg(not(unix))]
+    let (root, account) = (false, None);
+    service_version_as(path, root, account, &version_run_as)
+}
+
+/// [`service_version`] in a process of `root` or not, where the service account has the user and
+/// group ids `account`; `run` runs the file as those ids, or as this user without them. `None`
+/// without a run when root finds no account.
+pub fn service_version_as(
+    path: &Path,
+    root: bool,
+    account: Option<(u32, u32)>,
+    run: &dyn Fn(&Path, Option<(u32, u32)>) -> Option<String>,
+) -> Option<String> {
+    match (root, account) {
+        (false, _) => run(path, None),
+        (true, Some(ids)) if ids.0 != 0 => run(path, Some(ids)),
+        (true, _) => None,
+    }
+}
+
+#[cfg(unix)]
+fn account_ids(name: &str) -> Option<(u32, u32)> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let entry = unsafe { libc::getpwnam(name.as_ptr()).as_ref() }?;
+    Some((entry.pw_uid, entry.pw_gid))
+}
+
+fn version_run_as(path: &Path, ids: Option<(u32, u32)>) -> Option<String> {
+    let mut command = std::process::Command::new(path);
+    command.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    if let Some((uid, gid)) = ids {
+        use std::os::unix::process::CommandExt;
+        command.uid(uid).gid(gid).env_clear().current_dir("/");
+    }
+    #[cfg(not(unix))]
+    let _ = ids;
+    let out = command.output().ok()?;
+    super::upgrade_cmd::parse_version(&String::from_utf8_lossy(&out.stdout)).map(|v| v.text)
 }
 
 /// The line printed before the service restarts: how many jobs run now, so the person sees what

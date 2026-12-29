@@ -934,8 +934,8 @@ impl Roles for IpcRoles<'_> {
     fn broker_service_is_old(&self) -> bool {
         let os = Os::current();
         let asking = super::slow::step("reading the version of the broker service");
-        let current = super::upgrade_cmd::installed_version(&service_binary(os))
-            .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
+        let current = super::service_cmd::service_version(&service_binary(os))
+            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"));
         drop(asking);
         !current
     }

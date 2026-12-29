@@ -2815,3 +2815,20 @@ fn a_service_binary_behind_a_link_is_judged_by_what_the_link_leads_to() {
         );
     }
 }
+
+#[test]
+fn root_runs_the_service_binary_only_as_the_service_account() {
+    use lr_cli::commands::service_cmd::service_version_as;
+    let ran = RefCell::new(Vec::new());
+    let run = |_: &Path, ids: Option<(u32, u32)>| {
+        ran.borrow_mut().push(ids);
+        Some("0.1.0".to_string())
+    };
+    let ask = |root, account| service_version_as(Path::new("/svc/x"), root, account, &run);
+    assert_eq!(ask(true, None), None);
+    assert_eq!(ask(true, Some((0, 0))), None);
+    assert!(ran.borrow().is_empty());
+    assert!(ask(true, Some((250, 251))).is_some());
+    assert!(ask(false, Some((250, 251))).is_some());
+    assert_eq!(*ran.borrow(), [Some((250, 251)), None]);
+}
