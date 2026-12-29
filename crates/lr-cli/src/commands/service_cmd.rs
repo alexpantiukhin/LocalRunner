@@ -239,9 +239,14 @@ pub fn update_service_with(
         println!("{}", version_line(read(&binary).as_deref(), new));
         return apply(&plans::update_service(os, &this, &binary), true).map(|()| 0);
     }
+    let low = crate::os_service::broker_service_definition(os)
+        .is_some_and(|d| plans::with_open_files(os, &d).is_some());
     let report = update_service_before(deadline, &OsSystem, os, &this, &binary, &read, new)?;
     for line in report_lines(&report) {
         println!("{line}");
+    }
+    if low && report.unchanged {
+        println!("{}", limit_later_line(os));
     }
     Ok(if report.running_new { 0 } else { 1 })
 }
@@ -295,6 +300,15 @@ fn version_run_as(path: &Path, ids: Option<(u32, u32)>) -> Option<String> {
     let _ = ids;
     let out = command.output().ok()?;
     super::upgrade_cmd::parse_version(&String::from_utf8_lossy(&out.stdout)).map(|v| v.text)
+}
+
+/// Said when the open-file limit in the definition of a running broker service was raised.
+pub fn limit_later_line(os: Os) -> String {
+    format!(
+        "open-file limit: at least {} in the definition of the service, from its next start; it was not restarted, since jobs may run. When no job runs: {}",
+        plans::OPEN_FILES,
+        plans::reload_by_hand(os)
+    )
 }
 
 /// The line printed before the service restarts: how many jobs run now, so the person sees what

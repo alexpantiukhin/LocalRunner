@@ -555,19 +555,28 @@ fn reload_launch_daemon(service: &str) -> Vec<Action> {
     ]
 }
 
-/// What raises the open-file limit of the installed broker service of `os` and, when its
-/// definition changed, starts it with the new one.
+/// What raises the open-file limit in the definition of the installed broker service of `os`. The
+/// service is not restarted, since jobs may run: the limit applies from its next start.
 pub fn repair_open_files(os: Os) -> Vec<Action> {
     let name = service_name(os);
     let reload = match os {
         Os::Windows => return Vec::new(),
-        Os::Linux => vec![
-            daemon_reload(),
-            Action::run("systemctl", &["try-restart", &format!("{name}.service")]),
-        ],
-        Os::MacOs => reload_launch_daemon(name),
+        Os::Linux => vec![daemon_reload()],
+        Os::MacOs => Vec::new(),
     };
     vec![raise_open_files(os, name, reload)]
+}
+
+/// The command that starts the broker service of `os` again with its new definition.
+pub fn reload_by_hand(os: Os) -> String {
+    let name = service_name(os);
+    match os {
+        Os::MacOs => format!(
+            "sudo launchctl bootout system/{name}; sudo launchctl bootstrap system {}",
+            system_definition(os, name).display()
+        ),
+        _ => super::state::restart_command(os),
+    }
 }
 
 /// Removes the broker service and its binary (`uninstall`, `autostart off broker`); the state

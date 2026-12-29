@@ -618,9 +618,13 @@ impl Job<'_> {
                         rights && why.is_some(),
                     )
                     .await;
-                let started = match restart && rights {
-                    true => roles.start_runner_services(&low, &installed).await,
+                let idle = match restart && rights {
+                    true => idle_now(roles, &low).await,
                     false => Vec::new(),
+                };
+                let started = match idle.is_empty() {
+                    true => Vec::new(),
+                    false => roles.start_runner_services(&idle, &installed).await,
                 };
                 let mut summary = Report::new();
                 let partly = done.partly(found.service);
@@ -1491,6 +1495,24 @@ fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
             false
         }
     }
+}
+
+/// The runners of `names` that run no job, read just now: none when the running jobs of a broker
+/// cannot be read.
+async fn idle_now(roles: &dyn Roles, names: &[String]) -> Vec<String> {
+    let Some(jobs) = roles.running_job_list().await else {
+        return Vec::new();
+    };
+    if !roles.unreadable_brokers().await.is_empty() {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .filter(|name| {
+            super::upgrade_jobs::own(jobs.clone(), &std::collections::BTreeSet::from([(*name).clone()])).is_empty()
+        })
+        .cloned()
+        .collect()
 }
 
 /// Updates the broker service; why it was not updated.
