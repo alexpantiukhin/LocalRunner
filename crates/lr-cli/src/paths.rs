@@ -26,6 +26,7 @@ pub struct Layout {
     suffix: String,
     ipc_dir: PathBuf,
     own_ipc_dir: PathBuf,
+    service_ipc: PathBuf,
     owner: Option<Owner>,
 }
 
@@ -191,8 +192,16 @@ impl Layout {
             suffix,
             ipc_dir,
             own_ipc_dir,
+            service_ipc: service_ipc_dir(),
             owner,
         }
+    }
+
+    /// This layout as the default directory of a user whose broker service listens in `dir`.
+    pub fn with_service_ipc_dir(mut self, dir: PathBuf) -> Layout {
+        self.suffix = String::new();
+        self.service_ipc = dir;
+        self
     }
 
     /// The user this installation belongs to, when this process runs as root for that user.
@@ -323,7 +332,7 @@ impl Layout {
 
     fn broker_side(&self, name: &str) -> String {
         if !cfg!(windows) && self.suffix.is_empty() && !self.is_service() {
-            let service = service_ipc_dir().join(format!("{name}.sock"));
+            let service = self.service_ipc.join(format!("{name}.sock"));
             if service.exists() {
                 return service.to_string_lossy().into_owned();
             }
@@ -339,6 +348,12 @@ impl Layout {
     /// The local channel of the dashboard of OS principal `principal`.
     pub fn dashboard_ipc(&self, principal: &str) -> String {
         self.ipc_in(&self.own_ipc_dir, &format!("dashboard-{principal}"))
+    }
+
+    /// The name of the broker's IPC that does not depend on what runs: what a participant that
+    /// joined no broker holds, and [`Layout::broker_ipc`] resolves before each dial.
+    pub fn default_broker_address(&self) -> String {
+        self.ipc("broker")
     }
 
     /// The broker's IPC for hubs and runners of this machine; for the default layout of a
