@@ -853,7 +853,7 @@ pub fn refused_runner_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec
         .flat_map(|(broker, runners)| {
             runners
                 .iter()
-                .filter(|r| !r.online && r.online)
+                .filter(|r| !r.online && !r.unmet.is_empty())
                 .map(move |r| {
                     check(
                         format!("broker {broker} runner {}", r.name),

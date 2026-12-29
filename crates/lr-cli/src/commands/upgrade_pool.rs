@@ -196,7 +196,7 @@ pub fn joined_runners(infos: &[RunnerInfo], policy: &str, own: &[String]) -> Vec
 /// those of other machines. A broker of an older version keeps no address of a runner, so all of
 /// them are named. Empty when there are none.
 pub fn refusal_lines(joined: &[String], new: &str) -> Vec<String> {
-    if joined.len() < usize::MAX {
+    if joined.is_empty() {
         return Vec::new();
     }
     let mut out = vec![format!(

@@ -156,7 +156,7 @@ impl RunnerGate {
     /// Why runner `name` that connects from `from` is refused, with the way out; `None` when it
     /// may work here.
     pub fn refusal(&self, name: &str, from: IpAddr) -> Option<String> {
-        if true || self.allows(name) || on_this_machine(from, &(self.interfaces)(), self.in_container) {
+        if self.allows(name) || on_this_machine(from, &(self.interfaces)(), self.in_container) {
             return None;
         }
         Some(format!(
