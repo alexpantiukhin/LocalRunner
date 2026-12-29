@@ -1,4 +1,6 @@
-use lr_core::{arg_use, ignored_sections, parse_profile_file, parse_profiles, ArgUse, Profile};
+use lr_core::{
+    arg_use, ignored_sections, parse_profile_file, parse_profiles, ArgUse, Profile, Zone,
+};
 
 const HEAD: &str = r#"
 [snippet]
@@ -47,11 +49,17 @@ command = "{{@fetch}} variant"
 command = "{{@fetch}} platform"
 "#
     );
-    let shown = format!("{:?}", only(&text));
-    for tail in ["step", "zone", "variant", "platform"] {
-        assert!(shown.contains(&format!("git fetch && {tail}")), "{shown}");
-    }
-    assert!(!shown.contains("{@"), "{shown}");
+    let profile = only(&text);
+    assert_eq!(profile.steps[0].command, "git fetch && step");
+    assert_eq!(
+        profile.zone_steps[&Zone::Remote].steps[0].command,
+        "git fetch && zone"
+    );
+    assert_eq!(profile.variants[0].steps[0].command, "git fetch && variant");
+    assert_eq!(
+        profile.platform_overrides["windows"].command.as_deref(),
+        Some("git fetch && platform")
+    );
 }
 
 #[test]
@@ -80,8 +88,18 @@ fn a_reference_without_a_snippet_section_is_unknown() {
 fn a_snippet_cannot_use_a_snippet() {
     let text = format!("[snippet]\nfetch = \"{{@empty}} git\"\nempty = \"\"\n{UNIT}");
     let message = error(&text);
-    assert!(message.contains("profile `unit`"), "{message}");
     assert!(message.contains("snippet `fetch`"), "{message}");
+    assert!(message.contains("{@empty}"), "{message}");
+}
+
+#[test]
+fn a_reference_inside_a_snippet_nobody_uses_makes_the_file_unusable() {
+    let text = format!(
+        "{HEAD}spare = \"{{@empty}} git\"\n{}",
+        UNIT.replace("{@fetch} ", "")
+    );
+    let message = parse_profile_file(&text).unwrap_err().to_string();
+    assert!(message.contains("snippet `spare`"), "{message}");
     assert!(message.contains("{@empty}"), "{message}");
 }
 
