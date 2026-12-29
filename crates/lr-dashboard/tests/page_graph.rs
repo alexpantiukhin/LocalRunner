@@ -587,6 +587,35 @@ fn every_ring_hugs_its_cards() {
 }
 
 #[test]
+fn neighbouring_zone_rings_are_clearly_apart() {
+    let v = run(
+        "ring-gap",
+        &format!(
+            r#"{FLEET}
+        var one = function (name, zone) {{ return {{ name: name, zone: zone, runners: [runner(name + "-r")] }}; }};
+        var five = buildGraph(data([one("hub", "local"), one("macmini", "lan"), one("Honor8x", "lan"), one("vps", "remote"), one("vps2", "remote")]));
+        var three = buildGraph(data([one("hub", "local"), one("docker", "shared"), one("macmini", "lan"), one("vps", "remote")]));
+        var gaps = [fleet(9), five, three].map(function (g) {{
+          var r = layoutGraph(g).rings;
+          return r.slice(1).map(function (ring, i) {{ return [ring.rx - r[i].rx, ring.ry - r[i].ry]; }});
+        }});
+        console.log(JSON.stringify(gaps));"#
+        ),
+    );
+    let gaps: Vec<(f64, f64)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| serde_json::from_value::<Vec<(f64, f64)>>(g.clone()).unwrap())
+        .collect();
+    assert_eq!(gaps.len(), 4, "{v}");
+    assert!(
+        gaps.iter().all(|&(rx, ry)| rx >= 40.0 && ry >= 24.0 - 1e-9),
+        "{v}"
+    );
+}
+
+#[test]
 fn unmanaged_runners_take_one_line_until_opened() {
     let v = run(
         "unmanaged-height",
