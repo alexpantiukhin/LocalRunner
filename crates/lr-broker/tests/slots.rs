@@ -10,7 +10,7 @@ use std::time::Duration;
 const CAROL_CI: &str = "[[local_user]]\nname = \"carol\"\nlabel = \"ci\"\n";
 const CI_FIRST: &str =
     "[[rule]]\nname = \"ci-first\"\nwhen = { client_label = \"ci\" }\npriority = 50\n";
-const LEFT_FROZEN: &str = "a client that froze runners went away before it let them go";
+const LEFT_FROZEN: &str = "a client that froze runners went away before it let them run again";
 const DROPPED: &str = "a waiting slot is dropped: its connection closed";
 
 fn add_kind(name: &str, kind: UnmanagedKind, ttl_s: u64) -> HubToBroker {

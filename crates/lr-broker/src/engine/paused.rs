@@ -107,7 +107,7 @@ impl Engine {
         if !left.is_empty() {
             self.diag(
                 Level::Warn,
-                "a client that froze runners went away before it let them go",
+                "a client that froze runners went away before it let them run again",
                 &[("runners", &left.join(", "))],
             );
         }

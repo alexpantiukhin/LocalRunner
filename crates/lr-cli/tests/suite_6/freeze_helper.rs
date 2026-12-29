@@ -463,13 +463,17 @@ async fn unmanaged(
         assert!(matches!(listed, HubToBroker::Read(_)), "{listed:?}");
         std::future::pending::<()>().await
     };
-    tokio::select! {
-        (out, asked) = async { tokio::join!(cmd, first) } => {
-            (out, asked.expect("a request to the broker"))
+    let ended = async {
+        tokio::select! {
+            (out, asked) = async { tokio::join!(cmd, first) } => {
+                (out, asked.expect("a request to the broker"))
+            }
+            _ = broker => unreachable!(),
         }
-        _ = broker => unreachable!(),
-        _ = tokio::time::sleep(HANG) => panic!("the command never ended"),
-    }
+    };
+    tokio::time::timeout(HANG, ended)
+        .await
+        .expect("the command never ended")
 }
 
 fn freeze_of(msg: &HubToBroker) -> Option<FreezeMode> {
