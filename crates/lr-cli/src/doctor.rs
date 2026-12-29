@@ -3,13 +3,16 @@
 //! with their programs, and the reachability and certificate of every joined broker.
 
 use crate::build::{BROKER_FILE, KEY_FILE};
+use crate::commands::upgrade_copies::{self, Age};
 use crate::commands::upgrade_hooks::{from_db, hooks_root, HostServices, NodeServices};
 use crate::config_edit::elevated_command_line;
 use crate::os_service::Os;
 use crate::paths::Layout;
 use crate::render::{Level, Out, Report};
 use crate::runner_config::RunnerConfig;
-use crate::unmanaged_hooks::{add_advice, review_hooks, Account, HookFlags, HookState, OtherOwner};
+use crate::unmanaged_hooks::{
+    add_advice, review_hooks, Account, HookFlags, HookReview, HookState, OtherOwner,
+};
 use lr_abstractions::{Clock, Dialer, HubStore};
 use lr_core::Timestamp;
 use lr_net::TlsDialer;
@@ -1028,6 +1031,16 @@ impl HookFacts for HostHookFacts {
     fn env_sets_both_hooks(&self, dir: &Path) -> bool {
         crate::unmanaged_hooks::env_sets_both_hooks(dir)
     }
+    fn owners_copy(&self, dir: &Path, copy: &Path) -> Option<OwnersCopy> {
+        let hook = crate::unmanaged_hooks::HookFiles::of(self.os(), dir).started;
+        upgrade_copies::owners_copy(
+            &upgrade_copies::OsMachine::default(),
+            &hook,
+            &self.exe(),
+            copy,
+            self.elevated(),
+        )
+    }
     fn log_lines(&self, path: &Path) -> std::io::Result<Vec<String>> {
         use std::io::BufRead;
         let file = match std::fs::File::open(path) {
@@ -1112,7 +1125,6 @@ fn unmanaged_checks_of(
             let dir = Path::new(dir);
             review_hooks(os, dir, &facts.exe(), &r.name, &facts.flags(), &read)
         });
-        let settings = review.as_ref().map(|v| v.settings.clone());
         let other = u.dir.as_deref().filter(|_| here).and_then(|dir| {
             let hooks_exe = review.as_ref().and_then(|v| hooks_binary(&v.state));
             facts.other_owner(Path::new(dir), hooks_exe)
@@ -1121,15 +1133,29 @@ fn unmanaged_checks_of(
             true => facts.exe(),
             false => PathBuf::from("localrunner"),
         };
-        let fix = add_advice(
-            os,
-            &exe,
-            &r.name,
-            u.dir.as_deref().unwrap_or("<dir>"),
-            u.ttl_s,
-            &settings.unwrap_or_default(),
-            other.as_ref(),
-        );
+        let shown = u.dir.as_deref().unwrap_or("<dir>");
+        let flags = facts.flags();
+        let registration = Reviewed {
+            name: &r.name,
+            dir: shown,
+            ttl_s: u.ttl_s,
+            flags: &flags,
+        };
+        let (judged, reviewed) = match review {
+            Some(review) => (judge(facts, &registration, review, &exe, other), true),
+            None => {
+                let settings = HookFlags::default();
+                let fix = add_advice(os, &exe, &r.name, shown, u.ttl_s, &settings, None);
+                let judged = Judged {
+                    state: HookState::Current,
+                    fix,
+                    other,
+                    copy: None,
+                };
+                (judged, false)
+            }
+        };
+        let fix = judged.fix.clone();
         let mut found = Vec::new();
         if u.hooks_seen_at.is_none() {
             found.push(format!(
@@ -1141,13 +1167,13 @@ fn unmanaged_checks_of(
                 }
             ));
         }
-        if let (Some(dir), Some(review)) = (u.dir.as_deref(), review) {
-            let dir = Path::new(dir);
+        if let (Some(dir), true) = (u.dir.as_deref(), reviewed) {
+            found.extend(judged.copy.clone());
             found.extend(hook_findings(
-                dir,
-                review.state,
+                Path::new(dir),
+                judged.state,
                 &fix,
-                other.as_ref(),
+                judged.other.as_ref(),
                 facts,
             ));
         }
@@ -1170,6 +1196,105 @@ fn unmanaged_checks_of(
         }
     }
     out
+}
+
+/// What the hooks of one registration are judged by, after the copy of their owner was looked at.
+struct Judged {
+    state: HookState,
+    fix: String,
+    other: Option<OtherOwner>,
+    copy: Option<String>,
+}
+
+/// The registration whose hooks are reviewed, with what a command that writes them needs.
+struct Reviewed<'a> {
+    name: &'a str,
+    dir: &'a str,
+    ttl_s: u64,
+    flags: &'a HookFlags,
+}
+
+/// The review of the hooks, where hooks that call their owner's own copy of `localrunner` are
+/// reviewed against that copy; an older or unreadable copy is what is wrong with them.
+fn judge(
+    facts: &dyn HookFacts,
+    r: &Reviewed<'_>,
+    review: HookReview,
+    exe: &Path,
+    other: Option<OtherOwner>,
+) -> Judged {
+    let os = facts.os();
+    let advice = |exe: &Path, other: Option<&OtherOwner>| {
+        add_advice(os, exe, r.name, r.dir, r.ttl_s, &review.settings, other)
+    };
+    let dir = Path::new(r.dir);
+    let owners = match (&other, hooks_binary(&review.state)) {
+        (Some(o), Some(path)) => match &o.account {
+            Account::Name(user) => facts
+                .owners_copy(dir, path)
+                .map(|found| (path.to_path_buf(), user.clone(), found)),
+            Account::Uid(_) => None,
+        },
+        _ => None,
+    };
+    let Some((path, user, found)) = owners else {
+        let fix = advice(exe, other.as_ref());
+        return Judged {
+            state: review.state,
+            fix,
+            other,
+            copy: None,
+        };
+    };
+    let as_user = |version: Option<String>| {
+        upgrade_copies::Copy {
+            path: path.clone(),
+            keeper: upgrade_copies::Keeper::Runner(0),
+            user: Some(user.clone()),
+            version,
+            unread: None,
+            runners: Vec::new(),
+            old_hooks: false,
+        }
+        .command(os, exe)
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    let called = format!(
+        "the job hooks call {}, the copy of {user}, ",
+        path.display()
+    );
+    let wrong = match &found {
+        OwnersCopy::Version(v) if upgrade_copies::age(Some(v), current) == Age::Old => Some(
+            format!("{called}which is version {v}, older than {current}; update it: {}", as_user(Some(v.clone()))),
+        ),
+        OwnersCopy::Unread(why) => Some(format!(
+            "{called}whose version could not be read ({why}); check that {user} can run `{} --version`, or replace it: {}",
+            path.display(),
+            as_user(None)
+        )),
+        _ => None,
+    };
+    if wrong.is_some() {
+        let fix = advice(exe, other.as_ref());
+        return Judged {
+            state: HookState::Current,
+            fix,
+            other,
+            copy: wrong,
+        };
+    }
+    let read = |p: &Path| facts.read(p);
+    let state = review_hooks(os, dir, &path, r.name, r.flags, &read).state;
+    let own = OtherOwner {
+        copy: None,
+        ..other.expect("a copy belongs to an owner")
+    };
+    Judged {
+        state,
+        fix: advice(&path, Some(&own)),
+        other: Some(own),
+        copy: None,
+    }
 }
 
 /// `fix` with the words that an elevated prompt on Windows, where the owner of the files is not
@@ -1320,16 +1445,21 @@ fn database_checks(
         let read = |path: &Path| facts.read(path);
         let review = review_hooks(facts.os(), dir, &facts.exe(), &r.name, &flags, &read);
         let other = facts.other_owner(dir, hooks_binary(&review.state));
-        let fix = add_advice(
-            facts.os(),
-            &facts.exe(),
-            &r.name,
-            &r.dir,
-            r.ttl_s,
-            &review.settings,
-            other.as_ref(),
-        );
-        let found = hook_findings(dir, review.state, &fix, other.as_ref(), facts);
+        let registration = Reviewed {
+            name: &r.name,
+            dir: &r.dir,
+            ttl_s: r.ttl_s,
+            flags: &flags,
+        };
+        let judged = judge(facts, &registration, review, &facts.exe(), other);
+        let mut found: Vec<String> = judged.copy.into_iter().collect();
+        found.extend(hook_findings(
+            dir,
+            judged.state,
+            &judged.fix,
+            judged.other.as_ref(),
+            facts,
+        ));
         if found.is_empty() {
             out.push(check(label, Status::Ok, "hook files in place"));
         } else {

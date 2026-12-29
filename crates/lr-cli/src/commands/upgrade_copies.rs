@@ -472,8 +472,24 @@ pub fn owners_copy(
     copy: &Path,
     rights: bool,
 ) -> Option<OwnersCopy> {
-    let _ = (m, hook, exe, copy, rights);
-    None
+    let owner = m.owner(hook).ok().filter(|uid| *uid != m.me())?;
+    if m.owner(copy).ok()? != owner {
+        return None;
+    }
+    let content = m.read(copy).ok();
+    if content.is_some() && content == m.read(exe).ok() {
+        return Some(OwnersCopy::Identical);
+    }
+    Some(match (owner, rights) {
+        (0, _) => OwnersCopy::Unread("it belongs to root, so it was not run".into()),
+        (_, false) => OwnersCopy::Unread(
+            "only `localrunner doctor` run as an administrator runs it, as its owner".into(),
+        ),
+        _ => match version_as(m, copy, &As::Uid(owner)) {
+            Ok(version) => OwnersCopy::Version(version),
+            Err(why) => OwnersCopy::Unread(why),
+        },
+    })
 }
 
 struct Known {
