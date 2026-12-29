@@ -609,13 +609,35 @@ async fn an_order_that_stays_names_why_no_other_broker_takes_it() {
 
 #[tokio::test]
 async fn an_order_a_broker_keeps_says_that_it_is_not_asked_back_any_more() {
-    let q = three_waiting_at_lan(OnWithdraw::Ignore).await;
-    q.far.set(|s| s.start_now = Some(true));
-    let job = q.lan.orders()[0].job.clone();
-    for _ in 0..12 {
-        q.rig.leap(45).await;
-    }
-    let (_, not_moved) = explain(&q.rig, &q.lan, &job).await;
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker(
+        "far",
+        Zone::Remote,
+        Script::linux(Zone::Remote).start_now(false),
+    );
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan).start_now(false),
+    );
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan, "order placed", || lan.orders().len() == 1).await;
+    settle().await;
+    far.set(|s| s.start_now = Some(true));
+    rig.leap(16).await;
+    until(&lan, "asked back", || lan.withdraws() == 1).await;
+    rig.leap(70).await;
+    until(&lan, "asked again", || lan.withdraws() == 2).await;
+    settle().await;
+    let (_, not_moved) = explain(&rig, &lan, &job).await;
     assert!(
         not_moved.contains("lan-a did not give it back"),
         "{not_moved}"
