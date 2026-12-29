@@ -11,7 +11,9 @@ use lr_cli::commands::unmanaged_cmd::{run_for, Reported};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::commands::{Cli, Command};
 use lr_cli::doctor::{freeze_checks, left_frozen_checks, Status};
-use lr_cli::os_service::plans::{autostart_start, points_at, AutostartInputs, Entry};
+use lr_cli::os_service::plans::{
+    autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
+};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
 use lr_cli::render::Level;
@@ -224,7 +226,7 @@ fn the_helper_starts_at_login_and_now_and_again_after_a_crash() {
                 "\\\"unmanaged\\\" \\\"helper\\\" \\\"run\\\" \\\"--background\\\"",
                 "al-localrunner-freezer.service",
                 "\"restart\"",
-                "Restart=on-failure",
+                "Restart=always",
             ],
         ),
         (
@@ -242,6 +244,57 @@ fn the_helper_starts_at_login_and_now_and_again_after_a_crash() {
             assert!(text.contains(part), "{os:?}: no {part} in {text}");
         }
     }
+}
+
+#[test]
+fn a_dead_helper_is_started_again_however_often_it_died() {
+    let written = |os| {
+        autostart_on(&inputs(os, Path::new("/home/alex/state")))
+            .into_iter()
+            .find_map(|a| match a {
+                Action::WriteFile { contents, .. } | Action::WriteUtf16 { contents, .. } => {
+                    Some(contents)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let unit = written(Os::Linux);
+    let (head, service) = unit.split_once("[Service]\n").unwrap();
+    assert!(head.contains("\nStartLimitIntervalSec=0\n"), "{unit}");
+    assert!(
+        service.contains("\nRestart=always\nRestartSec=5\n"),
+        "{unit}"
+    );
+    let agent = written(Os::MacOs);
+    assert!(
+        agent.contains("<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>"),
+        "{agent}"
+    );
+    let task = written(Os::Windows);
+    let every_minute = "<TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n";
+    assert!(task.contains(every_minute), "{task}");
+    assert!(
+        task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"),
+        "{task}"
+    );
+}
+
+#[test]
+fn removing_the_helper_also_ends_one_that_systemd_started_again_meanwhile() {
+    let plan = autostart_off(&inputs(Os::Linux, Path::new("/home/alex/state")));
+    let Action::Run { args, .. } = &plan[0] else {
+        panic!("{plan:?}");
+    };
+    assert_eq!(
+        args[..],
+        [
+            "--user",
+            "disable",
+            "--now",
+            "al-localrunner-freezer.service"
+        ]
+    );
 }
 
 /// A system whose last action starts a helper, which takes the lock of `files`.
