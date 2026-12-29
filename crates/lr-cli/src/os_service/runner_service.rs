@@ -1469,11 +1469,12 @@ fn linux(i: &RunnerServiceInputs) -> Vec<Action> {
     let unit = format!(
         "[Unit]\nDescription=Al.LocalRunner runner {}\nAfter=network-online.target\n\
          Wants=network-online.target\n\n[Service]\nType=simple\nUser={}\nExecStart={}\n\
-         Restart=on-failure\nRestartSec=5\nNoNewPrivileges=true\nDelegate=yes\n\n\
+         Restart=on-failure\nRestartSec=5\n{}NoNewPrivileges=true\nDelegate=yes\n\n\
          [Install]\nWantedBy=multi-user.target\n",
         i.name,
         i.user,
-        systemd_command_line(&run_args(i))
+        systemd_command_line(&run_args(i)),
+        super::plans::unit_open_files()
     );
     vec![
         Action::WriteFile {

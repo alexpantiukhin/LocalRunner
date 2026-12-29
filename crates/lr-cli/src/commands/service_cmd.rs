@@ -427,9 +427,11 @@ pub fn update_service_on(
 }
 
 /// What `broker update-service` does to a service that already has its version: the owner and
-/// the mode of its binary are set, and a macOS service that launchd does not hold is loaded.
+/// the mode of its binary are set, its open-file limit is raised when it is too low (which
+/// restarts it), and a macOS service that launchd does not hold is loaded.
 fn repair_service(system: &dyn System, os: Os, binary: &Path) -> Result<(), String> {
     let mut plan = plans::secure_service_binary(os, binary);
+    plan.extend(plans::repair_open_files(os));
     if os == Os::MacOs {
         plan.extend(plans::start_service(os));
     }

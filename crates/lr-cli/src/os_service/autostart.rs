@@ -96,8 +96,9 @@ pub(crate) fn plist(label: &str, args: &[String], extra: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  \
-         <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n{extra}</dict>\n</plist>\n",
-        xml(label)
+         <key>ProgramArguments</key>\n  <array>\n{items}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n{extra}{}</dict>\n</plist>\n",
+        xml(label),
+        super::plans::plist_open_files()
     )
 }
 
@@ -203,9 +204,10 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             let (unit, path) = user_unit(a);
             let contents = format!(
                 "[Unit]\nDescription=Al.LocalRunner {}\n\n[Service]\nType=simple\nExecStart={}\n\
-                 Restart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+                 Restart=on-failure\n{}\n[Install]\nWantedBy=default.target\n",
                 a.entry.name(),
-                systemd_command_line(&with_exe(a))
+                systemd_command_line(&with_exe(a)),
+                super::plans::unit_open_files()
             );
             vec![
                 Action::WriteFile { path, contents },

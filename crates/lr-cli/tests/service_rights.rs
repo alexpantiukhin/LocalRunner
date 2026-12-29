@@ -731,7 +731,7 @@ fn exit_code_is_zero_only_when_the_service_runs_the_new_version() {
         .unwrap();
         assert_eq!(report.running_new, running_new);
         assert_eq!(report.old.as_deref(), Some("0.1.0"));
-        assert_eq!(system.0.lock().unwrap().len(), 5);
+        assert_eq!(system.0.lock().unwrap().len(), 6);
     }
 }
 

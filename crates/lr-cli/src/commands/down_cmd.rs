@@ -623,6 +623,11 @@ pub trait Roles: Send + Sync {
     fn broker_service_needs_repair(&self) -> bool {
         false
     }
+    /// Whether the OS service of runner `name` gives its jobs a lower open-file limit than
+    /// `runner restart-service` sets.
+    fn runner_service_needs_limit(&self, _name: &str) -> bool {
+        false
+    }
     /// Asks once, before anything stops, whether `upgrade` may run all of `steps` with
     /// administrator rights.
     fn agree_rights(
@@ -940,8 +945,17 @@ impl Roles for IpcRoles<'_> {
         if os == Os::Windows {
             return false;
         }
-        crate::os_service::trust::service_binary_problem(&service_binary(os), 2).is_some()
+        let low = crate::os_service::broker_service_definition(os)
+            .is_some_and(|d| crate::os_service::plans::with_open_files(os, &d).is_some());
+        low || crate::os_service::trust::service_binary_problem(&service_binary(os), 2).is_some()
             || (os == Os::MacOs && service_running(os) == Some(false))
+    }
+
+    fn runner_service_needs_limit(&self, name: &str) -> bool {
+        let os = Os::current();
+        crate::os_service::runner_service::definition_path(os, name)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|d| crate::os_service::plans::with_open_files(os, &d).is_some())
     }
 
     fn agree_rights(

@@ -1,12 +1,13 @@
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
     install_service_undo, owned_by_another, start_service, task_name, uninstall_service, update_service,
+    restart_runner_service, with_open_files,
     AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{
-    apply_all, apply_or_undo, ensure_local_user, service_account, Action, Os, System, Tolerate,
+    apply_all, apply_or_undo, ensure_local_user, OsSystem, service_account, Action, Os, System, Tolerate,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -2670,4 +2671,111 @@ fn a_service_binary_another_user_can_replace_is_named() {
     let mut link = facts_of("0", &["group", "others"]);
     link.link = true;
     assert_eq!(judge_service_binary(&chain(root(), link)), None);
+}
+
+#[test]
+fn every_service_definition_gives_its_jobs_a_soft_open_file_limit_of_4096() {
+    let mac = "<key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>4096</integer>\n  </dict>";
+    let linux = "\nLimitNOFILE=4096:524288\n";
+    for os in [Os::Linux, Os::MacOs] {
+        let plans = [
+            install_service(&inputs(os)),
+            runner_service::install(&runner_service(os, "box")),
+            autostart_on(&autostart(os, Entry::Runner(Some("box".into())))),
+        ];
+        for plan in plans {
+            let (path, definition) = written(&plan).pop().unwrap();
+            let limit = if os == Os::MacOs { mac } else { linux };
+            assert!(definition.contains(limit), "{}: {definition}", path.display());
+        }
+    }
+}
+
+#[test]
+fn an_installed_definition_is_raised_to_4096_open_files_and_never_lowered() {
+    let unit = |limit: &str| format!("[Unit]\n\n[Service]\n{limit}ExecStart=x\n");
+    let added = with_open_files(Os::Linux, &unit("")).unwrap();
+    assert!(added.contains("[Service]\nLimitNOFILE=4096:524288\n"), "{added}");
+    assert_eq!(with_open_files(Os::Linux, &added), None);
+    let low = with_open_files(Os::Linux, &unit("LimitNOFILE=1024:1048576\n")).unwrap();
+    assert!(low.contains("\nLimitNOFILE=4096:1048576\n"), "{low}");
+    for kept in ["65536", "infinity", "8192:16384"] {
+        let text = unit(&format!("LimitNOFILE={kept}\n"));
+        assert_eq!(with_open_files(Os::Linux, &text), None, "{kept}");
+    }
+
+    let plist = |extra: &str| {
+        format!("<plist version=\"1.0\">\n<dict>\n{extra}</dict>\n</plist>\n")
+    };
+    let limits = |n: u32| {
+        format!(
+            "  <key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>{n}</integer>\n  </dict>\n"
+        )
+    };
+    assert_eq!(with_open_files(Os::MacOs, &plist("")), Some(plist(&limits(4096))));
+    assert_eq!(
+        with_open_files(Os::MacOs, &plist(&limits(256))),
+        Some(plist(&limits(4096)))
+    );
+    assert_eq!(with_open_files(Os::MacOs, &plist(&limits(10240))), None);
+    let cpu_only = plist("  <key>SoftResourceLimits</key>\n  <dict>\n  </dict>\n");
+    let raised = with_open_files(Os::MacOs, &cpu_only).unwrap();
+    assert!(raised.contains("<integer>4096</integer>"), "{raised}");
+    assert_eq!(with_open_files(Os::MacOs, &raised), None);
+}
+
+#[test]
+fn update_and_restart_raise_the_limit_of_a_service_that_is_already_installed() {
+    let raises = |plan: &[Action], path: &str| {
+        position(plan, |a| {
+            matches!(a, Action::RaiseOpenFiles { path: p, .. } if p == Path::new(path))
+        })
+    };
+    for (os, broker, runner) in [
+        (
+            Os::Linux,
+            "/etc/systemd/system/al-localrunner-broker.service",
+            "/etc/systemd/system/al-localrunner-runner-box.service",
+        ),
+        (
+            Os::MacOs,
+            "/Library/LaunchDaemons/com.al-localrunner.broker.plist",
+            "/Library/LaunchDaemons/com.al-localrunner.runner-box.plist",
+        ),
+    ] {
+        let update = update_service(os, Path::new("/new"), Path::new(SERVICE_BINARY));
+        assert_eq!(raises(&update, broker).len(), 1, "{update:#?}");
+        assert!(raises(&update, broker)[0] < update.len() - 1);
+        let service = runner_service::service_name(os, "box");
+        let restart = restart_runner_service(os, &service);
+        assert_eq!(raises(&restart, runner), [0], "{restart:#?}");
+    }
+}
+
+#[test]
+fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() {
+    let dir = std::env::temp_dir().join(format!("lr-nofile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.service");
+    std::fs::write(&path, "[Service]\nExecStart=x\n").unwrap();
+    let reloaded = dir.join("reloaded");
+    let raise = Action::RaiseOpenFiles {
+        path: path.clone(),
+        reload: vec![Action::CreateDir(reloaded.clone())],
+    };
+    OsSystem.apply(&raise).unwrap();
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("LimitNOFILE=4096"));
+    assert!(reloaded.is_dir());
+    std::fs::remove_dir(&reloaded).unwrap();
+    OsSystem.apply(&raise).unwrap();
+    assert!(!reloaded.exists());
+    OsSystem
+        .apply(&Action::RaiseOpenFiles {
+            path: dir.join("none.service"),
+            reload: Vec::new(),
+        })
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

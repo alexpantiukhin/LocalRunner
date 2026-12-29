@@ -596,7 +596,10 @@ impl Job<'_> {
                 }
                 let update_due = self.service_update_due(roles);
                 let why = found.why_rights(&self.new.text);
-                let steps = elevated_steps(update_due, false, why.as_deref());
+                let low = self.runner_services_below_limit(roles);
+                let busy = self.activity.blocking(&self.running.runners).busy();
+                let restart = !low.is_empty() && !busy;
+                let steps = elevated_steps(update_due, restart, why.as_deref());
                 let rights = self.rights_agreed(roles, &steps, console);
                 let mut not_updated = None;
                 if update_due && rights {
@@ -615,10 +618,24 @@ impl Job<'_> {
                         rights && why.is_some(),
                     )
                     .await;
+                let started = match restart && rights {
+                    true => roles.start_runner_services(&low, &installed).await,
+                    false => Vec::new(),
+                };
                 let mut summary = Report::new();
                 let partly = done.partly(found.service);
                 if partly {
                     summary.line(Level::Warn, PARTLY.to_string());
+                }
+                for name in low.iter().filter(|n| !started.contains(n)) {
+                    summary.line(
+                        Level::Warn,
+                        format!(
+                            "runner {name}: its OS service limits open files below {}; when its jobs have ended run: sudo {} runner restart-service {name}",
+                            crate::os_service::plans::OPEN_FILES,
+                            installed.display()
+                        ),
+                    );
                 }
                 for (level, line) in done.lines {
                     summary.line(level, line);
@@ -971,6 +988,16 @@ impl Job<'_> {
             );
         }
         Ok(Ended::current(code, summary))
+    }
+
+    fn runner_services_below_limit(&self, roles: &dyn Roles) -> Vec<String> {
+        let mut names: std::collections::BTreeSet<String> =
+            self.layout.runner_names().into_iter().collect();
+        names.extend(self.running.runners.iter().cloned());
+        names
+            .into_iter()
+            .filter(|n| roles.runner_service_needs_limit(n))
+            .collect()
     }
 
     fn binaries(&self, installed: &Path, source: &Path) -> Binaries {

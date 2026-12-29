@@ -377,6 +377,15 @@ pub enum Action {
         /// The service account.
         account: String,
     },
+    /// Raises the soft open-file limit of an installed service definition (a systemd unit or a
+    /// `.plist`, see [`plans::with_open_files`]) and carries out `reload` when that changed the
+    /// file. A missing file is fine.
+    RaiseOpenFiles {
+        /// The definition.
+        path: PathBuf,
+        /// What makes the service manager read the new definition.
+        reload: Vec<Action>,
+    },
     /// Creates the macOS service account and group when missing.
     EnsureMacAccount {
         /// Account and group name.
@@ -437,6 +446,12 @@ impl fmt::Display for Action {
             Action::ReplaceBinary { from, to } => {
                 write!(f, "replace {} with {}", to.display(), from.display())
             }
+            Action::RaiseOpenFiles { path, .. } => write!(
+                f,
+                "raise the open-file limit in {} when it is below {}",
+                path.display(),
+                plans::OPEN_FILES
+            ),
             Action::RemoveFile(p) => write!(f, "remove {}", p.display()),
             Action::RemoveDirAll(p) => write!(f, "remove directory {}", p.display()),
             Action::EnsureLocalUser { policy, user } => {

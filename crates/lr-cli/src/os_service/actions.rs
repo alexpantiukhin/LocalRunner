@@ -1,3 +1,4 @@
+use super::plans::with_open_files;
 use super::programs::program_path;
 use super::quote::shell_word;
 use super::trust::{require_trusted, secure_service_dir};
@@ -340,6 +341,7 @@ impl System for OsSystem {
                 std::fs::copy(from, to).map(|_| ()).map_err(|e| io(to, e))
             }
             Action::ReplaceBinary { from, to } => replace_binary(from, to),
+            Action::RaiseOpenFiles { path, reload } => raise_open_files(self, path, reload),
             Action::RemoveFile(p) => match super::self_remove::remove_file(p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p, e)),
                 _ => Ok(()),
@@ -371,6 +373,23 @@ impl System for OsSystem {
             Action::EnsureMacAccount { name, home } => ensure_mac_account(name, home),
         }
     }
+}
+
+fn raise_open_files(system: &dyn System, path: &Path, reload: &[Action]) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(path, e)),
+    };
+    let os = match path.extension().is_some_and(|e| e == "plist") {
+        true => Os::MacOs,
+        false => Os::Linux,
+    };
+    let Some(raised) = with_open_files(os, &text) else {
+        return Ok(());
+    };
+    std::fs::write(path, raised).map_err(|e| io(path, e))?;
+    apply_all(system, reload)
 }
 
 fn replace_binary(from: &Path, to: &Path) -> Result<(), String> {

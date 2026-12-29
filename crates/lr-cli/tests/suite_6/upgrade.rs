@@ -188,6 +188,7 @@ struct Case {
     dir: PathBuf,
     service_old: bool,
     service_needs_repair: bool,
+    runner_needs_limit: bool,
     machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
@@ -282,6 +283,7 @@ async fn run(case: Case) -> Outcome {
     roles.agrees = case.agrees;
     roles.service_old = case.service_old;
     roles.service_needs_repair = case.service_needs_repair;
+    roles.runner_needs_limit = case.runner_needs_limit;
     roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
@@ -492,6 +494,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         dir: "bin".into(),
         service_old: true,
         service_needs_repair: false,
+        runner_needs_limit: false,
         machine: None,
     }
 }
@@ -3959,4 +3962,27 @@ async fn an_upgrade_to_the_installed_version_still_repairs_the_broker_service() 
         o.events
     );
     assert!(o.events.contains(&"update service".to_string()), "{:?}", o.events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_to_the_installed_version_restarts_idle_runner_services_below_the_file_limit() {
+    let mut idle = service_case();
+    idle.old = Some(idle.new);
+    idle.service_old = false;
+    idle.service_runner = Some(Some(true));
+    idle.runner_needs_limit = true;
+    idle.activity = Activity::default();
+    let o = run(idle).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+
+    let mut busy = service_case();
+    busy.old = Some(busy.new);
+    busy.service_old = false;
+    busy.service_runner = Some(Some(true));
+    busy.runner_needs_limit = true;
+    let o = run(busy).await;
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let report = report_of(&o);
+    assert!(report.contains("runner restart-service r1"), "{report}");
 }

@@ -8,6 +8,80 @@ use super::quote::{systemd_command_line, windows_command_line, xml};
 use super::{service_account, service_group, service_name, Action, Os, Tolerate};
 use std::path::{Path, PathBuf};
 
+/// The soft open-file limit a service of LocalRunner gives its jobs.
+pub const OPEN_FILES: u32 = 4096;
+
+const HARD_OPEN_FILES: u32 = 524_288;
+const PLIST_LIMITS: &str = "<key>SoftResourceLimits</key>";
+const PLIST_FILES: &str = "<key>NumberOfFiles</key>";
+
+pub(crate) fn unit_open_files() -> String {
+    format!("LimitNOFILE={OPEN_FILES}:{HARD_OPEN_FILES}\n")
+}
+
+fn plist_files() -> String {
+    format!("    {PLIST_FILES}\n    <integer>{OPEN_FILES}</integer>\n")
+}
+
+pub(crate) fn plist_open_files() -> String {
+    format!("  {PLIST_LIMITS}\n  <dict>\n{}  </dict>\n", plist_files())
+}
+
+fn enough(limit: &str) -> bool {
+    limit == "infinity" || limit.parse::<u64>().is_ok_and(|n| n >= u64::from(OPEN_FILES))
+}
+
+fn unit_with_open_files(unit: &str) -> Option<String> {
+    let set = unit.lines().rev().find(|l| l.starts_with("LimitNOFILE="));
+    let Some(line) = set else {
+        let (head, tail) = unit.split_once("[Service]\n")?;
+        return Some(format!("{head}[Service]\n{}{tail}", unit_open_files()));
+    };
+    let value = line.trim_start_matches("LimitNOFILE=").trim();
+    let (soft, hard) = value.split_once(':').unwrap_or((value, value));
+    if enough(soft) {
+        return None;
+    }
+    let raised = match enough(hard) {
+        true => format!("LimitNOFILE={OPEN_FILES}:{hard}"),
+        false => unit_open_files().trim_end().to_string(),
+    };
+    Some(unit.replace(&format!("{line}\n"), &format!("{raised}\n")))
+}
+
+fn plist_with_open_files(plist: &str) -> Option<String> {
+    let Some(at) = plist.find(PLIST_LIMITS) else {
+        let end = plist.rfind("</dict>")?;
+        let (head, tail) = plist.split_at(end);
+        return Some(format!("{head}{}{tail}", plist_open_files()));
+    };
+    let open = at + plist[at..].find("<dict>")? + "<dict>".len();
+    let close = open + plist[open..].find("</dict>")?;
+    let Some(key) = plist[open..close].find(PLIST_FILES) else {
+        let after = open + usize::from(plist[open..].starts_with('\n'));
+        let (head, tail) = plist.split_at(after);
+        return Some(format!("{head}{}{tail}", plist_files()));
+    };
+    let from = open + key;
+    let start = from + plist[from..close].find("<integer>")? + "<integer>".len();
+    let end = start + plist[start..close].find("</integer>")?;
+    if enough(plist[start..end].trim()) {
+        return None;
+    }
+    Some(format!("{}{OPEN_FILES}{}", &plist[..start], &plist[end..]))
+}
+
+/// The service definition `definition` of `os` with a soft open-file limit of at least
+/// [`OPEN_FILES`]; `None` when it has one already, or `os` has no such limit. A higher limit is
+/// kept.
+pub fn with_open_files(os: Os, definition: &str) -> Option<String> {
+    match os {
+        Os::Windows => None,
+        Os::Linux => unit_with_open_files(definition),
+        Os::MacOs => plist_with_open_files(definition),
+    }
+}
+
 /// What `broker install-service` needs.
 #[derive(Debug, Clone)]
 pub struct ServiceInputs {
@@ -259,8 +333,9 @@ fn linux(i: &ServiceInputs) -> Vec<Action> {
         "[Unit]\n{owner}Description=Al.LocalRunner pool broker\nAfter=network-online.target\n\
          Wants=network-online.target\n\n[Service]\nType=simple\nUser={account}\nGroup={group}\n\
          ExecStart={}\nRuntimeDirectory=al-localrunner\nRuntimeDirectoryMode=0750\nUMask=0077\n\
-         Restart=on-failure\nRestartSec=5\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n",
-        systemd_command_line(&service_args(i))
+         Restart=on-failure\nRestartSec=5\nNoNewPrivileges=true\n{}\n[Install]\nWantedBy=multi-user.target\n",
+        systemd_command_line(&service_args(i)),
+        unit_open_files()
     );
     out.push(Action::WriteFile {
         path: PathBuf::from(format!("/etc/systemd/system/{name}.service")),
@@ -400,6 +475,7 @@ pub fn update_service(os: Os, exe: &Path, binary: &Path) -> Vec<Action> {
                 replace,
             ];
             out.extend(secure_service_binary(os, binary));
+            out.push(raise_open_files(os, name, vec![daemon_reload()]));
             out.push(Action::run(
                 "systemctl",
                 &["start", &format!("{name}.service")],
@@ -414,6 +490,7 @@ pub fn update_service(os: Os, exe: &Path, binary: &Path) -> Vec<Action> {
                 replace,
             ];
             out.extend(secure_service_binary(os, binary));
+            out.push(raise_open_files(os, name, Vec::new()));
             out.push(Action::run("launchctl", &["bootstrap", "system", &plist]));
             out
         }
@@ -428,15 +505,60 @@ pub fn restart_runner_service(os: Os, service: &str) -> Vec<Action> {
             Action::run("net", &["stop", service]).tolerating(Tolerate::Anything),
             Action::run("sc.exe", &["start", service]).tolerating(Tolerate::Codes(vec![1056])),
         ],
-        Os::Linux => vec![Action::run(
-            "systemctl",
-            &["restart", &format!("{service}.service")],
-        )],
-        Os::MacOs => vec![Action::run(
-            "launchctl",
-            &["kickstart", "-k", &format!("system/{service}")],
-        )],
+        Os::Linux => vec![
+            raise_open_files(os, service, vec![daemon_reload()]),
+            Action::run("systemctl", &["restart", &format!("{service}.service")]),
+        ],
+        Os::MacOs => vec![
+            raise_open_files(os, service, reload_launch_daemon(service)),
+            Action::run("launchctl", &["kickstart", "-k", &format!("system/{service}")]),
+        ],
     }
+}
+
+/// The definition of the system service `service`: its systemd unit or its LaunchDaemon.
+fn system_definition(os: Os, service: &str) -> PathBuf {
+    match os {
+        Os::MacOs => PathBuf::from(format!("/Library/LaunchDaemons/{service}.plist")),
+        _ => PathBuf::from(format!("/etc/systemd/system/{service}.service")),
+    }
+}
+
+fn raise_open_files(os: Os, service: &str, reload: Vec<Action>) -> Action {
+    Action::RaiseOpenFiles {
+        path: system_definition(os, service),
+        reload,
+    }
+}
+
+fn daemon_reload() -> Action {
+    Action::run("systemctl", &["daemon-reload"])
+}
+
+fn reload_launch_daemon(service: &str) -> Vec<Action> {
+    vec![
+        Action::run("launchctl", &["bootout", &format!("system/{service}")])
+            .tolerating(Tolerate::Anything),
+        Action::run(
+            "launchctl",
+            &["bootstrap", "system", &s(&system_definition(Os::MacOs, service))],
+        ),
+    ]
+}
+
+/// What raises the open-file limit of the installed broker service of `os` and, when its
+/// definition changed, starts it with the new one.
+pub fn repair_open_files(os: Os) -> Vec<Action> {
+    let name = service_name(os);
+    let reload = match os {
+        Os::Windows => return Vec::new(),
+        Os::Linux => vec![
+            daemon_reload(),
+            Action::run("systemctl", &["try-restart", &format!("{name}.service")]),
+        ],
+        Os::MacOs => reload_launch_daemon(name),
+    };
+    vec![raise_open_files(os, name, reload)]
 }
 
 /// Removes the broker service and its binary (`uninstall`, `autostart off broker`); the state

@@ -122,6 +122,7 @@ pub struct FakeRoles {
     pub agrees: bool,
     pub service_old: bool,
     pub service_needs_repair: bool,
+    pub runner_needs_limit: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -184,6 +185,7 @@ impl FakeRoles {
             agrees: true,
             service_old: true,
             service_needs_repair: false,
+            runner_needs_limit: false,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
@@ -412,6 +414,10 @@ impl Roles for FakeRoles {
 
     fn broker_service_needs_repair(&self) -> bool {
         self.service_needs_repair
+    }
+
+    fn runner_service_needs_limit(&self, _name: &str) -> bool {
+        self.runner_needs_limit
     }
 
     fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {
