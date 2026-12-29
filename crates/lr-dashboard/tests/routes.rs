@@ -27,9 +27,11 @@ const READ: &[&str] = &[
     "/api/explain/{job}",
     "/api/moves/{job}",
     "/api/load",
+    "/api/profiles",
     "/api/events",
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
+const EDIT: &[&str] = &["/api/profiles"];
 const METHODS: &[&str] = &[
     "get", "post", "put", "delete", "patch", "head", "options", "trace", "connect", "any", "on",
 ];
@@ -81,7 +83,7 @@ fn declared_routes(text: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn the_router_declares_exactly_the_read_routes_and_cancel() {
+fn the_router_declares_exactly_the_read_routes_cancel_and_the_profile_edit() {
     let mut texts = Vec::new();
     sources(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -93,7 +95,12 @@ fn the_router_declares_exactly_the_read_routes_and_cancel() {
     let mut allowed: Vec<(String, String)> = READ
         .iter()
         .map(|p| ("get".to_string(), p.to_string()))
-        .chain(CANCEL.iter().map(|p| ("post".to_string(), p.to_string())))
+        .chain(
+            CANCEL
+                .iter()
+                .chain(EDIT)
+                .map(|p| ("post".to_string(), p.to_string())),
+        )
         .collect();
     allowed.sort();
     assert_eq!(declared, allowed);
@@ -149,6 +156,9 @@ async fn router_answers_only_get_on_read_routes_and_post_on_cancel() {
     }
     for uri in READ.iter().map(|p| p.replace("{job}", "j-run")) {
         for method in &all {
+            if *method == Method::POST && EDIT.contains(&uri.as_str()) {
+                continue;
+            }
             let (status, _, _) =
                 send(&router, authorized(method.clone(), &uri, &cookie, &csrf)).await;
             assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");

@@ -171,6 +171,7 @@ fn entry(mem_mb: u64) -> QueueEntry {
                 variant_gate: Default::default(),
                 exclusive_dir: None,
                 env: Default::default(),
+                hub_values: Vec::new(),
             },
             enqueued_at: Timestamp(0),
             declared: Declared::default(),

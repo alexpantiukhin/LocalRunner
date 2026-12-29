@@ -6,6 +6,7 @@ mod condition_toml;
 mod cpu_held;
 pub mod dist;
 pub mod error;
+mod hub_layer;
 pub mod identity;
 mod key_order;
 pub mod matching;
@@ -36,6 +37,10 @@ pub use condition_toml::RawWhen;
 pub use cpu_held::CpuHeld;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
+pub use hub_layer::{
+    apply_layer, parse_layer_file, pick_layer, project_key, same_project, LayerError, LayerFile,
+    ResourceLayer, SeenProject,
+};
 pub use identity::{
     identity_from_session, may_cancel, normalize_origin, project_name, validate_label,
     validate_note, GithubInfo, Identity, IdentityError, SenderFacts, Source,

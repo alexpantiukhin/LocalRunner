@@ -7,15 +7,17 @@ use super::profile_summary::{
     zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
 use crate::ipc_client::IpcClient;
+use crate::layer_store;
 use crate::paths::Layout;
+use crate::profiles_view;
 use crate::runner_config::SecretFrom;
 use lr_broker::policy::PolicyFile;
-use lr_core::{Profile, Zone};
+use lr_core::{Profile, ResourceLayer, Zone};
 use lr_hub::NotDerived;
-use lr_proto::{JobNeeds, ReadReply, ReadRequest};
+use lr_proto::{CliReply, CliRequest, JobNeeds, ReadReply, ReadRequest};
 use lr_runner::secret_var;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What `profile check` knows about the machine.
 pub struct Machine {
@@ -359,6 +361,291 @@ pub async fn hub_fits(
     Ok(out)
 }
 
+/// Which hub values `profile check` takes.
+pub struct HubValues {
+    /// The project named with `--project`.
+    pub project: Option<String>,
+    /// Whether the hub values are left out.
+    pub repo_only: bool,
+}
+
+/// The project a command works with and the folder of its profiles, unknown for a project
+/// named by a name that is not the current one.
+fn target(project: Option<&str>) -> (String, Option<PathBuf>) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (current, root) = crate::facts::project_of(&cwd);
+    match project {
+        Some(p) if !lr_core::same_project(p, &current) => {
+            let folder = Path::new(p);
+            match folder.is_absolute() && folder.is_dir() {
+                true => {
+                    let (key, root) = crate::facts::project_of(folder);
+                    (key, Some(root))
+                }
+                false => (p.to_string(), None),
+            }
+        }
+        _ => (current, Some(root)),
+    }
+}
+
+/// The profiles file of a command: the given one, else that of the named project, else that of
+/// the current directory.
+pub fn profiles_file(file: Option<&Path>, project: Option<&str>) -> Result<PathBuf, String> {
+    let relative = || Path::new(".localrunner").join("profiles.toml");
+    match (file, project) {
+        (Some(file), _) => Ok(file.to_path_buf()),
+        (None, None) => Ok(relative()),
+        (None, Some(_)) => match target(project) {
+            (_, Some(root)) => Ok(root.join(".localrunner").join("profiles.toml")),
+            (name, None) => Err(format!(
+                "no folder of project {name}: run the command in it, or pass the folder to --project"
+            )),
+        },
+    }
+}
+
+/// Puts the hub values of the project over `profiles`; with `broken` (a check of the whole
+/// file) names the entries without a profile.
+fn apply_hub_values(
+    layout: &Layout,
+    project: Option<&str>,
+    profiles: &mut [Profile],
+    broken: Option<&[lr_core::BrokenProfile]>,
+) -> Result<Vec<String>, String> {
+    let dir = layer_store::profiles_dir(layout)?;
+    let (key, _) = target(project);
+    let Some((file, layer)) = layer_store::layer_of(&dir, &key)? else {
+        return Ok(Vec::new());
+    };
+    let lines = broken.map_or_else(Vec::new, |broken| {
+        let known: Vec<String> = profiles
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(broken.iter().map(|b| b.name.clone()))
+            .collect();
+        layer_store::orphans(&layer, &known)
+            .into_iter()
+            .map(|name| {
+                format!("{file}: values for profile {name}, which the repository does not have")
+            })
+            .collect()
+    });
+    for p in profiles {
+        if let Some(values) = layer.profiles.get(&p.name) {
+            lr_core::apply_layer(p, values);
+        }
+    }
+    Ok(lines)
+}
+
+struct Table {
+    project: String,
+    file: PathBuf,
+    layer: Option<(String, lr_core::LayerFile)>,
+    parsed: lr_core::ProfileFile,
+}
+
+fn table_of(
+    layout: &Layout,
+    file: Option<&Path>,
+    project: Option<&str>,
+    repo_only: bool,
+) -> Result<Table, String> {
+    let (project, root) = target(project);
+    let file = match (file, root) {
+        (Some(file), _) => file.to_path_buf(),
+        (None, Some(root)) => root.join(".localrunner").join("profiles.toml"),
+        (None, None) => {
+            return Err(format!(
+                "no folder of project {project}: run the command in it, or pass the folder to --project"
+            ))
+        }
+    };
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let parsed = lr_core::parse_profile_file(&text).map_err(|e| e.to_string())?;
+    let layer = match repo_only {
+        true => None,
+        false => layer_store::layer_of(&layer_store::profiles_dir(layout)?, &project)?,
+    };
+    Ok(Table {
+        project,
+        file,
+        layer,
+        parsed,
+    })
+}
+
+struct Listed {
+    project: String,
+    file: PathBuf,
+    hub_file: Option<String>,
+    rows: Vec<profiles_view::ProfileRow>,
+    orphans: Vec<String>,
+}
+
+async fn listed(layout: &Layout, project: Option<&str>, repo_only: bool) -> Result<Listed, String> {
+    let table = table_of(layout, None, project, repo_only)?;
+    let layer = table.layer.as_ref().map(|(_, l)| l);
+    let mut rows = profiles_view::rows(&table.parsed, layer);
+    let known: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    let orphans = layer.map_or_else(Vec::new, |l| layer_store::orphans(l, &known));
+    let mut profiles = table.parsed.profiles.clone();
+    for p in &mut profiles {
+        if let Some(values) = layer.and_then(|l| l.profiles.get(&p.name)) {
+            lr_core::apply_layer(p, values);
+        }
+    }
+    match super::jobs::hub(layout).await {
+        Ok(client) => {
+            crate::profiles_page::judge(Ok(&client), &profiles, &mut rows).await;
+            client.close().await;
+        }
+        Err(_) => crate::profiles_page::judge(Err(NO_HUB), &profiles, &mut rows).await,
+    }
+    Ok(Listed {
+        project: table.project,
+        file: table.file,
+        hub_file: table.layer.map(|(file, _)| file),
+        rows,
+        orphans,
+    })
+}
+
+fn document(listed: &Listed) -> serde_json::Value {
+    serde_json::json!({
+        "project": listed.project,
+        "file": listed.file.display().to_string(),
+        "hub_file": listed.hub_file,
+        "profiles": listed.rows,
+        "orphans": listed.orphans,
+    })
+}
+
+/// What `profile list --json` prints.
+pub async fn listing(
+    layout: &Layout,
+    project: Option<&str>,
+    repo_only: bool,
+) -> Result<serde_json::Value, String> {
+    Ok(document(&listed(layout, project, repo_only).await?))
+}
+
+/// `profile list`.
+async fn list(
+    layout: &Layout,
+    project: Option<&str>,
+    repo_only: bool,
+    json: bool,
+) -> Result<i32, String> {
+    let listed = listed(layout, project, repo_only).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&document(&listed)).map_err(|e| e.to_string())?
+        );
+        return Ok(0);
+    }
+    println!("{}", profiles_view::text(&listed.rows));
+    if let Some(file) = listed.hub_file {
+        println!("hub values of {}: {file}", listed.project);
+    }
+    for name in listed.orphans {
+        println!("warning: hub values for profile {name}, which the repository does not have");
+    }
+    Ok(0)
+}
+
+/// `profile show --origin`: the resources with the source of each, then the arguments.
+fn show_origin(
+    layout: &Layout,
+    profile: &str,
+    file: Option<&Path>,
+    project: Option<&str>,
+    repo_only: bool,
+    json: bool,
+) -> Result<i32, String> {
+    let table = table_of(layout, file, project, repo_only)?;
+    let layer = table.layer.as_ref().map(|(_, l)| l);
+    let row = profiles_view::rows(&table.parsed, layer)
+        .into_iter()
+        .find(|r| r.name == profile)
+        .ok_or_else(|| format!("no profile {profile} in {}", table.file.display()))?;
+    if let Some(error) = &row.error {
+        return Err(error.clone());
+    }
+    if json {
+        let doc = serde_json::json!({ "project": table.project, "profile": row });
+        println!(
+            "{}",
+            serde_json::to_string(&doc).map_err(|e| e.to_string())?
+        );
+        return Ok(0);
+    }
+    for (key, cell) in [
+        ("timeout_s", &row.timeout_s),
+        ("mem_mb", &row.mem_mb),
+        ("cpu", &row.cpu),
+        ("disk_mb", &row.disk_mb),
+    ] {
+        let number = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+        let source = match cell.hub {
+            true => format!("hub (repository: {})", number(cell.repo)),
+            false => "repo".to_string(),
+        };
+        println!("{key:<10} {:<8} {source}", number(cell.value));
+    }
+    show(profile, Some(&table.file), false)
+}
+
+/// `profile set`.
+fn set(
+    layout: &Layout,
+    profile: &str,
+    values: &ResourceLayer,
+    project: Option<&str>,
+) -> Result<i32, String> {
+    if *values == ResourceLayer::default() {
+        return Err("give at least one of --mem, --cpu, --timeout, --disk".into());
+    }
+    let (project, root) = target(project);
+    let file = root.map(|r| r.join(".localrunner").join("profiles.toml"));
+    if let Some(file) = file.filter(|f| f.is_file()) {
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let parsed = lr_core::parse_profile_file(&text).map_err(|e| e.to_string())?;
+        let known = parsed.profiles.iter().any(|p| p.name == profile)
+            || parsed.broken.iter().any(|b| b.name == profile);
+        if !known {
+            return Err(format!("no profile {profile} in {}", file.display()));
+        }
+    }
+    let dir = layer_store::profiles_dir(layout)?;
+    let written = layer_store::set_values(&dir, &project, profile, values)?;
+    println!(
+        "hub values of profile {profile} of {project} written to {}",
+        written.display()
+    );
+    Ok(0)
+}
+
+/// `profile unset`.
+fn unset(
+    layout: &Layout,
+    profile: &str,
+    keys: &[String],
+    project: Option<&str>,
+) -> Result<i32, String> {
+    let (project, _) = target(project);
+    let dir = layer_store::profiles_dir(layout)?;
+    let written = layer_store::unset_values(&dir, &project, profile, keys)?;
+    println!(
+        "hub values of profile {profile} of {project} removed in {}",
+        written.display()
+    );
+    Ok(0)
+}
+
 /// `profile show <name>`: the arguments the profile takes.
 pub fn show(profile: &str, file: Option<&Path>, json: bool) -> Result<i32, String> {
     let default = Path::new(".localrunner").join("profiles.toml");
@@ -411,14 +698,84 @@ pub fn platforms_line(p: &Profile) -> String {
     }
 }
 
+/// Tells a running hub about the project of a `profile` command, so the dashboard can show its
+/// profiles. A hub that is not running, or too old to know the request, changes nothing.
+async fn remember(layout: &Layout, project: Option<&str>) {
+    let (project, Some(root)) = target(project) else {
+        return;
+    };
+    if !root.join(".localrunner").join("profiles.toml").is_file() {
+        return;
+    }
+    let Ok(client) = super::jobs::hub(layout).await else {
+        return;
+    };
+    let request = CliRequest::SeeProject {
+        project,
+        root: root.display().to_string(),
+    };
+    let _ = client.call::<_, CliReply>(&request).await;
+    client.close().await;
+}
+
 /// `profile check ...`: dispatches the action.
 pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> {
+    let project = match &action {
+        ProfileAction::Show { project, .. }
+        | ProfileAction::Check { project, .. }
+        | ProfileAction::List { project, .. }
+        | ProfileAction::Set { project, .. }
+        | ProfileAction::Unset { project, .. } => project.clone(),
+    };
+    remember(layout, project.as_deref()).await;
     match action {
         ProfileAction::Show {
             profile,
             file,
             json,
-        } => show(&profile, file.as_deref(), json),
+            origin,
+            project,
+            repo_only,
+        } => match origin {
+            false => {
+                let file = profiles_file(file.as_deref(), project.as_deref())?;
+                show(&profile, Some(&file), json)
+            }
+            true => show_origin(
+                layout,
+                &profile,
+                file.as_deref(),
+                project.as_deref(),
+                repo_only,
+                json,
+            ),
+        },
+        ProfileAction::List {
+            project,
+            repo_only,
+            json,
+        } => list(layout, project.as_deref(), repo_only, json).await,
+        ProfileAction::Set {
+            profile,
+            mem,
+            cpu,
+            timeout,
+            disk,
+            project,
+        } => {
+            let values = ResourceLayer {
+                timeout_s: timeout,
+                mem_mb: mem,
+                cpu,
+                disk_mb: disk,
+            };
+            set(layout, &profile, &values, project.as_deref())
+        }
+        ProfileAction::Unset {
+            profile,
+            keys,
+            project,
+        } => unset(layout, &profile, &keys, project.as_deref()),
         ProfileAction::Check {
             profile,
             label,
@@ -433,7 +790,10 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             json,
             verbose,
             strict,
+            project,
+            repo_only,
         } => {
+            let hub = HubValues { project, repo_only };
             let shape = Shape {
                 declared: BTreeSet::new(),
                 platform,
@@ -454,6 +814,7 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
                 json,
                 verbose,
                 strict,
+                &hub,
             )
             .await
         }
@@ -488,9 +849,10 @@ pub async fn check(
     json: bool,
     verbose: bool,
     strict: bool,
+    hub: &HubValues,
 ) -> Result<i32, String> {
-    let default = Path::new(".localrunner").join("profiles.toml");
-    let path = file.unwrap_or(&default);
+    let path = profiles_file(file, hub.project.as_deref())?;
+    let path = path.as_path();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let parsed = lr_core::parse_profile_file(&text).map_err(|e| e.to_string())?;
     let mut profiles = parsed.profiles;
@@ -512,6 +874,15 @@ pub async fn check(
             return Err(format!("no profile {name} in {}", path.display()));
         }
     }
+    let hub_lines = match hub.repo_only {
+        true => Vec::new(),
+        false => apply_hub_values(
+            layout,
+            hub.project.as_deref(),
+            &mut profiles,
+            profile.is_none().then_some(broken.as_slice()),
+        )?,
+    };
     let policy = read_policy(layout);
     let label = label
         .map(str::to_string)
@@ -602,6 +973,9 @@ pub async fn check(
     for w in &zone_lines {
         problems.push(finding("", "zones", "warning", w.clone()));
     }
+    for w in &hub_lines {
+        problems.push(finding("", "hub", "warning", w.clone()));
+    }
     let counted = totals(profiles.len() + broken.len(), &problems);
     let ok = counted.passes(strict);
     let variant_lines: Vec<String> = variant_lines
@@ -610,6 +984,7 @@ pub async fn check(
         .chain(length_lines)
         .chain(narrow_lines)
         .chain(zone_lines)
+        .chain(hub_lines)
         .collect();
     if json {
         let doc = serde_json::json!({

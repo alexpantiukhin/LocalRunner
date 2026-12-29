@@ -2,7 +2,7 @@
 
 use super::fixtures::at;
 use crate::store::{ActiveOrder, BrokerLink, HubStore, OutboxBacklog, OutboxKind, StoreError};
-use lr_core::{JobId, Zone};
+use lr_core::{JobId, SeenProject, Zone};
 
 fn id(s: &str) -> JobId {
     JobId(s.to_string())
@@ -251,6 +251,31 @@ pub async fn broker_list_upsert_zone_and_remove(store: &dyn HubStore) {
         store.set_zone("win-host", Zone::Lan).await,
         Err(StoreError::NotFound(_))
     ));
+}
+
+/// A project seen again in a folder takes the new time instead of a second entry.
+pub async fn a_project_seen_again_moves_to_the_front(store: &dyn HubStore) {
+    let seen = |project: &str, root: &str, secs| SeenProject {
+        project: project.into(),
+        root: root.into(),
+        seen_at: at(secs),
+    };
+    for s in [
+        seen("o/a", "/a", 1),
+        seen("o/b", "/b", 2),
+        seen("o/a", "/a-wt", 3),
+    ] {
+        store.see_project(s).await.unwrap();
+    }
+    store.see_project(seen("o/a", "/a", 4)).await.unwrap();
+    assert_eq!(
+        store.projects().await.unwrap(),
+        [
+            seen("o/a", "/a", 4),
+            seen("o/a", "/a-wt", 3),
+            seen("o/b", "/b", 2)
+        ]
+    );
 }
 
 /// The backlog counts unacknowledged entries and the oldest of them (spec 12.2).

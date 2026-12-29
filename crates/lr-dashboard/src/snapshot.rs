@@ -5,6 +5,14 @@ use std::fmt::Write;
 
 const PAGE: &str = include_str!("page.html");
 const LOGO: &str = include_str!("logo.svg");
+const PROFILES_BUTTON: &str =
+    "  <button type=\"button\" role=\"tab\" data-tab=\"profiles\">Profiles</button>\n";
+const PROFILES_TAB: &str = r#"  <section id="tab-profiles" class="tab" hidden>
+    <div class="bar"><label>Project <select id="pf-project"></select></label><span id="pf-root" class="await"></span></div>
+    <p id="pf-note" class="note" role="status" hidden></p>
+    <div class="scroll"><table id="pf-table"><thead><tr id="pf-head"></tr></thead><tbody id="pf-body"></tbody></table></div>
+  </section>
+"#;
 /// The page stylesheet, served at `/app.css` and inlined into snapshots.
 pub(crate) const STYLE: &str = include_str!("page.css");
 /// The page code, served at `/app.js` and inlined into snapshots.
@@ -208,9 +216,15 @@ pub(crate) fn render(snapshot: &DashboardSnapshot, mode: Mode<'_>) -> String {
         serde_json::to_value(snapshot)
     }
     .unwrap_or(Value::Null);
+    let (profiles_button, profiles_tab) = match mode {
+        Mode::Live { .. } => (PROFILES_BUTTON, PROFILES_TAB),
+        Mode::Snapshot { .. } => ("", ""),
+    };
     fill(
         PAGE,
         &[
+            ("PROFILES_BUTTON", profiles_button.to_string()),
+            ("PROFILES_TAB", profiles_tab.to_string()),
             ("CSP", csp),
             ("CSRF", escape_html(&csrf)),
             ("ICON", icon_link()),

@@ -170,6 +170,7 @@ pub async fn submit_as(
         wait: true,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     });
     match client.call::<_, CliReply>(&req).await.expect("submit") {
         CliReply::Submitted { job, .. } => (client, job),

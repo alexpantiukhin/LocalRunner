@@ -752,6 +752,56 @@ pub enum ProfileAction {
         /// a variant without a runner, a run that does not fit its limits.
         #[arg(long)]
         strict: bool,
+        /// The project whose hub values apply: its name (`owner/repo`) or its folder. Default:
+        /// the project of the current directory.
+        #[arg(long)]
+        project: Option<String>,
+        /// Check the profiles as the repository has them, without the values of the hub.
+        #[arg(long)]
+        repo_only: bool,
+    },
+    /// The profiles of the project as a table, with the values the hub sets over them.
+    List {
+        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// Show the repository values only.
+        #[arg(long)]
+        repo_only: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set values of one profile on this hub, over the repository file; at least one value.
+    Set {
+        /// The profile.
+        profile: String,
+        /// Memory: MB (`6144`) or with a unit (`6g`, `512m`).
+        #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
+        mem: Option<u64>,
+        /// CPU cores.
+        #[arg(long, value_name = "CORES", value_parser = clap::value_parser!(u32).range(1..))]
+        cpu: Option<u32>,
+        /// Job timeout in seconds.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: Option<u64>,
+        /// Disk: MB or with a unit.
+        #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
+        disk: Option<u64>,
+        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Return values of one profile to the repository ones.
+    Unset {
+        /// The profile.
+        profile: String,
+        /// The values to drop: timeout_s, mem_mb, cpu, disk_mb; without one, all of them.
+        #[arg(value_parser = ["timeout_s", "mem_mb", "cpu", "disk_mb"])]
+        keys: Vec<String>,
+        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Show what one profile takes: its arguments with whether each is required, its default,
     /// what it accepts (`one_of` or `pattern`) and whether it may repeat. A script reads this
@@ -765,6 +815,15 @@ pub enum ProfileAction {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        /// Print the resources of the profile with the source of each: `repo` or `hub`.
+        #[arg(long)]
+        origin: bool,
+        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        #[arg(long)]
+        project: Option<String>,
+        /// Without the values of the hub.
+        #[arg(long)]
+        repo_only: bool,
     },
 }
 

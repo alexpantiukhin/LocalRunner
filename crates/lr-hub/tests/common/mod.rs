@@ -129,6 +129,10 @@ default = "all"
 command = "cargo test --linux {target}"
 "#;
 
+pub fn layers_dir() -> PathBuf {
+    repo_root().with_file_name("layers")
+}
+
 pub fn repo_root() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(r"C:\work\repo")
@@ -237,6 +241,7 @@ pub fn submit(profile: &str, platform: Option<&str>) -> SubmitRequest {
         wait: false,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     }
 }
 
@@ -346,6 +351,7 @@ impl Rig {
                 let flag = self.upgrade.clone();
                 Arc::new(move || flag.load(Ordering::SeqCst))
             }),
+            profiles_dir: layers_dir(),
         }
     }
 

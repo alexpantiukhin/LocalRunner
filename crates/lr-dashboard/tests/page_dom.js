@@ -18,17 +18,18 @@ El.prototype.appendChild = function (c) { this.children.push(c); return c; };
 El.prototype.contains = function (n) { return n === this || this.children.some(function (c) { return c.contains ? c.contains(n) : false; }); };
 El.prototype.replaceChildren = function () {
   var active = document.activeElement;
-  if (active && this.children.some(function (c) { return c.contains && c.contains(active); })) document.activeElement = document.body;
+  var lost = active && this.children.some(function (c) { return c.contains && c.contains(active); });
+  if (lost) { document.activeElement = document.body; this.fire("focusout", { relatedTarget: null }); }
   this.children = Array.prototype.slice.call(arguments);
 };
 El.prototype.focus = function () { document.activeElement = this; };
 El.prototype.blur = function () { if (document.activeElement === this) document.activeElement = document.body; };
 El.prototype.setSelectionRange = function (a, b) { this.selectionStart = a; this.selectionEnd = b; };
 El.prototype.addEventListener = function (t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); };
-El.prototype.fire = function (t) { var self = this; (this.listeners[t] || []).forEach(function (f) { f({ target: self, preventDefault: function () {}, stopPropagation: function () {} }); }); };
+El.prototype.fire = function (t, more) { var self = this; (this.listeners[t] || []).forEach(function (f) { f(Object.assign({ target: self, preventDefault: function () {}, stopPropagation: function () {} }, more)); }); };
 El.prototype.text = function () { return this.textContent + this.children.map(function (c) { return c.text ? c.text() : c.textContent; }).join(""); };
 ["showModal", "close", "remove", "click"].forEach(function (m) { El.prototype[m] = function () {}; });
-var TABS = ["queue", "history", "stats", "nodes"];
+var TABS = ["queue", "history", "stats", "profiles", "nodes"];
 globalThis.document = {
   getElementById: function (id) { return ids[id] || (ids[id] = new El("div", id)); },
   querySelector: function () { return new El("meta"); },
@@ -53,8 +54,9 @@ globalThis.localStorage = { getItem: function () { return null; }, setItem: func
 var intervals = [];
 globalThis.setInterval = function (f, ms) { intervals.push({ f: f, ms: ms }); return intervals.length; };
 globalThis.EventSource = function () { var es = this; this.listeners = {}; this.addEventListener = function (t, f) { es.listeners[t] = f; }; sources.push(this); };
-var fetches = [], routes = {}, urls = [], loadData = null, loadFail = null;
-globalThis.fetch = function (url) {
+var fetches = [], routes = {}, urls = [], posts = [], loadData = null, loadFail = null;
+globalThis.fetch = function (url, options) {
+  if (options && options.method === "POST") posts.push({ url: String(url), body: JSON.parse(options.body) });
   fetches.push(url);
   urls.push(String(url));
   if (String(url).indexOf("/api/load") === 0) {

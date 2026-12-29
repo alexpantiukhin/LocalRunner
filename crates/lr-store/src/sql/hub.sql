@@ -25,6 +25,13 @@ CREATE TABLE hub_meta (
     value INTEGER NOT NULL
 );
 
+CREATE TABLE seen_project (
+    project TEXT NOT NULL,
+    root    TEXT NOT NULL,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (project, root)
+);
+
 CREATE TABLE outbox (
     job_id       TEXT NOT NULL REFERENCES active_order (job_id) ON DELETE CASCADE,
     seq          INTEGER NOT NULL,

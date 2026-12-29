@@ -142,6 +142,9 @@ pub struct OrderArgs {
     /// accepted (or would wait for a broker) and 1 when it would be refused.
     #[arg(long)]
     pub dry_run: bool,
+    /// Take the profile as the repository has it, without the values the hub sets over it.
+    #[arg(long)]
+    pub repo_only: bool,
 }
 
 /// `--source` of `status`.
@@ -938,6 +941,9 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
                 "profile check: checking the profiles against the runners"
             }
             ProfileAction::Show { .. } => "profile show: reading the profile",
+            ProfileAction::List { .. } => "profile list: reading the profiles",
+            ProfileAction::Set { .. } => "profile set: writing the hub values",
+            ProfileAction::Unset { .. } => "profile unset: writing the hub values",
         },
         Command::Doctor { .. } => "doctor: checking this node",
     })

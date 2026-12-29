@@ -171,6 +171,7 @@ async fn a_job_runs_the_program_of_the_version_it_asks_for() {
         wait: true,
         intake_wait_s: None,
         dry_run: false,
+        repo_only: false,
     });
     let job = match client
         .call::<_, CliReply>(&submit)

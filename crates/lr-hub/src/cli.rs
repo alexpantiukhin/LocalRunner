@@ -4,8 +4,8 @@ use crate::limits::Overflow;
 use crate::orders::{build, order_payload, Refusal};
 use crate::relay::{relay_log, LogRead};
 use crate::track::{Stage, Track};
-use lr_abstractions::{ActiveOrder, Level, OutboxKind};
-use lr_core::{Identity, JobId, JobState};
+use lr_abstractions::{ActiveOrder, Level, OutboxKind, StoreError};
+use lr_core::{Identity, JobId, JobState, SeenProject, Timestamp};
 use lr_proto::{
     BrokerStatus, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest, HubOrder,
     HubToBroker, ProtocolErrorCode, ReadCall, ReadRequest, ReasonCode, RejectReason, SubmitRequest,
@@ -38,6 +38,17 @@ impl Engine {
             CliRequest::Wait { job } => self.wait(e.conn, &job, &e.reply, &e.hangup),
             CliRequest::Cancel(req) => Some(self.cancel(&e.os_user, req).await),
             CliRequest::Read(r) => self.read(&e.os_user, r, &e.reply),
+            CliRequest::SeeProject { project, root } => {
+                let now = self.now();
+                Some(match self.see_project(project, root, now).await {
+                    Ok(()) => CliReply::Seen,
+                    Err(e) => error(ProtocolErrorCode::Unavailable, e.to_string()),
+                })
+            }
+            CliRequest::Projects => Some(match self.s.store.projects().await {
+                Ok(projects) => CliReply::Projects { projects },
+                Err(e) => error(ProtocolErrorCode::Unavailable, e.to_string()),
+            }),
             CliRequest::Brokers => Some(self.brokers().await),
             CliRequest::Jobs { label, active } => Some(self.jobs(&e.os_user, &label, active)),
             CliRequest::Orders => Some(self.orders(&e.os_user)),
@@ -62,6 +73,20 @@ impl Engine {
         }
     }
 
+    async fn see_project(
+        &self,
+        project: String,
+        root: String,
+        seen_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let seen = SeenProject {
+            project,
+            root,
+            seen_at,
+        };
+        self.s.store.see_project(seen).await
+    }
+
     async fn submit(
         &mut self,
         conn: ConnId,
@@ -72,10 +97,16 @@ impl Engine {
     ) -> Option<CliReply> {
         req.identity.os_user = os_user.to_string();
         let now = self.now();
-        let built = match build(&req, self.s.files.as_ref(), now).await {
+        let layers = self
+            .policy
+            .profiles_dir
+            .as_ref()
+            .unwrap_or(&self.s.profiles_dir);
+        let built = match build(&req, self.s.files.as_ref(), layers, now).await {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
+        let (project, root) = (built.project, built.root.display().to_string());
         let (mut spec, mut warnings) = (built.spec, built.warnings);
         warnings.extend(
             req.args
@@ -161,6 +192,9 @@ impl Engine {
                 ProtocolErrorCode::Unavailable,
                 format!("handle {} not written: {m}", handle.display()),
             ));
+        }
+        if let Err(e) = self.see_project(project, root, now).await {
+            self.store_failed("storage failed: project not remembered", &job, &e);
         }
         let mut header = crate::logs::header(&job, &spec);
         for w in &warnings {
