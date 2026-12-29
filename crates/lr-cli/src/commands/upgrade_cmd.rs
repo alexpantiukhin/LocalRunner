@@ -418,8 +418,8 @@ pub fn exit_with_service(upgraded: i32, updated: i32, service_old: bool) -> i32 
 }
 
 /// Whether `upgrade` refuses the shell it runs in.
-pub fn refuses_elevated(elevated: bool, allow_elevated: bool, _dry_run: bool) -> bool {
-    elevated && !allow_elevated
+pub fn refuses_elevated(elevated: bool, allow_elevated: bool, dry_run: bool) -> bool {
+    elevated && !allow_elevated && !dry_run
 }
 
 /// `upgrade` as the command line runs it: refused as root or administrator unless
@@ -441,7 +441,8 @@ pub async fn upgrade(
         wait_timeout,
         ..
     } = args.clone();
-    if refuses_elevated(crate::host::is_elevated(), allow_elevated, dry_run) {
+    let elevated = crate::host::is_elevated();
+    if refuses_elevated(elevated, allow_elevated, dry_run) {
         return Err("upgrade refuses to run as root or administrator; add --allow-elevated".into());
     }
     let dir = match dir {
@@ -512,7 +513,7 @@ pub async fn upgrade(
         yes,
         cancel,
         dry_run,
-        elevated: false,
+        elevated: elevated && !allow_elevated,
         wait_timeout,
         no_elevate,
     };
@@ -590,6 +591,12 @@ pub struct Job<'a> {
 }
 
 impl Job<'_> {
+    fn say_elevation(&self, roles: &dyn Roles) {
+        if self.elevated {
+            roles.say("the real run needs --allow-elevated");
+        }
+    }
+
     /// Stops the roles, replaces the binary through `system` and starts the roles again
     /// through `start`; the exit code is 1 when a role did not come back. The summary is
     /// returned, not printed.
@@ -617,6 +624,7 @@ impl Job<'_> {
                 }
                 let found = self.other_copies(roles, &installed).await;
                 if self.dry_run {
+                    self.say_elevation(roles);
                     return Ok(Ended::current(0, Report::new()));
                 }
                 let update_due = self.service_update_due(roles);
@@ -805,6 +813,7 @@ impl Job<'_> {
             for a in &copies {
                 println!("{a}");
             }
+            self.say_elevation(roles);
             return Ok(Ended::current(0, Report::new()));
         }
         let question = format!("upgrade {old_text} to {}?", self.new.text);
