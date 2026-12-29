@@ -145,7 +145,10 @@ fn refusal(runner: &Capabilities, programs: &[&str]) -> String {
 fn a_runner_is_matched_by_the_versions_it_declares() {
     let runner = runner_with(&["0.5.0", "0.6.0"]);
     for wanted in [vec!["tool"], vec!["tool@0.6"], vec!["tool>=0.5.1", "git"]] {
-        assert!(satisfies(&runner, &needing(&wanted), "box").is_ok(), "{wanted:?}");
+        assert!(
+            satisfies(&runner, &needing(&wanted), "box").is_ok(),
+            "{wanted:?}"
+        );
     }
 }
 

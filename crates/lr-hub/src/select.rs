@@ -85,12 +85,12 @@ pub fn suitable(runners: &[RunnerCaps], req: &Requirements) -> Result<usize, Str
 /// it is back, or one whose only gap is that it has not reported its secrets yet (the broker
 /// takes such an order and it waits for the report).
 pub fn fits_when_back(runners: &[RunnerCaps], req: &Requirements) -> bool {
-    runners
-        .iter()
-        .any(|r| match satisfies(&r.clone().into_capabilities(), req, &r.name) {
+    runners.iter().any(
+        |r| match satisfies(&r.clone().into_capabilities(), req, &r.name) {
             Ok(()) => !r.online,
             Err(m) => m.awaits_secrets(),
-        })
+        },
+    )
 }
 
 /// What became of one broker in a query.

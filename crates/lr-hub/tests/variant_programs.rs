@@ -33,7 +33,8 @@ fn mac(mut script: Script, programs: &[&str]) -> Script {
 fn rig() -> Rig {
     let rig = Rig::new();
     let profiles = repo_root().join(".localrunner").join("profiles.toml");
-    rig.files.put(&profiles, format!("{PROFILES}{OWN}").as_bytes());
+    rig.files
+        .put(&profiles, format!("{PROFILES}{OWN}").as_bytes());
     rig
 }
 
@@ -86,7 +87,11 @@ async fn the_order_goes_past_an_older_broker_to_one_that_knows_the_key() {
     let mut rig = rig();
     let script = mac(Script::local_runner(), &["git", "python3"]);
     let local = rig.local_broker(script.without_variant_programs());
-    let far = rig.broker("far", Zone::Lan, mac(Script::linux(Zone::Lan), &["python3"]));
+    let far = rig.broker(
+        "far",
+        Zone::Lan,
+        mac(Script::linux(Zone::Lan), &["python3"]),
+    );
     rig.join("far").await;
     rig.start();
     let cli = rig.cli().await;
