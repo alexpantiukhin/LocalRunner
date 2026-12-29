@@ -647,7 +647,7 @@ impl Job<'_> {
                 for (level, line) in done.lines {
                     summary.line(level, line);
                 }
-                for (level, line) in roles.freeze_helper(&installed, &done.registrations) {
+                for (level, line) in roles.freeze_helper(&installed, &done.all) {
                     summary.line(level, line);
                 }
                 if matches!(done.registrations, Registrations::Unknown(_)) {
@@ -928,7 +928,7 @@ impl Job<'_> {
             )
             .await;
         let mut hooks = self.refresh_hooks(&installed, &copies.registrations);
-        hooks.extend(roles.freeze_helper(&installed, &copies.registrations));
+        hooks.extend(roles.freeze_helper(&installed, &copies.all));
         drop(checking);
         if left.is_empty() {
             roles.say(&format!("upgraded to {}", self.new.text));

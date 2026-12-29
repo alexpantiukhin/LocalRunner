@@ -166,6 +166,8 @@ pub struct Found {
 pub struct Finished {
     /// The registrations whose hooks belong to this installation.
     pub registrations: Registrations,
+    /// Every registration of the broker of this machine.
+    pub all: Registrations,
     /// What was done and what is left to the user.
     pub lines: Vec<(Level, String)>,
     /// A copy is still outdated.
@@ -178,6 +180,7 @@ impl Finished {
     /// Nothing was looked at.
     pub fn untouched(registrations: Registrations) -> Finished {
         Finished {
+            all: registrations.clone(),
             registrations,
             lines: Vec::new(),
             left: false,
@@ -732,7 +735,7 @@ pub fn finish(
         unknown => return Finished::untouched(unknown),
     };
     let (mut copies, hidden) = look_at(m, os, b, &registered, rights);
-    let mut done = Finished::untouched(Registrations::Known(Vec::new()));
+    let mut done = Finished::untouched(Registrations::Known(registered.clone()));
     let mut handled: BTreeSet<String> = BTreeSet::new();
     for copy in &mut copies {
         if copy.version.is_none() && copy.unread.is_none() {
