@@ -3,7 +3,7 @@
 //! listener stays frozen: it lets go what it holds when it stops or loses the broker, and whoever
 //! comes next lets go what a killed one left.
 
-use super::freezer::Freezer;
+use super::freezer::{Event, Freezer};
 use super::watch::{watch, Ended};
 use super::{OsProcessTable, ProcessTable};
 use crate::broker_local::{self, BrokerLink};
@@ -144,7 +144,8 @@ impl HelperFiles {
 }
 
 /// Runs the helper until `stop` or a request to end; `false` when another one runs already. What an
-/// earlier helper left frozen is let go first, before any broker is asked.
+/// earlier helper left frozen is let go first, before any broker is asked. An error at the end when
+/// a listener stays frozen: it is in the record, for the next helper.
 pub async fn run_with<F>(
     files: &HelperFiles,
     table: Arc<dyn ProcessTable>,
@@ -171,10 +172,26 @@ where
         }
     };
     serve(&*clock, &mut freezer, connect, say, ends).await;
+    let mut unread = None;
     for event in freezer.resume_all() {
+        if matches!(event, Event::Record(_)) {
+            unread = Some(event.to_string());
+        }
         say(event.to_string());
     }
-    Ok(true)
+    let left: Vec<String> = freezer
+        .held()
+        .iter()
+        .map(|h| format!("{} (pid {})", h.runner, h.pid))
+        .collect();
+    match (left.is_empty(), unread) {
+        (false, _) => Err(format!(
+            "the helper ends with frozen listeners: {}; the next helper, or `localrunner unmanaged helper off`, tries again to let them go",
+            left.join(", ")
+        )),
+        (true, Some(e)) => Err(e),
+        (true, None) => Ok(true),
+    }
 }
 
 async fn asked_to_end(files: &HelperFiles, clock: &dyn Clock) {
@@ -206,7 +223,7 @@ async fn serve<F>(
                 if told.take().is_some() {
                     say("the broker answers again".into());
                 }
-                let mut report = |event: super::freezer::Event| say(event.to_string());
+                let mut report = |event: Event| say(event.to_string());
                 let ended = watch(clock, &mut link, freezer, &mut report, &mut stop).await;
                 link.close().await;
                 match ended {
