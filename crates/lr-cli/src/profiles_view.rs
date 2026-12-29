@@ -14,6 +14,17 @@ pub struct Cell {
     pub hub: bool,
 }
 
+/// Whether the runners of the hub can take a profile.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Fits {
+    /// `None` when it could not be checked.
+    pub ok: Option<bool>,
+    /// The runners that fit, as `broker/runner`.
+    pub runners: Vec<String>,
+    /// Why none fits, or why it was not checked.
+    pub reason: Option<String>,
+}
+
 /// One profile of the table.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProfileRow {
@@ -35,6 +46,9 @@ pub struct ProfileRow {
     pub tags: Vec<String>,
     /// Arguments.
     pub args: Vec<ArgSummary>,
+    /// The runners that suit it, once asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Fits>,
     /// Why the profile cannot be used.
     pub error: Option<String>,
 }
@@ -56,6 +70,7 @@ pub fn rows(file: &ProfileFile, layer: Option<&LayerFile>) -> Vec<ProfileRow> {
         zones: Vec::new(),
         tags: Vec::new(),
         args: Vec::new(),
+        fits: None,
         error: Some(b.error.to_string()),
     }));
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -90,6 +105,7 @@ fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
             .collect(),
         tags: p.tags.clone(),
         args: p.args.iter().map(|a| ArgSummary::of(p, a)).collect(),
+        fits: None,
         error: None,
     }
 }
@@ -118,12 +134,32 @@ pub fn layer_rows(layer: &LayerFile) -> Vec<ProfileRow> {
             zones: Vec::new(),
             tags: Vec::new(),
             args: Vec::new(),
+            fits: None,
             error: None,
         })
         .collect()
 }
 
-/// The rows as aligned text.
+fn arguments(row: &ProfileRow) -> String {
+    let marked = |a: &ArgSummary| match a.required {
+        true => format!("{}*", a.name),
+        false => a.name.clone(),
+    };
+    row.args.iter().map(marked).collect::<Vec<_>>().join(", ")
+}
+
+fn runners(row: &ProfileRow) -> String {
+    match &row.fits {
+        None => "-".into(),
+        Some(fits) => match fits.ok {
+            Some(true) => fits.runners.join(","),
+            Some(false) => "none".into(),
+            None => "not checked".into(),
+        },
+    }
+}
+
+/// The rows as aligned text, then why a profile has no runner.
 pub fn text(rows: &[ProfileRow]) -> String {
     let head = [
         "PROFILE",
@@ -134,6 +170,8 @@ pub fn text(rows: &[ProfileRow]) -> String {
         "DISK_MB",
         "ZONES",
         "TAGS",
+        "ARGS",
+        "RUNNERS",
     ];
     let mut table: Vec<Vec<String>> = vec![head.map(str::to_string).to_vec()];
     table.extend(rows.iter().map(|r| match &r.error {
@@ -147,6 +185,8 @@ pub fn text(rows: &[ProfileRow]) -> String {
             shown(&r.disk_mb),
             r.zones.join(","),
             r.tags.join(","),
+            arguments(r),
+            runners(r),
         ],
     }));
     let width = |column: usize| {
@@ -158,6 +198,11 @@ pub fn text(rows: &[ProfileRow]) -> String {
             .unwrap_or(0)
     };
     let widths: Vec<usize> = (0..head.len()).map(width).collect();
+    let reasons = rows.iter().filter_map(|r| {
+        let fits = r.fits.as_ref().filter(|f| f.ok != Some(true))?;
+        let reason = fits.reason.as_ref()?.replace('\n', "; ");
+        Some(format!("{}: {reason}", r.name))
+    });
     table
         .iter()
         .map(|row| {
@@ -171,6 +216,7 @@ pub fn text(rows: &[ProfileRow]) -> String {
                 .collect();
             line.join("  ").trim_end().to_string()
         })
+        .chain(reasons)
         .collect::<Vec<_>>()
         .join("\n")
 }

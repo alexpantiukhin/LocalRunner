@@ -225,11 +225,13 @@ fn the_profiles_file_is_the_one_of_the_named_project() {
     std::fs::create_dir_all(folder.join(".localrunner")).unwrap();
     std::fs::write(folder.join(".localrunner").join("profiles.toml"), PROFILES).unwrap();
     let named = folder.display().to_string();
-    assert!(profiles_file(None, Some(&named)).starts_with(&folder));
+    assert!(profiles_file(None, Some(&named))
+        .unwrap()
+        .starts_with(&folder));
     let given = PathBuf::from("mine.toml");
-    assert_eq!(profiles_file(Some(&given), Some(&named)), given);
+    assert_eq!(profiles_file(Some(&given), Some(&named)).unwrap(), given);
     assert_eq!(
-        profiles_file(None, None),
+        profiles_file(None, None).unwrap(),
         PathBuf::from(".localrunner").join("profiles.toml")
     );
 }

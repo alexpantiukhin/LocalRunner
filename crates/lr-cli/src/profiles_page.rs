@@ -6,7 +6,7 @@ use crate::commands::profile_summary::ProfileFits;
 use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;
-use crate::profiles_view::{layer_rows, rows, ProfileRow};
+use crate::profiles_view::{layer_rows, rows, Fits, ProfileRow};
 use lr_abstractions::{DataError, ProfileEdit};
 use lr_core::{parse_layer_file, same_project, Profile, ResourceLayer, SeenProject, StepSpec};
 use lr_proto::{CliReply, CliRequest};
@@ -24,18 +24,10 @@ struct Project {
 }
 
 #[derive(Serialize)]
-struct Fits {
-    ok: Option<bool>,
-    runners: Vec<String>,
-    reason: Option<String>,
-}
-
-#[derive(Serialize)]
 struct Row {
     #[serde(flatten)]
     profile: ProfileRow,
     steps: Vec<String>,
-    fits: Fits,
 }
 
 #[derive(Serialize, Default)]
@@ -161,6 +153,24 @@ fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
     (projects, errors)
 }
 
+/// Fills in the runners that suit each row; `profiles` carry the values of the hub already.
+pub(crate) async fn judge(
+    client: Result<&IpcClient, &str>,
+    profiles: &[Profile],
+    listed: &mut [ProfileRow],
+) {
+    let found = match client {
+        Ok(client) => fits(client, profiles).await,
+        Err(e) => Err(e.to_string()),
+    };
+    for row in listed {
+        row.fits = Some(match &found {
+            Ok(list) => verdict(list.iter().find(|f| f.profile == row.name)),
+            Err(e) => unknown(e.clone()),
+        });
+    }
+}
+
 /// The page of `wanted`, or of the first project with a folder when none is asked for.
 pub async fn page(
     layout: &Layout,
@@ -221,7 +231,7 @@ pub async fn page(
         });
         match parsed {
             Some(parsed) => {
-                let listed = rows(&parsed, layer.as_ref());
+                let mut listed = rows(&parsed, layer.as_ref());
                 let known: Vec<String> = listed.iter().map(|r| r.name.clone()).collect();
                 out.orphans = layer
                     .as_ref()
@@ -232,23 +242,15 @@ pub async fn page(
                         lr_core::apply_layer(p, values);
                     }
                 }
-                let found = fits(client, &profiles).await;
+                judge(Ok(client), &profiles, &mut listed).await;
                 out.rows = listed
                     .into_iter()
                     .map(|profile| {
-                        let fits = match &found {
-                            Ok(list) => verdict(list.iter().find(|f| f.profile == profile.name)),
-                            Err(e) => unknown(e.clone()),
-                        };
                         let steps = profiles
                             .iter()
                             .find(|p| p.name == profile.name)
                             .map_or_else(Vec::new, step_lines);
-                        Row {
-                            profile,
-                            steps,
-                            fits,
-                        }
+                        Row { profile, steps }
                     })
                     .collect();
             }
@@ -257,10 +259,12 @@ pub async fn page(
                     .as_ref()
                     .map_or_else(Vec::new, layer_rows)
                     .into_iter()
-                    .map(|profile| Row {
-                        profile,
-                        steps: Vec::new(),
-                        fits: unknown("the folder of the project is not there"),
+                    .map(|mut profile| {
+                        profile.fits = Some(unknown("the folder of the project is not there"));
+                        Row {
+                            profile,
+                            steps: Vec::new(),
+                        }
                     })
                     .collect();
             }

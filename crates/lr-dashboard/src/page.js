@@ -214,7 +214,7 @@
     var select = $("pf-project");
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
-    $("pf-root").textContent = page.root || (page.project ? "the folder is not there: values of the hub only" : "");
+    $("pf-root").textContent = page.loading ? "loading…" : page.root || (page.project ? "the folder is not there: values of the hub only" : "");
     var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].filter(Boolean);
     $("pf-note").hidden = !notes.length;
     $("pf-note").textContent = notes.join(" · ");
@@ -1434,7 +1434,13 @@
 
   function openTab(t) { S.tab = t; S.pf.editing = false; setSel(-1); saveState(); render(); askTab(); }
   function askTab() { if (S.tab === "stats") askLoad(); if (S.tab === "profiles") askProfiles(); }
-  if (config.live) $("pf-project").addEventListener("change", function (e) { S.pf.project = e.target.value; S.pf.editing = false; askProfiles(); });
+  if (config.live) $("pf-project").addEventListener("change", function (e) { S.pf.project = e.target.value; dropRows(); askProfiles(); });
+  function dropRows() {
+    var page = S.pf.page;
+    if (!page) return;
+    S.pf.page = { projects: page.projects, project: S.pf.project, loading: true, rows: [], orphans: [] };
+    drawProfiles();
+  }
   document.querySelectorAll(".tabs button[data-tab]").forEach(function (b) { b.addEventListener("click", function () { openTab(b.dataset.tab); }); });
   ["group", "metric"].forEach(function (k) {
     $("ld-" + k).addEventListener("change", function (e) {
