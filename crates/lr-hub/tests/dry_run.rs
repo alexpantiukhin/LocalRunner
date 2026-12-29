@@ -104,6 +104,7 @@ async fn a_dry_run_with_a_silent_broker_and_no_fit_elsewhere_waits() {
                     assert!(reason.contains("lan-a"), "{reason}");
                     assert!(reason.contains("no broker that answered"), "{reason}");
                     assert!(reason.contains("refuses it after"), "{reason}");
+                    assert!(reason.contains("if the others stay silent"), "{reason}");
                 }
                 other => panic!("{other:?}"),
             }

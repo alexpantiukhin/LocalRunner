@@ -26,7 +26,7 @@ fn requirements() -> Requirements {
     }
 }
 
-fn spec() -> OrderSpec {
+pub(crate) fn spec() -> OrderSpec {
     OrderSpec {
         profile: "unit".into(),
         requirements: requirements(),
