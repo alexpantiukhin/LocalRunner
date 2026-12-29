@@ -3961,7 +3961,11 @@ async fn an_upgrade_to_the_installed_version_still_repairs_the_broker_service() 
         "{:?}",
         o.events
     );
-    assert!(o.events.contains(&"update service".to_string()), "{:?}", o.events);
+    assert!(
+        o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -28,7 +28,10 @@ pub(crate) fn plist_open_files() -> String {
 }
 
 fn enough(limit: &str) -> bool {
-    limit == "infinity" || limit.parse::<u64>().is_ok_and(|n| n >= u64::from(OPEN_FILES))
+    limit == "infinity"
+        || limit
+            .parse::<u64>()
+            .is_ok_and(|n| n >= u64::from(OPEN_FILES))
 }
 
 fn unit_with_open_files(unit: &str) -> Option<String> {
@@ -511,7 +514,10 @@ pub fn restart_runner_service(os: Os, service: &str) -> Vec<Action> {
         ],
         Os::MacOs => vec![
             raise_open_files(os, service, reload_launch_daemon(service)),
-            Action::run("launchctl", &["kickstart", "-k", &format!("system/{service}")]),
+            Action::run(
+                "launchctl",
+                &["kickstart", "-k", &format!("system/{service}")],
+            ),
         ],
     }
 }
@@ -541,7 +547,11 @@ fn reload_launch_daemon(service: &str) -> Vec<Action> {
             .tolerating(Tolerate::Anything),
         Action::run(
             "launchctl",
-            &["bootstrap", "system", &s(&system_definition(Os::MacOs, service))],
+            &[
+                "bootstrap",
+                "system",
+                &s(&system_definition(Os::MacOs, service)),
+            ],
         ),
     ]
 }

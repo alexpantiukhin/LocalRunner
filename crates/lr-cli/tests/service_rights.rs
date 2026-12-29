@@ -776,7 +776,10 @@ fn a_service_already_on_this_version_is_not_stopped_but_its_binary_is_secured() 
     let report = update_with(&system, "0.1.1", "0.1.1").unwrap();
     assert!(report.unchanged && report.running_new);
     let done = system.0.lock().unwrap().join("\n");
-    assert!(done.contains("chown root:root /svc /svc/localrunner"), "{done}");
+    assert!(
+        done.contains("chown root:root /svc /svc/localrunner"),
+        "{done}"
+    );
     assert!(done.contains("chmod 0755 /svc /svc/localrunner"), "{done}");
     assert!(!done.contains("stop"), "{done}");
     let lines = report_lines(&report).join("\n");

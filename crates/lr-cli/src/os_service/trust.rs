@@ -67,10 +67,9 @@ pub fn judge_service_binary(chain: &[(PathBuf, Facts)]) -> Option<String> {
             let path = path.display();
             match (&facts.owner, &facts.writers) {
                 (Some(owner), _) if owner != "0" => Some(format!("{path} is owned by uid {owner}")),
-                (_, Some(writers)) if !facts.link && !writers.is_empty() => Some(format!(
-                    "{path} is writable by {}",
-                    writers.join(" and ")
-                )),
+                (_, Some(writers)) if !facts.link && !writers.is_empty() => {
+                    Some(format!("{path} is writable by {}", writers.join(" and ")))
+                }
                 _ => None,
             }
         })

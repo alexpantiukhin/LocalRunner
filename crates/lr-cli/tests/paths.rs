@@ -360,6 +360,9 @@ async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
     );
     std::fs::write(&socket, "").unwrap();
     let restart = reloader.reload().unwrap();
-    assert!(!restart.iter().any(|r| r == "broker address"), "{restart:?}");
+    assert!(
+        !restart.iter().any(|r| r == "broker address"),
+        "{restart:?}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,13 +1,13 @@
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
-    install_service_undo, owned_by_another, start_service, task_name, uninstall_service, update_service,
-    restart_runner_service, with_open_files,
-    AutostartInputs, Entry, ServiceInputs,
+    install_service_undo, owned_by_another, restart_runner_service, start_service, task_name,
+    uninstall_service, update_service, with_open_files, AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{
-    apply_all, apply_or_undo, ensure_local_user, OsSystem, service_account, Action, Os, System, Tolerate,
+    apply_all, apply_or_undo, ensure_local_user, service_account, Action, Os, OsSystem, System,
+    Tolerate,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -2608,18 +2608,15 @@ fn root_owned_steps(os: Os) -> Vec<String> {
 fn the_service_binary_and_its_directory_belong_to_root_after_install_and_update() {
     for os in [Os::Linux, Os::MacOs] {
         let install = install_service(&inputs(os));
-        let update = update_service(
-            os,
-            Path::new("/new/localrunner"),
-            Path::new(SERVICE_BINARY),
-        );
+        let update = update_service(os, Path::new("/new/localrunner"), Path::new(SERVICE_BINARY));
         for plan in [install, update] {
             let replaced = position(&plan, |a| {
                 matches!(a, Action::Copy { .. } | Action::ReplaceBinary { .. })
             });
-            let owned = position(&plan, |a| {
-                matches!(a, Action::Run { program, .. } if program == "chown")
-            });
+            let owned = position(
+                &plan,
+                |a| matches!(a, Action::Run { program, .. } if program == "chown"),
+            );
             let started = position(&plan, |a| {
                 matches!(a, Action::Run { program, args, .. }
                     if (program == "launchctl" && args[0] == "bootstrap")
@@ -2663,12 +2660,12 @@ fn a_service_binary_another_user_can_replace_is_named() {
     };
     assert_eq!(judge_service_binary(&chain(root(), root())), None);
     let owned = judge_service_binary(&chain(facts_of("501", &[]), root())).unwrap();
-    assert!(
-        owned.contains("localrunner is owned by uid 501"),
-        "{owned}"
-    );
+    assert!(owned.contains("localrunner is owned by uid 501"), "{owned}");
     let open = judge_service_binary(&chain(root(), facts_of("0", &["group"]))).unwrap();
-    assert!(open.contains("al-localrunner is writable by group"), "{open}");
+    assert!(
+        open.contains("al-localrunner is writable by group"),
+        "{open}"
+    );
     let mut link = facts_of("0", &["group", "others"]);
     link.link = true;
     assert_eq!(judge_service_binary(&chain(root(), link)), None);
@@ -2687,7 +2684,11 @@ fn every_service_definition_gives_its_jobs_a_soft_open_file_limit_of_4096() {
         for plan in plans {
             let (path, definition) = written(&plan).pop().unwrap();
             let limit = if os == Os::MacOs { mac } else { linux };
-            assert!(definition.contains(limit), "{}: {definition}", path.display());
+            assert!(
+                definition.contains(limit),
+                "{}: {definition}",
+                path.display()
+            );
         }
     }
 }
@@ -2696,7 +2697,10 @@ fn every_service_definition_gives_its_jobs_a_soft_open_file_limit_of_4096() {
 fn an_installed_definition_is_raised_to_4096_open_files_and_never_lowered() {
     let unit = |limit: &str| format!("[Unit]\n\n[Service]\n{limit}ExecStart=x\n");
     let added = with_open_files(Os::Linux, &unit("")).unwrap();
-    assert!(added.contains("[Service]\nLimitNOFILE=4096:524288\n"), "{added}");
+    assert!(
+        added.contains("[Service]\nLimitNOFILE=4096:524288\n"),
+        "{added}"
+    );
     assert_eq!(with_open_files(Os::Linux, &added), None);
     let low = with_open_files(Os::Linux, &unit("LimitNOFILE=1024:1048576\n")).unwrap();
     assert!(low.contains("\nLimitNOFILE=4096:1048576\n"), "{low}");
@@ -2705,15 +2709,17 @@ fn an_installed_definition_is_raised_to_4096_open_files_and_never_lowered() {
         assert_eq!(with_open_files(Os::Linux, &text), None, "{kept}");
     }
 
-    let plist = |extra: &str| {
-        format!("<plist version=\"1.0\">\n<dict>\n{extra}</dict>\n</plist>\n")
-    };
+    let plist =
+        |extra: &str| format!("<plist version=\"1.0\">\n<dict>\n{extra}</dict>\n</plist>\n");
     let limits = |n: u32| {
         format!(
             "  <key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>{n}</integer>\n  </dict>\n"
         )
     };
-    assert_eq!(with_open_files(Os::MacOs, &plist("")), Some(plist(&limits(4096))));
+    assert_eq!(
+        with_open_files(Os::MacOs, &plist("")),
+        Some(plist(&limits(4096)))
+    );
     assert_eq!(
         with_open_files(Os::MacOs, &plist(&limits(256))),
         Some(plist(&limits(4096)))
@@ -2728,9 +2734,10 @@ fn an_installed_definition_is_raised_to_4096_open_files_and_never_lowered() {
 #[test]
 fn update_and_restart_raise_the_limit_of_a_service_that_is_already_installed() {
     let raises = |plan: &[Action], path: &str| {
-        position(plan, |a| {
-            matches!(a, Action::RaiseOpenFiles { path: p, .. } if p == Path::new(path))
-        })
+        position(
+            plan,
+            |a| matches!(a, Action::RaiseOpenFiles { path: p, .. } if p == Path::new(path)),
+        )
     };
     for (os, broker, runner) in [
         (
