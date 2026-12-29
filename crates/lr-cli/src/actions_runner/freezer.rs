@@ -2,8 +2,8 @@
 //!
 //! A listener stopped after it took a job and before its worker runs loses the job: GitHub ends it
 //! as failed after 10 minutes, and a resumed listener may still run the steps of the failed job. So
-//! a listener is checked before and right after the stop, and one that was found frozen on a
-//! request for [`TOO_LATE`] is killed, not resumed.
+//! a listener is checked before and right after the stop, and one that has been frozen for
+//! [`TOO_LATE`] is resumed only when its log says that it works on no request; else it is killed.
 
 use super::record::{self, Frozen};
 use super::{diag, runs_in, ProcessTable, LISTENER, WORKER};
@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How old the open request of a frozen listener may be for the listener to be resumed. GitHub
-/// ends the job 10 minutes after it was taken.
+/// How long a listener that may have a job can have been frozen to be resumed. GitHub ends the job
+/// 10 minutes after the listener last renewed it.
 pub const TOO_LATE: Duration = Duration::from_secs(9 * 60);
 
 /// What the freezer did.
@@ -40,8 +40,8 @@ pub enum Event {
         /// Why.
         why: String,
     },
-    /// The listener was frozen on a job that GitHub has ended or is about to end: it was killed, so
-    /// that the job cannot run.
+    /// The listener was frozen too long and may have a job that GitHub has ended or is about to
+    /// end: it was killed, so that the job cannot run.
     Killed {
         /// Name of the runner.
         runner: String,
@@ -79,7 +79,7 @@ impl fmt::Display for Event {
             }
             Event::Killed { runner, pid } => write!(
                 f,
-                "{runner}: listener {pid} was killed: it was frozen on a job that has failed"
+                "{runner}: listener {pid} was killed: it was frozen too long and may have a job that has failed"
             ),
             Event::Skipped { runner, pid, why } => {
                 write!(f, "{runner}: listener {pid} is not frozen: {why}")
@@ -222,11 +222,14 @@ impl Freezer {
     }
 
     fn too_late(&self, held: &Frozen) -> bool {
-        self.table.state(held.pid, held.start) == RunState::Suspended
-            && matches!(
-                diag::open_request(&held.dir),
-                Ok(Some(since)) if self.clock.now().millis_since(since) >= TOO_LATE.as_millis() as u64
-            )
+        if self.clock.now().millis_since(held.since) < TOO_LATE.as_millis() as u64 {
+            return false;
+        }
+        match self.table.state(held.pid, held.start) {
+            RunState::Suspended => !matches!(diag::open_request(&held.dir), Ok(None)),
+            RunState::Unknown => true,
+            RunState::Running | RunState::Gone => false,
+        }
     }
 
     fn let_go(&mut self, held: Frozen, why: String) -> Option<Event> {
