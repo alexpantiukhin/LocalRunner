@@ -1,8 +1,9 @@
 //! What the profiles tab of the dashboard shows and changes: the projects the hub has seen or
 //! holds values for, their profiles with the values in force and the runners that suit each.
 
-use crate::commands::profile_cmd::{hub_fits, Shape};
+use crate::commands::profile_cmd::{hub_fits_awaiting, Awaiting, Shape};
 use crate::commands::profile_summary::ProfileFits;
+use crate::commands::slow::Step;
 use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;
@@ -129,7 +130,12 @@ fn verdict(found: Option<&ProfileFits>) -> Fits {
     }
 }
 
-async fn fits(client: &IpcClient, profiles: &[Profile]) -> Result<Vec<ProfileFits>, String> {
+async fn fits(
+    client: &IpcClient,
+    profiles: &[Profile],
+    limit: Option<Duration>,
+    awaiting: Awaiting<'_>,
+) -> Result<Vec<ProfileFits>, String> {
     let shape = Shape {
         platform: None,
         args: Vec::new(),
@@ -137,7 +143,11 @@ async fn fits(client: &IpcClient, profiles: &[Profile]) -> Result<Vec<ProfileFit
         run: Default::default(),
         declared: BTreeSet::new(),
     };
-    tokio::time::timeout(FITS_WITHIN, hub_fits(client, profiles, &shape))
+    let asked = hub_fits_awaiting(client, profiles, &shape, awaiting);
+    let Some(limit) = limit else {
+        return asked.await;
+    };
+    tokio::time::timeout(limit, asked)
         .await
         .map_err(|_| "the brokers did not answer in time".to_string())?
 }
@@ -154,13 +164,16 @@ fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
 }
 
 /// Fills in the runners that suit each row; `profiles` carry the values of the hub already.
-pub(crate) async fn judge(
+/// Without a `limit` it waits for every broker the hub waits for.
+pub async fn judge(
     client: Result<&IpcClient, &str>,
     profiles: &[Profile],
     listed: &mut [ProfileRow],
+    limit: Option<Duration>,
+    awaiting: Awaiting<'_>,
 ) {
     let found = match client {
-        Ok(client) => fits(client, profiles).await,
+        Ok(client) => fits(client, profiles, limit, awaiting).await,
         Err(e) => Err(e.to_string()),
     };
     for row in listed {
@@ -242,7 +255,8 @@ pub async fn page(
                         lr_core::apply_layer(p, values);
                     }
                 }
-                judge(Ok(client), &profiles, &mut listed).await;
+                let limit = Some(FITS_WITHIN);
+                judge(Ok(client), &profiles, &mut listed, limit, &|_| Step::default()).await;
                 out.rows = listed
                     .into_iter()
                     .map(|profile| {

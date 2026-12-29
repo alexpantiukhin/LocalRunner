@@ -1,6 +1,7 @@
 //! `profile check`: a summary of the project profiles and the secrets they ask for, checked before a run.
 
 use super::args::ProfileAction;
+use super::slow::{self, Step};
 use super::profile_summary::{
     command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
     platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
@@ -9,6 +10,7 @@ use super::profile_summary::{
 use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;
+use crate::profiles_page::judge;
 use crate::profiles_view;
 use crate::runner_config::SecretFrom;
 use lr_broker::policy::PolicyFile;
@@ -283,6 +285,13 @@ fn args_of(
         .collect()
 }
 
+/// Opens the step that names the broker whose answer is awaited.
+pub type Awaiting<'a> = &'a (dyn Fn(&str) -> Step + Sync);
+
+fn awaiting_broker(broker: &str) -> Step {
+    slow::step(format!("waiting for broker {broker} to check the profiles"))
+}
+
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
@@ -292,6 +301,16 @@ pub async fn hub_fits(
     client: &IpcClient,
     profiles: &[Profile],
     shape: &Shape,
+) -> Result<Vec<ProfileFits>, String> {
+    hub_fits_awaiting(client, profiles, shape, &awaiting_broker).await
+}
+
+/// [`hub_fits`] with the caller's step around the wait for each broker.
+pub async fn hub_fits_awaiting(
+    client: &IpcClient,
+    profiles: &[Profile],
+    shape: &Shape,
+    awaiting: Awaiting<'_>,
 ) -> Result<Vec<ProfileFits>, String> {
     let (names, unreachable) = super::view::reachable(client, None).await?;
     let mut out = Vec::new();
@@ -346,6 +365,7 @@ pub async fn hub_fits(
                     zones_default: false,
                 },
             };
+            let _step = awaiting(broker);
             match super::view::read(client, broker, request).await {
                 Ok(ReadReply::Fits { fits }) => brokers.push(BrokerFits {
                     broker: broker.clone(),
@@ -498,10 +518,10 @@ async fn listed(layout: &Layout, project: Option<&str>, repo_only: bool) -> Resu
     }
     match super::jobs::hub(layout).await {
         Ok(client) => {
-            crate::profiles_page::judge(Ok(&client), &profiles, &mut rows).await;
+            judge(Ok(&client), &profiles, &mut rows, None, &awaiting_broker).await;
             client.close().await;
         }
-        Err(_) => crate::profiles_page::judge(Err(NO_HUB), &profiles, &mut rows).await,
+        Err(_) => judge(Err(NO_HUB), &profiles, &mut rows, None, &awaiting_broker).await,
     }
     Ok(Listed {
         project: table.project,
