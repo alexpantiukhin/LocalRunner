@@ -79,7 +79,10 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     Ok(out)
 }
 
-fn environment_block(vars: impl Iterator<Item = (OsString, OsString)>, own: (&str, &str)) -> Vec<u16> {
+fn environment_block(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+    own: (&str, &str),
+) -> Vec<u16> {
     let mut vars: Vec<(OsString, OsString)> = vars
         .filter(|(name, _)| !name.eq_ignore_ascii_case(own.0))
         .chain([(own.0.into(), own.1.into())])
