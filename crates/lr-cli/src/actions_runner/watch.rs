@@ -1,7 +1,7 @@
 //! Follows the broker's set of runners that must not take new work and keeps their listeners frozen
 //! for as long as the connection to the broker lasts.
 
-use super::freezer::{Event, Freezer};
+use super::freezer::{Event, Freezer, Round};
 use crate::broker_local::BrokerLink;
 use lr_abstractions::Clock;
 use lr_proto::{
@@ -32,7 +32,8 @@ pub enum Ended {
 }
 
 /// Asks the broker behind `link` for its set and applies every change of it to `freezer` until
-/// `stop`, telling `report` what was done. However it ends, every listener is let go before it
+/// `stop`, telling `report` what was done. Listeners are frozen one by one, and a newer set of the
+/// broker comes before the rest of an older one. However it ends, every listener is let go before it
 /// returns; one that could not be is still in [`Freezer::held`].
 pub async fn watch(
     clock: &dyn Clock,
@@ -62,16 +63,17 @@ async fn follow(
     let mut silent = clock.now().plus_secs(SILENCE_S);
     let mut beat = clock.now().plus_secs(HEARTBEAT_INTERVAL_S);
     let mut rescan = clock.now().plus_secs(RESCAN.as_secs());
+    let mut round: Option<Round> = None;
     loop {
         let looking = paused.as_ref().is_some_and(|p| !p.is_empty()) || !freezer.held().is_empty();
         tokio::select! {
+            biased;
             _ = &mut stop => return Ended::Stopped,
             message = link.recv() => {
                 match message {
                     Ok(BrokerToHub::Paused(set)) => {
-                        freezer.apply(&set.runners).into_iter().for_each(&mut *report);
                         paused = Some(set.runners);
-                        rescan = clock.now().plus_secs(RESCAN.as_secs());
+                        round = Some(Round::default());
                     }
                     Ok(BrokerToHub::Error(e)) => return Ended::Refused(e.message),
                     Ok(_) => {}
@@ -79,10 +81,8 @@ async fn follow(
                 }
                 silent = clock.now().plus_secs(SILENCE_S);
             }
-            _ = clock.sleep_until(rescan), if looking => {
-                let set = paused.as_deref().unwrap_or_default();
-                freezer.apply(set).into_iter().for_each(&mut *report);
-                rescan = clock.now().plus_secs(RESCAN.as_secs());
+            _ = clock.sleep_until(rescan), if looking && round.is_none() => {
+                round = Some(Round::default());
             }
             _ = clock.sleep_until(beat) => {
                 beat = beat.plus_secs(HEARTBEAT_INTERVAL_S);
@@ -93,6 +93,16 @@ async fn follow(
             _ = clock.sleep_until(answer_by), if paused.is_none() => return Ended::Unsupported,
             _ = clock.sleep_until(silent) => {
                 return Ended::Lost(format!("the broker was silent for {SILENCE_S} s"))
+            }
+            _ = tokio::task::yield_now(), if round.is_some() => {
+                let set = paused.as_deref().unwrap_or_default();
+                match round.as_mut().and_then(|round| freezer.step(set, round)) {
+                    Some(events) => events.into_iter().for_each(&mut *report),
+                    None => {
+                        round = None;
+                        rescan = clock.now().plus_secs(RESCAN.as_secs());
+                    }
+                }
             }
         }
     }

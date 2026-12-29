@@ -94,6 +94,14 @@ impl fmt::Display for Event {
 
 type Id = (u32, u64);
 
+/// How far one pass over the listeners has got, see [`Freezer::step`].
+#[derive(Debug, Default)]
+pub struct Round {
+    begun: bool,
+    over: bool,
+    seen: BTreeSet<Id>,
+}
+
 /// The frozen listeners of this machine and their record. It resumes what it holds when dropped.
 pub struct Freezer {
     os: Os,
@@ -146,11 +154,26 @@ impl Freezer {
     /// others and those that got a job, and freezes the idle ones, also those started since the last
     /// call. Nothing is frozen while the record of an earlier process cannot be read.
     pub fn apply(&mut self, paused: &[PausedRunner]) -> Vec<Event> {
+        let mut round = Round::default();
+        std::iter::from_fn(|| self.step(paused, &mut round))
+            .flatten()
+            .collect()
+    }
+
+    /// One step of [`Freezer::apply`], which is a `round` of them: the first lets go what is to
+    /// be let go, and each freezes one listener at most, so a caller can turn to a newer set
+    /// between two of them. `None` when the round has nothing left to do.
+    pub fn step(&mut self, paused: &[PausedRunner], round: &mut Round) -> Option<Vec<Event>> {
+        if round.over {
+            return None;
+        }
+        let first = !std::mem::replace(&mut round.begun, true);
         let mut events = Vec::new();
-        if !self.recovered {
+        if first && !self.recovered {
             events = self.recover();
             if !self.recovered {
-                return events;
+                round.over = true;
+                return Some(events);
             }
         }
         let wanted: BTreeMap<&str, &Path> = paused
@@ -160,32 +183,37 @@ impl Freezer {
             .collect();
         let os = self.os;
         let processes = self.table.processes();
-        events.extend(self.release(|held| {
-            if wanted.get(held.runner.as_str()) != Some(&held.dir.as_path()) {
-                return Some("the runner may take work".into());
-            }
-            worker_of(os, &held.dir, &processes)
-        }));
-        let live: Vec<Id> = processes.iter().map(|p| (p.pid, p.start)).collect();
-        self.told.retain(|id, _| live.contains(id));
-        for (runner, dir) in wanted {
-            for p in &processes {
-                let held = self
-                    .held
-                    .iter()
-                    .any(|h| (h.pid, h.start) == (p.pid, p.start));
-                if !held && runs_in(os, dir, &p.exe, LISTENER) {
-                    events.extend(self.freeze(runner, dir, p, &processes));
+        if first {
+            events.extend(self.release(|held| {
+                if wanted.get(held.runner.as_str()) != Some(&held.dir.as_path()) {
+                    return Some("the runner may take work".into());
                 }
+                worker_of(os, &held.dir, &processes)
+            }));
+            let live: Vec<Id> = processes.iter().map(|p| (p.pid, p.start)).collect();
+            self.told.retain(|id, _| live.contains(id));
+        }
+        let held: Vec<Id> = self.held.iter().map(|h| (h.pid, h.start)).collect();
+        let next = wanted.into_iter().find_map(|(runner, dir)| {
+            let p = processes.iter().find(|p| {
+                let id = (p.pid, p.start);
+                !held.contains(&id)
+                    && !round.seen.contains(&id)
+                    && runs_in(os, dir, &p.exe, LISTENER)
+            })?;
+            Some((runner, dir, p))
+        });
+        match next {
+            Some((runner, dir, p)) => {
+                round.seen.insert((p.pid, p.start));
+                events.extend(self.freeze(runner, dir, p, &processes));
+                Some(events)
+            }
+            None => {
+                round.over = true;
+                (!events.is_empty()).then_some(events)
             }
         }
-        events
-    }
-
-    /// One step.
-    pub fn step(&mut self, paused: &[PausedRunner], seen: &mut BTreeSet<Id>) -> Option<Vec<Event>> {
-        let _ = seen;
-        Some(self.apply(paused))
     }
 
     /// Lets every frozen listener go.
