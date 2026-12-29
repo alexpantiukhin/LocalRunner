@@ -729,7 +729,10 @@ fn the_count_of_a_cut_queue_does_not_pass_the_listed_jobs_off_as_all() {
         "queue_count_cut",
     );
     assert_eq!(out["all"], "3 of 8 jobs listed", "{out}");
-    assert_eq!(out["filtered"], "1 of 3 listed jobs, 8 jobs in all", "{out}");
+    assert_eq!(
+        out["filtered"], "1 of 3 listed jobs, 8 jobs in all",
+        "{out}"
+    );
     assert_eq!(out["none"], "0 of 3 listed jobs, 8 jobs in all", "{out}");
     assert_eq!(
         out["note"], "shown 2 of 7 queued orders; the broker's list limit cut the rest",
