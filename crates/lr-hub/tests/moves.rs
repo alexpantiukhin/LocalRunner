@@ -504,7 +504,19 @@ async fn a_cancel_while_a_move_is_looked_for_lets_the_next_order_ask_at_once() {
     assert_eq!(q.far.queries(), before + 2, "no time passed");
 }
 
+fn explains(broker: &common::broker::FakeBroker) -> Vec<u64> {
+    broker
+        .received()
+        .into_iter()
+        .filter_map(|m| match m {
+            HubToBroker::Read(c) if matches!(c.request, ReadRequest::Explain { .. }) => Some(c.req),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn explain(rig: &Rig, broker: &common::broker::FakeBroker, job: &JobId) -> (String, String) {
+    let asked_before = explains(broker).len();
     let cli = rig.cli().await;
     cli.send(CliRequest::Read(CliRead {
         broker: None,
@@ -514,22 +526,13 @@ async fn explain(rig: &Rig, broker: &common::broker::FakeBroker, job: &JobId) ->
         },
     }))
     .await;
-    let asked = || {
-        broker.received().into_iter().find_map(|m| match m {
-            HubToBroker::Read(c) => match c.request {
-                ReadRequest::Explain { .. } => Some(c.req),
-                _ => None,
-            },
-            _ => None,
-        })
-    };
     until(broker, "the explain reaches the broker", || {
-        asked().is_some()
+        explains(broker).len() > asked_before
     })
     .await;
     broker
         .send(BrokerToHub::ReadReply(ReadAnswer {
-            req: asked().unwrap(),
+            req: explains(broker)[asked_before],
             reply: ReadReply::Explain {
                 job: job.clone(),
                 text: "waits: slot of ci".into(),
