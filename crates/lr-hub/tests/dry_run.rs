@@ -11,6 +11,13 @@ fn dry(profile: &str) -> lr_proto::SubmitRequest {
     req
 }
 
+async fn wait_connected(brokers: &[&common::broker::FakeBroker]) {
+    for b in brokers {
+        until(b, "broker connected", || b.resumed()).await;
+    }
+    settle().await;
+}
+
 #[tokio::test]
 async fn a_dry_run_answers_with_the_verdict_and_places_nothing() {
     let mut rig = Rig::new();
