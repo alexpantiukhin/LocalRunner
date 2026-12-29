@@ -13,6 +13,7 @@ mod upgrade_compose;
 mod upgrade_config_refusal;
 mod upgrade_lock;
 mod upgrade_progress;
+mod upgrade_tail;
 mod variant_check;
 mod wait_estimate;
 mod wait_events;

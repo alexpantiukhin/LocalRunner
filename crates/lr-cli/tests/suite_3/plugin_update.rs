@@ -1,6 +1,7 @@
+use crate::common::TempDir;
 use lr_cli::commands::plugin_update::{
-    detect, offer_updates_for, outdated, parse_claude_list, parse_codex_list, run_updates,
-    update_steps, Agent, Agents, Installed, Selection, Step,
+    codex_cache_versions, detect, offer_updates_for, outdated, parse_claude_list, parse_codex_list,
+    run_updates, update_steps, Agent, Agents, Installed, Selection, Step,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -655,5 +656,120 @@ fn an_agent_that_the_selection_excludes_is_not_asked() {
     for agent in ["claude", "codex"] {
         let list = format!("{agent} plugin list");
         assert!(fake.calls.borrow().iter().any(|c| c.starts_with(&list)));
+    }
+}
+
+struct SilentCodex(PathBuf);
+
+impl Agents for SilentCodex {
+    fn run(&self, step: &Step) -> Result<String, String> {
+        match step.program.as_str() {
+            "claude" => Ok("[]".to_string()),
+            _ => Err("no answer within 15 s".to_string()),
+        }
+    }
+
+    fn codex_cache(&self) -> Option<Vec<String>> {
+        codex_cache_versions(&self.0)
+    }
+}
+
+/// The codex line of a silent list command over a codex home that holds `versions`, each as
+/// `<marketplace>/<plugin>/<version>` under `plugins/cache`.
+fn codex_line(versions: &[&str], dry_run: bool) -> String {
+    let home = TempDir::new("codex-home");
+    for v in versions {
+        std::fs::create_dir_all(home.path().join("plugins/cache").join(v)).unwrap();
+    }
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    let lines = offered(
+        &SilentCodex(home.path().to_path_buf()),
+        "0.38.0",
+        (true, dry_run),
+        None,
+        None,
+        &mut console(true, &mut input, &mut out),
+    );
+    lines
+        .into_iter()
+        .find(|l| l.contains("plugins in codex"))
+        .unwrap()
+}
+
+#[test]
+fn a_silent_codex_list_with_a_current_cache_is_already_current() {
+    for dry_run in [false, true] {
+        assert_eq!(
+            codex_line(&["al-localrunner/localrunner/0.38.0"], dry_run),
+            "ok    plugins in codex: already current (0.38.0, read from the plugin cache)"
+        );
+    }
+    assert_eq!(
+        codex_line(
+            &[
+                "al-localrunner/localrunner/0.9.0",
+                "al-localrunner/localrunner/0.38.0",
+                "fork/localrunner/0.39.0",
+                "docker/docker-skills/0.3.1",
+            ],
+            false
+        ),
+        "ok    plugins in codex: already current (0.38.0, 0.39.0, read from the plugin cache)"
+    );
+}
+
+#[test]
+fn a_silent_codex_list_with_an_old_or_unexpected_cache_is_the_warning() {
+    for versions in [
+        &["al-localrunner/localrunner/0.37.0"][..],
+        &[
+            "al-localrunner/localrunner/0.38.0",
+            "fork/localrunner/0.37.0",
+        ],
+        &[],
+        &["docker/docker-skills/0.38.0"],
+        &["al-localrunner/localrunner"],
+        &[
+            "al-localrunner/localrunner/0.38.0",
+            "al-localrunner/localrunner/latest",
+        ],
+    ] {
+        let line = codex_line(versions, false);
+        assert!(
+            line.starts_with(
+                "warn  plugins in codex: failed: `codex plugin list`: no answer within 15 s; "
+            ),
+            "{versions:?}: {line}"
+        );
+    }
+}
+
+fn dangling_link(path: &std::path::Path) {
+    let target = path.with_file_name("gone");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, path).unwrap();
+    #[cfg(windows)]
+    {
+        let native = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &native(path), &native(&target)])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+#[test]
+fn a_cache_entry_that_cannot_be_read_hides_the_current_copies() {
+    for parent in ["plugins/cache", "plugins/cache/al-localrunner/localrunner"] {
+        let home = TempDir::new("codex-home");
+        std::fs::create_dir_all(
+            home.path()
+                .join("plugins/cache/al-localrunner/localrunner/0.38.0"),
+        )
+        .unwrap();
+        assert!(codex_cache_versions(home.path()).is_some());
+        dangling_link(&home.path().join(parent).join("broken"));
+        assert_eq!(codex_cache_versions(home.path()), None, "{parent}");
     }
 }

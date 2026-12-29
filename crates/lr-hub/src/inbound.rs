@@ -71,6 +71,7 @@ impl Engine {
             BrokerEvent::Connected {
                 zone,
                 version,
+                exclusive_dir,
                 out,
                 kill,
             } => {
@@ -82,6 +83,7 @@ impl Engine {
                 link.refused = None;
                 link.since = Some(self.s.clock.now());
                 link.version = version;
+                link.exclusive_dir = exclusive_dir;
                 if let Some(z) = zone {
                     link.zone = Some(z);
                     if name != LOCAL_BROKER {

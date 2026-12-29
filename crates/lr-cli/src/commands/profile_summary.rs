@@ -152,13 +152,15 @@ pub struct ProfileSummary {
     pub tags: Vec<String>,
     /// Tags nobody else may hold meanwhile.
     pub exclusive: Vec<String>,
+    /// Whether orders from one directory run one at a time.
+    pub exclusive_dir: bool,
     /// Programs the runner must declare.
     pub programs: Vec<String>,
     /// Runner services the profile needs.
     pub services: Vec<String>,
     /// Named caches kept between runs; information, not a condition of matching.
     pub cache: Vec<String>,
-    /// Zones the profile may run in, when it limits them.
+    /// Zones the profile can run in: the ones with steps, within its `zones` limit.
     pub allowed_zones: Vec<String>,
     /// Names of the arguments.
     pub args: Vec<String>,
@@ -379,14 +381,14 @@ pub fn summarize(p: &Profile) -> ProfileSummary {
             .collect(),
         tags: p.tags.clone(),
         exclusive: p.exclusive.clone(),
+        exclusive_dir: p.exclusive_dir,
         programs: p.programs.iter().map(|x| x.name.clone()).collect(),
         services: p.services.clone(),
         cache: p.cache.clone(),
-        allowed_zones: p
-            .zones
-            .as_ref()
-            .map(|z| z.iter().map(ToString::to_string).collect())
-            .unwrap_or_default(),
+        allowed_zones: lr_core::effective_zones(p)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         args: p.args.iter().map(|a| a.name.clone()).collect(),
         arg_specs: p.args.iter().map(|a| ArgSummary::of(p, a)).collect(),
         labels: p.labels.clone(),
@@ -404,7 +406,8 @@ pub fn summary_lines(list: &[ProfileSummary]) -> Vec<String> {
 pub struct Problem {
     /// The profile; empty for a finding about the file.
     pub profile: String,
-    /// The check that found it: `profile`, `needs`, `platform`, `secrets`, `variants` or `run`.
+    /// The check that found it: `profile`, `needs`, `platform`, `args`, `secrets`, `variants`,
+    /// `run`, `command` or `zones`.
     pub check: &'static str,
     /// `error` stops a run, `warning` does not.
     pub level: &'static str,
@@ -528,6 +531,8 @@ pub fn summary_lines_for(list: &[ProfileSummary], commands: bool) -> Vec<String>
             p.disk_mb.map(|v| format!("disk {v} MB")),
             list("tags", &p.tags),
             list("exclusive", &p.exclusive),
+            p.exclusive_dir
+                .then(|| "one order per directory at a time".to_string()),
             list("programs", &p.programs),
             list("services", &p.services),
             list("zones", &p.allowed_zones),
@@ -608,6 +613,18 @@ pub struct ProfileFits {
     /// A line per broker that did not answer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The effective zones of the profile, for its compact line; `--json` has them in
+    /// `profiles`.
+    #[serde(skip)]
+    pub zones: Vec<String>,
+}
+
+/// `<separator>zones local, shared`; empty when there are none.
+pub fn zones_suffix(separator: &str, zones: &[String]) -> String {
+    if zones.is_empty() {
+        return String::new();
+    }
+    format!("{separator}zones {}", zones.join(", "))
 }
 
 fn state_word(state: RunnerLiveness) -> &'static str {
@@ -668,13 +685,14 @@ pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
             }
         }
         let name = format!("{:<width$}    ", p.profile);
+        let zones = zones_suffix("; ", &p.zones);
         if let Some(e) = &p.error {
-            out.push(format!("{name}not checked: {e}"));
+            out.push(format!("{name}not checked: {e}{zones}"));
             continue;
         }
         let brokers = p.brokers.as_deref().unwrap_or_default();
         if brokers.is_empty() {
-            out.push(format!("{name}not checked: no broker answered"));
+            out.push(format!("{name}not checked: no broker answered{zones}"));
             continue;
         }
         let several = brokers.len() > 1;
@@ -699,10 +717,10 @@ pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
                 1 => " (1 does not)".to_string(),
                 n => format!(" ({n} do not)"),
             };
-            out.push(format!("{name}fits: {}{rest}", fitting.join(", ")));
+            out.push(format!("{name}fits: {}{rest}{zones}", fitting.join(", ")));
             continue;
         }
-        out.push(format!("{name}fits NOWHERE"));
+        out.push(format!("{name}fits NOWHERE{zones}"));
         if others.is_empty() {
             others.push("    the brokers know no runner that takes orders".into());
         }

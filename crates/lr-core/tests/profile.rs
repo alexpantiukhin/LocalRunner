@@ -807,3 +807,69 @@ fn retry_on_disk_is_read_from_the_profile() {
     assert!(!one(text).retry_on_disk);
     assert!(one(&format!("{text}retry_on_disk = true\n")).retry_on_disk);
 }
+
+const LISTED_WITHOUT_STEPS: &str = r#"
+[profile.wide]
+zones = ["local", "shared", "lan", "remote"]
+command = "a"
+timeout_s = 10
+
+[profile.covered]
+zones = ["local", "lan", "remote"]
+command = "a"
+timeout_s = 10
+[profile.covered.zone.lan]
+command = "b"
+[profile.covered.variant.v]
+when = { zone = ["remote"] }
+command = "c"
+
+[profile.shorthand]
+zone = "remote"
+command = "a"
+timeout_s = 10
+
+[needs.far]
+zones = ["local", "remote"]
+[profile.inherited]
+needs = "far"
+command = "a"
+timeout_s = 10
+"#;
+
+#[test]
+fn a_zone_listed_without_steps_is_dropped_and_warned_about() {
+    let profiles = parse_profiles(LISTED_WITHOUT_STEPS).unwrap();
+    let get = |name: &str| profiles.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(
+        lr_core::dropped_zones(get("wide")),
+        [Zone::Lan, Zone::Remote]
+    );
+    assert_eq!(lr_core::dropped_zones(get("inherited")), [Zone::Remote]);
+    assert_eq!(lr_core::dropped_zones(get("covered")), []);
+    assert_eq!(lr_core::dropped_zones(get("shorthand")), []);
+    assert_eq!(
+        lr_core::effective_zones(get("wide"))
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [Zone::Local, Zone::Shared]
+    );
+    let text = lr_core::dropped_zones_warning(get("wide")).unwrap();
+    assert!(
+        text.starts_with("profile wide: `zones` lists lan, remote without steps"),
+        "{text}"
+    );
+    assert!(text.contains("it runs only in local, shared"), "{text}");
+    assert_eq!(lr_core::dropped_zones_warning(get("shorthand")), None);
+}
+
+#[test]
+fn exclusive_dir_is_read_from_the_profile_and_its_needs() {
+    let own = "[profile.p]\nzones = [\"local\"]\ncommand = \"make\"\n";
+    assert!(!one(own).exclusive_dir);
+    assert!(one(&format!("{own}exclusive_dir = true\n")).exclusive_dir);
+    let set = "[needs.n]\nexclusive_dir = true\n";
+    let inherits = format!("{set}{own}needs = \"n\"\n");
+    assert!(one(&inherits).exclusive_dir);
+    assert!(!one(&format!("{inherits}exclusive_dir = false\n")).exclusive_dir);
+}

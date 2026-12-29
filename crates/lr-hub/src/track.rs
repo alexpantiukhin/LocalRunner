@@ -226,6 +226,8 @@ pub(crate) struct Link {
     pub(crate) refused: Option<ProtocolError>,
     pub(crate) since: Option<Timestamp>,
     pub(crate) version: Option<String>,
+    /// Whether the broker said that it runs the orders of one directory one at a time.
+    pub(crate) exclusive_dir: bool,
 }
 
 impl Link {

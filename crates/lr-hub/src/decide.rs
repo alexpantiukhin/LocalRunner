@@ -11,7 +11,7 @@ use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
     TriedRunner,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -71,6 +71,16 @@ fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
     serde_json::to_string(&order_payload(job, spec)).ok()
 }
 
+/// The warning for an order that wants its directory for itself and goes to a broker of an
+/// earlier version: that broker would run it next to another order of the directory.
+fn directory_warning(spec: &OrderSpec, broker: &str) -> Option<String> {
+    spec.requirements.exclusive_dir.as_ref().map(|_| {
+        format!(
+            "warning: broker {broker} is older than the profile key `exclusive_dir`: orders of this directory may run there at the same time; upgrade localrunner on its machine"
+        )
+    })
+}
+
 impl Engine {
     /// `submit --dry-run`: asks the brokers of the order's zones what they would do with it and
     /// answers `reply` with the verdict and the runners looked at. Nothing is stored, no job id
@@ -78,15 +88,24 @@ impl Engine {
     pub(crate) fn dry_run(
         &self,
         spec: OrderSpec,
-        warnings: Vec<String>,
+        mut warnings: Vec<String>,
         reply: mpsc::Sender<CliReply>,
     ) {
         let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
         choice.patient = true;
+        let older = self.older_brokers();
         tokio::spawn(async move {
             let runners = choice.survey().await;
             let verdict = match choice.run().await {
-                Decision::Chosen(broker) => DryRunVerdict::Accepted { broker },
+                Decision::Chosen {
+                    broker,
+                    in_directory,
+                } => {
+                    if in_directory && older.contains(&broker) {
+                        warnings.extend(directory_warning(&spec, &broker));
+                    }
+                    DryRunVerdict::Accepted { broker }
+                }
                 Decision::Wait(reason) => DryRunVerdict::Waits { reason },
                 Decision::Reject(code, detail) => DryRunVerdict::Refused { code, detail },
             };
@@ -99,6 +118,35 @@ impl Engine {
                 })
                 .await;
         });
+    }
+
+    fn older_brokers(&self) -> BTreeSet<String> {
+        self.links
+            .iter()
+            .filter(|(_, l)| !l.exclusive_dir)
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    async fn warn_about_directory(&mut self, job: &JobId, broker: &str) {
+        let older = self.links.get(broker).is_some_and(|l| !l.exclusive_dir);
+        let spec = self.tracks.get(job).and_then(|t| t.spec.as_ref());
+        let warning = spec
+            .filter(|_| older)
+            .and_then(|s| directory_warning(s, broker));
+        let Some(warning) = warning else {
+            return;
+        };
+        let text = format!("=== {warning} ===\n");
+        if let Some(intake) = self.tracks.get_mut(job).and_then(|t| t.intake.as_mut()) {
+            intake.warnings.push(warning);
+        }
+        self.log_copy(job, &text).await;
+        let reply = CliReply::Output {
+            job: job.clone(),
+            text,
+        };
+        self.notify(job, &reply);
     }
 
     /// The question about `spec` to the brokers connected now, without the `excluded` ones.
@@ -302,7 +350,10 @@ impl Engine {
             other => other,
         };
         match decision {
-            Decision::Chosen(name) => {
+            Decision::Chosen {
+                broker: name,
+                in_directory,
+            } => {
                 let mut saved = Ok(());
                 let restaged = track.spec.as_mut().zip(stages).is_some_and(|(spec, now)| {
                     let old = std::mem::replace(&mut spec.runner_stages, now);
@@ -335,6 +386,9 @@ impl Engine {
                 track.asked_back = 0;
                 track.stage = Stage::Sent;
                 track.wait_reason = None;
+                if in_directory {
+                    self.warn_about_directory(job, &name).await;
+                }
                 self.flush(&name).await;
             }
             Decision::Wait(reason) => {

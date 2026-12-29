@@ -127,6 +127,10 @@ pub struct Welcome {
     /// The release of the broker; absent from an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_version: Option<String>,
+    /// Whether the broker runs orders with `exclusive_dir` one at a time; absent from an older
+    /// broker, which ignores the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive_dir: bool,
 }
 
 /// Broker's answer to [`Join`]: the code is redeemed and the key registered. It is the only

@@ -16,7 +16,7 @@ use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::Clock;
 use lr_proto::{
-    AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason,
+    AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason, JobSummary,
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
@@ -32,6 +32,10 @@ const CANCELLED_EXIT_WITHIN: Duration = Duration::from_secs(30);
 /// and the one that starts the runner services again (the rights prompt and the service manager
 /// together).
 pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
+
+/// How long `upgrade` waits, after [`SERVICES_WITHIN`], for the end of a command of another OS user
+/// it told to stop.
+const COPIES_STOPPED_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
 /// has begun: the roles do not start while the service is being replaced.
@@ -97,9 +101,16 @@ pub async fn update_service_within(
     }
 }
 
-const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
+/// The elevated step of `upgrade` that updates the broker OS service.
+pub const UPDATE_SERVICE: super::rights::Need<'static> = super::rights::Need {
     what: "broker update-service",
     why: "replace the broker service's copy of the binary and restart the service",
+};
+
+/// The elevated step of `upgrade` that starts the runner OS services again.
+pub const RESTART_SERVICES: super::rights::Need<'static> = super::rights::Need {
+    what: "runner restart-service",
+    why: "start the OS services of the runners again after the binary was replaced",
 };
 
 /// Runs `work` on its own thread and waits at most `limit` for its result; `None` when it did
@@ -114,6 +125,28 @@ pub async fn within<T: Send + 'static>(
     });
     tokio::time::timeout(limit, rx).await.ok()?.ok()
 }
+
+/// As [`within`]; work that did not finish in `limit` is told to `stop` and has `grace` more to
+/// end with its own result. The second value is whether it was stopped.
+pub async fn within_or_stopped<T: Send + 'static>(
+    limit: Duration,
+    grace: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+    stop: impl FnOnce(),
+) -> (Option<T>, bool) {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    if let Ok(done) = tokio::time::timeout(limit, &mut rx).await {
+        return (done.ok(), false);
+    }
+    stop();
+    let done = tokio::time::timeout(grace, rx).await;
+    (done.ok().and_then(Result::ok), true)
+}
+
+const STILL_RUNNING: &str = "a command that reads or replaces a localrunner binary of another OS user did not stop: a replacement may still finish later, so check the version of each binary named below before you update it by hand";
 
 /// What `down` stops.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,6 +455,28 @@ pub fn down_mode(cancel: bool) -> DownMode {
     }
 }
 
+/// How the awaited job `s` ended or where it stands: the state, the reason and the exit code
+/// when there are any, the profile (without one the client label) and the command that shows
+/// its log.
+pub fn outcome_text(s: &JobSummary) -> String {
+    let mut out = super::history_cmd::shown_state(s);
+    let reason = super::history_cmd::reason_text(s);
+    if reason != "-" {
+        out.push_str(&format!(", {reason}"));
+    }
+    if let Some(code) = s.exit_code {
+        out.push_str(&format!(", exit code {code}"));
+    }
+    match s.profile.as_deref().filter(|p| !p.is_empty()) {
+        Some(profile) => out.push_str(&format!(" (profile {profile})")),
+        None if !s.client_label.is_empty() => {
+            out.push_str(&format!(" (client {})", s.client_label))
+        }
+        None => {}
+    }
+    format!("{out}; log: localrunner log {}", s.job)
+}
+
 /// How `down` reaches the roles of an installation.
 #[async_trait]
 pub trait Roles: Send + Sync {
@@ -449,8 +504,8 @@ pub trait Roles: Send + Sync {
     async fn unreadable_brokers(&self) -> Vec<String> {
         Vec::new()
     }
-    /// How job `job` ended or where it stands, as `state, reason`; `None` when the brokers do
-    /// not say.
+    /// How job `job` ended or where it stands, as [`outcome_text`] words it; `None` when the
+    /// brokers do not say.
     async fn job_outcome(&self, _job: &str) -> Option<String> {
         None
     }
@@ -523,6 +578,27 @@ pub trait Roles: Send + Sync {
     async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
+    /// The localrunner binaries of other installations that the job hooks of this machine call,
+    /// looked up without any rights; `hub`: the hub runs and can be asked.
+    async fn other_copies(
+        &self,
+        _binaries: &super::upgrade_copies::Binaries,
+        _hub: bool,
+    ) -> super::upgrade_copies::Found {
+        super::upgrade_copies::Found::nothing()
+    }
+    /// Updates what [`Roles::other_copies`] found, with the rights the user agreed to in
+    /// [`Roles::agree_rights`] (`rights`), and names what is left; `registrations` are those
+    /// known now.
+    async fn finish_copies(
+        &self,
+        _binaries: &super::upgrade_copies::Binaries,
+        _found: &super::upgrade_copies::Found,
+        registrations: super::upgrade_hooks::Registrations,
+        _rights: bool,
+    ) -> super::upgrade_copies::Finished {
+        super::upgrade_copies::Finished::untouched(registrations)
+    }
     /// The environment variable `name` of the shell this command runs in.
     fn env(&self, name: &str) -> Option<String>;
     /// What the control channel of runner `name` says of its link to the broker.
@@ -534,14 +610,23 @@ pub trait Roles: Send + Sync {
     async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
         None
     }
-    /// Starts the OS services of runners `names` again, asking for administrator rights once;
-    /// the names that were started. The default starts none.
+    /// Starts the OS services of runners `names` again with the rights the user agreed to in
+    /// [`Roles::agree_rights`]; the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
-    /// Whether the user agrees that `upgrade` updates the broker OS service while the roles are
-    /// stopped; asked before anything stops. `false` also when the service needs no update.
-    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
+    /// Whether the broker OS service is on another version than this binary.
+    fn broker_service_is_old(&self) -> bool {
+        false
+    }
+    /// Asks once, before anything stops, whether `upgrade` may run all of `steps` with
+    /// administrator rights.
+    fn agree_rights(
+        &self,
+        _steps: &[super::rights::Need<'_>],
+        _yes: bool,
+        _console: &mut Console<'_>,
+    ) -> bool {
         false
     }
     /// Replaces the binary of the broker OS service with this one and restarts the service,
@@ -610,9 +695,6 @@ pub struct IpcRoles<'a> {
     pub no_elevate: bool,
     /// This process is the elevated re-run of a command.
     pub elevated_child: bool,
-    /// `--yes`: the user has agreed to what the command does, so the OS rights it needs are
-    /// asked for without a question on the terminal.
-    pub yes: bool,
 }
 
 #[async_trait]
@@ -668,12 +750,7 @@ impl Roles for IpcRoles<'_> {
         let found =
             super::view::find_job(&client, &lr_core::JobId(job.to_string()), None, None).await;
         client.close().await;
-        let summary = found.ok()?.2?.summary;
-        Some(format!(
-            "{}, {}",
-            super::history_cmd::shown_state(&summary),
-            super::history_cmd::reason_text(&summary)
-        ))
+        Some(outcome_text(&found.ok()?.2?.summary))
     }
 
     async fn runner_answers(&self, name: &str) -> bool {
@@ -742,6 +819,59 @@ impl Roles for IpcRoles<'_> {
         super::upgrade_hooks::registrations(self.layout, hub).await
     }
 
+    async fn other_copies(
+        &self,
+        binaries: &super::upgrade_copies::Binaries,
+        hub: bool,
+    ) -> super::upgrade_copies::Found {
+        super::upgrade_copies::look(
+            &super::upgrade_copies::OsMachine::default(),
+            Os::current(),
+            binaries,
+            super::upgrade_hooks::registrations(self.layout, hub).await,
+            self.layout.broker_is_service(),
+        )
+    }
+
+    async fn finish_copies(
+        &self,
+        binaries: &super::upgrade_copies::Binaries,
+        found: &super::upgrade_copies::Found,
+        registrations: super::upgrade_hooks::Registrations,
+        rights: bool,
+    ) -> super::upgrade_copies::Finished {
+        use super::upgrade_copies::{finish, OsMachine};
+        if !rights {
+            return finish(&OsMachine::default(), binaries, found, registrations, false);
+        }
+        let machine = OsMachine::default();
+        let (m, b, f, r) = (
+            machine.clone(),
+            binaries.clone(),
+            found.clone(),
+            registrations.clone(),
+        );
+        let work = move || finish(&m, &b, &f, r, true);
+        let (done, stopped) =
+            within_or_stopped(SERVICES_WITHIN, COPIES_STOPPED_WITHIN, work, || {
+                machine.stop()
+            })
+            .await;
+        if stopped {
+            eprintln!(
+                "other localrunner binaries: not finished within {} s and stopped, the rest is left to you",
+                SERVICES_WITHIN.as_secs()
+            );
+        }
+        done.unwrap_or_else(|| {
+            let mut left = finish(&OsMachine::default(), binaries, found, registrations, false);
+            left.left = true;
+            left.lines
+                .insert(0, (crate::render::Level::Warn, STILL_RUNNING.into()));
+            left
+        })
+    }
+
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
         let os = Os::current();
         let name = name.to_string();
@@ -757,23 +887,26 @@ impl Roles for IpcRoles<'_> {
         let mut args = super::rights::layout_args(self.layout);
         args.extend(["runner".into(), "restart-service".into()]);
         args.extend(names.iter().cloned());
-        let need = super::rights::Need {
-            what: "runner restart-service",
-            why: "start the OS services of the runners again after the binary was replaced",
-        };
         let names = names.to_vec();
-        let yes = self.yes;
         let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
         let exe = exe.to_path_buf();
         let restarted = names.clone();
         let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_from(&exe, &need, &session, &args, yes, || {
-                Ok(super::service_cmd::restart_runner_services_on(
-                    &crate::os_service::OsSystem,
-                    Os::current(),
-                    &names,
-                ))
-            })
+            super::rights::run_with_rights_from(
+                &exe,
+                &RESTART_SERVICES,
+                &session,
+                &args,
+                true,
+                || {
+                    Ok(super::service_cmd::restart_runner_services_on(
+                        &crate::os_service::OsSystem,
+                        Os::current(),
+                        &names,
+                        &|line| println!("{line}"),
+                    ))
+                },
+            )
         })
         .await;
         match done {
@@ -789,14 +922,23 @@ impl Roles for IpcRoles<'_> {
         }
     }
 
-    fn agree_service_update(&self, yes: bool, console: &mut Console<'_>) -> bool {
+    fn broker_service_is_old(&self) -> bool {
         let os = Os::current();
         let asking = super::slow::step("reading the version of the broker service");
         let current = super::upgrade_cmd::installed_version(&service_binary(os))
             .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
         drop(asking);
+        !current
+    }
+
+    fn agree_rights(
+        &self,
+        steps: &[super::rights::Need<'_>],
+        yes: bool,
+        console: &mut Console<'_>,
+    ) -> bool {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
-        !current && super::rights::agree(&UPDATE_SERVICE, &session, os, yes, console)
+        super::rights::agree(steps, &session, Os::current(), yes, console)
     }
 
     async fn update_broker_service(&self, exe: &Path) -> Result<(), String> {
@@ -840,7 +982,6 @@ pub async fn down(layout: &Layout, names: Vec<String>, cancel: bool) -> Result<i
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     down_with(layout, names, cancel, &roles, ctrl_c()).await
 }
@@ -861,7 +1002,6 @@ pub async fn down_cli(
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
@@ -1105,7 +1245,6 @@ pub async fn stop_one(layout: &Layout, target: Target, within: Duration) -> Resu
         principal,
         no_elevate: false,
         elevated_child: false,
-        yes: false,
     };
     stop_one_with(target, within, &roles).await
 }

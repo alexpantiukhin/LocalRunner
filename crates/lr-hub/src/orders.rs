@@ -1,14 +1,14 @@
 use crate::handles::checked_dir;
 use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
-    bind_args, parse_profile_file, resolve_for_platform, validate_label, BrokenProfile, JobId,
-    Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
+    bind_args, dropped_zones_warning, parse_profile_file, resolve_for_platform, validate_label,
+    BrokenProfile, JobId, Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
 };
 use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -21,6 +21,7 @@ fn invalid(text: impl Into<String>) -> Refusal {
 
 pub(crate) struct Built {
     pub(crate) spec: OrderSpec,
+    pub(crate) warnings: Vec<String>,
 }
 
 fn pick(file: ProfileFile, wanted: Option<&str>, origin: &str) -> Result<Profile, Refusal> {
@@ -217,6 +218,16 @@ fn override_resources(spec: &mut OrderSpec, run: RunResources) -> Result<(), Ref
     Ok(())
 }
 
+fn directory_key(root: &Path) -> String {
+    let path: PathBuf = root.components().collect();
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
 struct Shaped {
     profile: Profile,
     requirements: Requirements,
@@ -361,12 +372,16 @@ pub(crate) async fn build(
             ))
         })?;
     let tree_profile = pick(parse(&bytes, &origin)?, req.profile.as_deref(), &origin)?;
+    let warnings = dropped_zones_warning(&tree_profile)
+        .map(|w| format!("warning: {w}"))
+        .into_iter()
+        .collect();
     let code = WireCode::WorkTree {
         cwd: id.cwd.display().to_string(),
     };
     let Shaped {
         profile,
-        requirements,
+        mut requirements,
         resolved,
         zone_steps,
         variants,
@@ -376,6 +391,7 @@ pub(crate) async fn build(
         req.zones.as_ref(),
         &req.args,
     )?;
+    requirements.exclusive_dir = profile.exclusive_dir.then(|| directory_key(&root));
     let run = RunResources::of(req);
     require_flags(&resolved, run)?;
     let bound_args =
@@ -408,7 +424,7 @@ pub(crate) async fn build(
     if Frame::json(&probe).map_or(true, |f| f.len() > MAX_FRAME_BYTES / 2) {
         return Err(invalid("the order is too large for one protocol frame"));
     }
-    Ok(Built { spec })
+    Ok(Built { spec, warnings })
 }
 
 pub(crate) fn order_payload(job: &JobId, spec: &OrderSpec) -> HubToBroker {

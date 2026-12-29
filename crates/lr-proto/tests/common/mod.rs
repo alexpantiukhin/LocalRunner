@@ -54,6 +54,7 @@ pub fn requirements() -> Requirements {
         zones: Some(Zone::up_to(Zone::Lan)),
         commands: Default::default(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }
@@ -142,6 +143,8 @@ pub fn assign_spec() -> AssignSpec {
         named_commands: false,
         cache_client: None,
         limits: None,
+        profile: None,
+        client_label: None,
     }
 }
 
@@ -327,6 +330,7 @@ pub fn welcome() -> Welcome {
         heartbeat_s: HEARTBEAT_INTERVAL_S,
         broker_lost_kill_s: Some(180),
         broker_version: None,
+        exclusive_dir: false,
     }
 }
 
@@ -459,8 +463,12 @@ pub fn hub_to_broker() -> Vec<HubToBroker> {
         HubToBroker::SlotAcquire(SlotAcquire {
             name: "ci".into(),
             progress: true,
+            job: Some("77/1/build".into()),
         }),
-        HubToBroker::SlotRelease(SlotRelease { name: "ci".into() }),
+        HubToBroker::SlotRelease(SlotRelease {
+            name: "ci".into(),
+            job: Some("77/1/build".into()),
+        }),
         HubToBroker::UnmanagedAdd(UnmanagedAdd {
             name: "ci".into(),
             kind: UnmanagedKind::Actions,
@@ -563,6 +571,7 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
         BrokerToHub::SlotDenied(SlotDenied {
             name: "ci".into(),
             message: "unknown runner".into(),
+            released: true,
         }),
         BrokerToHub::SlotWaiting(SlotWaiting {
             name: "ci".into(),

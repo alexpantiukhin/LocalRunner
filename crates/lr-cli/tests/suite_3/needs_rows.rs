@@ -38,6 +38,7 @@ fn needs() -> JobNeeds {
                 }],
             )]),
             env: Default::default(),
+            exclusive_dir: Some("/work/repo".into()),
         },
         args: BTreeMap::from([("ref".to_string(), "feat/android".to_string())]),
         bound_args: Vec::new(),
@@ -66,6 +67,7 @@ fn rows_are_the_profile_keys() {
             "programs",
             "tags",
             "exclusive",
+            "exclusive_dir",
             "services",
             "cache",
             "commands",
@@ -78,6 +80,7 @@ fn rows_are_the_profile_keys() {
     assert_eq!(row(&rows, "mem_mb").value, "8192");
     assert_eq!(row(&rows, "disk_mb").value, "20480");
     assert_eq!(row(&rows, "programs").value, "cargo, git, android-emulator");
+    assert_eq!(row(&rows, "exclusive_dir").value, "/work/repo");
     assert_eq!(row(&rows, "zones").value, "local, shared");
     assert_eq!(
         row(&rows, "variants").value,

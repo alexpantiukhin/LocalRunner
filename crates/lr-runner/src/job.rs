@@ -241,6 +241,9 @@ pub(crate) async fn on_assign(s: &mut Session<'_>, mut a: Assign) {
     let (handle, signal) = stop_signal();
     shared.state().job = Some(Current {
         job: a.job.clone(),
+        profile: a.spec.profile.clone(),
+        client_label: a.spec.client_label.clone(),
+        since: shared.now(),
         settings: shared.deps.settings.get(),
         stop: handle,
         reason: None,

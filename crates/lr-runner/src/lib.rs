@@ -30,7 +30,8 @@ mod settings;
 mod source;
 
 pub use agent::{
-    AgentControl, AgentExit, BrokerAddress, RunnerAgent, RunnerDeps, SettingsCell, UpgradeLive,
+    AgentControl, AgentExit, BrokerAddress, RunnerAgent, RunnerDeps, RunningInfo, SettingsCell,
+    UpgradeLive,
 };
 pub use cache::{plan_clean, plan_sweep, CacheLayout};
 pub use connect::STOP_BOUND;

@@ -270,9 +270,9 @@ async fn session(
         t.close().await;
         return false;
     }
-    let (zone, version): (Option<Zone>, Option<String>) =
+    let (zone, version, exclusive_dir): (Option<Zone>, Option<String>, bool) =
         match first_frame(shared, t.as_ref()).await {
-            Some(BrokerToHub::Welcome(w)) => (w.zone, w.broker_version),
+            Some(BrokerToHub::Welcome(w)) => (w.zone, w.broker_version, w.exclusive_dir),
             Some(BrokerToHub::Error(e)) => {
                 shared.diag(
                     Level::Warn,
@@ -300,6 +300,7 @@ async fn session(
     let connected = BrokerEvent::Connected {
         zone,
         version,
+        exclusive_dir,
         out: out_tx,
         kill: kill.clone(),
     };

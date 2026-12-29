@@ -29,6 +29,9 @@ impl Engine {
                 tag,
                 holder: self.public_id(&holder),
             },
+            Wait::Directory { holder } => Wait::Directory {
+                holder: self.public_id(&holder),
+            },
             Wait::HeadReserved { head, at } => Wait::HeadReserved {
                 head: self.public_id(&head),
                 at,
@@ -59,6 +62,7 @@ impl Engine {
             .map(|j| RunningJob {
                 entry: j.entry.clone(),
                 runner: j.runner.clone().unwrap_or_default(),
+                zone: j.zone,
                 started_at: j.started_at.unwrap_or(j.assigned_at),
             })
             .collect();
@@ -231,6 +235,8 @@ impl Engine {
                         .resources
                         .as_ref()
                         .map(|r| r.wire_for(enforce_limit)),
+                    profile: Some(spec.profile.clone()).filter(|p| !p.is_empty()),
+                    client_label: Some(job.entry.client.label.clone()).filter(|l| !l.is_empty()),
                 }),
             }),
         );

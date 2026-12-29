@@ -1,15 +1,28 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
+use lr_cli::commands::rights::Need;
+use lr_cli::commands::service_cmd::restart_runner_services_on;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
+use lr_cli::commands::upgrade_copies::{finish, look, Binaries, Finished, Found, Machine};
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
+use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// A service manager that restarts every service asked of it.
+struct Restarts;
+
+impl System for Restarts {
+    fn apply(&self, _action: &Action) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 /// A scripted update of the broker service.
 pub type Update = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
@@ -72,6 +85,11 @@ pub struct FakeRoles {
     pub pool_hangs: bool,
     /// The runners show up in `after_restart` only this long after the first question.
     pub back_after: Option<std::time::Duration>,
+    /// What the pool holds before `back_after` has passed.
+    pub before_back: Vec<PoolRunner>,
+    /// The question about the pool, counted from 1, that never answers.
+    pub hang_call: Option<usize>,
+    pool_asked: AtomicUsize,
     pub first_asked: Mutex<Option<tokio::time::Instant>>,
     pub service_rights: bool,
     pub service_starts: Mutex<Vec<Vec<String>>>,
@@ -102,6 +120,7 @@ pub struct FakeRoles {
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
+    pub service_old: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -109,6 +128,9 @@ pub struct FakeRoles {
     pub answering: Mutex<RunningRoles>,
     /// The steps, in order.
     pub steps: Mutex<Vec<Ticker>>,
+    /// The Linux machine whose other localrunner binaries are looked for, with the
+    /// registrations known before the upgrade; none is looked for without it.
+    pub machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
 impl FakeRoles {
@@ -137,6 +159,9 @@ impl FakeRoles {
             service_unreachable: false,
             pool_hangs: false,
             back_after: None,
+            before_back: Vec::new(),
+            hang_call: None,
+            pool_asked: AtomicUsize::new(0),
             first_asked: Mutex::new(None),
             service_rights: true,
             service_starts: Mutex::new(Vec::new()),
@@ -156,10 +181,12 @@ impl FakeRoles {
             watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
+            service_old: true,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
             steps: Mutex::default(),
+            machine: None,
         }
     }
 
@@ -255,6 +282,26 @@ impl Roles for FakeRoles {
         self.unmanaged.clone()
     }
 
+    async fn other_copies(&self, binaries: &Binaries, _hub: bool) -> Found {
+        match &self.machine {
+            Some((m, known)) => look(m.as_ref(), Os::Linux, binaries, known.clone(), self.service),
+            None => Found::nothing(),
+        }
+    }
+
+    async fn finish_copies(
+        &self,
+        binaries: &Binaries,
+        found: &Found,
+        registrations: Registrations,
+        rights: bool,
+    ) -> Finished {
+        match &self.machine {
+            Some((m, _)) => finish(m.as_ref(), binaries, found, registrations, rights),
+            None => Finished::untouched(registrations),
+        }
+    }
+
     async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.dashboard_starts.fetch_add(1, Ordering::SeqCst);
@@ -267,10 +314,11 @@ impl Roles for FakeRoles {
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.service_starts.lock().unwrap().push(names.to_vec());
-        match self.service_rights {
-            true => names.to_vec(),
-            false => Vec::new(),
+        if !self.service_rights {
+            return Vec::new();
         }
+        restart_runner_services_on(&Restarts, Os::current(), names, &|line| self.say(line));
+        names.to_vec()
     }
 
     async fn running_jobs(&self) -> Option<Vec<String>> {
@@ -356,8 +404,13 @@ impl Roles for FakeRoles {
         self.answering.lock().unwrap().clone()
     }
 
-    fn agree_service_update(&self, _yes: bool, _console: &mut Console<'_>) -> bool {
-        self.event("agree service");
+    fn broker_service_is_old(&self) -> bool {
+        self.service_old
+    }
+
+    fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {
+        let named: Vec<&str> = steps.iter().map(|s| s.what).collect();
+        self.event(format!("agree rights: {}", named.join(", ")));
         self.agrees
     }
 
@@ -382,7 +435,8 @@ impl Roles for FakeRoles {
     }
 
     async fn pool_after_restart(&self) -> Vec<PoolRunner> {
-        if self.pool_hangs {
+        let call = self.pool_asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.pool_hangs || self.hang_call == Some(call) {
             let far = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
             tokio::time::sleep_until(far).await;
         }
@@ -393,7 +447,7 @@ impl Roles for FakeRoles {
                 .unwrap()
                 .get_or_insert(tokio::time::Instant::now());
             if first.elapsed() < delay {
-                return Vec::new();
+                return self.before_back.clone();
             }
         }
         self.after_restart.lock().unwrap().clone()

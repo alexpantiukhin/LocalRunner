@@ -10,6 +10,7 @@ use lr_cli::commands::upgrade_cmd::{
     parse_duration, parse_version, restart_roles, restart_summary, stop_names, verdict, Job,
     Verdict,
 };
+use lr_cli::commands::upgrade_copies::{As, Input, Machine, Ran};
 use lr_cli::commands::upgrade_hooks::{
     first_known, from_db, from_pool, Registration, Registrations,
 };
@@ -155,6 +156,8 @@ struct Case {
     service_runner: Option<Option<bool>>,
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
+    before_back: Vec<PoolRunner>,
+    hang_call: Option<usize>,
     service_rights: bool,
     dashboard: bool,
     dashboard_fails: bool,
@@ -183,6 +186,8 @@ struct Case {
     #[cfg(unix)]
     closed_config: bool,
     dir: PathBuf,
+    service_old: bool,
+    machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
 #[derive(Clone, Copy)]
@@ -227,6 +232,8 @@ fn definition_naming(state: PathBuf) -> String {
 
 struct Outcome {
     result: Result<i32, String>,
+    current: bool,
+    report: Vec<String>,
     copies: Vec<String>,
     told: Vec<(String, DownMode)>,
     reasons: Vec<Option<DrainReason>>,
@@ -272,6 +279,8 @@ async fn run(case: Case) -> Outcome {
         .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.service_old = case.service_old;
+    roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
     roles.watch = Watch {
@@ -287,6 +296,8 @@ async fn run(case: Case) -> Outcome {
     roles.service_runner = case.service_runner;
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
+    roles.before_back = case.before_back.clone();
+    roles.hang_call = case.hang_call;
     roles.service_rights = case.service_rights;
     roles.dashboard = case.dashboard;
     roles.dashboard_fails = case.dashboard_fails;
@@ -357,6 +368,12 @@ async fn run(case: Case) -> Outcome {
             }
         })
         .await;
+    let current = result.as_ref().is_ok_and(|e| e.current);
+    let report = result.as_ref().map_or_else(
+        |_| Vec::new(),
+        |e| e.report.lines(&lr_cli::render::Out::plain()),
+    );
+    let result = result.map(|e| e.code);
     let told = roles.told.lock().unwrap().clone();
     let reasons = roles.reasons.lock().unwrap().clone();
     let lock_seen = roles.lock_seen.lock().unwrap().clone();
@@ -398,7 +415,9 @@ async fn run(case: Case) -> Outcome {
         hub_stops,
         broker_stops,
         out,
-        said: roles.said(),
+        said: roles.said().into_iter().chain(report.clone()).collect(),
+        current,
+        report,
         lived,
         steps,
         tickers,
@@ -440,6 +459,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_runner: None,
         pool_hangs: false,
         back_after: None,
+        before_back: Vec::new(),
+        hang_call: None,
         service_rights: true,
         dashboard: false,
         dashboard_fails: false,
@@ -467,6 +488,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         #[cfg(unix)]
         closed_config: false,
         dir: "bin".into(),
+        service_old: true,
+        machine: None,
     }
 }
 
@@ -582,6 +605,7 @@ async fn every_long_step_of_the_upgrade_names_itself() {
         o.steps,
         [
             "reading the services of this machine",
+            "looking for other localrunner binaries",
             "checking the settings",
             "stopping r1",
             "waiting for r1 to exit",
@@ -747,6 +771,34 @@ fn no_line_of_the_plan_is_longer_than_120_characters() {
         plan.iter().any(|l| l.contains("j1a2b1a825ad-60")),
         "{plan:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_is_returned_after_the_short_line_and_nothing_is_current_after_a_refusal() {
+    let o = run(hub_case()).await;
+    assert!(o.current, "{:?}", o.said);
+    assert!(
+        o.report
+            .first()
+            .is_some_and(|l| l.contains("upgraded to 0.1.1")),
+        "{:?}",
+        o.report
+    );
+    let short = o.said.iter().position(|l| l == "upgraded to 0.1.1");
+    assert_eq!(
+        short,
+        Some(o.said.len() - o.report.len() - 1),
+        "{:?}",
+        o.said
+    );
+
+    let mut c = busy_case();
+    c.yes = false;
+    c.terminal = true;
+    c.typed = "a\n";
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(!o.current && o.report.is_empty(), "{:?}", o.report);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1281,7 +1333,7 @@ fn a_runner_that_joined_from_another_machine_is_not_called_an_unknown_machine() 
         ),
         "{planned}"
     );
-    let reported = report_lines(&[joined], &[], &v("0.14.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&[joined], &[], &[], &v("0.14.0 (protocol 2.0)"), false).join("\n");
     assert!(!reported.contains("unknown machine"), "{reported}");
     assert!(reported.contains("joined"), "{reported}");
 }
@@ -1292,7 +1344,7 @@ fn report_lines_name_runners_still_on_another_version() {
         peer("linux", "ci-1", Some("0.1.0"), true),
         peer("same", "ci-2", Some("0.1.1"), true),
     ];
-    let lines = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false);
+    let lines = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false);
     let all = lines.join("\n");
     assert!(
         all.contains("linux") && all.contains("0.1.0") && all.contains("ci-1"),
@@ -1305,9 +1357,9 @@ fn report_lines_name_runners_still_on_another_version() {
 #[test]
 fn report_lines_say_a_protocol_change_breaks_them() {
     let pool = [peer("linux", "ci-1", Some("0.1.0"), true)];
-    let all = report_lines(&pool, &[], &v("0.2.0 (protocol 2.0)"), true).join("\n");
+    let all = report_lines(&pool, &[], &[], &v("0.2.0 (protocol 2.0)"), true).join("\n");
     assert!(all.contains("protocol"), "{all}");
-    let quiet = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
+    let quiet = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
     assert!(!quiet.contains("protocol"), "{quiet}");
 }
 
@@ -1316,7 +1368,7 @@ fn report_lines_mark_container_and_offline_runners_manual_step() {
     let mut boxed = peer("box", "172.17.0.2", Some("0.1.0"), true);
     boxed.kind = Kind::Container;
     let pool = [boxed, peer("away", "ci-3", Some("0.1.0"), false)];
-    let all = report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
+    let all = report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), false).join("\n");
     assert!(all.contains("box") && all.contains("manual step"), "{all}");
     assert!(
         all.contains("away") && all.contains("not updated: offline"),
@@ -1342,22 +1394,13 @@ fn plan_lines_list_only_the_runners_that_are_not_on_the_new_version() {
 fn no_lines_when_every_runner_is_on_the_new_version() {
     let pool = [peer("a", "m1", Some("0.1.1"), true)];
     assert!(plan_lines(&pool, "0.1.1").is_empty());
-    assert!(report_lines(&pool, &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
-    assert!(report_lines(&[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
+    assert!(report_lines(&pool, &[], &[], &v("0.1.1 (protocol 1.0)"), true).is_empty());
+    assert!(report_lines(&[], &[], &[], &v("0.1.1 (protocol 1.0)"), false).is_empty());
 }
 
 fn report_of(o: &Outcome) -> String {
-    let at = o
-        .said
-        .iter()
-        .position(|l| {
-            l.trim_start_matches("ok")
-                .trim_start_matches("fail")
-                .trim_start()
-                .starts_with("upgraded to")
-        })
-        .unwrap_or_else(|| panic!("no report in {:?}", o.said));
-    o.said[at..].join("\n")
+    assert!(!o.report.is_empty(), "no report in {:?}", o.said);
+    o.report.join("\n")
 }
 
 #[tokio::test(start_paused = true)]
@@ -1376,6 +1419,123 @@ async fn a_restarted_runner_of_this_installation_is_not_reported_as_still_on_the
     let said = report_of(&o);
     assert!(!said.contains("r1"), "{said}");
     assert!(said.contains("linux on ci-1: still on 0.1.0"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_upgraded_during_the_wait_is_not_reported_as_outdated() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+    assert!(said.trim_start().starts_with("ok"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_reconnects_late_is_read_again() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_upgrades_before_the_local_runner_is_back_is_read_again() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.before_back = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_is_offline_again_at_the_last_read_is_not_back() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.before_back = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.0"), false),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(
+        said.contains("linux on ci-1: its version could not be read again"),
+        "{said}"
+    );
+    assert!(!said.contains("linux on ci-1: not updated"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pool_question_that_hangs_is_asked_again_after_the_local_runner_is_back() {
+    let mut c = hub_case();
+    c.pool = vec![peer("linux", "ci-1", Some("0.1.0"), true)];
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.1"), true),
+    ];
+    c.back_after = Some(std::time::Duration::from_secs(30));
+    c.hang_call = Some(2);
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(!said.contains("linux"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_that_appeared_during_the_upgrade_is_named_though_the_pool_was_empty() {
+    let mut c = hub_case();
+    c.after_restart = vec![
+        peer("local:r1", "local:alex", Some("0.1.1"), true),
+        peer("linux", "ci-1", Some("0.1.0"), true),
+    ];
+    let o = run(c).await;
+    let said = report_of(&o);
+    assert!(said.contains("linux on ci-1: still on 0.1.0"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_of_another_machine_that_is_not_back_is_not_given_its_old_version() {
+    let mut c = hub_case();
+    c.pool = vec![
+        peer("linux", "ci-1", Some("0.1.0"), true),
+        peer("away", "ci-3", Some("0.1.0"), false),
+    ];
+    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
+    let started = tokio::time::Instant::now();
+    let o = run(c).await;
+    assert!(
+        started.elapsed() >= RECONNECT_WITHIN,
+        "{:?}",
+        started.elapsed()
+    );
+    let said = report_of(&o);
+    assert!(
+        said.contains("linux on ci-1: its version could not be read again")
+            && said.contains("localrunner runners"),
+        "{said}"
+    );
+    assert!(!said.contains("linux on ci-1: still on"), "{said}");
+    assert!(
+        said.contains("away on ci-3: not updated: offline"),
+        "{said}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1446,16 +1606,21 @@ async fn a_runner_service_is_not_started_again_nor_waited_for_and_its_restart_is
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_runner_service_is_started_again_after_the_binary_is_replaced_and_the_summary_says_so() {
+async fn a_restarted_runner_service_is_reported_once_by_the_step_that_restarts_it() {
     let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.service_runner = Some(Some(false));
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(o.service_starts, vec![vec!["r1".to_string()]]);
-    let said = report_of(&o);
-    assert!(said.contains("runner r1: OS service"), "{said}");
-    assert!(said.contains("restarted"), "{said}");
-    assert!(said.trim_start().starts_with("ok"), "{said}");
+    let everything = o.said.join("\n");
+    let restarted = format!(
+        "runner r1: OS service {} restarted",
+        lr_cli::os_service::runner_service::service_name(Os::current(), "r1")
+    );
+    assert_eq!(everything.matches(&restarted).count(), 1, "{everything}");
+    assert_eq!(everything.matches("restarted").count(), 1, "{everything}");
+    let report = report_of(&o);
+    assert!(report.trim_start().starts_with("ok"), "{report}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1524,9 +1689,10 @@ async fn a_hub_that_does_not_answer_ends_the_reconnect_check_within_the_bound() 
     let o = run(c).await;
     let took = started.elapsed();
     assert!(took >= RECONNECT_WITHIN, "{took:?}");
+    let last_read = std::time::Duration::from_secs(6);
     assert!(
-        took <= never_back,
-        "a hub that does not answer ends the check like a runner that is not back: {took:?} against {never_back:?}"
+        took <= never_back + last_read,
+        "a hub that does not answer ends the check like a runner that is not back, plus the last read of the pool: {took:?} against {never_back:?}"
     );
     let said = report_of(&o);
     assert!(
@@ -1566,6 +1732,7 @@ fn report_lines_name_a_restarted_runner_that_did_not_reconnect() {
     let new = v("0.1.1 (protocol 1.0)");
     let lines = report_lines(
         &[],
+        &[],
         &[
             ("r1".to_string(), Reconnected::No),
             ("r2".to_string(), Reconnected::Yes),
@@ -1582,6 +1749,7 @@ fn report_lines_name_a_restarted_runner_that_did_not_reconnect() {
 fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
     let new = v("0.1.1 (protocol 1.0)");
     let lines = report_lines(
+        &[],
         &[],
         &[(
             "r1".to_string(),
@@ -1834,7 +2002,7 @@ fn unmanaged_runners_are_not_part_of_the_pool() {
     assert_eq!(names, ["dock"]);
     let planned = plan_lines(&got, "0.22.0").join("\n");
     assert!(!planned.contains("gh-actions"), "{planned}");
-    let reported = report_lines(&got, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&got, &[], &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
     assert!(!reported.contains("gh-actions"), "{reported}");
 }
 
@@ -1852,7 +2020,7 @@ fn plan_lines_name_the_runners_that_do_not_report_secret_and_variable_names() {
         .position(|l| l.contains("do not report the names of secrets and variables"))
         .unwrap_or_else(|| panic!("{planned:?}"));
     assert_eq!(planned[at + 1], "  old, unknown", "{planned:?}");
-    let reported = report_lines(&pool, &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
+    let reported = report_lines(&pool, &[], &[], &v("0.22.0 (protocol 2.0)"), false).join("\n");
     assert!(
         reported.contains("do not report the names of secrets and variables"),
         "{reported}"
@@ -2069,7 +2237,7 @@ async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
     assert_eq!(
         o.events,
         [
-            "agree service",
+            "agree rights: broker update-service",
             "drain r1",
             "stop hub",
             "replace",
@@ -2079,6 +2247,45 @@ async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
         ]
     );
     assert_eq!((o.hub_stops, o.broker_stops), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_rights_question_names_every_elevated_step_before_anything_stops() {
+    let mut c = service_case();
+    c.service_runner = Some(Some(true));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert_eq!(
+        o.events.first().map(String::as_str),
+        Some("agree rights: broker update-service, runner restart-service"),
+        "{:?}",
+        o.events
+    );
+    let asked = o.events.iter().filter(|e| e.starts_with("agree rights"));
+    assert_eq!(asked.count(), 1, "{:?}", o.events);
+    assert!(
+        o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_no_to_the_rights_question_runs_no_elevated_step_and_leaves_the_command() {
+    let mut c = service_case();
+    c.service_runner = Some(Some(false));
+    c.agrees = false;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    assert!(
+        !o.events.contains(&"update service".to_string()),
+        "{:?}",
+        o.events
+    );
+    let said = report_of(&o);
+    assert!(said.contains("as administrator:"), "{said}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2144,7 +2351,10 @@ async fn a_failed_copy_leaves_the_service_alone_and_starts_the_node() {
 async fn an_up_to_date_node_still_updates_an_old_service() {
     let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.broker_service = true;
-    assert_eq!(run(c).await.events, ["agree service", "update service"]);
+    assert_eq!(
+        run(c).await.events,
+        ["agree rights: broker update-service", "update service"]
+    );
     let mut c = case("0.1.1 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.broker_service = true;
     c.dry_run = true;
@@ -2515,7 +2725,6 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
         principal,
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     let answer = roles.runner_link("r1").await;
     assert!(
@@ -2777,7 +2986,8 @@ async fn a_hook_of_another_binary_is_not_touched_and_the_command_is_printed() {
         "{said}"
     );
     assert!(
-        said.contains("run: localrunner unmanaged add gh --kind actions --dir ")
+        said.contains(&format!("run: {}", installed_binary().display()))
+            && said.contains(" unmanaged add gh --kind actions --dir ")
             && said.contains("--ttl 7200s --max-wait 3600s"),
         "{said}"
     );
@@ -2799,7 +3009,7 @@ async fn a_hook_edited_by_hand_is_not_touched_and_the_command_is_printed() {
     assert_eq!(hooks_of(dir.path()), before);
     let said = report_of(&o);
     assert!(
-        said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+        said.contains("or it was edited") && said.contains(" unmanaged add gh --kind actions"),
         "{said}"
     );
 }
@@ -2889,7 +3099,7 @@ async fn a_hook_with_a_changed_log_or_a_repeated_flag_is_not_touched() {
         assert_eq!(hooks_of(dir.path()), before);
         let said = report_of(&o);
         assert!(
-            said.contains("or it was edited") && said.contains("run: localrunner unmanaged add gh"),
+            said.contains("or it was edited") && said.contains(" unmanaged add gh --kind actions"),
             "{to}: {said}"
         );
     }
@@ -2911,8 +3121,7 @@ async fn a_hook_that_cannot_be_written_is_named_with_the_command() {
     assert_eq!(names_in(files.started.parent().unwrap()).len(), 2);
     let said = report_of(&o);
     assert!(
-        said.contains("job hooks not updated")
-            && said.contains("run: localrunner unmanaged add gh"),
+        said.contains("job hooks not updated") && said.contains(" unmanaged add gh --kind actions"),
         "{said}"
     );
 }
@@ -3032,6 +3241,8 @@ fn whole_node_case() -> Case {
     c
 }
 
+mod copies;
+
 fn proot_warnings(o: &Outcome) -> usize {
     o.said_err
         .iter()
@@ -3139,7 +3350,6 @@ fn the_real_roles_read_the_environment_of_this_shell() {
         principal: lr_net::current_os_principal().unwrap(),
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     assert!(std::env::var("PATH").is_ok());
     assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());

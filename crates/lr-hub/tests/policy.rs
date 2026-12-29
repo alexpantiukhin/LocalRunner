@@ -169,6 +169,7 @@ fn entry(mem_mb: u64) -> QueueEntry {
                 zones: None,
                 commands: Default::default(),
                 variant_gate: Default::default(),
+                exclusive_dir: None,
                 env: Default::default(),
             },
             enqueued_at: Timestamp(0),

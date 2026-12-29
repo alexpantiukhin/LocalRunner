@@ -347,7 +347,35 @@ fn generated(os: Os, verb: &str, name: &str, text: &str) -> Option<Generated> {
     Some(Generated { exe, flags })
 }
 
-fn same_binary(os: Os, a: &Path, b: &Path) -> bool {
+/// The binaries the hook scripts of runner `name` in `dir`, read through `read`, call, each once; a
+/// script that is not there or was not generated for this runner names none. Why a script cannot be
+/// read as an error.
+pub fn hook_binaries(
+    os: Os,
+    dir: &Path,
+    name: &str,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Vec<PathBuf>, String> {
+    let files = HookFiles::of(os, dir);
+    let mut out = Vec::new();
+    for (path, verb) in [(files.started, "acquire"), (files.completed, "release")] {
+        let bytes = match read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(with_path(&path, e).to_string()),
+        };
+        let text = String::from_utf8(bytes).unwrap_or_default();
+        if let Some(found) = generated(os, verb, name, &text) {
+            if !out.contains(&found.exe) {
+                out.push(found.exe);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `a` and `b` are the same file: compared resolved where both exist, else by name.
+pub fn same_binary(os: Os, a: &Path, b: &Path) -> bool {
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;
     }
@@ -447,16 +475,201 @@ fn word(os: Os, text: &str) -> String {
     }
 }
 
+/// The account of the owner of hook files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Account {
+    /// The login name.
+    Name(String),
+    /// The uid of an owner that has no passwd entry.
+    Uid(u32),
+}
+
+impl From<&str> for Account {
+    fn from(name: &str) -> Account {
+        Account::Name(name.to_string())
+    }
+}
+
+/// The OS user, other than the one of this process, that owns the hook files of a runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherOwner {
+    /// Who it is.
+    pub account: Account,
+    /// The user's own copy of `localrunner`, when the user cannot run the current one.
+    pub copy: Option<PathBuf>,
+}
+
 /// The whole `unmanaged add` command that writes the hooks of registration `name` again and
 /// keeps its settings; the broker keeps the label by itself.
-pub fn add_command(os: Os, name: &str, dir: &str, ttl_s: u64, flags: &HookFlags) -> String {
+pub fn add_command(
+    os: Os,
+    exe: &Path,
+    name: &str,
+    dir: &str,
+    ttl_s: u64,
+    flags: &HookFlags,
+    other: Option<&OtherOwner>,
+) -> String {
+    let program = other.and_then(|o| o.copy.as_deref()).unwrap_or(exe);
+    let program = word(os, &program.display().to_string());
+    let call = if program.starts_with('\'') && os == Os::Windows {
+        "& "
+    } else {
+        ""
+    };
+    let sudo = match other.map(|o| &o.account) {
+        Some(Account::Name(user)) => format!("sudo -u {} -H ", word(os, user)),
+        _ => String::new(),
+    };
     format!(
-        "localrunner{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
+        "{sudo}{call}{program}{}",
+        add_arguments(os, name, dir, ttl_s, flags)
+    )
+}
+
+fn add_arguments(os: Os, name: &str, dir: &str, ttl_s: u64, flags: &HookFlags) -> String {
+    format!(
+        "{} unmanaged add {} --kind actions --dir {} --ttl {ttl_s}s --max-wait {}s",
         flags.quoted(os),
         word(os, name),
         word(os, dir),
         flags.max_wait.unwrap_or(DEFAULT_MAX_WAIT).as_secs()
     )
+}
+
+/// What to do to write the hooks of registration `name` again: [`add_command`], preceded by the
+/// copy to update first when the owner of the files cannot run `exe`. For an owner without an
+/// account only the arguments are given, so that nothing is run as the current user.
+pub fn add_advice(
+    os: Os,
+    exe: &Path,
+    name: &str,
+    dir: &str,
+    ttl_s: u64,
+    flags: &HookFlags,
+    other: Option<&OtherOwner>,
+) -> String {
+    if let Some(Account::Uid(uid)) = other.map(|o| &o.account) {
+        return format!(
+            "run it as the owner of the files (uid {uid}, which has no passwd entry), with a copy of localrunner that user can run and these arguments: {}",
+            add_arguments(os, name, dir, ttl_s, flags).trim_start()
+        );
+    }
+    let command = add_command(os, exe, name, dir, ttl_s, flags, other);
+    let named = other.and_then(|o| match (&o.account, &o.copy) {
+        (Account::Name(user), Some(copy)) => Some((user, copy)),
+        _ => None,
+    });
+    match named {
+        Some((user, copy)) => format!(
+            "first update {}, the copy of {user}, which may be unable to run {}, then run: {command}",
+            copy.display(),
+            exe.display()
+        ),
+        None => format!("run: {command}"),
+    }
+}
+
+/// What the file system says about one component of the path to a binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    /// The uid that owns it.
+    pub owner: u32,
+    /// Its permission bits.
+    pub mode: u32,
+    /// Whether it carries an access control list beside the mode bits.
+    pub acl: bool,
+}
+
+/// Whether the user `uid` can certainly run the binary whose path has the components `path`
+/// (the file and every directory above it). The groups of the user are not looked up, so a
+/// file of another user needs both the group and the other execute bit, and no list.
+pub fn certainly_runs(uid: u32, path: &[Access]) -> bool {
+    path.iter().all(|a| {
+        let needed = if a.owner == uid { 0o100 } else { 0o011 };
+        !a.acl && a.mode & needed == needed
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn has_access_list(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    let name = b"system.posix_acl_access\0";
+    let size =
+        unsafe { libc::getxattr(path.as_ptr(), name.as_ptr().cast(), std::ptr::null_mut(), 0) };
+    size >= 0
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn has_access_list(_path: &Path) -> bool {
+    false
+}
+
+/// The user, other than the one of this process, that owns the hook files of the runner
+/// directory `dir`, with their own copy of `localrunner` unless they certainly run `exe`: the one the
+/// hooks call (`hooks_exe`), else the one in their home. `None` on Windows.
+#[cfg(unix)]
+pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+    use std::os::unix::fs::MetadataExt;
+    let script = HookFiles::of(Os::current(), dir).started;
+    let uid = std::fs::metadata(script)
+        .or_else(|_| std::fs::metadata(dir))
+        .ok()?
+        .uid();
+    if uid == unsafe { libc::geteuid() } {
+        return None;
+    }
+    let account = lr_net::account_of_uid(uid);
+    let chain: Option<Vec<Access>> = exe
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            let m = std::fs::metadata(path).ok()?;
+            Some(Access {
+                owner: m.uid(),
+                mode: m.mode(),
+                acl: has_access_list(path),
+            })
+        })
+        .collect();
+    let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
+    Some(hook_owner(uid, account, exe, runs, hooks_exe))
+}
+
+/// The owner `uid` of hook files, from its passwd entry `account` (login name and home) and from
+/// whether it certainly runs `exe` (`runs`).
+pub fn hook_owner(
+    uid: u32,
+    account: Option<(String, PathBuf)>,
+    exe: &Path,
+    runs: bool,
+    hooks_exe: Option<&Path>,
+) -> OtherOwner {
+    let Some((user, home)) = account else {
+        return OtherOwner {
+            account: Account::Uid(uid),
+            copy: None,
+        };
+    };
+    let copy = (!runs).then(|| {
+        hooks_exe
+            .filter(|h| *h != exe)
+            .map_or_else(|| home.join(".local/bin/localrunner"), Path::to_path_buf)
+    });
+    OtherOwner {
+        account: Account::Name(user),
+        copy,
+    }
+}
+
+/// The user, other than the one of this process, that owns the hook files of the runner
+/// directory `dir`; `None` on Windows.
+#[cfg(not(unix))]
+pub fn other_owner(_dir: &Path, _exe: &Path, _hooks_exe: Option<&Path>) -> Option<OtherOwner> {
+    None
 }
 
 fn key_of(line: &[u8]) -> &[u8] {

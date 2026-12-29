@@ -131,9 +131,7 @@ fn a_command_profile_is_summarized() {
         "{l:?}"
     );
     assert!(l.contains(&"  command: cargo test".to_string()));
-    assert!(l.contains(
-        &"  resources: mem 4096 MB, cpu 2, zones local, shared, lan, remote".to_string()
-    ));
+    assert!(l.contains(&"  resources: mem 4096 MB, cpu 2, zones local, shared".to_string()));
 }
 
 #[test]
@@ -167,7 +165,7 @@ fn arguments_and_missing_resources() {
         "[profile.t]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"cargo test {target}\"\ntimeout_s = 60\n[profile.t.args.target]\n";
     let l = lines(text);
     assert!(l.contains(&"  arguments: target".to_string()), "{l:?}");
-    assert!(l.contains(&"  resources: zones local, shared, lan, remote".to_string()));
+    assert!(l.contains(&"  resources: zones local, shared".to_string()));
 }
 
 #[test]
@@ -275,7 +273,7 @@ command = \"echo hello remote\"
     );
     assert!(
         l.contains(
-            &"  resources: tags vps, exclusive gpu, programs git, zones local, shared, lan, remote"
+            &"  resources: tags vps, exclusive gpu, programs git, zones local, shared, remote"
                 .to_string()
         ),
         "{l:?}"
@@ -706,14 +704,14 @@ async fn the_compact_report_is_one_line_per_profile_with_the_runners_that_fit() 
     assert_eq!(
         fits_of(&two, &["home", "vps"], two_brokers()).await,
         vec![
-            "ship    fits: home/r1, vps/vps (offline) (1 does not)",
-            "unit    fits: home/r1, vps/vps (offline) (1 does not)",
+            "ship    fits: home/r1, vps/vps (offline) (1 does not); zones local, shared",
+            "unit    fits: home/r1, vps/vps (offline) (1 does not); zones local, shared",
         ]
     );
     let one: Judge = Box::new(|_, _| vec![fit("ci", &[], RunnerLiveness::Online), slot("hook")]);
     assert_eq!(
         fits_of(UNIT, &["home"], one).await,
-        vec!["unit    fits: ci"]
+        vec!["unit    fits: ci; zones local, shared"]
     );
 }
 
@@ -732,7 +730,7 @@ async fn a_profile_that_fits_nowhere_gives_one_reason_line_per_runner() {
     assert_eq!(
         fits_of(UNIT, &["home", "vps"], judge).await,
         vec![
-            "unit    fits NOWHERE",
+            "unit    fits NOWHERE; zones local, shared",
             "    home/ci: tag windows is not declared; adb not found",
             "    vps/ci: tag windows is not declared; adb not found",
         ]
@@ -842,4 +840,73 @@ async fn profile_check_json_does_not_say_which_verdicts_are_of_unmanaged_registr
     let verdict = &v[0]["brokers"][0]["fits"][0];
     assert_eq!(verdict["runner"], "hook");
     assert!(verdict.get("unmanaged").is_none(), "{verdict}");
+}
+
+#[tokio::test]
+async fn each_profile_gets_only_the_arguments_it_declares() {
+    let text = "[profile.ship]\nzones = [\"local\"]\ncommand = \"make {what}\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n[profile.ship.args.what]\n[profile.unit]\nzones = [\"local\"]\ncommand = \"make\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n";
+    let profiles = parse_profiles(text).unwrap();
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let shape = Shape {
+        args: vec![("what".into(), "all".into())],
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &profiles, &shape).await.unwrap();
+    assert!(found.iter().all(|p| p.error.is_none()), "{found:?}");
+    let sent: Vec<usize> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|r| match r {
+            CliRequest::Read(CliRead {
+                request: ReadRequest::Fits { needs },
+                ..
+            }) => Some(needs.args.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 0]);
+    let typo = Shape {
+        args: vec![("whta".into(), "all".into())],
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &profiles, &typo).await.unwrap();
+    assert!(
+        found
+            .iter()
+            .all(|p| p.error.as_deref().is_some_and(|e| e.contains("whta"))),
+        "{found:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_argument_only_a_broken_profile_declares_is_passed_to_no_other() {
+    let (client, _) = fake_hub(&["home"], two_brokers()).await;
+    let shape = Shape {
+        args: vec![("mode".into(), "fail".into())],
+        declared: ["mode".to_string()].into(),
+        ..Shape::default()
+    };
+    let found = hub_fits(&client, &parse_profiles(UNIT).unwrap(), &shape)
+        .await
+        .unwrap();
+    assert!(found[0].error.is_none(), "{found:?}");
+}
+
+#[test]
+fn an_exclusive_directory_is_shown_in_the_text_and_in_the_json() {
+    let text = "[profile.t]\nzones = [\"local\"]\ncommand = \"true\"\ntimeout_s = 5\n";
+    let of = |text: &str| {
+        let summary = summarize(&parse_profiles(text).unwrap()[0]);
+        serde_json::to_value(summary).unwrap()["exclusive_dir"].clone()
+    };
+    assert_eq!(of(text), serde_json::json!(false));
+    assert!(lines(text).contains(&"  resources: zones local".to_string()));
+    let text = format!("{text}exclusive_dir = true\n");
+    assert_eq!(of(&text), serde_json::json!(true));
+    let l = lines(&text);
+    assert!(
+        l.contains(&"  resources: one order per directory at a time, zones local".to_string()),
+        "{l:?}"
+    );
 }

@@ -731,7 +731,7 @@ pub struct QueueItem {
     /// Why it waits.
     pub wait_reason: Option<String>,
     /// The kind of the wait (`runner_busy`, `memory`, `cpu`, `tag`, `rule`, `no_runner`,
-    /// `offline`, `reserved`), hidden with the reason. Absent from older peers.
+    /// `offline`, `reserved`, `directory`), hidden with the reason. Absent from older peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_code: Option<String>,
     /// The effective priority the policy gives the order, greater first (the first matching
@@ -744,8 +744,8 @@ pub struct QueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested: Option<Requested>,
     /// Who it waits for and the upper bound of the wait, for an order that waits for capacity
-    /// (`runner_busy`, `memory`, `cpu`, `tag`), hidden with the reason. Absent from older
-    /// peers.
+    /// (`runner_busy`, `memory`, `cpu`, `tag`, `directory`), hidden with the reason. Absent
+    /// from older peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<WaitDetail>,
     /// What the order needs from a runner, hidden from a reader who may not see its fields.

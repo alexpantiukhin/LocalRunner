@@ -422,19 +422,26 @@ fn doctor_says_ok_for_a_service_or_a_lingering_user_unit() {
 fn doctor_says_whether_a_linux_service_unit_delegates_its_cgroup() {
     use lr_cli::doctor::delegation_check;
     let unit = "[Service]\nUser=alex\nNoNewPrivileges=true\nDelegate=yes\n\n[Install]\n";
-    let c = delegation_check("box", unit);
+    let layout = lr_cli::paths::Layout::new("/srv/state".into(), "/srv/config".into());
+    let exe = std::path::Path::new("/opt/lr/localrunner");
+    let c = delegation_check("box", unit, exe, &layout);
     assert_eq!(c.name, "runner box memory limit");
     assert_eq!(c.status, Status::Ok, "{c:?}");
     assert!(c.detail.contains("Delegate=yes"), "{c:?}");
     let old = unit.replace("Delegate=yes\n", "");
-    let c = delegation_check("box", &old);
+    let c = delegation_check("box", &old, exe, &layout);
     assert_eq!(c.status, Status::Warn, "{c:?}");
     assert!(c.detail.contains("runs as `warn`"), "{c:?}");
-    assert!(
-        c.detail.contains("autostart off runner box --service")
-            && c.detail.contains("autostart on runner box --service"),
-        "an installed unit is rewritten by a reinstall: {c:?}"
-    );
+    for verb in ["off", "on"] {
+        let line = format!(
+            "sudo '/opt/lr/localrunner' '--state-dir' '/srv/state' '--config-dir' '/srv/config' \
+             'autostart' '{verb}' 'runner' 'box' '--service'"
+        );
+        assert!(
+            c.detail.contains(&line),
+            "an installed unit is rewritten by a reinstall with commands that run: {c:?}"
+        );
+    }
 }
 
 #[test]
@@ -864,7 +871,9 @@ async fn the_start_warning_measures_the_cache_volume_and_names_a_failed_measurem
 mod unmanaged_doctor {
     use lr_cli::doctor::{unmanaged_checks, unmanaged_checks_in, HookFacts, Status};
     use lr_cli::os_service::Os;
-    use lr_cli::unmanaged_hooks::{hook_texts, HookFlags};
+    use lr_cli::unmanaged_hooks::{
+        certainly_runs, hook_owner, hook_texts, Access, Account, HookFlags, OtherOwner,
+    };
     use lr_core::{Timestamp, Zone};
     use lr_proto::{
         RunnerInfo, RunnerKind, UnmanagedInfo, UnmanagedKind, UnmanagedState, WireCapabilities,
@@ -882,6 +891,9 @@ mod unmanaged_doctor {
         env: bool,
         log: Vec<String>,
         log_error: Option<std::io::ErrorKind>,
+        other: Option<OtherOwner>,
+        os: Os,
+        elevated: bool,
     }
 
     impl Facts {
@@ -892,6 +904,9 @@ mod unmanaged_doctor {
                 env: true,
                 log: Vec::new(),
                 log_error: None,
+                other: None,
+                os: Os::Linux,
+                elevated: false,
             }
         }
     }
@@ -910,7 +925,10 @@ mod unmanaged_doctor {
 
     impl HookFacts for Facts {
         fn os(&self) -> Os {
-            Os::Linux
+            self.os
+        }
+        fn elevated(&self) -> bool {
+            self.elevated
         }
         fn now(&self) -> Timestamp {
             Timestamp(NOW)
@@ -934,6 +952,9 @@ mod unmanaged_doctor {
         }
         fn env_sets_both_hooks(&self, _: &Path) -> bool {
             self.env
+        }
+        fn other_owner(&self, _: &Path, _: Option<&Path>) -> Option<OtherOwner> {
+            self.other.clone()
         }
         fn log_lines(&self, _: &Path) -> std::io::Result<Vec<String>> {
             match &self.log_error {
@@ -1007,7 +1028,7 @@ mod unmanaged_doctor {
         assert_eq!(warn.len(), 1, "{found:?}");
         assert_eq!(
             warn[0].detail,
-            "gh: no hook has reached the broker yet; run: localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"
+            "no hook has reached the broker yet; run: /opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"
         );
     }
 
@@ -1067,7 +1088,7 @@ mod unmanaged_doctor {
         assert!(!d.contains("job-completed"), "{d}");
         assert!(d.contains(&at(&[".env"])), "{d}");
         assert!(
-            d.contains("localrunner unmanaged add gh --kind actions --dir /opt/runner"),
+            d.contains("/opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner"),
             "{d}"
         );
     }
@@ -1094,7 +1115,7 @@ mod unmanaged_doctor {
         let d = only_warning(&facts);
         assert!(d.contains("differ from what this version writes"), "{d}");
         assert!(
-            d.ends_with("run: localrunner --state-dir '/srv/a b' --config-dir '/srv/config' unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            d.ends_with("run: /opt/lr/localrunner --state-dir '/srv/a b' --config-dir '/srv/config' unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
             "{d}"
         );
     }
@@ -1129,9 +1150,113 @@ mod unmanaged_doctor {
         facts.files.clear();
         let d = only_warning(&facts);
         assert!(
-            d.contains("run: localrunner --state-dir '/srv/state' unmanaged add gh"),
+            d.contains("run: /opt/lr/localrunner --state-dir '/srv/state' unmanaged add gh"),
             "{d}"
         );
+    }
+
+    #[test]
+    fn doctor_runs_the_command_as_the_owner_of_the_hook_files() {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/old/localrunner", &HookFlags::default());
+        facts.other = Some(OtherOwner {
+            account: "ci".into(),
+            copy: None,
+        });
+        let d = only_warning(&facts);
+        assert!(
+            d.ends_with("run: sudo -u ci -H /opt/lr/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn an_owner_without_an_account_gets_no_command_to_run_as_oneself() {
+        let owner = hook_owner(1234, None, Path::new(EXE), false, None);
+        assert_eq!(owner.account, Account::Uid(1234));
+        assert_eq!(owner.copy, None);
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/old/localrunner", &HookFlags::default());
+        facts.other = Some(owner);
+        let d = only_warning(&facts);
+        assert!(
+            d.ends_with("run it as the owner of the files (uid 1234, which has no passwd entry), with a copy of localrunner that user can run and these arguments: unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+        assert!(!d.contains(&format!("{EXE} unmanaged")), "{d}");
+    }
+
+    #[test]
+    fn an_elevated_doctor_on_windows_says_who_runs_the_command() {
+        let mut facts = Facts::complete();
+        facts.os = Os::Windows;
+        facts.files.clear();
+        let plain = only_warning(&facts);
+        assert!(!plain.contains("owns the runner directory"), "{plain}");
+        facts.elevated = true;
+        let d = only_warning(&facts);
+        assert!(
+            d.contains("run as the user who owns the runner directory: "),
+            "{d}"
+        );
+        facts.denied = true;
+        let all: Vec<String> = unmanaged_checks(&[runner(Some(NOW))], &facts)
+            .into_iter()
+            .map(|c| c.detail)
+            .collect();
+        assert!(
+            all.iter()
+                .any(|d| d.contains("as the OS user that owns the files run: ")),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn doctor_names_the_owners_copy_when_the_owner_cannot_run_this_binary() {
+        let mut facts = Facts::complete();
+        facts.files = Facts::hooks("/home/ci/.local/bin/localrunner", &HookFlags::default());
+        facts.other = Some(OtherOwner {
+            account: "ci".into(),
+            copy: Some("/home/ci/.local/bin/localrunner".into()),
+        });
+        let d = only_warning(&facts);
+        assert!(
+            d.contains("first update /home/ci/.local/bin/localrunner, the copy of ci, which may be unable to run /opt/lr/localrunner"),
+            "{d}"
+        );
+        assert!(
+            d.ends_with("run: sudo -u ci -H /home/ci/.local/bin/localrunner unmanaged add gh --kind actions --dir /opt/runner --ttl 7200s --max-wait 3600s"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn a_binary_is_advised_to_another_user_only_when_the_user_certainly_runs_it() {
+        let at = |owner, mode| Access {
+            owner,
+            mode,
+            acl: false,
+        };
+        let runs = |last| certainly_runs(1001, &[at(0, 0o755), last]);
+        assert!(runs(at(0, 0o755)));
+        assert!(runs(at(1001, 0o700)));
+        assert!(
+            !runs(at(1001, 0o055)),
+            "the owner class decides for the owner"
+        );
+        assert!(
+            !runs(at(0, 0o705)),
+            "the user may be in the group, which may not"
+        );
+        assert!(!runs(at(0, 0o750)), "the user may be outside the group");
+        assert!(
+            !runs(Access {
+                acl: true,
+                ..at(0, 0o755)
+            }),
+            "a list may deny what the bits allow"
+        );
+        assert!(!certainly_runs(1001, &[at(0, 0o700), at(0, 0o755)]));
     }
 
     fn line(ago_ms: u64, what: &str) -> String {
@@ -1164,6 +1289,28 @@ mod unmanaged_doctor {
     fn doctor_does_not_warn_about_a_hook_log_of_wait_lines_only() {
         let mut facts = Facts::complete();
         facts.log = vec![line(2_000_000, WAITED), line(1_000_000, WAITED)];
+        let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Ok, "{found:?}");
+    }
+
+    #[test]
+    fn doctor_does_not_warn_about_a_wait_that_a_release_ended() {
+        let ended = "localrunner: the wait for the slot of gh was ended by a slot release, which the end of its job sends; no slot is held";
+        let mut facts = Facts::complete();
+        facts.log = vec![line(2_000_000, WAITED), line(1_000_000, ended)];
+        let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].status, Status::Ok, "{found:?}");
+    }
+
+    #[test]
+    fn doctor_does_not_warn_about_a_hook_whose_job_is_gone() {
+        let mut facts = Facts::complete();
+        facts.log = vec![
+            line(2_000_000, "localrunner: the job of this hook no longer exists: nobody reads its output; the request is withdrawn"),
+            line(1_000_000, "localrunner: the job of this hook no longer exists: nobody reads its output; the slot is released"),
+        ];
         let found = unmanaged_checks(&[runner(Some(NOW))], &facts);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].status, Status::Ok, "{found:?}");

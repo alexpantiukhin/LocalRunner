@@ -700,7 +700,8 @@ pub enum ProfileAction {
         #[arg(long)]
         platform: Option<String>,
         /// A profile argument, `name=value`, as `submit --arg` takes it; repeat the flag for
-        /// several values.
+        /// several values. Without a profile name each profile gets the arguments it declares;
+        /// an argument no profile declares is an error.
         #[arg(long = "arg", value_name = "NAME=VALUE", value_parser = parse_arg)]
         args: Vec<(String, String)>,
         /// Zones a runner may be in, as `submit --zones` takes them: local, shared, lan, remote.
@@ -833,6 +834,10 @@ pub enum UnmanagedAction {
         /// The new client label.
         label: Option<String>,
     },
+    /// Print the registrations in the `broker.db` of the state directory as JSON, read without
+    /// changing it; `upgrade` runs it as the account of the broker service.
+    #[command(hide = true)]
+    Registrations,
     /// Unregister runner NAME, give its slot back and delete the hook files and `.env` lines
     /// `unmanaged add` wrote.
     Remove {

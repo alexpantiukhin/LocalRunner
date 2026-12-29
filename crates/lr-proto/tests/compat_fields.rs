@@ -236,3 +236,25 @@ fn runner_capabilities_of_an_older_runner_have_no_cache_free_space() {
     let parsed: WireCapabilities = serde_json::from_value(newer).unwrap();
     assert_eq!(parsed.cache_free_mb, Some(68_000));
 }
+
+#[test]
+fn the_exclusive_directory_is_optional_on_the_wire() {
+    let mut needs = requirements();
+    let old = serde_json::to_value(&needs).unwrap();
+    assert!(!keys(&old).contains(&"exclusive_dir".to_string()));
+    let read: lr_core::Requirements = serde_json::from_value(old).unwrap();
+    assert_eq!(read, needs);
+    needs.exclusive_dir = Some("/work/repo".into());
+    let new = serde_json::to_value(&needs).unwrap();
+    assert_eq!(new["exclusive_dir"], json!("/work/repo"));
+    let read: lr_core::Requirements = serde_json::from_value(new).unwrap();
+    assert_eq!(read, needs);
+
+    let mut hello = welcome();
+    let old = serde_json::to_value(&hello).unwrap();
+    assert!(!keys(&old).contains(&"exclusive_dir".to_string()));
+    assert_eq!(serde_json::from_value::<Welcome>(old).unwrap(), hello);
+    hello.exclusive_dir = true;
+    let new = serde_json::to_value(&hello).unwrap();
+    assert_eq!(serde_json::from_value::<Welcome>(new).unwrap(), hello);
+}

@@ -51,3 +51,36 @@ fn capabilities_and_requirements_of_older_senders_have_no_command_names() {
     let back: WireCapabilities = serde_json::from_value(v).unwrap();
     assert_eq!(back, named);
 }
+
+#[test]
+fn assignment_and_runner_status_without_the_job_names_of_an_older_peer_parse() {
+    let new = serde_json::to_value(assign_spec()).unwrap();
+    assert!(new.get("profile").is_none(), "{new}");
+    assert!(new.get("client_label").is_none(), "{new}");
+    let old: AssignSpec = serde_json::from_value(new).unwrap();
+    assert_eq!((old.profile, old.client_label), (None, None));
+    let named = AssignSpec {
+        profile: Some("build".into()),
+        client_label: Some("ci".into()),
+        ..assign_spec()
+    };
+    let v = serde_json::to_value(&named).unwrap();
+    assert_eq!(v["profile"], "build");
+    assert_eq!(v["client_label"], "ci");
+    assert_eq!(serde_json::from_value::<AssignSpec>(v).unwrap(), named);
+    let link: ControlReply =
+        serde_json::from_str(r#"{"type":"link","connected":true,"running_job":"j1"}"#).unwrap();
+    let ControlReply::Link {
+        running_profile,
+        running_client_label,
+        running_since,
+        ..
+    } = link
+    else {
+        panic!("not a link reply")
+    };
+    assert_eq!(
+        (running_profile, running_client_label, running_since),
+        (None, None, None)
+    );
+}

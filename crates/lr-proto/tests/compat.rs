@@ -748,6 +748,31 @@ fn runner_info_without_unmanaged_parses() {
 }
 
 #[test]
+fn a_slot_denial_of_an_older_broker_is_not_a_release_and_a_plain_one_leaves_the_field_out() {
+    let old = json!({ "type": "slot_denied", "name": "ci", "message": "unknown" });
+    let msg = decode::<BrokerToHub>(old.to_string().as_bytes()).unwrap();
+    match &msg {
+        BrokerToHub::SlotDenied(d) => assert!(!d.released),
+        other => panic!("expected slot_denied, got {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&msg).unwrap(), old);
+}
+
+#[test]
+fn slot_messages_of_older_hooks_name_no_job_and_none_is_left_out() {
+    for kind in ["slot_acquire", "slot_release"] {
+        let old = json!({ "type": kind, "name": "ci" });
+        let msg = decode::<HubToBroker>(old.to_string().as_bytes()).unwrap();
+        match &msg {
+            HubToBroker::SlotAcquire(a) => assert_eq!(a.job, None),
+            HubToBroker::SlotRelease(r) => assert_eq!(r.job, None),
+            other => panic!("expected a slot message, got {other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&msg).unwrap(), old);
+    }
+}
+
+#[test]
 fn hello_without_the_field_parses() {
     let text = json!({
         "type": "hello",

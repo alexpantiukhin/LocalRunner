@@ -32,6 +32,17 @@ pub const REPEAT: Duration = Duration::from_secs(300);
 /// hook: such a line reports no failure.
 pub const WAITING: &str = "localrunner: waiting for the pool of ";
 
+/// How the hook log line of a wait that a release ended begins after the time and the hook: the
+/// job is over, so such a line reports no failure.
+pub const ENDED: &str = "localrunner: the wait for the slot of ";
+
+/// How the hook log line of a hook whose job no longer exists begins after the time and the hook:
+/// no job is left that could start without a slot, so such a line reports no failure.
+pub const GONE: &str = "localrunner: the job of this hook no longer exists: ";
+
+/// How often a waiting hook looks whether somebody still reads its output.
+pub const READER_CHECK: Duration = Duration::from_secs(1);
+
 const SILENCE_S: u64 = HEARTBEAT_INTERVAL_S * MISSED_HEARTBEATS_OFFLINE as u64;
 
 /// What a hook prints and its exit code.
@@ -48,10 +59,10 @@ pub struct Hooked {
 impl Hooked {
     fn print(self) -> i32 {
         for line in &self.stdout {
-            println!("{line}");
+            let _ = writeln!(std::io::stdout(), "{line}");
         }
         for line in &self.stderr {
-            eprintln!("{line}");
+            let _ = writeln!(std::io::stderr(), "{line}");
         }
         self.code
     }
@@ -63,7 +74,8 @@ struct Hook<'a> {
     what: &'static str,
     name: &'a str,
     out: Hooked,
-    live: bool,
+    job: HookJob,
+    gone: bool,
     waiting: Option<SlotWaiting>,
     waiting_at: Timestamp,
 }
@@ -76,21 +88,26 @@ impl<'a> Hook<'a> {
             what,
             name,
             out: Hooked::default(),
-            live: false,
+            job: HookJob::default(),
+            gone: false,
             waiting: None,
             waiting_at: Timestamp(0),
         }
     }
 
-    /// A line for the job log: printed at once when the hook runs for real, so the person
-    /// who watches the job sees the wait as it goes; collected otherwise.
+    /// A line for the job log: written at once when the hook runs for real, so the person
+    /// who watches the job sees the wait as it goes; collected otherwise. A line that cannot be
+    /// written means that the reader, the runner of the job, is gone.
     fn say(&mut self, line: String) {
-        if self.live {
-            println!("{line}");
-            let _ = std::io::stdout().flush();
-        } else {
-            self.out.stdout.push(line);
+        match &self.job.output {
+            Some(output) => self.gone |= output.line(&line).is_err(),
+            None => self.out.stdout.push(line),
         }
+    }
+
+    fn reader_gone(&mut self) -> bool {
+        self.gone |= self.job.output.as_ref().is_some_and(|o| o.reader_gone());
+        self.gone
     }
 
     /// What the hook waits for, in one line.
@@ -158,16 +175,94 @@ fn duration_text(d: Duration) -> String {
     }
 }
 
+/// What the text of a job hook goes to.
+pub trait JobOutput: Send + Sync {
+    /// Writes one line; an error means that nobody reads it.
+    fn line(&self, line: &str) -> std::io::Result<()>;
+    /// Whether it is known that the reader is gone.
+    fn reader_gone(&self) -> bool;
+}
+
+/// The standard output of this process. That its reader is gone is seen without a write on Unix
+/// only, and only when it is a pipe; elsewhere the next line that cannot be written tells it.
+pub struct StdOutput;
+
+impl JobOutput for StdOutput {
+    fn line(&self, line: &str) -> std::io::Result<()> {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{line}")?;
+        out.flush()
+    }
+
+    #[cfg(unix)]
+    fn reader_gone(&self) -> bool {
+        use std::os::fd::AsFd;
+        pipe_reader_gone(std::io::stdout().as_fd())
+    }
+
+    #[cfg(not(unix))]
+    fn reader_gone(&self) -> bool {
+        false
+    }
+}
+
+/// The job a hook runs for.
+#[derive(Clone, Default)]
+pub struct HookJob {
+    /// Its identity, the same in the hook that starts it and the hook that ends it.
+    pub id: Option<String>,
+    /// Where its log lines go as the hook runs; none, they are collected in [`Hooked`].
+    pub output: Option<std::sync::Arc<dyn JobOutput>>,
+}
+
+/// The identity of the job whose hook has the environment `var`: the run, its attempt and the name
+/// of the job of GitHub Actions; none when one of them is missing. The jobs of one matrix share
+/// it.
+pub fn job_identity(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let parts: Option<Vec<String>> = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"]
+        .iter()
+        .map(|name| var(name).filter(|v| !v.is_empty()))
+        .collect();
+    parts.map(|p| p.join("/"))
+}
+
+fn own_job_identity() -> Option<String> {
+    job_identity(|name| std::env::var(name).ok())
+}
+
+/// Whether `fd` is a pipe whose reader is gone.
+#[cfg(unix)]
+pub fn pipe_reader_gone(fd: std::os::fd::BorrowedFd<'_>) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let mut poll = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    unsafe {
+        libc::fstat(poll.fd, stat.as_mut_ptr()) == 0
+            && stat.assume_init().st_mode & libc::S_IFMT == libc::S_IFIFO
+            && libc::poll(&mut poll, 1, 0) > 0
+            && poll.revents & (libc::POLLERR | libc::POLLHUP) != 0
+    }
+}
+
 /// `slot acquire <name> [--max-wait] --log <file>` on the wall clock; the exit code.
 pub async fn acquire(layout: &Layout, name: &str, max_wait: Option<Duration>, log: &Path) -> i32 {
-    acquire_live(&lr_exec::SystemClock, layout, name, max_wait, log, true)
+    let job = HookJob {
+        id: own_job_identity(),
+        output: Some(std::sync::Arc::new(StdOutput)),
+    };
+    acquire_as(&lr_exec::SystemClock, layout, name, max_wait, log, &job)
         .await
         .print()
 }
 
 /// `slot release <name> --log <file>` on the wall clock; the exit code, always 0.
 pub async fn release(layout: &Layout, name: &str, log: &Path) -> i32 {
-    release_with(&lr_exec::SystemClock, layout, name, log)
+    let job = own_job_identity();
+    release_as(&lr_exec::SystemClock, layout, name, log, job.as_deref())
         .await
         .print()
 }
@@ -190,6 +285,8 @@ pub fn without_layout(action: &SlotAction, error: &str) -> i32 {
 enum Waited {
     Granted(Timestamp),
     Denied(String),
+    Released,
+    Gone,
     TimedOut,
     Lost(String),
 }
@@ -201,6 +298,7 @@ enum Retry {
 
 /// `slot acquire` on `clock`: waits for `SlotGranted` (exit 0, prints the expiry); a broker
 /// that cannot be reached at first or that denies the slot ends it with exit 0 and a log line;
+/// so does a release that ends the wait, whose line says that the job is over;
 /// a lost connection is retried with a growing pause and given up 60 s after the last contact
 /// (exit 0, a log line); an exhausted `max_wait` withdraws the request and exits 1.
 pub async fn acquire_with(
@@ -210,20 +308,22 @@ pub async fn acquire_with(
     max_wait: Option<Duration>,
     log: &Path,
 ) -> Hooked {
-    acquire_live(clock, layout, name, max_wait, log, false).await
+    acquire_as(clock, layout, name, max_wait, log, &HookJob::default()).await
 }
 
-/// [`acquire_with`] that prints what the hook waits for as it goes when `live`.
-pub async fn acquire_live(
+/// [`acquire_with`] for `job`: the request carries its identity, and its output gets what the hook
+/// waits for as it goes. When the reader of that output is gone, so is the job: the request is
+/// withdrawn, or the slot just granted is released, and the hook ends with exit 0 and a log line.
+pub async fn acquire_as(
     clock: &dyn Clock,
     layout: &Layout,
     name: &str,
     max_wait: Option<Duration>,
     log: &Path,
-    live: bool,
+    job: &HookJob,
 ) -> Hooked {
     let mut hook = Hook::new(clock, log, "acquire", name);
-    hook.live = live;
+    hook.job = job.clone();
     let deadline = max_wait.map(|w| later(clock.now(), w));
     let first = match deadline {
         Some(at) => tokio::select! {
@@ -250,19 +350,39 @@ pub async fn acquire_live(
     loop {
         let lost = match wait_on(clock, &mut link, name, deadline, &mut contact, &mut hook).await {
             Waited::Granted(until) => {
-                link.close().await;
                 hook.say(format!("slot granted until {}", format_time(until)));
+                if hook.reader_gone() {
+                    withdraw(clock, link, name, job.id.as_deref()).await;
+                    return job_gone(hook, "the slot is released");
+                }
+                link.close().await;
                 return hook.end(0);
             }
             Waited::Denied(message) => {
                 link.close().await;
+                if hook.reader_gone() {
+                    return job_gone(hook, "no slot is held");
+                }
                 hook.note(&format!(
                     "the broker denied the slot: {message}; the job starts without a slot"
                 ));
                 return hook.end(0);
             }
+            Waited::Released => {
+                link.close().await;
+                let line = format!(
+                    "{ENDED}{name} was ended by a slot release, which the end of its job sends; no slot is held"
+                );
+                hook.say(line.clone());
+                hook.note(&line);
+                return hook.end(0);
+            }
+            Waited::Gone => {
+                withdraw(clock, link, name, job.id.as_deref()).await;
+                return job_gone(hook, "the request is withdrawn");
+            }
             Waited::TimedOut => {
-                withdraw(clock, link, name).await;
+                withdraw(clock, link, name, job.id.as_deref()).await;
                 return exhausted(hook, max_wait);
             }
             Waited::Lost(why) => why,
@@ -274,6 +394,9 @@ pub async fn acquire_live(
                 link
             }
             Err(Retry::GaveUp(why)) => {
+                if hook.reader_gone() {
+                    return job_gone(hook, "no slot is held");
+                }
                 hook.note(&format!(
                     "no contact with the broker for {} s ({why}); the job starts without a slot",
                     GIVE_UP.as_secs()
@@ -283,6 +406,11 @@ pub async fn acquire_live(
             Err(Retry::TimedOut) => return exhausted(hook, max_wait),
         };
     }
+}
+
+fn job_gone(mut hook: Hook<'_>, done: &str) -> Hooked {
+    hook.note(&format!("{GONE}nobody reads its output; {done}"));
+    hook.end(0)
 }
 
 fn exhausted(mut hook: Hook<'_>, max_wait: Option<Duration>) -> Hooked {
@@ -311,16 +439,19 @@ async fn wait_on(
     let ask = HubToBroker::SlotAcquire(SlotAcquire {
         name: name.into(),
         progress: true,
+        job: hook.job.id.clone(),
     });
     if let Err(e) = link.send(&ask).await {
         return Waited::Lost(e);
     }
     let mut beat = clock.now().plus_secs(HEARTBEAT_INTERVAL_S);
     let mut repeat = later(clock.now(), REPEAT);
+    let mut check = later(clock.now(), READER_CHECK);
     loop {
         enum Step {
             Got(Result<BrokerToHub, String>),
             Repeat,
+            Check,
             Beat,
             Silent,
             Expired,
@@ -332,8 +463,10 @@ async fn wait_on(
                 None => std::future::pending::<()>().await,
             }
         };
+        let watched = hook.job.output.is_some();
         let step = tokio::select! {
             m = link.recv() => Step::Got(m),
+            _ = clock.sleep_until(check), if watched => Step::Check,
             _ = clock.sleep_until(beat) => Step::Beat,
             _ = clock.sleep_until(repeat) => Step::Repeat,
             _ = clock.sleep_until(silent_at) => Step::Silent,
@@ -344,12 +477,19 @@ async fn wait_on(
                 return Waited::Granted(g.expires_at)
             }
             Step::Got(Ok(BrokerToHub::SlotDenied(d))) if d.name == name => {
-                return Waited::Denied(d.message)
+                return if d.released {
+                    Waited::Released
+                } else {
+                    Waited::Denied(d.message)
+                }
             }
             Step::Got(Ok(BrokerToHub::SlotWaiting(w))) if w.name == name => {
                 *contact = clock.now();
                 let line = hook.waiting_line(&w);
                 hook.say(line.clone());
+                if hook.gone {
+                    return Waited::Gone;
+                }
                 hook.note(&line);
                 hook.waiting = Some(w);
                 hook.waiting_at = clock.now();
@@ -364,6 +504,15 @@ async fn wait_on(
                     };
                     let line = hook.waiting_line(&waited);
                     hook.say(line);
+                    if hook.gone {
+                        return Waited::Gone;
+                    }
+                }
+            }
+            Step::Check => {
+                check = later(clock.now(), READER_CHECK);
+                if hook.reader_gone() {
+                    return Waited::Gone;
                 }
             }
             Step::Got(Ok(_)) => *contact = clock.now(),
@@ -432,8 +581,11 @@ fn budget(
     Ok(deadline.map_or(left, |at| left.min(since(at, now))))
 }
 
-async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str) {
-    let release = HubToBroker::SlotRelease(SlotRelease { name: name.into() });
+async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str, job: Option<&str>) {
+    let release = HubToBroker::SlotRelease(SlotRelease {
+        name: name.into(),
+        job: job.map(str::to_string),
+    });
     if link.send(&release).await.is_ok() {
         let until = later(clock.now(), REPLY_WAIT);
         loop {
@@ -455,6 +607,18 @@ async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str) {
 /// answer; prints nothing and exits 0 whatever happens, a failure is written to the log (an
 /// unreleased slot is taken back when its TTL ends).
 pub async fn release_with(clock: &dyn Clock, layout: &Layout, name: &str, log: &Path) -> Hooked {
+    release_as(clock, layout, name, log, None).await
+}
+
+/// [`release_with`] for the job `job`: what that job and older ones asked for ends, never what a
+/// newer job asked for.
+pub async fn release_as(
+    clock: &dyn Clock,
+    layout: &Layout,
+    name: &str,
+    log: &Path,
+    job: Option<&str>,
+) -> Hooked {
     let mut hook = Hook::new(clock, log, "release", name);
     let mut link = match broker_local::open(layout).await {
         Ok(link) => link,
@@ -465,7 +629,10 @@ pub async fn release_with(clock: &dyn Clock, layout: &Layout, name: &str, log: &
             return hook.end(0);
         }
     };
-    let release = HubToBroker::SlotRelease(SlotRelease { name: name.into() });
+    let release = HubToBroker::SlotRelease(SlotRelease {
+        name: name.into(),
+        job: job.map(str::to_string),
+    });
     if let Err(e) = link.send(&release).await {
         hook.note(&format!(
             "the release was not sent: {e}; a held slot is taken back when its TTL ends"

@@ -386,13 +386,13 @@ pub fn handover_verdict(
     account: &str,
     service_id: Option<&str>,
     user: &str,
+    off: &str,
 ) -> Result<(), String> {
     match state {
         KeyState::Read(a) if service_id.is_some_and(|id| held_by(a, id)) => Ok(()),
         _ => Err(format!(
             "the key of runner {name} was not handed to {account} alone ({state:?}); give it back \
-             to {user} as administrator:{}\nthen run: localrunner autostart off runner {name} \
-             --service",
+             to {user} as administrator:{}\nthen run: {off}",
             key_recovery(key, user, account)
         )),
     }
@@ -775,7 +775,7 @@ pub fn apply_install(
         ));
     }
     if i.os != Os::Windows {
-        return Err(install_failure(i.os, &i.name, e));
+        return Err(install_failure(i, e));
     }
     let key = s(&key_path(i));
     let touched = plan[..=at]
@@ -791,8 +791,8 @@ pub fn apply_install(
             }
         )),
         Err(u) => Err(format!(
-            "{e}; undoing it: {u}\nthen run: localrunner autostart off runner {} --service",
-            i.name
+            "{e}; undoing it: {u}\nthen run: {}",
+            off_command(i)
         )),
     }
 }
@@ -867,14 +867,20 @@ pub fn apply_uninstall(
     ))
 }
 
+/// The command that removes the service of `i` again, with administrator rights and the
+/// directories of its installation.
+pub fn off_command(i: &RunnerServiceInputs) -> String {
+    let mut args = vec!["--state-dir".to_string(), s(&i.state_dir)];
+    if let Some(config) = &i.config_dir {
+        args.extend(["--config-dir".to_string(), s(config)]);
+    }
+    args.extend(["autostart", "off", "runner", &i.name, "--service"].map(String::from));
+    crate::config_edit::elevated_command_line(i.os, &i.exe, &args)
+}
+
 /// The error of a failed Windows install with the command that cleans up after it.
-pub fn install_failure(os: Os, name: &str, e: String) -> String {
-    let admin = if os == Os::Windows {
-        "from an elevated terminal"
-    } else {
-        "with sudo"
-    };
-    format!("{e}; to clean up, run {admin}: localrunner autostart off runner {name} --service")
+pub fn install_failure(i: &RunnerServiceInputs, e: String) -> String {
+    format!("{e}; to clean up, run: {}", off_command(i))
 }
 
 /// Why a login autostart of runner `name` is refused: its OS service is `installed`, and both

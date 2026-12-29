@@ -119,7 +119,12 @@ pub struct Figures {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Send the order to this broker.
-    Chosen(String),
+    Chosen {
+        /// Name of the broker.
+        broker: String,
+        /// Whether it answered this choice with a runner that works in the client's directory.
+        in_directory: bool,
+    },
     /// No allowed broker answered: the order waits in the outbox with this reason.
     Wait(String),
     /// The order is refused with this code and text.
@@ -167,7 +172,10 @@ pub(crate) struct Choice {
 }
 
 enum Pass {
-    Chosen(String),
+    Chosen {
+        broker: String,
+        in_directory: bool,
+    },
     NoneSuitable(String),
     NoneAnswered,
     SomeUnavailable {
@@ -175,6 +183,17 @@ enum Pass {
         all_awaited: bool,
     },
     Refused(ReasonCode, String),
+}
+
+fn chosen(broker: String, answers: &BTreeMap<String, Answer>) -> Pass {
+    let in_directory = matches!(
+        answers.get(&broker),
+        Some(Answer::Runners(runners, ..)) if runners.iter().any(|r| r.zone.in_client_directory())
+    );
+    Pass::Chosen {
+        broker,
+        in_directory,
+    }
 }
 
 impl Choice {
@@ -384,7 +403,7 @@ impl Choice {
                 answers.extend(self.query(group).await);
             }
             if let Some(name) = self.place(group, &answers, Fit::Now) {
-                return Pass::Chosen(name);
+                return chosen(name, &answers);
             }
             if self.pick(group, &answers, Fit::Later).is_none() {
                 continue;
@@ -402,18 +421,18 @@ impl Choice {
                 answers.extend(self.query(&farther).await);
             }
             if let Some(name) = rest.iter().find_map(|g| self.place(g, &answers, Fit::Now)) {
-                return Pass::Chosen(name);
+                return chosen(name, &answers);
             }
             break;
         }
         if let Some(name) = nearest.and_then(|g| self.place(g, &answers, Fit::Later)) {
-            return Pass::Chosen(name);
+            return chosen(name, &answers);
         }
         let back = groups
             .iter()
             .find_map(|g| self.place(g, &answers, Fit::WhenBack));
         if let Some(name) = back {
-            return Pass::Chosen(name);
+            return chosen(name, &answers);
         }
         let unavailable: Vec<String> = answers
             .iter()
@@ -538,7 +557,13 @@ impl Choice {
         let attempts = self.policy.query_attempts.max(1);
         let (timeout_s, retry_s) = (self.policy.query_timeout_s, self.policy.query_retry_s);
         Attempt::Decided(match self.pass().await {
-            Pass::Chosen(name) => Decision::Chosen(name),
+            Pass::Chosen {
+                broker,
+                in_directory,
+            } => Decision::Chosen {
+                broker,
+                in_directory,
+            },
             Pass::NoneSuitable(figures) => Decision::Reject(
                 ReasonCode::Rejected(RejectReason::NoMatchingRunner),
                 format!("no matching runner: {figures}"),

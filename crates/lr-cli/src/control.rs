@@ -86,11 +86,15 @@ async fn connection(
             }
             Ok(Received::Message(RunnerControl::Status)) => {
                 let (connected, since) = control.link();
+                let running = control.running();
                 ControlReply::Link {
                     connected,
                     since,
                     config_hash: Some(settings.config_hash()),
-                    running_job: control.running_job().map(|j| j.0),
+                    running_job: running.as_ref().map(|r| r.job.0.clone()),
+                    running_profile: running.as_ref().and_then(|r| r.profile.clone()),
+                    running_client_label: running.as_ref().and_then(|r| r.client_label.clone()),
+                    running_since: running.as_ref().map(|r| r.since),
                     version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     secrets: settings.secrets(),
                 }

@@ -332,12 +332,26 @@ fn secret_lines<'a>(
     })
 }
 
+/// Whether `a` and `b` are rows of the same runner: the same name on the same machine.
+pub fn same_runner(a: &PoolRunner, b: &PoolRunner) -> bool {
+    a.name == b.name && a.machine == b.machine
+}
+
+fn place(r: &PoolRunner) -> String {
+    match r.machine.as_deref() {
+        Some(machine) => format!("{} on {machine}", r.name),
+        None => format!("{} (joined from another machine)", r.name),
+    }
+}
+
 /// The report's lines after the replacement: the runners of this installation that `upgrade`
-/// restarted and that did not reconnect within the wait, then the runners of `pool` that are
-/// not on the new version and what to do about each. A runner of `restarted` is left out of
-/// `pool`, which may have been read before the restart.
+/// restarted and that did not reconnect within the wait, then the runners of `pool` (read
+/// after the restart) that are not on the new version and what to do about each, then the
+/// runners of `unread`, which were online before and have not come back, so their version is
+/// not known. A runner of `restarted` is left out of `pool`.
 pub fn report_lines(
     pool: &[PoolRunner],
+    unread: &[PoolRunner],
     restarted: &[(String, Reconnected)],
     new: &Version,
     protocol_changed: bool,
@@ -371,10 +385,7 @@ pub fn report_lines(
     let mut others = behind(pool, &new.text);
     others.retain(|r| !restarted.iter().any(|(n, _)| is_own(r, n)));
     for r in &others {
-        let place = match r.machine.as_deref() {
-            Some(machine) => format!("{} on {machine}", r.name),
-            None => format!("{} (joined from another machine)", r.name),
-        };
+        let place = place(r);
         if r.kind == Kind::Container {
             out.push(format!(
                 "{place}: not updated: runs in a container, manual step (replace its image or run `localrunner upgrade --compose FILE` there)"
@@ -390,6 +401,13 @@ pub fn report_lines(
             ));
         }
     }
+    out.extend(unread.iter().map(|r| {
+        format!(
+            "{}: its version could not be read again (not back online within {} s); look at it: localrunner runners",
+            place(r),
+            RECONNECT_WITHIN.as_secs()
+        )
+    }));
     if protocol_changed && !out.is_empty() {
         out.push(
             "the major protocol version changed: these runners cannot work with this node until they are upgraded"

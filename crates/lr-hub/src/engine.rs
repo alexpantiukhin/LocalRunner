@@ -108,6 +108,7 @@ pub(crate) enum BrokerEvent {
     Connected {
         zone: Option<Zone>,
         version: Option<String>,
+        exclusive_dir: bool,
         out: mpsc::Sender<Frame>,
         kill: Arc<Notify>,
     },
@@ -784,6 +785,7 @@ mod tests {
                 zones: None,
                 commands: Default::default(),
                 variant_gate: Default::default(),
+                exclusive_dir: None,
             },
             steps: Vec::new(),
             zone_steps: Default::default(),
@@ -939,6 +941,27 @@ mod tests {
             let event = self.events.recv().await.unwrap();
             assert!(matches!(event, Event::Turn { .. }), "expected a turn");
             self.engine.handle(event).await;
+            self.queries().await
+        }
+
+        fn answer(&self, asked: &[u64], broker: &str, zone: Zone) {
+            for (name, req) in BROKERS.into_iter().zip(asked) {
+                let reply = CapabilitiesReply {
+                    req: *req,
+                    zone: Zone::Lan,
+                    runners: vec![RunnerCaps { zone, ..runner() }],
+                    start_now: Some(name == broker),
+                    refusal: None,
+                    load: None,
+                    more_loads: Vec::new(),
+                    leftover: None,
+                };
+                let pending = &self.engine.s.pending;
+                pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));
+            }
+        }
+
+        async fn queries(&mut self) -> Vec<u64> {
             let mut asked = Vec::new();
             for sent in &mut self.brokers {
                 let frame = sent.recv().await.unwrap();
@@ -951,25 +974,15 @@ mod tests {
         }
 
         async fn choose(&mut self, asked: &[u64], broker: &str) -> Event {
-            for (name, req) in BROKERS.into_iter().zip(asked) {
-                let reply = CapabilitiesReply {
-                    req: *req,
-                    zone: Zone::Lan,
-                    runners: vec![runner()],
-                    start_now: Some(name == broker),
-                    refusal: None,
-                    load: None,
-                    more_loads: Vec::new(),
-                    leftover: None,
-                };
-                let pending = &self.engine.s.pending;
-                pending.deliver(name, *req, BrokerToHub::CapabilitiesReply(reply));
-            }
+            self.answer(asked, broker, Zone::Lan);
             let event = self.events.recv().await.unwrap();
             let Event::Selected { outcome, .. } = &event else {
                 panic!("expected a decision");
             };
-            let chosen = Attempt::Decided(Decision::Chosen(broker.into()));
+            let chosen = Attempt::Decided(Decision::Chosen {
+                broker: broker.into(),
+                in_directory: false,
+            });
             assert_eq!(*outcome, Some(chosen));
             event
         }
@@ -997,6 +1010,44 @@ mod tests {
         assert_eq!(bench.counted(), [0, 1]);
         let placed = bench.engine.tracks[&job].order.broker.as_deref();
         assert_eq!(placed, Some("lan-b"));
+    }
+
+    #[tokio::test]
+    async fn the_directory_warning_follows_the_answer_of_the_order_not_a_later_poll() {
+        for (own, later, expected) in [
+            (Zone::Shared, Zone::Lan, true),
+            (Zone::Lan, Zone::Shared, false),
+        ] {
+            let mut bench = Bench::new().await;
+            let job = bench.job.clone();
+            let (reply, _held) = mpsc::channel(1);
+            let track = bench.engine.tracks.get_mut(&job).unwrap();
+            let spec = track.spec.as_mut().unwrap();
+            spec.requirements.exclusive_dir = Some("/work/repo".into());
+            let spec = spec.clone();
+            track.intake = Some(crate::track::Intake {
+                reply,
+                warnings: Vec::new(),
+                until: Timestamp(u64::MAX),
+            });
+            bench.engine.start_selection(&job);
+            let asked = bench.asked().await;
+            bench.answer(&asked, "lan-a", own);
+            let decided = bench.events.recv().await.unwrap();
+
+            let id = JobId(String::new());
+            let poll = bench.engine.choice(id, None, spec, &BTreeMap::new());
+            let poll = tokio::spawn(async move { poll.survey().await });
+            let asked = bench.queries().await;
+            bench.answer(&asked, "lan-a", later);
+            poll.await.unwrap();
+
+            bench.engine.handle(decided).await;
+            let track = &bench.engine.tracks[&job];
+            assert_eq!(track.order.broker.as_deref(), Some("lan-a"));
+            let warnings = &track.intake.as_ref().unwrap().warnings;
+            assert_eq!(warnings.len(), usize::from(expected), "{own}: {warnings:?}");
+        }
     }
 
     #[tokio::test]

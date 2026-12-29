@@ -214,6 +214,10 @@ pub struct Profile {
     pub tags: Vec<String>,
     /// Tags nobody else may hold meanwhile.
     pub exclusive: Vec<String>,
+    /// Whether orders of the profile sent from one directory run one at a time while they work
+    /// in that directory.
+    #[serde(default)]
+    pub exclusive_dir: bool,
     /// Named caches kept between runs.
     pub cache: Vec<String>,
     /// Runner services needed.
@@ -227,6 +231,10 @@ pub struct Profile {
     /// Zones the profile may run in; `None` allows every zone. They are narrowed
     /// to the zones that have steps; the legacy `zone` key gives the zones up to it.
     pub zones: Option<BTreeSet<Zone>>,
+    /// Whether `zones` was written as a list (`zones = [...]`, own or of a `[needs.X]` set), not
+    /// as the `zone` shorthand.
+    #[serde(default)]
+    pub zones_listed: bool,
     /// Ordered steps; a single `command` is one step. When the profile has no common block
     /// of its own (`common` is false) these are the steps of its lowest zone variant, kept
     /// for the step rows every job has.
@@ -377,6 +385,49 @@ impl Profile {
             })
             .collect()
     }
+}
+
+/// The zones an order of `p` can run in: the ones with steps, within `zones` when given.
+pub fn effective_zones(p: &Profile) -> BTreeSet<Zone> {
+    p.zone_steps_effective()
+        .into_keys()
+        .filter(|z| p.zones.as_ref().is_none_or(|l| l.contains(z)))
+        .collect()
+}
+
+/// The zones an explicit `zones` list names that have no steps, nearest first; empty for the
+/// `zone` shorthand, which means every zone up to the named one.
+pub fn dropped_zones(p: &Profile) -> Vec<Zone> {
+    let steps = p.zone_steps_effective();
+    p.zones
+        .iter()
+        .filter(|_| p.zones_listed)
+        .flatten()
+        .copied()
+        .filter(|z| !steps.contains_key(z))
+        .collect()
+}
+
+/// What `profile check` and `submit` say about [`dropped_zones`]; `None` when there are none.
+pub fn dropped_zones_warning(p: &Profile) -> Option<String> {
+    let names = |zones: &mut dyn Iterator<Item = Zone>| {
+        zones.map(Zone::as_str).collect::<Vec<_>>().join(", ")
+    };
+    let dropped = dropped_zones(p);
+    let first = dropped.first()?;
+    let effective = effective_zones(p);
+    let runs = if effective.is_empty() {
+        "no zone".to_string()
+    } else {
+        names(&mut effective.into_iter())
+    };
+    Some(format!(
+        "profile {}: `zones` lists {} without steps for them, so it runs only in {runs}: add [profile.{}.zone.{first}] or a variant with `when = {{ zone = [...] }}`, or remove them from `zones`",
+        p.name,
+        names(&mut dropped.iter().copied()),
+        p.name,
+        first = first.as_str()
+    ))
 }
 
 /// The platforms a profile lists: its `platforms` and the keys of its `[platform.P]` overrides,

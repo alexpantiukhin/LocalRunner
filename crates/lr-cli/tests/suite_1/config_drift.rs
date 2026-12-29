@@ -14,6 +14,9 @@ fn link(config_hash: Option<String>) -> ControlReply {
         since: None,
         config_hash,
         running_job: None,
+        running_profile: None,
+        running_client_label: None,
+        running_since: None,
         version: None,
         secrets: Default::default(),
     }
@@ -64,7 +67,6 @@ async fn a_file_changed_after_load_is_reported_until_reload() {
         principal: lr_net::current_os_principal().unwrap(),
         no_elevate: true,
         elevated_child: false,
-        yes: false,
     };
     assert_eq!(
         roles.runner_link("r1").await,

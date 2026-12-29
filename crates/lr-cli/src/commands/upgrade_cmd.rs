@@ -7,17 +7,21 @@
 use super::args::{RoleArg, UpgradeArgs};
 use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
+use super::down_cmd::{RESTART_SERVICES, UPDATE_SERVICE};
+use super::rights::Need;
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
 };
+use super::upgrade_copies::{need, Binaries, Finished, Found};
+use super::upgrade_hooks::Registrations;
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
 };
 use super::upgrade_pool::{
-    asked, plan_lines, pool, reconnected, report_lines, told_secret_lines, unset_secret_lines,
-    Kind, LinkAnswer, PoolRunner, Reconnected,
+    asked, is_own, plan_lines, pool, reconnected, report_lines, same_runner, told_secret_lines,
+    unset_secret_lines, Kind, LinkAnswer, PoolRunner, Reconnected,
 };
 use super::upgrade_settings::{
     config_refusals, not_rewritten, rewrite, service_refusals, BrokerSettings, CheckedRoles,
@@ -33,6 +37,7 @@ use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -44,6 +49,7 @@ const JOBS_REFRESH: Duration = Duration::from_secs(5);
 /// reports; longer than a heartbeat.
 pub const RECONNECT_WITHIN: Duration = Duration::from_secs(60);
 const RECONNECT_POLL: Duration = Duration::from_millis(200);
+const LAST_READ_WITHIN: Duration = Duration::from_secs(5);
 
 /// Printed with the plan: the old file is renamed, not overwritten.
 pub const KEEP_OLD_NOTE: &str =
@@ -401,7 +407,7 @@ pub async fn upgrade(
     args: UpgradeArgs,
     no_elevate: bool,
     elevated_child: bool,
-) -> Result<i32, String> {
+) -> Result<Ended, String> {
     let mut args = args;
     args.no_elevate = no_elevate;
     let UpgradeArgs {
@@ -435,7 +441,8 @@ pub async fn upgrade(
             &crate::release::UreqFetch,
             &crate::release::trusted_keys(),
             &super::upgrade_fetch::spawn_inherited,
-        );
+        )
+        .map(Ended::unchanged);
     }
     if args.version.is_some() || args.offline.is_some() {
         return Err(
@@ -461,7 +468,6 @@ pub async fn upgrade(
         principal,
         no_elevate,
         elevated_child,
-        yes,
     };
     let start = unit_starter(installed.clone());
     let system: &dyn System = if dry_run { &DryRun } else { &OsSystem };
@@ -498,6 +504,36 @@ fn protocol() -> String {
     format!("{}.{}", p.major, p.minor)
 }
 
+/// How `upgrade` ended, before the steps that follow the replacement.
+pub struct Ended {
+    /// The exit code.
+    pub code: i32,
+    /// Whether the installed binary is the new one (replaced, or it already was), so what
+    /// follows it (the plugins, the compose files) applies.
+    pub current: bool,
+    /// The summary, not yet printed.
+    pub report: Report,
+}
+
+impl Ended {
+    /// An end that left the installed binary as it was, with nothing to report.
+    pub fn unchanged(code: i32) -> Ended {
+        Ended {
+            code,
+            current: false,
+            report: Report::new(),
+        }
+    }
+
+    fn current(code: i32, report: Report) -> Ended {
+        Ended {
+            code,
+            current: true,
+            report,
+        }
+    }
+}
+
 /// One `upgrade`: what is installed, what runs, and where the new binary comes from.
 pub struct Job<'a> {
     /// The installation whose roles are restarted.
@@ -530,7 +566,8 @@ pub struct Job<'a> {
 
 impl Job<'_> {
     /// Stops the roles, replaces the binary through `system` and starts the roles again
-    /// through `start`; the exit code is 1 when a role did not come back.
+    /// through `start`; the exit code is 1 when a role did not come back. The summary is
+    /// returned, not printed.
     pub async fn run(
         &self,
         roles: &dyn Roles,
@@ -538,7 +575,7 @@ impl Job<'_> {
         start: Spawn<'_>,
         console: &mut Console<'_>,
         interrupt: impl Future<Output = ()>,
-    ) -> Result<i32, String> {
+    ) -> Result<Ended, String> {
         let installed = self.dir.join(binary_name());
         let old_text = self.old.map_or("unknown", |v| v.text.as_str());
         let mut versions = Card::new();
@@ -553,14 +590,44 @@ impl Job<'_> {
                 if self.foreign_broker_service(roles) {
                     roles.say(FOREIGN_BROKER_SERVICE);
                 }
-                if !self.dry_run && self.service_update_agreed(roles, console) {
+                let found = self.other_copies(roles, &installed).await;
+                if self.dry_run {
+                    return Ok(Ended::current(0, Report::new()));
+                }
+                let update_due = self.service_update_due(roles);
+                let why = found.why_rights(&self.new.text);
+                let steps = elevated_steps(update_due, false, why.as_deref());
+                let rights = self.rights_agreed(roles, &steps, console);
+                if update_due && rights {
                     let settings = service_refusals(roles, &self.new.text);
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
                     }
                     update_service(roles, &installed).await;
                 }
-                return Ok(0);
+                let done = self
+                    .finish_copies(
+                        roles,
+                        &installed,
+                        &found,
+                        found.registrations.clone(),
+                        rights && why.is_some(),
+                    )
+                    .await;
+                let mut summary = Report::new();
+                let partly = done.partly(found.service);
+                if partly {
+                    summary.line(Level::Warn, PARTLY.to_string());
+                }
+                for (level, line) in done.lines {
+                    summary.line(level, line);
+                }
+                if matches!(done.registrations, Registrations::Unknown(_)) {
+                    for (level, line) in self.refresh_hooks(&installed, &done.registrations) {
+                        summary.line(level, line);
+                    }
+                }
+                return Ok(Ended::current(if partly { 2 } else { 0 }, summary));
             }
             Verdict::Downgrade => {
                 return Err("the new binary is older than the installed one: database schemas do not go back; nothing changed".into());
@@ -572,7 +639,7 @@ impl Job<'_> {
             println!(
                 "  upgrade the brokers, hubs and runners of other machines in the same window"
             );
-            if self.own_broker_service(roles) {
+            if self.service_update_due(roles) {
                 println!(
                     "  the broker service speaks the old protocol until `localrunner broker update-service` runs"
                 );
@@ -597,7 +664,7 @@ impl Job<'_> {
         }
         if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
-        } else if self.running.broker && service {
+        } else if self.running.broker && service && roles.broker_service_is_old() {
             for line in broker_service_plan(self.yes, self.no_elevate) {
                 roles.say(&line);
             }
@@ -610,6 +677,7 @@ impl Job<'_> {
             ));
         }
         drop(looking);
+        let found = self.other_copies(roles, &installed).await;
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&self.running.runners);
         for line in blocking.lines(self.cancel, self.yes, self.wait_timeout.is_some()) {
@@ -667,7 +735,7 @@ impl Job<'_> {
             for a in &copies {
                 println!("{a}");
             }
-            return Ok(0);
+            return Ok(Ended::current(0, Report::new()));
         }
         let question = format!("upgrade {old_text} to {}?", self.new.text);
         let Some(mode) = choose(
@@ -679,11 +747,11 @@ impl Job<'_> {
             console,
         )?
         else {
-            return Ok(1);
+            return Ok(Ended::unchanged(1));
         };
         if let Some(change) = &settings.rewrite {
             if !self.rewrite_agreed(change, console)? {
-                return Ok(1);
+                return Ok(Ended::unchanged(1));
             }
         }
         if mode == Mode::Cancel {
@@ -691,19 +759,23 @@ impl Job<'_> {
                 roles.say(&line);
             }
         }
-        let agreed = self.service_update_agreed(roles, console);
+        let update_due = self.service_update_due(roles);
+        let why = found.why_rights(&self.new.text);
+        let steps = elevated_steps(update_due, !services.is_empty(), why.as_deref());
+        let rights = self.rights_agreed(roles, &steps, console);
+        let update_agreed = update_due && rights;
         let _lock = write(
             self.layout,
             &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
         )?;
         if !self
-            .stop_roles(roles, mode, &blocking, agreed, interrupt)
+            .stop_roles(roles, mode, &blocking, update_agreed, interrupt)
             .await?
         {
             if !self.running.runners.is_empty() {
                 let _ = up_with(self.layout, Some(RoleArg::Runner), STARTED_WITHIN, start).await;
             }
-            return Ok(1);
+            return Ok(Ended::unchanged(1));
         }
         let (replaced, rewrite) = match self.settings_after_wait(roles, &settings) {
             Ok(rewrite) => {
@@ -718,7 +790,7 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
-        if agreed && replaced.is_ok() {
+        if update_agreed && replaced.is_ok() {
             update_service(roles, &installed).await;
         }
         let mut code = i32::from(!policy_written);
@@ -766,7 +838,7 @@ impl Job<'_> {
         };
         drop(starting);
         let names: Vec<String> = services.iter().cloned().collect();
-        let started = match names.is_empty() {
+        let started = match names.is_empty() || !rights {
             true => Vec::new(),
             false => {
                 let _step = roles.step(Ticker::new("starting the runner services"));
@@ -787,10 +859,49 @@ impl Job<'_> {
         if !left.is_empty() {
             code = 1;
         }
-        let (restarted, listed) = self.reconnects(roles, &left).await;
+        let waiting = (self.running.runners.iter().any(|r| !left.contains(r))
+            || self.running.hub && self.pool.iter().any(|r| r.online))
+        .then(|| roles.step(Ticker::new("waiting for the runners to reconnect")));
+        let local_back = AtomicBool::new(false);
+        let ((restarted, listed), (others, unread)) = tokio::join!(
+            async {
+                let seen = self.reconnects(roles, &left).await;
+                local_back.store(true, Ordering::Relaxed);
+                seen
+            },
+            self.pool_again(roles, &local_back)
+        );
+        drop(waiting);
         let os = crate::os_service::Os::current();
+        let checking = roles.step(Ticker::new("checking the job hooks"));
+        let registrations = roles.unmanaged_runners(self.running.hub).await;
+        let copies = self
+            .finish_copies(
+                roles,
+                &installed,
+                &found,
+                registrations,
+                rights && why.is_some(),
+            )
+            .await;
+        let hooks = self.refresh_hooks(&installed, &copies.registrations);
+        drop(checking);
+        if left.is_empty() {
+            roles.say(&format!("upgraded to {}", self.new.text));
+        }
+        let partly = copies.partly(found.service);
+        if partly {
+            code = if code == 0 { 2 } else { code };
+        }
         let mut summary = Report::new();
         match left.is_empty() {
+            true if partly => summary.line(
+                Level::Warn,
+                format!(
+                    "this installation is upgraded to {}; {PARTLY}",
+                    self.new.text
+                ),
+            ),
             true => summary.line(
                 Level::Ok,
                 format!(
@@ -816,7 +927,7 @@ impl Job<'_> {
                 ),
             );
         }
-        for line in report_lines(self.pool, &restarted, self.new, protocol_changed) {
+        for line in report_lines(&others, &unread, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
         let secrets = match self.running.hub {
@@ -829,26 +940,8 @@ impl Job<'_> {
         if let Some((level, line)) = dashboard_line {
             summary.line(level, line);
         }
-        let checking = roles.step(Ticker::new("checking the job hooks"));
-        let hooks = super::upgrade_hooks::refresh(
-            os,
-            &installed,
-            &roles.unmanaged_runners(self.running.hub).await,
-            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
-            self.running.hub,
-        );
-        drop(checking);
-        for (level, line) in hooks {
+        for (level, line) in copies.lines.into_iter().chain(hooks) {
             summary.line(level, line);
-        }
-        for name in &started {
-            summary.line(
-                Level::Info,
-                format!(
-                    "runner {name}: OS service {} restarted",
-                    crate::os_service::runner_service::service_name(os, name)
-                ),
-            );
         }
         for name in &left {
             summary.line(
@@ -861,10 +954,56 @@ impl Job<'_> {
                 ),
             );
         }
-        for line in summary.lines(&Out::detect()) {
+        Ok(Ended::current(code, summary))
+    }
+
+    fn binaries(&self, installed: &Path, source: &Path) -> Binaries {
+        Binaries {
+            installed: installed.to_path_buf(),
+            source: source.to_path_buf(),
+            old: self.old.map(|v| v.text.clone()),
+            new: self.new.text.clone(),
+        }
+    }
+
+    /// Looks for the binaries of other installations the job hooks call and prints them.
+    async fn other_copies(&self, roles: &dyn Roles, installed: &Path) -> Found {
+        let looking = roles.step(Ticker::new("looking for other localrunner binaries"));
+        let binaries = self.binaries(installed, self.exe);
+        let found = roles.other_copies(&binaries, self.running.hub).await;
+        drop(looking);
+        for line in found.plan(&self.new.text, installed, self.no_elevate) {
             roles.say(&line);
         }
-        Ok(code)
+        found
+    }
+
+    async fn finish_copies(
+        &self,
+        roles: &dyn Roles,
+        installed: &Path,
+        found: &Found,
+        registrations: Registrations,
+        rights: bool,
+    ) -> Finished {
+        let binaries = Binaries {
+            old: None,
+            ..self.binaries(installed, installed)
+        };
+        let _step = rights.then(|| roles.step(Ticker::new("updating other localrunner binaries")));
+        roles
+            .finish_copies(&binaries, found, registrations, rights)
+            .await
+    }
+
+    fn refresh_hooks(&self, installed: &Path, found: &Registrations) -> Vec<(Level, String)> {
+        super::upgrade_hooks::refresh(
+            crate::os_service::Os::current(),
+            installed,
+            found,
+            &HookFlags::of_layout(self.layout, crate::paths::default_root().as_deref()),
+            self.running.hub,
+        )
     }
 
     fn check_settings(&self, roles: &dyn Roles) -> Settings {
@@ -933,8 +1072,18 @@ impl Job<'_> {
         Ok(now.rewrite)
     }
 
-    fn service_update_agreed(&self, roles: &dyn Roles, console: &mut Console<'_>) -> bool {
-        self.own_broker_service(roles) && roles.agree_service_update(self.yes, console)
+    fn service_update_due(&self, roles: &dyn Roles) -> bool {
+        self.own_broker_service(roles) && roles.broker_service_is_old()
+    }
+
+    /// The one question about administrator rights, covering every elevated step of this run.
+    fn rights_agreed(
+        &self,
+        roles: &dyn Roles,
+        steps: &[Need<'_>],
+        console: &mut Console<'_>,
+    ) -> bool {
+        !steps.is_empty() && roles.agree_rights(steps, self.yes, console)
     }
 
     fn own_broker_service(&self, roles: &dyn Roles) -> bool {
@@ -967,7 +1116,6 @@ impl Job<'_> {
         if names.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        let _step = roles.step(Ticker::new("waiting for the runners to reconnect"));
         if !self.running.hub {
             return self.ask_runners(roles, &names).await;
         }
@@ -1013,6 +1161,60 @@ impl Job<'_> {
             }
             tokio::time::sleep(RECONNECT_POLL).await;
         }
+    }
+
+    /// Reads the other runners of the pool again from the running hub, waiting up to
+    /// [`RECONNECT_WITHIN`] for those that were online before to be online again, and reading
+    /// once more after `local_back` says the wait for the runners of this installation is over.
+    /// A fresh row replaces the old one of the same runner. The second list holds the runners
+    /// that did not come back; the first is the pool without them.
+    async fn pool_again(
+        &self,
+        roles: &dyn Roles,
+        local_back: &AtomicBool,
+    ) -> (Vec<PoolRunner>, Vec<PoolRunner>) {
+        let mut pool = self.pool.to_vec();
+        if !self.running.hub {
+            return (pool, Vec::new());
+        }
+        let mut own = self.layout.runner_names();
+        own.extend(self.running.runners.iter().cloned());
+        let other = |r: &PoolRunner| !own.iter().any(|n| is_own(r, n));
+        let expected: Vec<PoolRunner> = pool
+            .iter()
+            .filter(|r| r.online && other(r))
+            .cloned()
+            .collect();
+        let mut awaited = expected.clone();
+        let until = tokio::time::Instant::now() + RECONNECT_WITHIN;
+        loop {
+            let last = local_back.load(Ordering::Relaxed);
+            let by = match last {
+                true => until.max(tokio::time::Instant::now() + LAST_READ_WITHIN),
+                false => until,
+            };
+            let Ok(fresh) = tokio::time::timeout_at(by, roles.pool_after_restart()).await else {
+                if last {
+                    break;
+                }
+                tokio::time::sleep(RECONNECT_POLL).await;
+                continue;
+            };
+            awaited.clone_from(&expected);
+            awaited.retain(|r| !fresh.iter().any(|f| f.online && same_runner(r, f)));
+            for row in fresh.into_iter().filter(|r| other(r)) {
+                match pool.iter_mut().find(|r| same_runner(r, &row)) {
+                    Some(old) => *old = row,
+                    None => pool.push(row),
+                }
+            }
+            if last && (awaited.is_empty() || tokio::time::Instant::now() >= until) {
+                break;
+            }
+            tokio::time::sleep(RECONNECT_POLL).await;
+        }
+        pool.retain(|r| !awaited.iter().any(|a| same_runner(a, r)));
+        (pool, awaited)
     }
 
     async fn ask_runners(
@@ -1197,6 +1399,22 @@ impl Job<'_> {
         }
         Ok(true)
     }
+}
+
+/// Said when a localrunner binary of this machine is, or may be, still on another version.
+pub const PARTLY: &str =
+    "other localrunner binaries of this machine are outdated or could not be checked, see below";
+
+fn elevated_steps(service: bool, runners: bool, copies: Option<&str>) -> Vec<Need<'_>> {
+    let mut steps = Vec::new();
+    if service {
+        steps.push(UPDATE_SERVICE);
+    }
+    if runners {
+        steps.push(RESTART_SERVICES);
+    }
+    steps.extend(copies.map(need));
+    steps
 }
 
 const WOULD_NOT_START: &str =

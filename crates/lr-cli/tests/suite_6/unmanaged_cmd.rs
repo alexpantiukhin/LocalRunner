@@ -60,6 +60,7 @@ async fn serve(listener: &IpcListener, reply: BrokerToHub) -> HubToBroker {
             heartbeat_s: HEARTBEAT_INTERVAL_S,
             broker_lost_kill_s: None,
             broker_version: None,
+            exclusive_dir: false,
         }),
     )
     .await;
@@ -1182,8 +1183,16 @@ fn the_command_that_writes_the_hooks_again_carries_every_setting() {
         max_wait: Some(Duration::from_secs(900)),
     };
     assert_eq!(
-        add_command(Os::Linux, "ci", "/opt/my runner", 7200, &flags),
-        "localrunner --state-dir '/srv/a state' --config-dir '/srv/config' unmanaged add ci --kind actions --dir '/opt/my runner' --ttl 7200s --max-wait 900s"
+        add_command(
+            Os::Linux,
+            Path::new("/opt/lr/localrunner"),
+            "ci",
+            "/opt/my runner",
+            7200,
+            &flags,
+            None
+        ),
+        "/opt/lr/localrunner --state-dir '/srv/a state' --config-dir '/srv/config' unmanaged add ci --kind actions --dir '/opt/my runner' --ttl 7200s --max-wait 900s"
     );
 }
 
@@ -1227,4 +1236,54 @@ fn a_script_that_no_version_writes_is_edited_and_its_wait_stays_in_the_command()
             }
         }
     }
+}
+
+#[tokio::test]
+async fn the_registrations_are_printed_from_the_database_for_upgrade() {
+    use clap::Parser;
+    use lr_abstractions::{BrokerStore, UnmanagedRow};
+    use lr_cli::commands::unmanaged_cmd::run_with;
+    use lr_cli::commands::upgrade_hooks::Registration;
+    use lr_cli::commands::{Cli, Command};
+    let dir = TempDir::new("registrations");
+    let layout = layout(&dir);
+    std::fs::create_dir_all(&layout.root).unwrap();
+    let store = lr_store::SqliteBrokerStore::open(&layout.root.join("broker.db")).unwrap();
+    let row = UnmanagedRow {
+        name: "gh".into(),
+        kind: "actions".into(),
+        dir: Some("/opt/runner".into()),
+        ttl_s: 60,
+        registered_at: lr_core::Timestamp(1),
+        last_hook_at: None,
+        last_hook: None,
+        label: None,
+    };
+    store.put_unmanaged(row).await.unwrap();
+    drop(store);
+    let cli = Cli::try_parse_from(["localrunner", "unmanaged", "registrations"]).unwrap();
+    let Command::Unmanaged { action } = cli.command else {
+        panic!("not unmanaged");
+    };
+    let out = run_with(
+        &layout,
+        &exe(),
+        Os::current(),
+        action,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let found: Vec<Registration> = serde_json::from_str(&out.stdout.join("")).unwrap();
+    assert_eq!(
+        found,
+        [Registration {
+            name: "gh".into(),
+            dir: "/opt/runner".into(),
+            ttl_s: 60,
+        }]
+    );
 }

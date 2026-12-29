@@ -321,7 +321,7 @@ fn consent_is_asked_ahead_of_the_step_only_when_the_rights_are_needed() {
             input: &mut input,
             out: &mut shown,
         };
-        let agreed = agree(&NEED, &session, Os::Windows, yes, &mut console);
+        let agreed = agree(&[NEED], &session, Os::Windows, yes, &mut console);
         (agreed, String::from_utf8(shown).unwrap())
     };
     let (agreed, shown) = said(plain(), true, false, "y\n");
@@ -355,4 +355,29 @@ fn consent_is_asked_ahead_of_the_step_only_when_the_rights_are_needed() {
         ..plain()
     };
     assert_eq!(said(elevated, true, false, ""), (true, String::new()));
+}
+
+#[test]
+fn one_question_covers_every_elevated_step() {
+    let restart = Need {
+        what: "runner restart-service",
+        why: "start the services again",
+    };
+    let mut input = Cursor::new(b"y\n".to_vec());
+    let mut shown = Vec::new();
+    let mut console = Console {
+        terminal: true,
+        input: &mut input,
+        out: &mut shown,
+    };
+    let agreed = agree(&[NEED, restart], &plain(), Os::Linux, false, &mut console);
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(agreed, "{shown}");
+    assert_eq!(shown.matches("[y/N]").count(), 1, "{shown}");
+    for line in [
+        "broker update-service needs administrator rights: replace the service binary",
+        "runner restart-service needs administrator rights: start the services again",
+    ] {
+        assert!(shown.contains(line), "{shown}");
+    }
 }

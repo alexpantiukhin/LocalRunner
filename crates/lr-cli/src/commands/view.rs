@@ -1192,7 +1192,7 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
         recent: recent.map(|r| r.filter(super::timefmt::now())),
         ..StatusFilter::default()
     };
-    let mut read = match read_source(layout, broker.as_deref()).await? {
+    let mut read = match read_source(layout, "status", broker.as_deref()).await? {
         ReadSource::Hub(client) => {
             status_of_hub(&client, broker.as_deref(), &filter, recent.is_some()).await?
         }

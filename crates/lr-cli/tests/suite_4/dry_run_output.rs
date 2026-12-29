@@ -19,6 +19,7 @@ fn requirements() -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        exclusive_dir: None,
         env: Default::default(),
     }
 }

@@ -601,6 +601,17 @@ pub enum ControlReply {
         /// it runs none and from older runners.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         running_job: Option<String>,
+        /// The profile of `running_job`; absent when the broker did not name it and from older
+        /// runners.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running_profile: Option<String>,
+        /// The client label of `running_job`; absent when the broker did not name it and from
+        /// older runners.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running_client_label: Option<String>,
+        /// When the runner took `running_job`, on its clock; absent from older runners.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running_since: Option<Timestamp>,
         /// The `localrunner` version of the runner, read by `upgrade` on a node without a
         /// hub; absent from older runners.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -76,6 +76,30 @@ fn status_without_a_hub_says_so_briefly() {
 }
 
 #[test]
+fn without_a_hub_a_machine_with_a_broker_names_the_local_read_and_the_start() {
+    let dir = std::env::temp_dir().join(format!("lr-cli-broker-no-hub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("broker.db"), "").unwrap();
+    std::fs::write(dir.join("hub.db"), "").unwrap();
+    for command in ["status", "runners"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_localrunner"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .arg(command)
+            .env_remove("GITHUB_ACTIONS")
+            .output()
+            .expect("the binary runs");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{command}: {err}");
+        let expected = format!(
+            "error: the hub is not running; read the broker of this machine: localrunner {command} --broker local; or start the hub: localrunner up"
+        );
+        assert!(err.contains(&expected), "{command}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_state_directory_note_goes_to_stderr_of_status_doctor_up_and_down_only() {
     let dir = std::env::temp_dir().join("lr-cli-no-state");
     for cmd in ["status", "doctor"] {
