@@ -109,6 +109,19 @@ async fn a_helper_lets_go_what_an_earlier_one_left_frozen_also_without_a_broker(
 }
 
 #[tokio::test]
+async fn a_helper_that_leaves_a_listener_frozen_ends_with_an_error() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.left_frozen("a", 11);
+    *m.table.refuse_resume.lock().unwrap() = true;
+    let mut h = Helper::start(&m, files(&m), None);
+    h.says("no broker").await;
+    let e = h.ends().await.unwrap_err();
+    assert!(e.contains("a (pid 11)"), "{e}");
+    assert_eq!(m.recorded(), [11], "the next helper tries again");
+}
+
+#[tokio::test]
 async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
     let m = Machine::new();
     let a = m.runner("a", 11);

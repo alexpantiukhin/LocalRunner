@@ -2792,6 +2792,33 @@ fn raising_a_definition_rewrites_the_file_and_reloads_it_only_when_it_changed() 
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_definition_that_was_not_reloaded_keeps_its_old_text_and_is_raised_again() {
+    let dir = std::env::temp_dir().join(format!("lr-nofile-again-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.service");
+    let old = "[Service]\nExecStart=x\n";
+    std::fs::write(&path, old).unwrap();
+    let (source, copied) = (dir.join("source"), dir.join("copied"));
+    let raise = Action::RaiseOpenFiles {
+        path: path.clone(),
+        reload: vec![Action::Copy {
+            from: source.clone(),
+            to: copied.clone(),
+        }],
+    };
+    let e = OsSystem.apply(&raise).unwrap_err();
+    assert!(e.contains("copied"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    std::fs::write(&source, "").unwrap();
+    OsSystem.apply(&raise).unwrap();
+    assert!(copied.is_file(), "it is reloaded");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("LimitNOFILE=4096"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[derive(Default)]
 struct Raises(std::sync::Mutex<Vec<(PathBuf, Vec<String>)>>);
 

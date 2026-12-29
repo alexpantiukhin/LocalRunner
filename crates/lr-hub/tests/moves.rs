@@ -611,6 +611,41 @@ async fn an_order_that_stays_names_why_no_other_broker_takes_it() {
 }
 
 #[tokio::test]
+async fn an_older_reason_is_dropped_when_the_broker_that_holds_the_order_does_not_answer() {
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker(
+        "far",
+        Zone::Remote,
+        Script::linux(Zone::Remote).would_wait("slot of vps2: needs 512 MB, 0 free"),
+    );
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan).would_wait("slot of ci: needs 512 MB, 0 free"),
+    );
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan, "order placed", || lan.orders().len() == 1).await;
+    rig.leap(16).await;
+    let (_, not_moved) = explain(&rig, &lan, &job).await;
+    assert!(not_moved.contains("far: would wait"), "{not_moved}");
+    lan.set(|s| s.answer_queries = false);
+    rig.leap(25).await;
+    let (text, not_moved) = explain(&rig, &lan, &job).await;
+    assert!(
+        not_moved.is_empty() && !text.contains("not moved"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn an_order_waiting_for_a_slot_at_one_broker_starts_at_the_free_one() {
     let mut rig = Rig::new();
     rig.join("far").await;

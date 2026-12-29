@@ -227,7 +227,7 @@ type Hook = Box<dyn FnMut(&mut Vec<Fake>) + Send>;
 pub(crate) struct Table {
     processes: Mutex<Vec<Fake>>,
     on_suspend: Mutex<Option<Hook>>,
-    refuse_resume: Mutex<bool>,
+    pub(crate) refuse_resume: Mutex<bool>,
     refuse_suspend: Mutex<bool>,
     unknown: Mutex<bool>,
     calls: Mutex<Vec<String>>,
