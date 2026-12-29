@@ -140,8 +140,8 @@ pub struct HubPolicy {
 
 impl Default for HubPolicy {
     fn default() -> HubPolicy {
-            profiles_dir: None,
         HubPolicy {
+            profiles_dir: None,
             brokers: BrokersPolicy {
                 order: Vec::new(),
                 stages: None,
