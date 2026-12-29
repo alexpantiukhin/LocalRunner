@@ -416,7 +416,7 @@ fn an_idle_listener_is_recorded_frozen_and_let_go_with_the_pause() {
         assert_eq!((known[0].pid, known[0].start), (11, start_of(11)));
     });
     let mut f = m.freezer();
-    assert_eq!(f.apply(&[a.clone()]), [frozen("a", 11)]);
+    assert_eq!(f.apply(std::slice::from_ref(&a)), [frozen("a", 11)]);
     assert_eq!(m.table.state_of(11), RunState::Suspended);
     assert_eq!(m.table.state_of(12), RunState::Running);
     assert_eq!(m.table.calls(), ["suspend 11"]);
@@ -496,7 +496,7 @@ fn a_new_listener_is_frozen_too_and_one_that_ended_is_forgotten() {
     let m = Machine::new();
     let a = m.runner("a", 11);
     let mut f = m.freezer();
-    f.apply(&[a.clone()]);
+    f.apply(std::slice::from_ref(&a));
     m.table.end(11);
     m.table
         .add(15, program(&m.runner_dir("a"), "bin.2.340.0", LISTENER));
@@ -509,7 +509,7 @@ fn a_frozen_listener_whose_worker_runs_is_let_go() {
     let m = Machine::new();
     let a = m.runner("a", 11);
     let mut f = m.freezer();
-    f.apply(&[a.clone()]);
+    f.apply(std::slice::from_ref(&a));
     m.table.add(21, program(&m.runner_dir("a"), "bin", WORKER));
     assert_eq!(resumed(&f.apply(&[a])), [11]);
 }
@@ -581,7 +581,10 @@ fn an_unreadable_record_keeps_the_freezer_from_freezing() {
     std::fs::write(&record, "{").unwrap();
     let (mut f, events) = m.start();
     assert!(matches!(events[..], [Event::Record(_)]));
-    assert!(matches!(f.apply(&[a.clone()])[..], [Event::Record(_)]));
+    assert!(matches!(
+        f.apply(std::slice::from_ref(&a))[..],
+        [Event::Record(_)]
+    ));
     assert_eq!(m.table.calls(), Vec::<String>::new());
     std::fs::remove_file(&record).unwrap();
     assert_eq!(f.apply(&[a]), [frozen("a", 11)]);
