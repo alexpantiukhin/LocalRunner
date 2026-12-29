@@ -390,7 +390,13 @@ fn raise_open_files(system: &dyn System, path: &Path, reload: &[Action]) -> Resu
         return Ok(());
     };
     std::fs::write(path, raised).map_err(|e| io(path, e))?;
-    apply_all(system, reload)
+    apply_all(system, reload).map_err(|e| match std::fs::write(path, text) {
+        Ok(()) => e,
+        Err(kept) => format!(
+            "{e}; its old definition was not put back: {}",
+            io(path, kept)
+        ),
+    })
 }
 
 fn replace_binary(from: &Path, to: &Path) -> Result<(), String> {
