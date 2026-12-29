@@ -1845,9 +1845,16 @@ async fn the_joined_runners_the_new_broker_may_refuse_are_named_before_anything_
     let o = run(same).await;
     assert!(o.said.join("\n").contains("mac1, vps-2"), "{:?}", o.said);
 
+    let mut before = joined();
+    before.old = Some("0.40.0 (protocol 1.0)");
+    before.new = "0.41.0 (protocol 1.0)";
+    before.dry_run = true;
+    let o = run(before).await;
+    assert!(o.said.join("\n").contains("mac1, vps-2"), "{:?}", o.said);
+
     let mut newer = joined();
-    newer.old = Some("0.40.0 (protocol 1.0)");
-    newer.new = "0.41.0 (protocol 1.0)";
+    newer.old = Some("0.41.0 (protocol 1.0)");
+    newer.new = "0.42.0 (protocol 1.0)";
     newer.dry_run = true;
     let o = run(newer).await;
     assert!(!o.said.join("\n").contains("mac1"), "{:?}", o.said);

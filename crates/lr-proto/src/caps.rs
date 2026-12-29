@@ -242,9 +242,9 @@ pub fn reports_names(version: &str) -> bool {
     at_least(version, (0, 18))
 }
 
-/// Whether a broker of `version` refuses the runners of other machines: brokers from 0.40.0 do.
+/// Whether a broker of `version` refuses the runners of other machines: brokers from 0.41.0 do.
 pub fn serves_own_machine_only(version: &str) -> bool {
-    at_least(version, (0, 40))
+    at_least(version, (0, 41))
 }
 
 fn at_least(version: &str, wanted: (u32, u32)) -> bool {
