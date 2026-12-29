@@ -4231,7 +4231,7 @@ fn the_cancel_button_leaves_the_value_and_the_cell_can_be_edited_again() {
         r#"
   await open("build");
   cells()[3].fire("click");
-  out.buttons = cells()[3].children.slice(1).map(function (b) { return [b.textContent, b.title]; });
+  out.buttons = cells()[3].children.slice(1).map(function (b) { return [b.textContent, b.getAttribute("title")]; });
   cells()[3].children[2].fire("click"); await tick();
   out.after = cells()[3].text();
   cells()[3].fire("click");
