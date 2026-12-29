@@ -262,7 +262,7 @@ pub fn service_version(path: &Path) -> Option<String> {
     );
     #[cfg(not(unix))]
     let (root, account) = (false, None);
-    service_version_as(path, root, account, &version_run_as)
+    service_version_as(path, root, account, version_run_as)
 }
 
 /// [`service_version`] in a process of `root` or not, where the service account has the user and
@@ -272,7 +272,7 @@ pub fn service_version_as(
     path: &Path,
     root: bool,
     account: Option<(u32, u32)>,
-    run: &dyn Fn(&Path, Option<(u32, u32)>) -> Option<String>,
+    run: impl Fn(&Path, Option<(u32, u32)>) -> Option<String>,
 ) -> Option<String> {
     match (root, account) {
         (false, _) => run(path, None),
