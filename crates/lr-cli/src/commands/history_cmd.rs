@@ -565,8 +565,7 @@ async fn found(client: &IpcClient, f: &HistoryFilters, now: Timestamp) -> Result
     {
         let answered = jobs.len();
         jobs.retain(|s| {
-            (!rejected_only || is_rejected(s))
-                && overlaps(s, filter.ran_since, filter.ran_until)
+            (!rejected_only || is_rejected(s)) && overlaps(s, filter.ran_since, filter.ran_until)
         });
         let kept = jobs.len() as u64;
         let dropped = jobs.len() < answered;
