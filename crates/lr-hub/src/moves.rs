@@ -148,7 +148,12 @@ impl Engine {
                 }
                 false
             }
-            MoveLook::Unknown => false,
+            MoveLook::Unknown => {
+                if current {
+                    self.s.ledger().not_moved(job, None);
+                }
+                false
+            }
         };
         if asked {
             let job = job.clone();
