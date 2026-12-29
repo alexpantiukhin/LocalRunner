@@ -88,6 +88,25 @@ pub fn needs_rows(n: &JobNeeds) -> Vec<CardRow> {
     }
     let programs: Vec<&str> = r.programs.iter().map(|p| p.name.as_str()).collect();
     push(&mut rows, "programs", programs.join(", "));
+    for (when, own) in r
+        .variant_programs
+        .iter()
+        .filter_map(|v| Some((filter_text(&v.when), v.programs.as_ref()?)))
+    {
+        let on = if when.is_empty() { "any runner" } else { &when };
+        let names: Vec<&str> = own.iter().map(|p| p.name.as_str()).collect();
+        let names = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        let labelled = rows.iter().any(|row| row.label == "programs");
+        rows.push(CardRow::new(
+            if labelled { "" } else { "programs" },
+            format!("on {on}: {names}"),
+            CardTone::Plain,
+        ));
+    }
     push(&mut rows, "tags", listed(&r.tags));
     push(&mut rows, "exclusive", listed(&r.exclusive));
     push(

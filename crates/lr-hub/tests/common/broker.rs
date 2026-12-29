@@ -39,6 +39,7 @@ pub struct Script {
     pub leftover: Option<Leftover>,
     pub capacity: Option<usize>,
     pub exclusive_dir: bool,
+    pub variant_programs: bool,
     pub wait: Option<String>,
 }
 
@@ -97,6 +98,7 @@ impl Script {
             leftover: None,
             capacity: None,
             exclusive_dir: true,
+            variant_programs: true,
             wait: None,
         }
     }
@@ -120,6 +122,7 @@ impl Script {
             leftover: None,
             capacity: None,
             exclusive_dir: true,
+            variant_programs: true,
             wait: None,
         }
     }
@@ -127,6 +130,12 @@ impl Script {
     /// A broker of an earlier version: it does not say that it knows `exclusive_dir`.
     pub fn without_exclusive_dir(mut self) -> Script {
         self.exclusive_dir = false;
+        self
+    }
+
+    /// A broker of an earlier version: it does not know the programs of a profile variant.
+    pub fn without_variant_programs(mut self) -> Script {
+        self.variant_programs = false;
         self
     }
 
@@ -271,6 +280,7 @@ impl FakeBroker {
                 broker_lost_kill_s: Some(180),
                 broker_version: None,
                 exclusive_dir: script.exclusive_dir,
+                variant_programs: script.variant_programs,
             }),
         )
         .await;

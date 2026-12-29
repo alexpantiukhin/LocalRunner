@@ -64,7 +64,7 @@ fn check(
     let mut caps = runner.caps.clone();
     caps.zone = zone;
     let mut reasons: Vec<MismatchReason> = kind_mismatch(slot, runner).into_iter().collect();
-    if let Err(m) = satisfies(&caps, req) {
+    if let Err(m) = satisfies(&caps, req, &runner.name) {
         reasons.extend(m.reasons);
     }
     if reasons.is_empty() {

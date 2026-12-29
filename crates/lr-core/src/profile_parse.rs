@@ -86,6 +86,7 @@ struct RawWhen {
 #[serde(deny_unknown_fields)]
 struct RawProfileVariant {
     when: Option<RawWhen>,
+    programs: Option<Vec<RawProgram>>,
     command: Option<String>,
     steps: Option<Vec<RawStep>>,
 }
@@ -376,7 +377,7 @@ fn check_zone_variant_keys(name: &str, profile: &toml::Value) -> Result<(), Prof
     Ok(())
 }
 
-/// A variant takes `when`, `command` or `steps`, and `when` takes `zone`, `os`, `tags`,
+/// A variant takes `when`, `programs`, `command` or `steps`, and `when` takes `zone`, `os`, `tags`,
 /// `programs` and `runner`: names the other key.
 fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileError> {
     let Some(variants) = profile.get("variant").and_then(toml::Value::as_table) else {
@@ -389,12 +390,12 @@ fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileEr
         let field = format!("variant.{variant}");
         if let Some(key) = table
             .keys()
-            .find(|k| !matches!(k.as_str(), "when" | "command" | "steps"))
+            .find(|k| !matches!(k.as_str(), "when" | "programs" | "command" | "steps"))
         {
             return Err(ProfileError::invalid(
                 name,
                 &field,
-                format!("unknown key `{key}` (a variant takes `when`, `command` or `steps`)"),
+                format!("unknown key `{key}` (a variant takes `when`, `programs`, `command` or `steps`)"),
             ));
         }
         let Some(when) = table.get("when").and_then(toml::Value::as_table) else {
@@ -443,6 +444,10 @@ fn build_profile_variants(
             )?,
             runners: w.runner.unwrap_or_default(),
         };
+        let programs = v
+            .programs
+            .map(|list| build_programs(profile, &format!("{field}.programs"), list))
+            .transpose()?;
         let (steps, from_command) = match (v.command, v.steps) {
             (Some(_), Some(_)) => {
                 return Err(ProfileError::invalid(
@@ -470,6 +475,7 @@ fn build_profile_variants(
         out.push(ProfileVariant {
             name: key,
             when,
+            programs,
             steps,
             from_command,
         });
@@ -614,7 +620,7 @@ fn build(
         mem_mb: needs.mem_mb,
         cpu: needs.cpu,
         disk_mb: needs.disk_mb,
-        programs: build_programs(&name, needs.programs.unwrap_or_default())?,
+        programs: build_programs(&name, "programs", needs.programs.unwrap_or_default())?,
         tags: needs.tags.unwrap_or_default(),
         exclusive: needs.exclusive.unwrap_or_default(),
         exclusive_dir: needs.exclusive_dir.unwrap_or_default(),
@@ -737,11 +743,15 @@ fn program_names(
     Ok(names)
 }
 
-fn build_programs(profile: &str, raw: Vec<RawProgram>) -> Result<Vec<Program>, ProfileError> {
+fn build_programs(
+    profile: &str,
+    field: &str,
+    raw: Vec<RawProgram>,
+) -> Result<Vec<Program>, ProfileError> {
     let programs: Vec<Program> = raw.into_iter().map(program).collect();
     program_names(
         profile,
-        "programs",
+        field,
         programs.iter().map(|p| p.name.clone()).collect(),
     )?;
     Ok(programs)

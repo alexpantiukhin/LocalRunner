@@ -320,6 +320,32 @@ command = \"sh run.sh\"
 }
 
 #[test]
+fn the_own_programs_of_a_variant_are_shown() {
+    let text = "[profile.t]
+zones = [\"local\"]
+timeout_s = 60
+programs = [\"python\"]
+command = \"python x.py\"
+[profile.t.variant.mac]
+when = { os = [\"macos\"] }
+programs = [\"python3@3.12\"]
+command = \"python3 x.py\"
+[profile.t.variant.win]
+when = { os = [\"windows\"] }
+command = \"py x.py\"
+";
+    let l = lines(text);
+    let line = "  variant mac (os macos), programs instead of the profile's: python3@3.12";
+    assert!(l.contains(&line.to_string()), "{l:?}");
+    let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
+    assert_eq!(
+        v["variants"][0]["programs"],
+        serde_json::json!(["python3@3.12"])
+    );
+    assert!(v["variants"][1]["programs"].is_null());
+}
+
+#[test]
 fn a_profile_that_leaves_values_to_the_run_says_which_flags_and_names_the_bound() {
     let text = "[profile.all]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"cargo test\"\ntimeout_s = 900\nmem_mb = 4096\ncpu = 2\n[profile.one]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"cargo test {t}\"\nfull = \"all\"\n[profile.one.args.t]\n[profile.lone]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"cargo test\"\ntimeout_s = 60\n";
     let list: Vec<_> = parse_profiles(text)

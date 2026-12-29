@@ -119,6 +119,10 @@ pub struct OrderVariant {
     pub name: String,
     /// Which runners take its steps.
     pub when: lr_core::VariantWhen,
+    /// Its own programs, for display: the requirements of the order decide. Absent when the
+    /// variant keeps the ones of the profile and from older senders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programs: Option<Vec<lr_core::Program>>,
     /// Its steps.
     pub steps: Vec<StepSpec>,
 }

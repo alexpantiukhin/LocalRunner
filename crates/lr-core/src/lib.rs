@@ -68,7 +68,7 @@ pub use queue::{
     RunningJob, ServeLog, SLOT_PREFIX,
 };
 pub use ranking::Ranked;
-pub use requirements::{cache_env_var, MachineRef, Requirements};
+pub use requirements::{cache_env_var, MachineRef, Requirements, VariantPrograms};
 pub use routing::{check_runners, sort_by_preference, sort_by_stages, suitable, suitable_for};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 pub use source_github::identity_from_github;

@@ -166,6 +166,7 @@ impl Engine {
                 name: n.clone(),
                 zone: broker_zone(n, l.zone),
                 out: l.out.clone(),
+                variant_programs: l.variant_programs,
             })
             .collect();
         Choice {

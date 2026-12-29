@@ -134,6 +134,10 @@ pub struct Welcome {
     /// broker, which ignores the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclusive_dir: bool,
+    /// Whether the broker judges a runner by the programs of the profile variant it matches
+    /// (`Requirements.variant_programs`); absent from an older broker, which ignores the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub variant_programs: bool,
 }
 
 /// Broker's answer to [`Join`]: the code is redeemed and the key registered. It is the only

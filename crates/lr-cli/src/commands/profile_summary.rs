@@ -34,6 +34,9 @@ pub struct VariantSummary {
     pub name: String,
     /// The filter as `key a, b; key c`, empty for a variant that matches every runner.
     pub when: String,
+    /// The programs its runners must have instead of the ones of the profile; `None` when it
+    /// keeps those.
+    pub programs: Option<Vec<String>>,
     /// The single command of the variant.
     pub command: Option<String>,
     /// The steps of the variant; empty when it has a single command.
@@ -368,6 +371,10 @@ pub fn summarize(p: &Profile) -> ProfileSummary {
             .map(|v| VariantSummary {
                 name: v.name.clone(),
                 when: when_text(&v.when),
+                programs: v
+                    .programs
+                    .as_ref()
+                    .map(|list| list.iter().map(|x| x.name.clone()).collect()),
                 command: v
                     .from_command
                     .then(|| v.steps.first().map(|s| s.command.clone()))
@@ -513,6 +520,17 @@ pub fn summary_lines_for(list: &[ProfileSummary], commands: bool) -> Vec<String>
                 };
                 if let Some(c) = &v.command {
                     out.push(format!("  variant {}{filter}: {c}", v.name));
+                }
+                if let Some(own) = &v.programs {
+                    let names = if own.is_empty() {
+                        "none".to_string()
+                    } else {
+                        own.join(", ")
+                    };
+                    out.push(format!(
+                        "  variant {}{filter}, programs instead of the profile's: {names}",
+                        v.name
+                    ));
                 }
                 for s in &v.steps {
                     out.push(format!(

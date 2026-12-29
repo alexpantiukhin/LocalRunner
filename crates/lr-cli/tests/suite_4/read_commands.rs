@@ -2422,6 +2422,7 @@ fn requirements() -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        variant_programs: Vec::new(),
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),

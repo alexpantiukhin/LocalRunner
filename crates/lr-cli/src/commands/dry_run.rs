@@ -1,10 +1,11 @@
 //! `submit --dry-run`: what the hub found out about an order it did not place.
 
 use crate::needs_rows::masked_value;
-use lr_core::Requirements;
+use lr_core::{Program, Requirements};
 use lr_obs::Redactor;
 use lr_proto::{DryRunRunner, DryRunVerdict, OrderSpec};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 /// The exit code of a dry run: 0 when the order would be taken or would wait for a broker, 1
 /// when intake would refuse it.
@@ -52,6 +53,14 @@ pub fn claims_line(r: &Requirements) -> String {
     )
 }
 
+fn own_programs(spec: &OrderSpec) -> BTreeMap<String, Vec<String>> {
+    let names = |own: &[Program]| own.iter().map(|p| p.name.clone()).collect();
+    spec.variants
+        .iter()
+        .filter_map(|v| Some((v.name.clone(), names(v.programs.as_deref()?))))
+        .collect()
+}
+
 /// `spec` as it may be printed: the values of arguments under a sensitive name hidden, also
 /// where a command repeats them.
 pub fn masked(spec: &OrderSpec, redactor: &Redactor) -> OrderSpec {
@@ -95,6 +104,9 @@ pub fn lines(
         ));
     }
     out.push(claims_line(&spec.requirements));
+    for (name, own) in own_programs(spec) {
+        out.push(format!("  variant {name}: programs {}", list(own)));
+    }
     out.push("runners:".to_string());
     if runners.is_empty() {
         out.push("  none: no broker is connected".to_string());
@@ -135,6 +147,8 @@ pub fn document(
             "disk_mb": spec.requirements.disk_mb,
             "timeout_s": spec.requirements.timeout_s,
             "platform": spec.requirements.platform,
+            "programs": spec.requirements.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            "variant_programs": own_programs(spec),
             "tags": spec.requirements.tags,
             "secrets": spec.requirements.secrets,
         },

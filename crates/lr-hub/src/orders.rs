@@ -294,6 +294,7 @@ fn shape(
         .map(|v| lr_proto::OrderVariant {
             name: v.name.clone(),
             when: v.when.clone(),
+            programs: v.programs.clone(),
             steps: v.steps.clone(),
         })
         .collect();

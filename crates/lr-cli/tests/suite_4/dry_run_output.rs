@@ -19,6 +19,7 @@ fn requirements() -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        variant_programs: Vec::new(),
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
@@ -158,4 +159,31 @@ fn the_claims_line_shows_the_program_requirement_as_written() {
         check: None,
     }];
     assert!(claims_line(&r).contains("programs tool@0.6;"));
+}
+
+#[test]
+fn a_dry_run_names_the_own_programs_of_a_variant() {
+    let mut spec = spec();
+    spec.variants = vec![lr_proto::OrderVariant {
+        name: "mac".into(),
+        when: Default::default(),
+        programs: Some(vec![lr_core::Program {
+            name: "python3".into(),
+            check: None,
+        }]),
+        steps: spec.steps.clone(),
+    }];
+    let verdict = DryRunVerdict::Accepted {
+        broker: "local".into(),
+    };
+    let text = lines(&spec, &verdict, &[], &[], &Redactor::new(&[]));
+    assert!(
+        text.contains(&"  variant mac: programs python3".to_string()),
+        "{text:?}"
+    );
+    let v = document(&spec, &verdict, &[], &[]);
+    assert_eq!(
+        v["claims"]["variant_programs"],
+        serde_json::json!({ "mac": ["python3"] })
+    );
 }

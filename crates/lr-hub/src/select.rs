@@ -67,7 +67,7 @@ pub fn suitable(runners: &[RunnerCaps], req: &Requirements) -> Result<usize, Str
             why.push(format!("{}: not connected", r.name));
             continue;
         }
-        match satisfies(&r.clone().into_capabilities(), req) {
+        match satisfies(&r.clone().into_capabilities(), req, &r.name) {
             Ok(()) => count += 1,
             Err(m) => why.push(format!("{}: {m}", r.name)),
         }
@@ -87,7 +87,7 @@ pub fn suitable(runners: &[RunnerCaps], req: &Requirements) -> Result<usize, Str
 pub fn fits_when_back(runners: &[RunnerCaps], req: &Requirements) -> bool {
     runners
         .iter()
-        .any(|r| match satisfies(&r.clone().into_capabilities(), req) {
+        .any(|r| match satisfies(&r.clone().into_capabilities(), req, &r.name) {
             Ok(()) => !r.online,
             Err(m) => m.awaits_secrets(),
         })
@@ -151,6 +151,17 @@ pub(crate) struct Candidate {
     pub(crate) name: String,
     pub(crate) zone: Zone,
     pub(crate) out: Option<mpsc::Sender<Frame>>,
+    /// Whether the broker knows the programs of a profile variant.
+    pub(crate) variant_programs: bool,
+}
+
+fn too_old_for_variants(broker: &str) -> Answer {
+    Answer::Refused(
+        ReasonCode::Rejected(RejectReason::NoMatchingRunner),
+        format!(
+            "broker {broker} is older than the key `programs` of a profile variant and would judge its runners by the programs of the profile; upgrade localrunner on its machine"
+        ),
+    )
 }
 
 /// What a look for another broker for a waiting order found.
@@ -258,6 +269,10 @@ impl Choice {
                 out.insert(b.name.clone(), Answer::Unavailable);
                 continue;
             };
+            if !self.req.variant_programs.is_empty() && !b.variant_programs {
+                out.insert(b.name.clone(), too_old_for_variants(&b.name));
+                continue;
+            }
             let req = s.next_req();
             let (question, rx) = s.pending.ask(req, &b.name);
             let sent = Frame::json(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
@@ -530,7 +545,7 @@ impl Choice {
                     for r in runners {
                         let (fits, note) = match (
                             r.online,
-                            satisfies(&r.clone().into_capabilities(), &self.req),
+                            satisfies(&r.clone().into_capabilities(), &self.req, &r.name),
                         ) {
                             (false, _) => (false, "not connected".to_string()),
                             (true, Ok(())) => (true, "fits".to_string()),

@@ -38,6 +38,7 @@ fn needs() -> JobNeeds {
                 }],
             )]),
             env: Default::default(),
+            variant_programs: Vec::new(),
             exclusive_dir: Some("/work/repo".into()),
             hub_values: Vec::new(),
         },
@@ -147,4 +148,32 @@ fn a_program_requirement_is_shown_as_written() {
         check: None,
     }];
     assert_eq!(row(&needs_rows(&n), "programs").value, "tool>=1.2");
+}
+
+#[test]
+fn the_own_programs_of_a_variant_follow_the_programs_of_the_profile() {
+    let mut n = needs();
+    n.requirements.variant_programs = vec![lr_core::VariantPrograms {
+        when: VariantWhen {
+            os: vec!["macos".into()],
+            ..VariantWhen::default()
+        },
+        programs: Some(vec![Program {
+            name: "python3".into(),
+            check: None,
+        }]),
+    }];
+    let shown = |n: &JobNeeds| {
+        let rows = needs_rows(n);
+        let i = rows.iter().position(|r| r.label == "programs").unwrap();
+        (rows[i].value.clone(), rows[i + 1].clone())
+    };
+    let (own, next) = shown(&n);
+    assert_eq!(own, "cargo, git, android-emulator");
+    assert_eq!(
+        (next.label.as_str(), next.value.as_str()),
+        ("", "on platform macos: python3")
+    );
+    n.requirements.programs.clear();
+    assert_eq!(shown(&n).0, "on platform macos: python3");
 }

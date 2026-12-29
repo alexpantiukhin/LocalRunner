@@ -624,6 +624,20 @@ fn variants_parse_with_their_filters_and_steps() {
 }
 
 #[test]
+fn variants_parse_their_programs() {
+    let text = "[profile.t]\nzones = [\"local\"]\ntimeout_s = 60\nprograms = [\"git\"]\ncommand = \"a\"\n[profile.t.variant.mac]\nwhen = { os = [\"macos\"] }\nprograms = [\"python3\", { name = \"tool@0.6\", check = \"tool -V\" }]\ncommand = \"b\"\n[profile.t.variant.win]\nwhen = { os = [\"windows\"] }\ncommand = \"c\"\n";
+    let p = &parse_profiles(text).unwrap()[0];
+    let of = |i: usize| {
+        let programs = p.variants[i].programs.as_ref()?;
+        Some(programs.iter().map(|x| x.name.as_str()).collect::<Vec<_>>())
+    };
+    assert_eq!(of(0), Some(vec!["python3", "tool@0.6"]));
+    assert_eq!(of(1), None);
+    let (_, field) = invalid(&text.replace("tool@0.6", "tool@x"));
+    assert_eq!(field, "variant.mac.programs");
+}
+
+#[test]
 fn a_variant_matches_when_every_key_has_one_of_its_values() {
     let p = &parse_profiles(VARIANTS).unwrap()[0];
     let w = &p.variants[0].when;

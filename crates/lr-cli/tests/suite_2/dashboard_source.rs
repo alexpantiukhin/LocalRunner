@@ -1444,6 +1444,7 @@ pub fn needs_of_a_job() -> lr_proto::JobNeeds {
             zones: None,
             commands: Default::default(),
             variant_gate: Default::default(),
+            variant_programs: Vec::new(),
             exclusive_dir: None,
             env: Default::default(),
             hub_values: Vec::new(),
