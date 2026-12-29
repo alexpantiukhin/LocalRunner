@@ -4302,3 +4302,17 @@ fn cancelling_keeps_the_other_cells_so_a_click_on_them_is_not_lost() {
     assert_eq!(out["kept"], true, "{out}");
     assert_eq!(out["next"], "INPUT");
 }
+
+#[test]
+fn a_click_on_a_focused_value_opens_the_input_and_keeps_it() {
+    let out = profiles(
+        "a_click_on_a_focused_value_opens_the_input_and_keeps_it",
+        r#"
+  await open("build");
+  cells()[3].children[0].focus();
+  cells()[3].fire("click");
+  out.tag = cells()[3].children[0].tagName;
+"#,
+    );
+    assert_eq!(out["tag"], "INPUT", "{out}");
+}

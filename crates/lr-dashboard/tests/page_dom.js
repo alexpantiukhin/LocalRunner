@@ -18,7 +18,8 @@ El.prototype.appendChild = function (c) { this.children.push(c); return c; };
 El.prototype.contains = function (n) { return n === this || this.children.some(function (c) { return c.contains ? c.contains(n) : false; }); };
 El.prototype.replaceChildren = function () {
   var active = document.activeElement;
-  if (active && this.children.some(function (c) { return c.contains && c.contains(active); })) document.activeElement = document.body;
+  var lost = active && this.children.some(function (c) { return c.contains && c.contains(active); });
+  if (lost) { document.activeElement = document.body; this.fire("focusout", { relatedTarget: null }); }
   this.children = Array.prototype.slice.call(arguments);
 };
 El.prototype.focus = function () { document.activeElement = this; };
