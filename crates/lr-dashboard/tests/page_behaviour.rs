@@ -1717,7 +1717,9 @@ fn there_are_no_runners_or_brokers_tabs_and_g_r_does_nothing() {
     ] {
         assert!(!html.contains(gone), "{gone} in page.html");
     }
-    assert!(html.contains("<dt>g q | h | s | n</dt><dd>queue, history, stats, nodes</dd>"));
+    assert!(html.contains(
+        "<dt>g q | h | s | p | n</dt><dd>queue, history, stats, profiles (live page), nodes</dd>"
+    ));
     assert!(!PAGE.contains("function renderRunners(") && !PAGE.contains("function renderBrokers("));
     let scenario = r##"
   var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
