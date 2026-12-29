@@ -417,6 +417,11 @@ pub fn exit_with_service(upgraded: i32, updated: i32, service_old: bool) -> i32 
     updated
 }
 
+/// Whether `upgrade` refuses the shell it runs in.
+pub fn refuses_elevated(elevated: bool, allow_elevated: bool, _dry_run: bool) -> bool {
+    elevated && !allow_elevated
+}
+
 /// `upgrade` as the command line runs it: refused as root or administrator unless
 /// `allow_elevated`.
 pub async fn upgrade(
@@ -436,7 +441,7 @@ pub async fn upgrade(
         wait_timeout,
         ..
     } = args.clone();
-    if crate::host::is_elevated() && !allow_elevated {
+    if refuses_elevated(crate::host::is_elevated(), allow_elevated, dry_run) {
         return Err("upgrade refuses to run as root or administrator; add --allow-elevated".into());
     }
     let dir = match dir {
@@ -507,6 +512,7 @@ pub async fn upgrade(
         yes,
         cancel,
         dry_run,
+        elevated: false,
         wait_timeout,
         no_elevate,
     };
@@ -575,6 +581,8 @@ pub struct Job<'a> {
     pub cancel: bool,
     /// Print the plan and change nothing.
     pub dry_run: bool,
+    /// A root or administrator shell without `--allow-elevated`: only a dry run gets this far.
+    pub elevated: bool,
     /// With running jobs: stop waiting after this long; nothing is replaced then.
     pub wait_timeout: Option<Duration>,
     /// `--no-elevate`: a step that needs administrator rights is left to the user.

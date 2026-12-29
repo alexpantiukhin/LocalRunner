@@ -144,6 +144,7 @@ struct Case {
     yes: bool,
     cancel: bool,
     dry_run: bool,
+    elevated: bool,
     terminal: bool,
     typed: &'static str,
     answers: usize,
@@ -359,6 +360,7 @@ async fn run(case: Case) -> Outcome {
         yes: case.yes,
         cancel: case.cancel,
         dry_run: case.dry_run,
+        elevated: case.elevated,
         wait_timeout: case.wait_timeout,
         no_elevate: case.no_elevate,
     };
@@ -455,6 +457,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         yes: true,
         cancel: false,
         dry_run: false,
+        elevated: false,
         terminal: false,
         typed: "",
         answers: 0,
@@ -589,6 +592,35 @@ async fn dry_run_prints_the_copy_and_touches_nothing() {
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert!(o.copies.is_empty() && o.told.is_empty() && o.started.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_elevated_dry_run_prints_the_plan_and_names_allow_elevated() {
+    for new in ["0.1.1 (protocol 1.0)", "0.1.0 (protocol 1.0)"] {
+        let mut c = case("0.1.0 (protocol 1.0)", new);
+        c.dry_run = true;
+        c.elevated = true;
+        c.yes = false;
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(0));
+        assert!(o.copies.is_empty() && o.told.is_empty() && o.started.is_empty());
+        assert!(
+            o.said
+                .iter()
+                .any(|l| l == "the real run needs --allow-elevated"),
+            "{new}: {:?}",
+            o.said
+        );
+    }
+}
+
+#[test]
+fn an_elevated_shell_is_refused_for_the_real_run_only() {
+    use lr_cli::commands::upgrade_cmd::refuses_elevated;
+    assert!(refuses_elevated(true, false, false));
+    assert!(!refuses_elevated(true, false, true));
+    assert!(!refuses_elevated(true, true, false));
+    assert!(!refuses_elevated(false, false, false));
 }
 
 #[tokio::test(start_paused = true)]
