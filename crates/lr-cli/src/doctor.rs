@@ -162,7 +162,7 @@ fn service_binary_check(layout: &Layout) -> Option<Check> {
         "broker service binary",
         Status::Warn,
         format!(
-            "{found}: a user other than root can replace the program the broker service runs; `sudo localrunner broker update-service` repairs the binary and its directory, for a directory above them run `sudo chown root` and `sudo chmod go-w` on it"
+            "{found}: a user other than root can replace the program the broker service runs; `sudo localrunner broker update-service` repairs the binary and its directory, for any other path named here run `sudo chown root` and `sudo chmod go-w` on it"
         ),
     ))
 }

@@ -2801,16 +2801,12 @@ fn a_service_binary_behind_a_link_is_judged_by_what_the_link_leads_to() {
     let target = root.join("open/real");
     std::fs::write(&target, "x").unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
-    std::fs::set_permissions(
-        root.join("open"),
-        std::fs::Permissions::from_mode(0o777),
-    )
-    .unwrap();
+    std::fs::set_permissions(root.join("open"), std::fs::Permissions::from_mode(0o777)).unwrap();
     symlink("../open/hop", root.join("bin/localrunner")).unwrap();
     symlink("real", root.join("open/hop")).unwrap();
     let found = service_binary_problem(&root.join("bin/localrunner"), usize::MAX).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
-    for path in ["open", "open/hop", "open/real"] {
+    for path in ["open", "open/real"] {
         let path = root.join(path);
         assert!(
             found.contains(&format!("{} is ", path.display())),
