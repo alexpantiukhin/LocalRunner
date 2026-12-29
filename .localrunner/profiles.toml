@@ -301,7 +301,7 @@ steps = [
 
 [profile.rust-fmt.variant.fetch-windows]
 when = { zone = ["lan", "remote"], os = ["windows"] }
-command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo fmt --check'
+command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/fmt_check.py'
 
 [profile.rust-clippy.variant.fetch-windows]
 when = { zone = ["lan", "remote"], os = ["windows"] }
@@ -338,7 +338,7 @@ command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiu
 [profile.rust-gate.variant.fetch-windows]
 when = { zone = ["lan", "remote"], os = ["windows"] }
 steps = [
-  { name = "fmt", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo fmt --check', timeout_s = 300 },
+  { name = "fmt", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/fmt_check.py', timeout_s = 300 },
   { name = "clippy", command = 'set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },
   { name = "test", command = 'set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast', timeout_s = 1800 },
 ]
