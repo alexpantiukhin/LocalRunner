@@ -533,6 +533,18 @@ pub(crate) struct RawLocalUser {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawRemoteRunner {
+    name: NonEmpty,
+}
+
+impl RawRemoteRunner {
+    pub(crate) fn into_name(self) -> String {
+        self.name.0
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(try_from = "String")]
 struct NonEmpty(String);
 

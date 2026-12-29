@@ -129,6 +129,25 @@ pub enum PolicyAction {
         #[command(flatten)]
         flags: RecordFlags,
     },
+    /// Let a runner of another machine work with this broker (`[[remote_runner]]`): a broker
+    /// refuses such runners by default, and that machine should have a broker of its own. Also for
+    /// a runner of this machine whose address the broker does not recognise.
+    AllowRemoteRunner {
+        /// The runner name.
+        #[arg(value_name = "RUNNER")]
+        name: String,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
+    /// Take back `allow-remote-runner`: the runner is refused at its next connection, its
+    /// registration stays.
+    RemoveRemoteRunner {
+        /// The runner name.
+        #[arg(value_name = "RUNNER")]
+        name: String,
+        #[command(flatten)]
+        flags: RecordFlags,
+    },
     /// Append a `[[brokers.rule]]` to `hub-policy.toml` and reload the hub: what the orders
     /// matching `--when` choose differently from `[brokers]`; the first matching rule wins. A
     /// rule sets `--order`, `--stages` or both; its stages replace the whole list of `[brokers]`.

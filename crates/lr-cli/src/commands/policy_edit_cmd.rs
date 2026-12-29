@@ -1,6 +1,6 @@
 //! `policy allow-secret|remove-secret|allow-service|remove-service|add-local-user|
-//! remove-local-user|add-shared|remove-shared|add-runner-rule|remove-runner-rule` on the broker
-//! policy and `policy add-broker-rule|remove-broker-rule|add-broker-stage|change-broker-stage|
+//! remove-local-user|add-shared|remove-shared|allow-remote-runner|remove-remote-runner|
+//! add-runner-rule|remove-runner-rule` on the broker policy and `policy add-broker-rule|remove-broker-rule|add-broker-stage|change-broker-stage|
 //! move-broker-stage|remove-broker-stage|set-broker-stages` on the hub policy: one record of a
 //! list of tables, through the same change flow as `config set`.
 
@@ -68,6 +68,16 @@ pub enum Record {
         /// Its members.
         members: Vec<String>,
     },
+    /// Allow a runner of another machine with a `[[remote_runner]]` entry.
+    AllowRemoteRunner {
+        /// The runner.
+        name: String,
+    },
+    /// Remove the `[[remote_runner]]` entry of a runner.
+    RemoveRemoteRunner {
+        /// The runner.
+        name: String,
+    },
     /// Append a `[[brokers.rule]]` to the hub policy.
     AddBrokerRule {
         /// Name of the rule.
@@ -119,6 +129,7 @@ const SERVICES: &str = "services.allow";
 const BROKER_RULES: &str = "brokers.rule";
 const BROKER_STAGES: &str = "brokers.stage";
 const RUNNER_RULES: &str = "routing.rule";
+const REMOTE_RUNNERS: &str = "remote_runner";
 
 fn condition(text: &str) -> Result<Value, String> {
     text.trim()
@@ -150,6 +161,7 @@ impl Record {
             Record::AllowService { .. } | Record::RemoveService { .. } => SERVICES,
             Record::AddLocalUser { .. } | Record::RemoveLocalUser { .. } => "local_user",
             Record::AddShared { .. } | Record::RemoveShared { .. } => "shared",
+            Record::AllowRemoteRunner { .. } | Record::RemoveRemoteRunner { .. } => REMOTE_RUNNERS,
             Record::AddBrokerRule { .. } | Record::RemoveBrokerRule { .. } => BROKER_RULES,
             Record::EditStage { rule: Some(_), .. } => BROKER_RULES,
             Record::EditStage { rule: None, .. } | Record::SetStages { .. } => BROKER_STAGES,
@@ -175,6 +187,7 @@ impl Record {
                 | Record::AllowService { .. }
                 | Record::AddLocalUser { .. }
                 | Record::AddShared { .. }
+                | Record::AllowRemoteRunner { .. }
                 | Record::AddBrokerRule { .. }
                 | Record::AddRunnerRule { .. }
         )
@@ -208,6 +221,10 @@ impl Record {
             Record::RemoveShared { members } => std::iter::once("remove-shared".to_string())
                 .chain(members.iter().cloned())
                 .collect(),
+            Record::AllowRemoteRunner { name } => vec!["allow-remote-runner".into(), name.clone()],
+            Record::RemoveRemoteRunner { name } => {
+                vec!["remove-remote-runner".into(), name.clone()]
+            }
             Record::AddBrokerRule {
                 name,
                 when,
@@ -295,6 +312,9 @@ impl Record {
             Record::AddShared { members } | Record::RemoveShared { members } => {
                 format!("shared block [{}]", members.join(", "))
             }
+            Record::AllowRemoteRunner { name } | Record::RemoveRemoteRunner { name } => {
+                format!("runner `{name}` of another machine")
+            }
             Record::AddBrokerRule { name, .. } | Record::RemoveBrokerRule { name } => {
                 format!("broker rule `{name}`")
             }
@@ -321,6 +341,8 @@ impl Record {
             Record::RemoveLocalUser { name } => remove_local_user(doc, name).map(one),
             Record::AddShared { members } => add_shared(doc, members).map(one),
             Record::RemoveShared { members } => remove_shared(doc, members).map(one),
+            Record::AllowRemoteRunner { name } => add_rule(doc, self.key(), name, &[]).map(one),
+            Record::RemoveRemoteRunner { name } => remove_rule(doc, self.key(), name).map(one),
             Record::AddBrokerRule {
                 name,
                 when,

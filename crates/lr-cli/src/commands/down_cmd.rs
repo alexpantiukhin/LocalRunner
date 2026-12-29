@@ -504,6 +504,11 @@ pub trait Roles: Send + Sync {
     async fn unreadable_brokers(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The runners that joined the broker of this machine and are not allowed to work from
+    /// another one, see [`super::upgrade_pool::joined_runners`].
+    async fn joined_runners(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// How job `job` ended or where it stands, as [`outcome_text`] words it; `None` when the
     /// brokers do not say.
     async fn job_outcome(&self, _job: &str) -> Option<String> {
@@ -818,6 +823,20 @@ impl Roles for IpcRoles<'_> {
 
     fn broker_service_definition(&self) -> Option<String> {
         crate::os_service::broker_service_definition(crate::os_service::Os::current())
+    }
+
+    async fn joined_runners(&self) -> Vec<String> {
+        let Ok(mut link) = crate::broker_local::open(self.layout).await else {
+            return Vec::new();
+        };
+        let read = link.read(lr_proto::ReadRequest::Runners).await;
+        link.close().await;
+        let Ok(lr_proto::ReadReply::Runners { runners, .. }) = read else {
+            return Vec::new();
+        };
+        let policy =
+            std::fs::read_to_string(self.layout.config_file("policy.toml")).unwrap_or_default();
+        super::upgrade_pool::joined_runners(&runners, &policy, &self.layout.runner_names())
     }
 
     async fn pool_after_restart(&self) -> Vec<super::upgrade_pool::PoolRunner> {

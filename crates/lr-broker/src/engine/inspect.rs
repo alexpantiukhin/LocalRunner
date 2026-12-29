@@ -159,7 +159,11 @@ impl Engine {
                     free_cpu,
                     held_tags: self.held_tags(viewer, Some(name)),
                     services: slot.services.clone(),
-                    unmet: low_disk.iter().cloned().collect(),
+                    unmet: low_disk
+                        .iter()
+                        .chain(slot.refused.iter().filter(|_| slot.conn.is_none()))
+                        .cloned()
+                        .collect(),
                     liveness: Some(liveness),
                     silent_for_s: Some(now.millis_since(slot.last_heard) / 1000),
                     kind: Some(if slot.persisted {

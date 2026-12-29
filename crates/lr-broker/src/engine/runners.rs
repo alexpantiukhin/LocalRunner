@@ -29,6 +29,8 @@ pub(crate) struct RunnerSlot {
     pub(crate) stopping: BTreeSet<String>,
     pub(crate) restored: bool,
     pub(crate) load: Option<WireLoad>,
+    /// Why its last `hello` was refused, though its key is valid.
+    pub(crate) refused: Option<String>,
 }
 
 impl RunnerSlot {
@@ -53,6 +55,7 @@ impl RunnerSlot {
             stopping: BTreeSet::new(),
             restored: true,
             load: None,
+            refused: None,
         }
     }
 
@@ -231,6 +234,7 @@ impl Engine {
                 stopping: BTreeSet::new(),
                 restored: false,
                 load: None,
+                refused: None,
             },
         );
         if let Some(c) = self.conns.get_mut(&conn) {

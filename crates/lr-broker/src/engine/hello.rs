@@ -163,6 +163,18 @@ impl Engine {
                     );
                 }
             }
+            if let (Who::Member(_), Endpoint::Addr(from)) = (&who, &peer.endpoint) {
+                let refusal = self
+                    .gate
+                    .as_ref()
+                    .and_then(|gate| gate.refusal(&hello.name, *from));
+                if let Some(why) = refusal {
+                    if let Some(slot) = self.runners.get_mut(&hello.name) {
+                        slot.refused = Some(why.clone());
+                    }
+                    return self.refuse(conn, ProtocolErrorCode::OtherMachine, why);
+                }
+            }
             if let Err(e) = self
                 .register_runner(conn, &name, caps, owner, persisted, machine)
                 .await

@@ -167,6 +167,7 @@ struct Case {
     unmanaged: Registrations,
     listed: Option<Vec<RunningJob>>,
     unreadable: Vec<String>,
+    joined: Vec<String>,
     outcomes: Vec<(&'static str, &'static str)>,
     live: bool,
     broker_service: bool,
@@ -312,6 +313,7 @@ async fn run(case: Case) -> Outcome {
     roles.unmanaged = case.unmanaged.clone();
     *roles.listed.lock().unwrap() = case.listed.clone();
     *roles.unreadable.lock().unwrap() = case.unreadable.clone();
+    *roles.joined.lock().unwrap() = case.joined.clone();
     *roles.outcomes.lock().unwrap() = case
         .outcomes
         .iter()
@@ -474,6 +476,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         unmanaged: Registrations::Known(Vec::new()),
         listed: Some(Vec::new()),
         unreadable: Vec::new(),
+        joined: Vec::new(),
         outcomes: Vec::new(),
         live: false,
         broker_service: false,
@@ -1818,6 +1821,78 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         busy: None,
         unmanaged: None,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_joined_runners_the_new_broker_may_refuse_are_named_before_anything_stops() {
+    let joined = || {
+        let mut c = service_case();
+        c.joined = vec!["mac1".into(), "vps-2".into()];
+        c
+    };
+    let mut declined = joined();
+    declined.dry_run = true;
+    let o = run(declined).await;
+    let said = o.said.join("\n");
+    for part in ["mac1, vps-2", "will be refused", "allow-remote-runner"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let mut same = joined();
+    same.old = Some(same.new);
+    let o = run(same).await;
+    assert!(o.said.join("\n").contains("mac1, vps-2"), "{:?}", o.said);
+
+    let mut newer = joined();
+    newer.old = Some("0.40.0 (protocol 1.0)");
+    newer.new = "0.41.0 (protocol 1.0)";
+    newer.dry_run = true;
+    let o = run(newer).await;
+    assert!(!o.said.join("\n").contains("mac1"), "{:?}", o.said);
+}
+
+#[test]
+fn only_joined_runners_the_owner_did_not_allow_may_be_refused() {
+    use lr_cli::commands::upgrade_pool::joined_runners;
+    use lr_proto::RunnerKind;
+    let info = |name, kind| lr_proto::RunnerInfo {
+        kind,
+        ..runner_info(name, "m", Some("0.39.0"))
+    };
+    let infos = [
+        info("local:r1", Some(RunnerKind::Local)),
+        info("mac1", Some(RunnerKind::Joined)),
+        info("mac2", Some(RunnerKind::Joined)),
+        info("tls", Some(RunnerKind::Joined)),
+        info("ci", Some(RunnerKind::Unmanaged)),
+        info("old", None),
+    ];
+    let policy = "[[remote_runner]]\nname = \"mac2\"\n";
+    assert_eq!(joined_runners(&infos, policy, &["tls".into()]), ["mac1"]);
+}
+
+#[test]
+fn a_runner_its_broker_refuses_is_named_by_doctor_and_stays_listed() {
+    use lr_cli::commands::read_cmd::without_long_offline;
+    use lr_cli::doctor::{refused_runner_checks, Status};
+    let mut refused = runner_info("mac1", "m", Some("0.39.0"));
+    refused.online = false;
+    refused.liveness = Some(lr_proto::RunnerLiveness::Offline);
+    refused.silent_for_s = Some(lr_proto::LONG_OFFLINE_S * 2);
+    let gone = lr_proto::RunnerInfo {
+        name: "gone".into(),
+        ..refused.clone()
+    };
+    refused.unmet = vec!["runner mac1 connects from another machine".into()];
+    let per = vec![("local".to_string(), vec![refused.clone(), gone.clone()])];
+    let found = refused_runner_checks(&per);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].status, Status::Warn);
+    assert!(found[0].name.contains("mac1") && found[0].detail.contains("another machine"));
+    let (kept, hidden) =
+        without_long_offline(vec![("local".into(), vec![refused, gone], Vec::new())]);
+    assert_eq!(kept[0].1.len(), 1);
+    assert_eq!(kept[0].1[0].name, "mac1");
+    assert_eq!(hidden, [("local".to_string(), 1)]);
 }
 
 #[test]

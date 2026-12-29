@@ -74,6 +74,8 @@ pub struct FakeRoles {
     pub jobs: Mutex<Option<Vec<String>>>,
     pub listed: Mutex<Option<Vec<lr_cli::commands::upgrade_jobs::RunningJob>>>,
     pub unreadable: Mutex<Vec<String>>,
+    /// The runners that joined the broker of this machine.
+    pub joined: Mutex<Vec<String>>,
     pub outcomes: Mutex<Vec<(String, String)>>,
     pub said: Mutex<Vec<String>>,
     pub said_err: Mutex<Vec<String>>,
@@ -151,6 +153,7 @@ impl FakeRoles {
             jobs: Mutex::new(None),
             listed: Mutex::new(None),
             unreadable: Mutex::new(Vec::new()),
+            joined: Mutex::new(Vec::new()),
             outcomes: Mutex::new(Vec::new()),
             said: Mutex::new(Vec::new()),
             said_err: Mutex::new(Vec::new()),
@@ -335,6 +338,10 @@ impl Roles for FakeRoles {
 
     async fn unreadable_brokers(&self) -> Vec<String> {
         self.unreadable.lock().unwrap().clone()
+    }
+
+    async fn joined_runners(&self) -> Vec<String> {
+        self.joined.lock().unwrap().clone()
     }
 
     async fn job_outcome(&self, job: &str) -> Option<String> {

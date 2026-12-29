@@ -678,6 +678,12 @@ async fn policy(
             (Record::AddLocalUser { name, label }, flags)
         }
         PolicyAction::RemoveLocalUser { name, flags } => (Record::RemoveLocalUser { name }, flags),
+        PolicyAction::AllowRemoteRunner { name, flags } => {
+            (Record::AllowRemoteRunner { name }, flags)
+        }
+        PolicyAction::RemoveRemoteRunner { name, flags } => {
+            (Record::RemoveRemoteRunner { name }, flags)
+        }
         PolicyAction::AddShared { members, flags } => (Record::AddShared { members }, flags),
         PolicyAction::RemoveShared { members, flags } => (Record::RemoveShared { members }, flags),
         PolicyAction::AddBrokerRule {

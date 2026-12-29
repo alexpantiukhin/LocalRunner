@@ -951,14 +951,15 @@ async fn running_on_local_broker(link: &mut BrokerLink) -> Vec<(String, Vec<JobS
 }
 
 /// Splits the runners that have been offline for [`lr_proto::LONG_OFFLINE_S`] or longer off `per`:
-/// what is left to list, and for each broker that lost some, how many.
+/// what is left to list, and for each broker that lost some, how many. One that its broker gives a
+/// reason for (it refuses the runner) stays.
 pub fn without_long_offline(per: Vec<RunnerView>) -> (Vec<RunnerView>, Vec<(String, usize)>) {
     let mut hidden = Vec::new();
     let kept = per
         .into_iter()
         .map(|(broker, mut runners, pools)| {
             let before = runners.len();
-            runners.retain(|r| !r.long_offline());
+            runners.retain(|r| !r.long_offline() || !r.unmet.is_empty());
             if runners.len() < before {
                 hidden.push((broker.clone(), before - runners.len()));
             }

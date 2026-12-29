@@ -595,6 +595,9 @@ impl Job<'_> {
                     return Ok(Ended::current(0, Report::new()));
                 }
                 let update_due = self.service_update_due(roles);
+                if update_due {
+                    self.say_refused_runners(roles).await;
+                }
                 let why = found.why_rights(&self.new.text);
                 let low = self.runner_services_below_limit(roles);
                 let busy = self.activity.blocking(&self.running.runners).busy();
@@ -718,6 +721,12 @@ impl Job<'_> {
         }
         for line in plan_lines(self.pool, &self.new.text) {
             println!("{line}");
+        }
+        let old_serves_all = self
+            .old
+            .is_none_or(|v| !lr_proto::serves_own_machine_only(&v.text));
+        if self.running.broker && old_serves_all {
+            self.say_refused_runners(roles).await;
         }
         for name in self
             .running
@@ -1497,6 +1506,15 @@ fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
     }
 }
 
+impl Job<'_> {
+    async fn say_refused_runners(&self, roles: &dyn Roles) {
+        let joined = roles.joined_runners().await;
+        for line in super::upgrade_pool::refusal_lines(&joined, &self.new.text) {
+            roles.say(&line);
+        }
+    }
+}
+
 /// The runners of `names` that run no job, read just now: none when the running jobs of a broker
 /// cannot be read.
 async fn idle_now(roles: &dyn Roles, names: &[String]) -> Vec<String> {
@@ -1509,7 +1527,11 @@ async fn idle_now(roles: &dyn Roles, names: &[String]) -> Vec<String> {
     names
         .iter()
         .filter(|name| {
-            super::upgrade_jobs::own(jobs.clone(), &std::collections::BTreeSet::from([(*name).clone()])).is_empty()
+            super::upgrade_jobs::own(
+                jobs.clone(),
+                &std::collections::BTreeSet::from([(*name).clone()]),
+            )
+            .is_empty()
         })
         .cloned()
         .collect()

@@ -846,6 +846,25 @@ pub fn runner_program_checks(
         .collect()
 }
 
+/// One warning per joined runner that its broker does not serve, with the reason the broker gives:
+/// it is offline though it may be running, because the broker refuses it.
+pub fn refused_runner_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+    per.iter()
+        .flat_map(|(broker, runners)| {
+            runners
+                .iter()
+                .filter(|r| !r.online && r.online)
+                .map(move |r| {
+                    check(
+                        format!("broker {broker} runner {}", r.name),
+                        Status::Warn,
+                        r.unmet.join("; "),
+                    )
+                })
+        })
+        .collect()
+}
+
 fn floor_setting(floor: u64, own: Option<&lr_runner::RunnerSettings>) -> String {
     if let Some(s) = own {
         if s.accept_min_free_disk_mb == Some(floor) {
@@ -1644,6 +1663,7 @@ pub async fn runner_listing_checks(
 ) -> Vec<Check> {
     let mut out = unmanaged_unreachable_for(layout, problems).await;
     out.extend(runner_version_checks(&per, env!("CARGO_PKG_VERSION")));
+    out.extend(refused_runner_checks(&per));
     out.extend(runner_program_checks(&per, &layout.runner_names()));
     out.extend(runner_disk_checks(&per, &own_runner_settings(layout)));
     let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());

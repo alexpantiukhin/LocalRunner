@@ -55,6 +55,24 @@ async fn other_hello_refusal_is_retried() {
 }
 
 #[tokio::test]
+async fn a_hello_refused_with_a_code_of_a_newer_broker_is_retried() {
+    let rig = Rig::new();
+    let (_c, _h) = rig.start();
+    for code in ["other_machine", "a_code_of_the_future"] {
+        let t = rig.listener.accept().await.unwrap();
+        t.recv().await.unwrap();
+        let refusal = format!(
+            "{{\"type\":\"error\",\"code\":\"{code}\",\"message\":\"m\",\"supported\":null}}"
+        );
+        t.send(Frame::from_bytes(refusal.into_bytes()))
+            .await
+            .unwrap();
+        rig.advance(4 * SEC).await;
+    }
+    let _b = Broker::accept(&rig).await;
+}
+
+#[tokio::test]
 async fn malformed_broker_message_is_refused_and_the_session_kept() {
     let rig = Rig::new();
     let (_c, _h) = rig.start();

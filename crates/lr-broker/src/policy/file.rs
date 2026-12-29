@@ -6,8 +6,8 @@ use super::rules::{build, default_rules, RawRule, RuleEntry};
 use super::sections::{
     CacheSection, CancelSection, ClientsSection, CommandMode, CommandsSection, GraceSection,
     HistorySection, JoinSection, LimitsSection, LocalUserEntry, OrphansSection, PoolSection,
-    QueueSection, RawLocalUser, ResultsSection, RoutingSection, SaturationSection, SecretsSection,
-    ServicesSection, VisibilitySection,
+    QueueSection, RawLocalUser, RawRemoteRunner, ResultsSection, RoutingSection, SaturationSection,
+    SecretsSection, ServicesSection, VisibilitySection,
 };
 use lr_core::{NamedNetworks, PoolLimits};
 use lr_proto::SettingsUpdate;
@@ -70,6 +70,9 @@ pub struct PolicyFile {
     pub shared: Vec<SharedBlock>,
     /// `[[local_user]]` in file order; default none (the installer writes the first entry).
     pub local_users: Vec<LocalUserEntry>,
+    /// The names of `[[remote_runner]]`: runners of other machines the owner allows, though a
+    /// broker serves the runners of its own machine; default none.
+    pub remote_runners: Vec<String>,
     /// `[cancel]`.
     pub cancel: CancelSection,
     /// `[secrets]`.
@@ -120,6 +123,7 @@ struct RawFile {
     networks: NamedNetworks,
     shared: Vec<Spanned<SharedBlock>>,
     local_user: Vec<Spanned<RawLocalUser>>,
+    remote_runner: Vec<Spanned<RawRemoteRunner>>,
     cancel: CancelSection,
     secrets: SecretsSection,
     pool: PoolSection,
@@ -189,6 +193,20 @@ pub fn load(text: &str) -> Result<PolicyFile, PolicyError> {
         }
         local_users.push(user);
     }
+    let mut remote_runners: Vec<String> = Vec::with_capacity(raw.remote_runner.len());
+    for spanned in raw.remote_runner {
+        let line = entry_line(text, spanned.span(), "remote_runner");
+        let name = spanned.into_inner().into_name();
+        if remote_runners.contains(&name) {
+            return Err(PolicyError::at(
+                "remote_runner",
+                Some("name"),
+                line,
+                format!("runner `{name}` is listed twice"),
+            ));
+        }
+        remote_runners.push(name);
+    }
     let mut shared: Vec<SharedBlock> = Vec::with_capacity(raw.shared.len());
     for spanned in raw.shared {
         let line = entry_line(text, spanned.span(), "shared");
@@ -224,6 +242,7 @@ pub fn load(text: &str) -> Result<PolicyFile, PolicyError> {
         networks: raw.networks,
         shared,
         local_users,
+        remote_runners,
         cancel: raw.cancel,
         secrets: raw.secrets,
         pool: raw.pool,

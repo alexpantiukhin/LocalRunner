@@ -44,7 +44,7 @@ pub use events::{BusEvent, BusEvents};
 pub use local::{ExactLocalUsers, LocalAdmission, LocalClient};
 pub use retention::RETENTION_EVERY_S;
 
-use crate::own_address::{addresses_in, interface_addresses};
+use crate::own_address::{addresses_in, interface_addresses, RunnerGate};
 use crate::policy::{ActivePolicy, ListenValue, PolicyFile};
 use conn::{Command, ConnId, Outlet, COMMAND_QUEUE};
 use lr_abstractions::{
@@ -183,6 +183,7 @@ impl Broker {
                 retention: retention::Retention::default(),
                 policy_path: String::new(),
                 service_policy: false,
+                gate: None,
             },
             listener: deps.listener,
             tx,
@@ -215,6 +216,14 @@ impl Broker {
     /// run as administrator.
     pub fn with_service_policy(mut self, service: bool) -> Broker {
         self.engine.service_policy = service;
+        self
+    }
+
+    /// Refuses the runners of other machines with `gate`, which follows the policy from now on;
+    /// without it a joined runner is served from any address.
+    pub fn with_runner_gate(mut self, gate: Arc<RunnerGate>) -> Broker {
+        gate.apply(self.engine.policy.file());
+        self.engine.gate = Some(gate);
         self
     }
 
@@ -409,6 +418,7 @@ pub(crate) struct Engine {
     pub(crate) unsaved_starts: bool,
     pub(crate) silenced: HashSet<JobKey>,
     retention: retention::Retention,
+    pub(crate) gate: Option<Arc<RunnerGate>>,
     pub(crate) policy_path: String,
     pub(crate) service_policy: bool,
 }

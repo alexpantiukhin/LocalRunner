@@ -200,11 +200,17 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         machine_id.clone(),
         identity.fingerprint(),
     ));
+    let gate = Arc::new(lr_broker::own_address::RunnerGate::new(
+        lr_broker::own_address::interfaces,
+        in_container,
+    ));
+    gate.apply(policy.file());
     let desk = Arc::new(crate::join::JoinDesk::new(
         registry.clone(),
         store.clone(),
         clock.clone(),
         machine_id,
+        gate.clone(),
     ));
     let ipc = Arc::new(
         IpcListener::bind(&layout.broker_ipc(), access)
@@ -244,6 +250,7 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         NetAdmission::new(vec![owner]).with_admins(Arc::new(lr_net::is_machine_admin)),
     ))
     .with_log_sink(logger.clone())
+    .with_runner_gate(gate)
     .with_policy_path(policy_path.display().to_string())
     .with_service_policy(policy_path.parent() == Some(crate::paths::service_root().as_path()));
     let handle = broker.handle();
