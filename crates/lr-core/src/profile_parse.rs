@@ -7,8 +7,10 @@ use crate::profile::{
 };
 use crate::profile_args::{build_args, RawArg};
 use crate::program::ProgramReq;
+use regex::Regex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 #[derive(Deserialize)]
 struct RawFile {
@@ -18,6 +20,8 @@ struct RawFile {
     needs: BTreeMap<String, toml::Value>,
     #[serde(default)]
     defaults: RawDefaults,
+    #[serde(default)]
+    snippet: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -26,19 +30,68 @@ struct RawDefaults {
     prelude: Option<String>,
 }
 
-fn put_prelude(value: &mut toml::Value, prelude: &str) {
+/// Replaces every `command` string under `value` with what `rewrite` makes of its field path and text.
+fn rewrite_commands(
+    value: &mut toml::Value,
+    at: &str,
+    rewrite: &impl Fn(&str, &str) -> Result<String, ProfileError>,
+) -> Result<(), ProfileError> {
     match value {
         toml::Value::Table(t) => {
             for (key, v) in t.iter_mut() {
+                let field = match at {
+                    "" => key.clone(),
+                    _ => format!("{at}.{key}"),
+                };
                 match (key.as_str(), &mut *v) {
-                    ("command", toml::Value::String(c)) => *c = format!("{prelude}\n{c}"),
-                    _ => put_prelude(v, prelude),
+                    ("command", toml::Value::String(c)) => *c = rewrite(&field, c)?,
+                    _ => rewrite_commands(v, &field, rewrite)?,
                 }
             }
         }
-        toml::Value::Array(a) => a.iter_mut().for_each(|v| put_prelude(v, prelude)),
+        toml::Value::Array(a) => {
+            for (i, v) in a.iter_mut().enumerate() {
+                rewrite_commands(v, &format!("{at}[{i}]"), rewrite)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
+}
+
+/// A reference to a snippet; anything else after `{@`, a PowerShell `{@(1)}` for one, is left alone.
+static SNIPPET_REF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{@([A-Za-z0-9_-]+)\}").expect("a valid pattern"));
+
+fn expand_snippets(
+    profile: &str,
+    field: &str,
+    command: &str,
+    snippets: &BTreeMap<String, String>,
+) -> Result<String, ProfileError> {
+    let bad = |reason: String| ProfileError::invalid(profile, field, reason);
+    let mut out = String::new();
+    let mut done = 0;
+    for found in SNIPPET_REF.captures_iter(command) {
+        let (reference, [name]) = found.extract();
+        let text = snippets.get(name).ok_or_else(|| {
+            bad(format!(
+                "unknown snippet `{name}`: add `{name} = \"...\"` to [snippet]"
+            ))
+        })?;
+        if let Some(inner) = SNIPPET_REF.find(text) {
+            return Err(bad(format!(
+                "snippet `{name}` refers to `{}`: a snippet cannot use a snippet",
+                inner.as_str()
+            )));
+        }
+        let start = found.get_match().start();
+        out.push_str(&command[done..start]);
+        out.push_str(text);
+        done = start + reference.len();
+    }
+    out.push_str(&command[done..]);
+    Ok(out)
 }
 
 #[derive(Deserialize, Clone)]
@@ -185,13 +238,13 @@ impl RawNeeds {
     }
 }
 
-/// The top-level keys of a profiles file other than `profile`, `needs` and `defaults`, sorted; the parser ignores them.
+/// The top-level keys of a profiles file other than `profile`, `needs`, `defaults` and `snippet`, sorted; the parser ignores them.
 pub fn ignored_sections(text: &str) -> Result<Vec<String>, ProfileError> {
     let table: toml::Table =
         toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let mut keys: Vec<String> = table
         .keys()
-        .filter(|k| !matches!(k.as_str(), "profile" | "needs" | "defaults"))
+        .filter(|k| !matches!(k.as_str(), "profile" | "needs" | "defaults" | "snippet"))
         .cloned()
         .collect();
     keys.sort();
@@ -245,7 +298,7 @@ pub fn parse_profiles(text: &str) -> Result<Vec<Profile>, ProfileError> {
 
 /// Parses every profile of the file on its own: an error in one profile (an unknown key of a
 /// newer release, a typo) leaves the others usable. Only an error of the file as a whole
-/// (invalid TOML) fails the call.
+/// (invalid TOML, a reference to a snippet that cannot be replaced) fails the call.
 pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let file: RawFile = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let order: KeyOrder = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
@@ -261,8 +314,11 @@ pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let prelude = file.defaults.prelude.filter(|p| !p.trim().is_empty());
     for (name, mut value) in file.profile {
         if let Some(p) = &prelude {
-            put_prelude(&mut value, p);
+            rewrite_commands(&mut value, "", &|_, c| Ok(format!("{p}\n{c}")))?;
         }
+        rewrite_commands(&mut value, "", &|field, c| {
+            expand_snippets(&name, field, c, &file.snippet)
+        })?;
         match build_one(&name, value, &sets) {
             Ok(mut p) => {
                 let declared = order.at(&["profile", &name, "args"]);

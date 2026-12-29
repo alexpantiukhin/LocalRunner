@@ -1010,7 +1010,7 @@ pub async fn check(
     }
     for name in &ignored {
         println!(
-            "warning: ignored top-level section [{name}]: only [profile.<name>] and [needs.<name>] are read"
+            "warning: ignored top-level section [{name}]: only [profile.<name>], [needs.<name>], [defaults] and [snippet] are read"
         );
     }
     for e in &needs {
