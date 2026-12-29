@@ -2679,7 +2679,15 @@ fn matching_runs() -> Vec<JobSummary> {
     runs
 }
 
-async fn history_hub(search_known: bool) -> IpcClient {
+fn runs_outside_the_window() -> Vec<JobSummary> {
+    [H, H + 1, 15 * H, 15 * H + 1]
+        .into_iter()
+        .enumerate()
+        .map(|(i, at)| summary(&format!("outside{i}"), at))
+        .collect()
+}
+
+async fn history_hub(search_known: bool, counts: bool) -> IpcClient {
     let peer = |user: &str| Peer {
         endpoint: Endpoint::Ipc {
             os_user: user.into(),
@@ -2726,9 +2734,17 @@ async fn history_hub(search_known: bool) -> IpcClient {
                                 false => Vec::new(),
                             }
                         }
-                        _ => matching_runs(),
+                        _ => {
+                            let mut all = matching_runs();
+                            all.extend(runs_outside_the_window());
+                            all
+                        }
                     };
-                    jobs.retain(|s| f.state.is_none_or(|state| s.state == state));
+                    jobs.retain(|s| {
+                        f.state.is_none_or(|state| s.state == state)
+                            && f.since.is_none_or(|t| s.queued_at >= t)
+                            && overlaps(s, f.ran_since, f.ran_until)
+                    });
                     let selects = search_known
                         && f.search
                             .as_ref()
@@ -2736,7 +2752,7 @@ async fn history_hub(search_known: bool) -> IpcClient {
                     if selects {
                         jobs.retain(lr_proto::is_rejected);
                     }
-                    let total = (name != "hub").then_some(jobs.len() as u64);
+                    let total = (name != "hub" && counts).then_some(jobs.len() as u64);
                     jobs.truncate(f.effective_limit() as usize);
                     CliReply::Read {
                         broker: name,
@@ -2764,7 +2780,10 @@ async fn history_hub(search_known: bool) -> IpcClient {
 }
 
 async fn counted(search_known: bool, flags: &[&str]) -> (u64, u64, bool) {
-    let client = history_hub(search_known).await;
+    counted_by(history_hub(search_known, true).await, flags).await
+}
+
+async fn counted_by(client: IpcClient, flags: &[&str]) -> (u64, u64, bool) {
     let mut argv = vec!["history", "--json", "--all"];
     argv.extend_from_slice(flags);
     let Command::History(a) = parse(&argv) else {
@@ -2783,9 +2802,9 @@ async fn counted(search_known: bool, flags: &[&str]) -> (u64, u64, bool) {
 #[tokio::test]
 async fn a_cut_history_counts_every_match_and_says_so() {
     for (flags, total) in [
-        (&["--since", "24h"][..], 8),
-        (&["--ran-since", "24h"], 8),
-        (&["--ran-until", "1h"], 8),
+        (&["--since", "11h"][..], 10),
+        (&["--ran-since", "11h"], 10),
+        (&["--ran-until", "9h"], 10),
         (&["--result", "rejected"], 4),
     ] {
         let mut argv = flags.to_vec();
@@ -2805,6 +2824,19 @@ async fn a_cut_history_narrowed_here_is_truncated() {
     assert_eq!(answer, (4, 4, true));
     let answer = counted(false, &["--result", "rejected"]).await;
     assert_eq!(answer, (4, 4, false));
+}
+
+#[tokio::test]
+async fn a_page_of_matches_does_not_vouch_for_the_total_of_a_broker_without_the_search() {
+    let answer = counted(false, &["--result", "rejected", "--limit", "3"]).await;
+    assert_eq!(answer, (3, 3, true));
+}
+
+#[tokio::test]
+async fn a_full_page_of_a_broker_without_a_total_is_truncated() {
+    let client = history_hub(false, false).await;
+    let answer = counted_by(client, &["--since", "11h", "--limit", "3"]).await;
+    assert_eq!(answer, (3, 3, true));
 }
 
 #[test]
