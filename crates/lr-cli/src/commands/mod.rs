@@ -3,6 +3,8 @@
 pub mod admin_cmd;
 pub mod args;
 pub mod bounded;
+#[cfg(windows)]
+mod child_handles;
 pub mod config_cmd;
 pub mod confirm;
 pub mod down_cmd;

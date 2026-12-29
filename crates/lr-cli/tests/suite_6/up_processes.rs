@@ -148,6 +148,63 @@ fn a_relay_that_runs_up_with_its_own_output() {
 }
 
 #[cfg(windows)]
+const HANDOVER: &str = "LR_TEST_HANDOVER";
+
+#[cfg(windows)]
+#[test]
+fn a_relay_that_hands_over_to_another_binary() {
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    if std::env::var_os(HANDOVER).is_none() {
+        return;
+    }
+    let inheritable = || {
+        [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|id| {
+            let mut flags = 0;
+            assert_ne!(
+                unsafe { GetHandleInformation(GetStdHandle(id), &mut flags) },
+                0
+            );
+            flags & HANDLE_FLAG_INHERIT != 0
+        })
+    };
+    assert_eq!(inheritable(), [true; 3], "as a parent hands them over");
+    let code = lr_cli::commands::upgrade_fetch::spawn_inherited(
+        std::path::Path::new(env!("CARGO_BIN_EXE_localrunner")),
+        &["--version".to_string()],
+    );
+    assert_eq!(code, Ok(0));
+    assert_eq!(inheritable(), [false; 3], "no child gets a second copy");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_relay_gives_the_next_binary_its_output_and_no_other_handle_of_it() {
+    let relay = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "up_processes::a_relay_that_hands_over_to_another_binary",
+            "--nocapture",
+        ])
+        .env(HANDOVER, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the relay runs");
+    let stdout = String::from_utf8_lossy(&relay.stdout);
+    assert!(
+        relay.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&relay.stderr)
+    );
+    assert!(
+        stdout.contains(&format!("localrunner {}", env!("CARGO_PKG_VERSION"))),
+        "{stdout}"
+    );
+}
+
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_output_of_a_relay_ends_with_it_while_the_roles_it_started_run() {
     let dir = TempDir::new("up-relayed");
