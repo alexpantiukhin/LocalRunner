@@ -57,10 +57,35 @@ pub fn windows_env(
 
 /// The variables without which the OS itself does not work (on Windows `SystemRoot`, `windir`,
 /// `ComSpec`, `PATHEXT` and `PROCESSOR_ARCHITECTURE`), taken from this process unless `given`
-/// already names them.
+/// already names them; a process without `PROCESSOR_ARCHITECTURE` gives that of the machine.
 #[cfg(windows)]
 pub fn os_env(given: &[(String, String)]) -> Vec<(String, String)> {
-    windows_env(given, |n| std::env::var(n).ok())
+    windows_env(given, |n| {
+        std::env::var(n).ok().or_else(|| match n {
+            "PROCESSOR_ARCHITECTURE" => machine_architecture(),
+            _ => None,
+        })
+    })
+}
+
+#[cfg(windows)]
+fn machine_architecture() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64,
+        PROCESSOR_ARCHITECTURE_INTEL, SYSTEM_INFO,
+    };
+    let architecture = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetNativeSystemInfo(&mut info);
+        info.Anonymous.Anonymous.wProcessorArchitecture
+    };
+    let name = match architecture {
+        PROCESSOR_ARCHITECTURE_AMD64 => "AMD64",
+        PROCESSOR_ARCHITECTURE_ARM64 => "ARM64",
+        PROCESSOR_ARCHITECTURE_INTEL => "x86",
+        _ => return None,
+    };
+    Some(name.to_string())
 }
 
 /// The variables without which the OS itself does not work: none outside Windows.
