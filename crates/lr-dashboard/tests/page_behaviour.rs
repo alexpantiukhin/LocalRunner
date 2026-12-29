@@ -4187,3 +4187,20 @@ fn job_card_names_hub_values() {
     let card = out["card"].as_str().unwrap();
     assert!(card.contains("hub valuesmem_mb"), "{card}");
 }
+
+#[test]
+fn a_change_of_project_drops_the_rows_of_the_previous_one() {
+    let out = profiles(
+        "a_change_of_project_drops_the_rows_of_the_previous_one",
+        r#"
+  await open("build");
+  $("pf-project").value = "o/other";
+  $("pf-project").fire("change");
+  out.rows = $("pf-body").children.length;
+  $("pf-head").children[0].fire("click");
+  out.sorted = $("pf-body").children.length;
+"#,
+    );
+    assert_eq!(out["rows"], 0, "{out}");
+    assert_eq!(out["sorted"], 0, "{out}");
+}

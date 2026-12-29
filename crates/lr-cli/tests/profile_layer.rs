@@ -1,7 +1,8 @@
+use lr_cli::commands::profile_cmd::profiles_file;
 use lr_cli::commands::{args::ProfileAction, Cli, Command};
 use lr_cli::layer_store::{findings, layer_of, orphans, set_values, unset_values};
 use lr_cli::needs_rows::needs_rows;
-use lr_cli::profiles_view::{rows, text, Cell};
+use lr_cli::profiles_view::{rows, text, Cell, Fits};
 use lr_core::{parse_profile_file, ResourceLayer};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -215,4 +216,60 @@ fn findings_name_broken_duplicate_gone_and_orphaned_entries() {
     ] {
         assert!(lines.contains(part), "{part}: {lines}");
     }
+}
+
+#[test]
+fn the_profiles_file_is_the_one_of_the_named_project() {
+    let dir = Dir::new();
+    let folder = dir.0.join("other");
+    std::fs::create_dir_all(folder.join(".localrunner")).unwrap();
+    std::fs::write(folder.join(".localrunner").join("profiles.toml"), PROFILES).unwrap();
+    let named = folder.display().to_string();
+    assert!(profiles_file(None, Some(&named)).starts_with(&folder));
+    let given = PathBuf::from("mine.toml");
+    assert_eq!(profiles_file(Some(&given), Some(&named)), given);
+    assert_eq!(
+        profiles_file(None, None),
+        PathBuf::from(".localrunner").join("profiles.toml")
+    );
+}
+
+#[test]
+fn the_table_shows_arguments_and_the_runners_that_fit() {
+    let file = parse_profile_file(
+        r#"
+[profile.one]
+zones = ["local"]
+command = "t {pkg} {? {filter}}"
+timeout_s = 60
+
+[profile.one.args.pkg]
+
+[profile.one.args.filter]
+
+[profile.two]
+zones = ["local"]
+command = "true"
+timeout_s = 60
+"#,
+    )
+    .unwrap();
+    let mut table = rows(&file, None);
+    table[0].fits = Some(Fits {
+        ok: Some(true),
+        runners: vec!["home/box".into()],
+        reason: None,
+    });
+    table[1].fits = Some(Fits {
+        ok: Some(false),
+        runners: Vec::new(),
+        reason: Some("home/box: no tag x".into()),
+    });
+    let shown = text(&table);
+    assert!(
+        shown.contains("ARGS") && shown.contains("pkg*, filter"),
+        "{shown}"
+    );
+    assert!(shown.contains("home/box"), "{shown}");
+    assert!(shown.contains("two: home/box: no tag x"), "{shown}");
 }

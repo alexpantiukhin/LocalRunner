@@ -66,6 +66,22 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
         "{page}"
     );
 
+    let folder = repo.display().to_string();
+    let listed = lr_cli::commands::profile_cmd::listing(&main, Some(&folder), false)
+        .await
+        .expect("listing");
+    let of = |name: &str| {
+        listed["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {listed}"))
+            .clone()
+    };
+    assert_eq!(of("quick")["fits"]["ok"], true, "{listed}");
+    assert_eq!(of("stranded")["fits"]["ok"], false, "{listed}");
+
     source
         .set_profile_value(set_mem(&page, Some(32)))
         .await
