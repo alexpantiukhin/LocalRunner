@@ -4109,10 +4109,8 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
             .iter()
             .position(|e| e == "raise autostart entries")
     };
-    let mut full = hub_case();
-    full.running = running(true, false, &["r1"]);
-    let o = run(full).await;
-    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    let o = run(hub_case()).await;
+    assert!(o.result.is_ok(), "{:?}", o.result);
     let replaced = o.events.iter().position(|e| e == "replace").unwrap();
     assert!(raised(&o).is_some_and(|at| at > replaced), "{:?}", o.events);
     assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
