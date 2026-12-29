@@ -72,6 +72,15 @@ pub fn launchd_loaded(name: &str) -> Option<bool> {
     Some(out.status.success())
 }
 
+/// Whether the LaunchAgent `label` of the user `uid` is running: `None` when launchd does not hold it
+/// or cannot be asked.
+pub fn agent_running(uid: u32, label: &str) -> Option<bool> {
+    parse_launchctl_state(&output_of(
+        "launchctl",
+        &["print", &format!("gui/{uid}/{label}")],
+    )?)
+}
+
 /// Whether the broker service is running according to the service manager: `None` when that is
 /// not known (not installed, the manager cannot be asked).
 pub fn service_running(os: Os) -> Option<bool> {

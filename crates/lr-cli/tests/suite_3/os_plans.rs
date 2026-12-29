@@ -1,9 +1,9 @@
+use lr_cli::os_service::autostart::{raise_before_start, raise_entries};
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
     install_service_undo, owned_by_another, restart_runner_service, start_service, task_name,
     uninstall_service, update_service, with_open_files, AutostartInputs, Entry, ServiceInputs,
 };
-use lr_cli::os_service::autostart::{raise_before_start, raise_entries};
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{

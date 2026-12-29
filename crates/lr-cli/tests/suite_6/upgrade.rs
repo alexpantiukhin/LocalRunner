@@ -4104,11 +4104,7 @@ async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_fil
 
 #[tokio::test(start_paused = true)]
 async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_run_does_not() {
-    let raised = |o: &Outcome| {
-        o.events
-            .iter()
-            .position(|e| e == "raise autostart entries")
-    };
+    let raised = |o: &Outcome| o.events.iter().position(|e| e == "raise autostart entries");
     let o = run(hub_case()).await;
     assert!(o.result.is_ok(), "{:?}", o.result);
     let replaced = o.events.iter().position(|e| e == "replace").unwrap();
@@ -4121,7 +4117,10 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
     assert_eq!(o.result, Ok(0), "{:?}", o.said);
     assert!(raised(&o).is_some(), "{:?}", o.events);
     assert!(report_of(&o).contains("autostart entry runner-r1 is raised"));
-    assert!(o.told.is_empty() && o.started.is_empty(), "nothing restarts");
+    assert!(
+        o.told.is_empty() && o.started.is_empty(),
+        "nothing restarts"
+    );
 
     for old in [None, Some(())] {
         let mut dry = hub_case();

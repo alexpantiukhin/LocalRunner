@@ -203,7 +203,10 @@ fn restart_key(entry: &Entry) -> &'static str {
 
 fn unit_restart(entry: &Entry) -> (&'static str, &'static str) {
     match entry {
-        Entry::Freezer => ("StartLimitIntervalSec=0\n", "Restart=always\nRestartSec=5\n"),
+        Entry::Freezer => (
+            "StartLimitIntervalSec=0\n",
+            "Restart=always\nRestartSec=5\n",
+        ),
         Entry::Hub | Entry::Runner(_) => ("", "Restart=on-failure\n"),
     }
 }
@@ -266,20 +269,95 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
 /// new definition only when it loads the agent again, which ends its process and starts it, so an
 /// agent not known to be stopped is left alone.
 pub fn raise_before_start(
-    _system: &dyn System,
-    _os: Os,
-    _definition: &Path,
-    _uid: u32,
-    _running: Option<bool>,
+    system: &dyn System,
+    os: Os,
+    definition: &Path,
+    uid: u32,
+    running: Option<bool>,
 ) -> Result<(), String> {
-    Ok(())
+    if os == Os::MacOs && running != Some(false) {
+        return Ok(());
+    }
+    raise_definition(system, os, definition, reload(os, definition, uid))
+}
+
+fn raise_definition(
+    system: &dyn System,
+    os: Os,
+    definition: &Path,
+    reload: Vec<Action>,
+) -> Result<(), String> {
+    if os == Os::Windows {
+        return Ok(());
+    }
+    system.apply(&Action::RaiseOpenFiles {
+        path: definition.to_path_buf(),
+        reload,
+    })
+}
+
+fn reload(os: Os, definition: &Path, uid: u32) -> Vec<Action> {
+    match os {
+        Os::Windows => Vec::new(),
+        Os::Linux => vec![Action::run("systemctl", &["--user", "daemon-reload"])],
+        Os::MacOs => {
+            let label = definition.file_stem().unwrap_or_default().to_string_lossy();
+            let domain = format!("gui/{uid}");
+            vec![
+                Action::run("launchctl", &["bootout", &format!("{domain}/{label}")])
+                    .tolerating(Tolerate::Anything),
+                Action::run("launchctl", &["bootstrap", &domain, &s(definition)]),
+            ]
+        }
+    }
 }
 
 /// Raises the open-file limit in the definitions of `entries` that an older version wrote for the
 /// same installation, and restarts nothing, since jobs may run: the limit applies from the next
 /// start of an entry. The lines for the report.
-pub fn raise_entries(_system: &dyn System, _entries: &[AutostartInputs]) -> Vec<(Level, String)> {
-    Vec::new()
+pub fn raise_entries(system: &dyn System, entries: &[AutostartInputs]) -> Vec<(Level, String)> {
+    let mut lines = Vec::new();
+    for a in entries {
+        let (path, reload, by_hand) = match a.os {
+            Os::Windows => continue,
+            Os::Linux => {
+                let (unit, path) = user_unit(a);
+                let reload = reload(a.os, &path, a.uid);
+                (path, reload, format!("systemctl --user restart {unit}"))
+            }
+            Os::MacOs => {
+                let (label, path) = agent(a);
+                let by_hand = format!(
+                    "launchctl bootout gui/{uid}/{label}; launchctl bootstrap gui/{uid} {}",
+                    path.display(),
+                    uid = a.uid
+                );
+                (path, Vec::new(), by_hand)
+            }
+        };
+        let old = read_definition(a)
+            .is_some_and(|d| points_at(&d, a) && super::plans::with_open_files(a.os, &d).is_some());
+        if !old {
+            continue;
+        }
+        let name = a.entry.name();
+        let files = super::plans::OPEN_FILES;
+        lines.push(match raise_definition(system, a.os, &path, reload) {
+            Ok(()) => (
+                Level::Info,
+                format!(
+                    "autostart entry {name}: its limit of open files is raised to {files} from its next start; if it runs now, apply it when its jobs have ended: {by_hand}"
+                ),
+            ),
+            Err(e) => (
+                Level::Warn,
+                format!(
+                    "autostart entry {name}: its limit of open files stays below {files}: {e}; when its jobs have ended run `localrunner autostart on`"
+                ),
+            ),
+        });
+    }
+    lines
 }
 
 /// Starts the entry of `a` now, after [`autostart_on`]; a running one is started again.

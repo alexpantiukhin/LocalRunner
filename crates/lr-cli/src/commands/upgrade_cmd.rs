@@ -208,7 +208,8 @@ pub(crate) fn installed_version(path: &Path) -> Option<Version> {
 /// A starter of roles for `upgrade`: a role that has a systemd user unit (`autostart on`) is
 /// started through `systemctl --user start`, and one that has a launchd agent on macOS through
 /// `launchctl start`, so it gets the environment of its unit or agent and the service manager
-/// keeps owning it; any other role is started as a detached process.
+/// keeps owning it; any other role is started as a detached process. A unit or agent an older
+/// version wrote gets the current open-file limit first.
 pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> + Sync {
     let plain = starter(exe);
     let owner = std::process::id();
@@ -228,6 +229,7 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             });
             if let (Some(unit), Some(file)) = (unit, file) {
                 if file.is_file() {
+                    raise_limit(crate::os_service::Os::Linux, &file, None);
                     let status = with_owner_env("linux", owner, || {
                         std::process::Command::new("systemctl")
                             .args(["--user", "start", &unit])
@@ -250,8 +252,11 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             let agent = crate::os_service::home_dir()
                 .ok()
                 .and_then(|h| crate::os_service::autostart::agent_for_argv(argv, &h));
-            if let Some((label, _)) = agent.filter(|(_, p)| p.is_file()) {
+            if let Some((label, plist)) = agent.filter(|(_, p)| p.is_file()) {
                 let status = with_owner_env("macos", owner, || {
+                    let uid = crate::os_service::current_uid();
+                    let running = crate::os_service::state::agent_running(uid, &label);
+                    raise_limit(crate::os_service::Os::MacOs, &plist, running);
                     std::process::Command::new("launchctl")
                         .args(["start", &label])
                         .status()
@@ -266,6 +271,18 @@ pub fn unit_starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> 
             }
         }
         plain(argv)
+    }
+}
+
+fn raise_limit(os: crate::os_service::Os, definition: &Path, running: Option<bool>) {
+    let uid = crate::os_service::current_uid();
+    if let Err(e) =
+        crate::os_service::autostart::raise_before_start(&OsSystem, os, definition, uid, running)
+    {
+        eprintln!(
+            "warning: {}: the limit of open files is not raised: {e}",
+            definition.display()
+        );
     }
 }
 
@@ -650,6 +667,9 @@ impl Job<'_> {
                 for (level, line) in roles.freeze_helper(&installed, &done.all) {
                     summary.line(level, line);
                 }
+                for (level, line) in roles.raise_autostart_entries() {
+                    summary.line(level, line);
+                }
                 if matches!(done.registrations, Registrations::Unknown(_)) {
                     for (level, line) in self.refresh_hooks(&installed, &done.registrations) {
                         summary.line(level, line);
@@ -929,6 +949,7 @@ impl Job<'_> {
             .await;
         let mut hooks = self.refresh_hooks(&installed, &copies.registrations);
         hooks.extend(roles.freeze_helper(&installed, &copies.all));
+        hooks.extend(roles.raise_autostart_entries());
         drop(checking);
         if left.is_empty() {
             roles.say(&format!("upgraded to {}", self.new.text));

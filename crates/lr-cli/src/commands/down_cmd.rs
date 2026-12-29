@@ -870,6 +870,16 @@ impl Roles for IpcRoles<'_> {
         after_upgrade(&OsHelper, self.layout, installed, found)
     }
 
+    fn raise_autostart_entries(&self) -> Vec<(crate::render::Level, String)> {
+        use crate::init::NodeRole;
+        let entries: Vec<_> = [NodeRole::Hub, NodeRole::Runner]
+            .into_iter()
+            .flat_map(|role| super::service_cmd::entries(self.layout, role))
+            .filter_map(|entry| super::service_cmd::autostart_inputs(self.layout, entry).ok())
+            .collect();
+        crate::os_service::autostart::raise_entries(&crate::os_service::OsSystem, &entries)
+    }
+
     async fn other_copies(
         &self,
         binaries: &super::upgrade_copies::Binaries,
