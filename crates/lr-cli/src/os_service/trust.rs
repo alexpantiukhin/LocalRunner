@@ -131,46 +131,173 @@ pub fn service_binary_problem(binary: &Path, depth: usize) -> Option<String> {
     judge_service_binary(&chain)
 }
 
+#[cfg(unix)]
+fn c_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)
+}
+
+#[cfg(unix)]
+fn open_at(
+    dir: &std::fs::File,
+    name: &std::ffi::CStr,
+    flags: libc::c_int,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    match unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) } {
+        fd if fd < 0 => Err(std::io::Error::last_os_error()),
+        fd => Ok(unsafe { std::fs::File::from_raw_fd(fd) }),
+    }
+}
+
+#[cfg(unix)]
+fn open_dir_at(
+    dir: &std::fs::File,
+    name: &std::ffi::CStr,
+    create: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    match open_at(dir, name, libc::O_DIRECTORY) {
+        Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+            open_at(dir, name, libc::O_DIRECTORY)
+        }
+        opened => opened,
+    }
+}
+
+/// The target of the link `name` in `dir`; `None` when it is no link. The flag says whether only
+/// root can have put it there.
+#[cfg(unix)]
+fn link_at(
+    dir: &std::fs::File,
+    name: &std::ffi::CStr,
+) -> std::io::Result<Option<(PathBuf, bool)>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let found = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if found != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFLNK {
+        return Ok(None);
+    }
+    let mut target = vec![0u8; libc::PATH_MAX as usize];
+    let len = unsafe {
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let Ok(len) = usize::try_from(len) else {
+        return Err(std::io::Error::last_os_error());
+    };
+    target.truncate(len);
+    let holder = dir.metadata()?;
+    let roots = stat.st_uid == 0 && holder.uid() == 0 && holder.mode() & 0o022 == 0;
+    Ok(Some((std::ffi::OsString::from_vec(target).into(), roots)))
+}
+
+/// Opens the directory that holds the last component of `path`, one component after another from
+/// the root and each through the descriptor of the one before, so nothing on the way can be
+/// exchanged meanwhile. A link on the way is followed only when none but root can have put it there
+/// (`/var` of macOS). With `create` missing directories are made.
+#[cfg(unix)]
+fn open_holder(
+    path: &Path,
+    create: bool,
+) -> Result<(std::fs::File, std::ffi::CString), String> {
+    let names = |p: &Path| -> Vec<std::ffi::OsString> {
+        p.components()
+            .filter(|c| !matches!(c, std::path::Component::RootDir | std::path::Component::CurDir))
+            .map(|c| c.as_os_str().to_os_string())
+            .collect()
+    };
+    let root = || std::fs::File::open("/").map_err(|e| format!("/: {e}"));
+    if !path.is_absolute() {
+        return Err(format!("{} is not an absolute path", path.display()));
+    }
+    let mut left: VecDeque<std::ffi::OsString> = names(path).into();
+    let (mut at, mut seen) = (root()?, PathBuf::from("/"));
+    let mut links = 0;
+    while let Some(name) = left.pop_front() {
+        let here = seen.join(&name);
+        let failed = |e: std::io::Error| format!("{}: {e}", here.display());
+        let c = c_name(&name).map_err(failed)?;
+        if left.is_empty() {
+            return Ok((at, c));
+        }
+        match open_dir_at(&at, &c, create) {
+            Ok(dir) => {
+                at = dir;
+                if name == ".." {
+                    seen.pop();
+                } else {
+                    seen = here;
+                }
+            }
+            Err(e) => match link_at(&at, &c).map_err(failed)? {
+                Some((target, true)) if links < LINKS_MAX => {
+                    links += 1;
+                    if target.is_absolute() {
+                        (at, seen) = (root()?, PathBuf::from("/"));
+                    }
+                    for part in names(&target).into_iter().rev() {
+                        left.push_front(part);
+                    }
+                }
+                Some(_) => return Err(not_followed(&here)),
+                None => return Err(failed(e)),
+            },
+        }
+    }
+    Err(format!("{} names no file", path.display()))
+}
+
+#[cfg(unix)]
+fn not_followed(path: &Path) -> String {
+    format!(
+        "{} is a link and is not followed; remove it and run the command again",
+        path.display()
+    )
+}
+
 /// Gives the file or, with `dir`, the directory `path` (created when missing) to `uid` and
-/// `gid` with mode 0755. The path is opened without following a link and changed through the open
-/// descriptor, so nothing put in its place meanwhile is changed instead; a file with a second
-/// name is refused, since that name may be someone else's file.
+/// `gid` with mode 0755. The path is opened without following a link that another user than root
+/// can have put on it and changed through the open descriptor, so nothing put in its place
+/// meanwhile is changed instead; a file with a second name is refused, since that name may be
+/// someone else's file.
 #[cfg(unix)]
 pub fn close_to(path: &Path, dir: bool, uid: u32, gid: u32) -> Result<(), String> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let failed = |e: std::io::Error| match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => format!(
-            "{} is a link and is not followed; remove it and run the command again",
-            path.display()
-        ),
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (holder, name) = open_holder(path, dir)?;
+    let failed = |e: std::io::Error| match link_at(&holder, &name) {
+        Ok(Some(_)) => not_followed(path),
         _ => format!("{}: {e}", path.display()),
     };
-    let open_dir = |p: &Path| {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(p)
-    };
-    let opened = if dir {
-        if std::fs::symlink_metadata(path).is_err() {
-            std::fs::create_dir_all(path).map_err(failed)?;
-        }
-        open_dir(path).map_err(failed)?
-    } else {
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(format!("{} is not a file", path.display()));
-        };
-        let parent = open_dir(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let name = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(failed(std::io::Error::last_os_error()));
-        }
-        unsafe { std::fs::File::from_raw_fd(fd) }
-    };
+    let opened = match dir {
+        true => open_dir_at(&holder, &name, true),
+        false => open_at(&holder, &name, libc::O_NONBLOCK),
+    }
+    .map_err(failed)?;
     let meta = opened.metadata().map_err(failed)?;
     if !dir && !meta.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
