@@ -2816,6 +2816,40 @@ fn a_service_binary_behind_a_link_is_judged_by_what_the_link_leads_to() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn closing_a_path_changes_neither_what_a_link_leads_to_nor_a_file_with_a_second_name() {
+    use lr_cli::os_service::trust::close_to;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("lr-close-to-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("theirs")).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+    let victim = root.join("theirs/secret");
+    std::fs::write(&victim, "x").unwrap();
+    for p in [&root.join("theirs"), &victim] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let meta = std::fs::metadata(&victim).unwrap();
+    let close = |p: &Path, dir: bool| close_to(p, dir, meta.uid(), meta.gid());
+    let made = root.join("svc");
+    close(&made, true).unwrap();
+    assert_eq!(mode(&made), 0o755);
+    symlink(&victim, made.join("file")).unwrap();
+    symlink(root.join("theirs"), root.join("dir")).unwrap();
+    for (link, dir) in [(made.join("file"), false), (root.join("dir"), true)] {
+        let err = close(&link, dir).unwrap_err();
+        assert!(err.contains("is a link"), "{err}");
+    }
+    std::fs::hard_link(&victim, made.join("second")).unwrap();
+    let err = close(&made.join("second"), false).unwrap_err();
+    assert!(err.contains("2 hard links"), "{err}");
+    assert_eq!((mode(&victim), mode(&root.join("theirs"))), (0o700, 0o700));
+    std::fs::remove_file(made.join("second")).unwrap();
+    close(&victim, false).unwrap();
+    assert_eq!(mode(&victim), 0o755);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn root_runs_the_service_binary_only_as_the_service_account() {
     use lr_cli::commands::service_cmd::service_version_as;

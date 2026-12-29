@@ -367,7 +367,7 @@ pub struct UpdateReport {
     pub down: Duration,
     /// Whether the service binary reports the new version after the start.
     pub running_new: bool,
-    /// The service already had this version: nothing was stopped or replaced.
+    /// The service already had this version: it was not stopped.
     pub unchanged: bool,
 }
 
@@ -380,7 +380,7 @@ pub fn version_line(old: Option<&str>, new: &str) -> String {
 pub fn report_lines(report: &UpdateReport) -> Vec<String> {
     if report.unchanged {
         return vec![format!(
-            "service: {} is already current, nothing to replace",
+            "service: {} is already current, not stopped",
             report.new
         )];
     }
@@ -430,7 +430,7 @@ pub fn update_service_on(
     if let Some(old_text) = old.as_deref() {
         let number = |t: &str| super::upgrade_cmd::parse_version(t).map(|v| v.number);
         if old_text == new {
-            repair_service(system, os, binary)?;
+            repair_service(system, os, exe, binary)?;
             return Ok(UpdateReport {
                 old,
                 new: new.to_string(),
@@ -477,11 +477,15 @@ pub fn update_service_on(
     })
 }
 
-/// What `broker update-service` does to a service that already has its version: the owner and
-/// the mode of its binary are set, its open-file limit is raised when it is too low (which
-/// restarts it), and a macOS service that launchd does not hold is loaded.
-fn repair_service(system: &dyn System, os: Os, binary: &Path) -> Result<(), String> {
-    let mut plan = plans::secure_service_binary(os, binary);
+/// What `broker update-service` does to a service that already has its version, without a restart:
+/// its directory is closed and its binary is replaced with `exe` (another user may have written the
+/// old one) and given to root, its open-file limit is raised for the next start when it is too low,
+/// and a macOS service that launchd does not hold is loaded.
+fn repair_service(system: &dyn System, os: Os, exe: &Path, binary: &Path) -> Result<(), String> {
+    let mut plan = match os {
+        Os::Windows => Vec::new(),
+        _ => plans::root_owned_binary(exe, binary),
+    };
     plan.extend(plans::repair_open_files(os));
     if os == Os::MacOs {
         plan.extend(plans::start_service(os));

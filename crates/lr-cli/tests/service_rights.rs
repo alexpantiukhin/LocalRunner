@@ -846,7 +846,7 @@ fn a_failed_copy_still_starts_the_stopped_service() {
     let err = update_with(&system, "0.1.0", "0.1.1").unwrap_err();
     assert!(err.contains("Text file busy"), "{err}");
     let done = system.0.lock().unwrap().clone();
-    assert_eq!(done.len(), 3, "{done:?}");
+    assert_eq!(done.len(), 4, "{done:?}");
     assert!(done.last().unwrap().contains("start"), "{done:?}");
     assert!(err.contains("the service was started again"), "{err}");
 }

@@ -200,21 +200,27 @@ fn copy_binary(i: &ServiceInputs) -> Action {
     }
 }
 
-/// Gives the service binary and its directory to root and closes both to other writers (spec
-/// 3.12): a copy keeps the owner of the file it was made from. Nothing on Windows, whose
-/// program directory is the administrators'.
-pub fn secure_service_binary(os: Os, binary: &Path) -> Vec<Action> {
-    let group = match os {
-        Os::Windows => return Vec::new(),
-        Os::Linux => "root",
-        Os::MacOs => "wheel",
-    };
-    let dir = s(binary.parent().unwrap_or(binary));
-    let binary = s(binary);
-    vec![
-        Action::run("chown", &[&format!("root:{group}"), &dir, &binary]),
-        Action::run("chmod", &["0755", &dir, &binary]),
-    ]
+/// Puts `exe` in place of the service binary on Linux and macOS (spec 3.12): the directory is
+/// given to root and closed to other writers first, so nobody can put a link or another file
+/// there meanwhile, then the old file is renamed away and the new one is given to root, since a
+/// copy keeps the owner of the file it was made from.
+pub fn root_owned_binary(exe: &Path, binary: &Path) -> Vec<Action> {
+    let dir = binary.parent().unwrap_or(binary);
+    let mut out = vec![Action::RootOnly {
+        path: dir.to_path_buf(),
+        dir: true,
+    }];
+    if exe != binary {
+        out.push(Action::ReplaceBinary {
+            from: exe.to_path_buf(),
+            to: binary.to_path_buf(),
+        });
+    }
+    out.push(Action::RootOnly {
+        path: binary.to_path_buf(),
+        dir: false,
+    });
+    out
 }
 
 fn windows(i: &ServiceInputs) -> Vec<Action> {
@@ -321,9 +327,8 @@ fn linux(i: &ServiceInputs) -> Vec<Action> {
         )
         .tolerating(Tolerate::Codes(vec![9])),
         Action::run("usermod", &["-aG", group, &i.user]),
-        copy_binary(i),
     ];
-    out.extend(secure_service_binary(i.os, &i.binary));
+    out.extend(root_owned_binary(&i.exe, &i.binary));
     out.push(secure(i));
     out.extend(configs(i));
     out.extend(chown_and_close(i, "0700"));
@@ -366,9 +371,8 @@ fn macos(i: &ServiceInputs) -> Vec<Action> {
             "dseditgroup",
             &["-o", "edit", "-a", &i.user, "-t", "user", group],
         ),
-        copy_binary(i),
     ];
-    out.extend(secure_service_binary(i.os, &i.binary));
+    out.extend(root_owned_binary(&i.exe, &i.binary));
     out.push(secure(i));
     out.extend(configs(i));
     out.push(Action::CreateDir(ipc.clone()));
@@ -459,25 +463,21 @@ pub fn start_service(os: Os) -> Vec<Action> {
 /// binary that is still mapped never makes the copy fail with "Text file busy"); the registration, the state and the keys stay.
 pub fn update_service(os: Os, exe: &Path, binary: &Path) -> Vec<Action> {
     let name = service_name(os);
-    let (from, to) = (exe.to_path_buf(), binary.to_path_buf());
-    let copy = Action::Copy {
-        from: from.clone(),
-        to: to.clone(),
-    };
-    let replace = Action::ReplaceBinary { from, to };
     match os {
         Os::Windows => vec![
             Action::run("net", &["stop", name]).tolerating(Tolerate::Anything),
-            copy,
+            Action::Copy {
+                from: exe.to_path_buf(),
+                to: binary.to_path_buf(),
+            },
             Action::run("sc.exe", &["start", name]).tolerating(Tolerate::Codes(vec![1056])),
         ],
         Os::Linux => {
             let mut out = vec![
                 Action::run("systemctl", &["stop", &format!("{name}.service")])
                     .tolerating(Tolerate::Anything),
-                replace,
             ];
-            out.extend(secure_service_binary(os, binary));
+            out.extend(root_owned_binary(exe, binary));
             out.push(raise_open_files(os, name, vec![daemon_reload()]));
             out.push(Action::run(
                 "systemctl",
@@ -490,9 +490,8 @@ pub fn update_service(os: Os, exe: &Path, binary: &Path) -> Vec<Action> {
             let mut out = vec![
                 Action::run("launchctl", &["bootout", &format!("system/{name}")])
                     .tolerating(Tolerate::Anything),
-                replace,
             ];
-            out.extend(secure_service_binary(os, binary));
+            out.extend(root_owned_binary(exe, binary));
             out.push(raise_open_files(os, name, Vec::new()));
             out.push(Action::run("launchctl", &["bootstrap", "system", &plist]));
             out

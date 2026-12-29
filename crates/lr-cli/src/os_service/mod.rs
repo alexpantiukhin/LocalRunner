@@ -345,6 +345,14 @@ pub enum Action {
         /// The installed binary.
         to: PathBuf,
     },
+    /// Gives a file or a directory (created when missing) to root with mode 0755, through an open
+    /// descriptor: a link in its place is refused, never followed (Unix).
+    RootOnly {
+        /// The file or the directory.
+        path: PathBuf,
+        /// It is a directory.
+        dir: bool,
+    },
     /// Removes a file if it exists.
     RemoveFile(PathBuf),
     /// Removes a directory tree if it exists.
@@ -451,6 +459,11 @@ impl fmt::Display for Action {
                 "raise the open-file limit in {} when it is below {}",
                 path.display(),
                 plans::OPEN_FILES
+            ),
+            Action::RootOnly { path, .. } => write!(
+                f,
+                "give {} to root and close it to other writers, unless it is a link",
+                path.display()
             ),
             Action::RemoveFile(p) => write!(f, "remove {}", p.display()),
             Action::RemoveDirAll(p) => write!(f, "remove directory {}", p.display()),

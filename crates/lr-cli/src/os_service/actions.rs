@@ -342,6 +342,7 @@ impl System for OsSystem {
             }
             Action::ReplaceBinary { from, to } => replace_binary(from, to),
             Action::RaiseOpenFiles { path, reload } => raise_open_files(self, path, reload),
+            Action::RootOnly { path, dir } => super::trust::close_to(path, *dir, 0, 0),
             Action::RemoveFile(p) => match super::self_remove::remove_file(p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p, e)),
                 _ => Ok(()),
