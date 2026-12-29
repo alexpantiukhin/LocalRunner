@@ -326,6 +326,9 @@ async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
         access: PeerAccess::Member,
     }));
     let runner_dir = layout.runner_dir("r1");
+    let text = "[env]\npath = \"/usr/bin:/bin\"\n";
+    std::fs::create_dir_all(&runner_dir).unwrap();
+    std::fs::write(runner_dir.join("runner.toml"), text).unwrap();
     let agent = runner_agent(
         &layout,
         &clock,
@@ -333,7 +336,7 @@ async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
         std::sync::Arc::new(MemoryLogSink::new()),
     );
     let config = RunnerConfig::parse(
-        "",
+        text,
         Some("r1"),
         "r1",
         runner_dir.clone(),
@@ -349,7 +352,7 @@ async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
         None,
         Started {
             config,
-            text: String::new(),
+            text: text.to_string(),
             broker: broker_address(&runner_dir, &layout).unwrap(),
         },
         agent.control(),
