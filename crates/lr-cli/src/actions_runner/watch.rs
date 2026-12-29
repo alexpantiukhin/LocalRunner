@@ -13,6 +13,8 @@ use std::time::Duration;
 /// How often the processes are looked at again while a runner is paused: a listener that restarted
 /// or updated itself is a new process.
 pub const RESCAN: Duration = Duration::from_secs(5);
+/// The same while no runner is paused.
+pub const IDLE_RESCAN: Duration = Duration::from_secs(60);
 /// How long the broker may take to answer the request for its set.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(10);
 

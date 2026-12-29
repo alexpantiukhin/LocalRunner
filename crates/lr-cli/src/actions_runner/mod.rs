@@ -4,6 +4,8 @@
 
 pub mod diag;
 pub mod freezer;
+pub mod helper;
+pub mod helper_control;
 pub mod record;
 pub mod watch;
 

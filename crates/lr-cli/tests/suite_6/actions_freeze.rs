@@ -4,7 +4,7 @@ use lr_abstractions::fakes::ManualClock;
 use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::actions_runner::freezer::{Event, Freezer};
 use lr_cli::actions_runner::record::{self, Frozen};
-use lr_cli::actions_runner::watch::{watch, Ended, ANSWER_WAIT, RESCAN};
+use lr_cli::actions_runner::watch::{watch, Ended, ANSWER_WAIT, IDLE_RESCAN, RESCAN};
 use lr_cli::actions_runner::{diag, runs_in, ProcessTable, LISTENER, WORKER};
 use lr_cli::broker_local;
 use lr_cli::commands::timefmt::format_time;
@@ -39,7 +39,7 @@ fn began(at: Timestamp) -> String {
     line(at, "Listener", "Version: 2.339.1") + &line(at, "Listener", "Commit: 2c08e0f2")
 }
 
-fn idle(at: Timestamp) -> String {
+pub(crate) fn idle(at: Timestamp) -> String {
     began(at)
         + &line(at, "BrokerMessageListener", "Session created.")
         + &terminal(at, "Listening for Jobs")
@@ -65,7 +65,7 @@ fn finished(at: Timestamp, job: &str) -> String {
         + &terminal(at, "Job probe completed with result: Succeeded")
 }
 
-fn at(secs: u64) -> Timestamp {
+pub(crate) fn at(secs: u64) -> Timestamp {
     START.plus_secs(secs)
 }
 
@@ -219,10 +219,11 @@ struct Fake {
 type Hook = Box<dyn FnMut(&mut Vec<Fake>) + Send>;
 
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
     processes: Mutex<Vec<Fake>>,
     on_suspend: Mutex<Option<Hook>>,
     refuse_resume: Mutex<bool>,
+    refuse_suspend: Mutex<bool>,
     unknown: Mutex<bool>,
     calls: Mutex<Vec<String>>,
 }
@@ -240,11 +241,11 @@ impl Table {
         self.processes.lock().unwrap().retain(|p| p.pid != pid);
     }
 
-    fn state_of(&self, pid: u32) -> RunState {
+    pub(crate) fn state_of(&self, pid: u32) -> RunState {
         self.state(pid, start_of(pid))
     }
 
-    fn set(&self, pid: u32, state: RunState) {
+    pub(crate) fn set(&self, pid: u32, state: RunState) {
         let mut all = self.processes.lock().unwrap();
         all.iter_mut().find(|p| p.pid == pid).unwrap().state = state;
     }
@@ -271,7 +272,7 @@ impl Table {
     }
 }
 
-fn start_of(pid: u32) -> u64 {
+pub(crate) fn start_of(pid: u32) -> u64 {
     u64::from(pid) * 1000
 }
 
@@ -302,6 +303,9 @@ impl ProcessTable for Table {
         if let Some(hook) = self.on_suspend.lock().unwrap().as_mut() {
             hook(&mut self.processes.lock().unwrap());
         }
+        if *self.refuse_suspend.lock().unwrap() {
+            return Err(ControlError::Failed("access denied".into()));
+        }
         self.change("suspend", pid, start, RunState::Suspended)
     }
 
@@ -317,14 +321,14 @@ impl ProcessTable for Table {
     }
 }
 
-struct Machine {
-    dir: TempDir,
-    table: Arc<Table>,
-    clock: ManualClock,
+pub(crate) struct Machine {
+    pub(crate) dir: TempDir,
+    pub(crate) table: Arc<Table>,
+    pub(crate) clock: ManualClock,
 }
 
 impl Machine {
-    fn new() -> Machine {
+    pub(crate) fn new() -> Machine {
         Machine {
             dir: TempDir::new("freeze"),
             table: Arc::new(Table::default()),
@@ -332,7 +336,7 @@ impl Machine {
         }
     }
 
-    fn runner_dir(&self, name: &str) -> PathBuf {
+    pub(crate) fn runner_dir(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
@@ -348,7 +352,7 @@ impl Machine {
     }
 
     /// An idle runner `name` whose listener has the pid `pid`.
-    fn runner(&self, name: &str, pid: u32) -> PausedRunner {
+    pub(crate) fn runner(&self, name: &str, pid: u32) -> PausedRunner {
         self.log(name, &idle(at(0)));
         let dir = self.runner_dir(name);
         self.table.add(pid, program(&dir, "bin", LISTENER));
@@ -359,7 +363,7 @@ impl Machine {
         }
     }
 
-    fn record(&self) -> PathBuf {
+    pub(crate) fn record(&self) -> PathBuf {
         self.dir.path().join("state").join("frozen.json")
     }
 
@@ -377,7 +381,7 @@ impl Machine {
         freezer
     }
 
-    fn left_frozen(&self, name: &str, pid: u32) {
+    pub(crate) fn left_frozen(&self, name: &str, pid: u32) {
         self.table.set(pid, RunState::Suspended);
         let frozen = Frozen {
             runner: name.into(),
@@ -391,20 +395,20 @@ impl Machine {
         record::write(&self.record(), &all).unwrap();
     }
 
-    fn recorded(&self) -> Vec<u32> {
+    pub(crate) fn recorded(&self) -> Vec<u32> {
         let all = record::read(&self.record()).unwrap();
         all.iter().map(|f| f.pid).collect()
     }
 }
 
-fn frozen(runner: &str, pid: u32) -> Event {
+pub(crate) fn frozen(runner: &str, pid: u32) -> Event {
     Event::Frozen {
         runner: runner.into(),
         pid,
     }
 }
 
-fn resumed(events: &[Event]) -> Vec<u32> {
+pub(crate) fn resumed(events: &[Event]) -> Vec<u32> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -681,32 +685,44 @@ fn an_unreadable_record_keeps_the_freezer_from_freezing() {
     assert_eq!(f.apply(&[a]), [frozen("a", 11)]);
 }
 
-struct Broker {
-    listener: IpcListener,
+pub(crate) struct Broker {
+    pub(crate) listener: IpcListener,
 }
 
-struct Conn(Box<dyn Transport>);
+pub(crate) struct Conn(pub(crate) Box<dyn Transport>);
 
 impl Conn {
-    async fn recv(&self) -> HubToBroker {
+    pub(crate) async fn recv(&self) -> HubToBroker {
         let frame = self.0.recv().await.expect("a frame of the helper");
         lr_proto::decode(frame.as_bytes()).expect("a hub message")
     }
 
-    async fn send(&self, msg: BrokerToHub) {
+    pub(crate) async fn send(&self, msg: BrokerToHub) {
         self.0.send(Frame::json(&msg).unwrap()).await.unwrap();
     }
 
-    async fn paused(&self, runners: &[PausedRunner]) {
+    pub(crate) async fn paused(&self, runners: &[PausedRunner]) {
+        self.told(runners, &[]).await;
+    }
+
+    pub(crate) async fn told(&self, runners: &[PausedRunner], freezable: &[PausedRunner]) {
         self.send(BrokerToHub::Paused(PausedRunners {
             runners: runners.to_vec(),
+            freezable: freezable.to_vec(),
         }))
         .await;
+    }
+
+    pub(crate) async fn freezing(&self) -> Vec<(String, bool)> {
+        match self.recv().await {
+            HubToBroker::Freezing(f) => f.runners.into_iter().map(|r| (r.name, r.frozen)).collect(),
+            other => panic!("expected freezing, got {other:?}"),
+        }
     }
 }
 
 impl Broker {
-    async fn accept(&self) -> Conn {
+    pub(crate) async fn accept(&self) -> Conn {
         let conn = Conn(self.listener.accept().await.expect("a connection"));
         assert!(matches!(conn.recv().await, HubToBroker::Hello(h) if h.slot_only));
         conn.send(BrokerToHub::Welcome(Welcome {
@@ -884,4 +900,87 @@ async fn an_older_broker_that_does_not_answer_is_named_as_such() {
     })
     .await;
     assert_eq!((ended, left), (Ended::Unsupported, vec![]));
+}
+
+fn covered(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+    list.iter().map(|(n, f)| (n.to_string(), *f)).collect()
+}
+
+#[tokio::test]
+async fn the_broker_is_told_which_listeners_can_be_frozen_and_which_are() {
+    let m = Machine::new();
+    let a = m.runner("a", 11);
+    let stopped = PausedRunner {
+        name: "b".into(),
+        kind: UnmanagedKind::Actions,
+        dir: m.runner_dir("b").display().to_string(),
+    };
+    let (ended, _) = watched(&m, |mut w| async move {
+        let all = [a.clone(), stopped];
+        w.conn.told(&[], &all).await;
+        assert_eq!(w.conn.freezing().await, covered(&[("a", false)]));
+        w.conn.told(&[a], &all).await;
+        assert_eq!(w.conn.freezing().await, covered(&[("a", true)]));
+        let (stop, _) = oneshot::channel();
+        let _ = std::mem::replace(&mut w.stop, stop).send(());
+        assert_eq!(
+            w.conn.freezing().await,
+            covered(&[("a", false)]),
+            "the last word before a stop is that nothing is frozen"
+        );
+        w
+    })
+    .await;
+    assert_eq!(ended, Ended::Stopped);
+}
+
+#[tokio::test]
+async fn a_listener_that_starts_while_nobody_is_paused_is_told_within_a_minute() {
+    let m = Machine::new();
+    let a = m.runner("a", 11);
+    let (clock, table) = (m.clock.clone(), m.table.clone());
+    let exe = program(&m.runner_dir("a"), "bin", LISTENER);
+    table.end(11);
+    let beat = Duration::from_secs(HEARTBEAT_INTERVAL_S);
+    watched(&m, |w| async move {
+        w.conn.told(&[], &[a]).await;
+        assert_eq!(w.conn.freezing().await, covered(&[]));
+        table.add(12, exe);
+        let mut waited = Duration::ZERO;
+        loop {
+            w.conn.send(BrokerToHub::Heartbeat).await;
+            clock.wait_for_sleepers(3).await;
+            clock.advance(beat);
+            waited += beat;
+            match w.conn.recv().await {
+                HubToBroker::Heartbeat => assert!(waited <= IDLE_RESCAN + beat, "never told"),
+                HubToBroker::Freezing(f) => {
+                    assert_eq!(f.runners[0].name, "a");
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        w.conn.0.close().await;
+        w
+    })
+    .await;
+}
+
+#[test]
+fn a_listener_that_may_not_be_suspended_is_not_one_that_can_be_frozen() {
+    let m = Machine::new();
+    let all = [m.runner("a", 11)];
+    let mut f = m.freezer();
+    let names = |f: &Freezer| -> Vec<(String, bool)> {
+        let found = f.coverage(&all);
+        found.into_iter().map(|r| (r.name, r.frozen)).collect()
+    };
+    assert_eq!(names(&f), covered(&[("a", false)]));
+    *m.table.refuse_suspend.lock().unwrap() = true;
+    f.apply(&all);
+    assert_eq!(names(&f), covered(&[]));
+    *m.table.refuse_suspend.lock().unwrap() = false;
+    f.apply(&all);
+    assert_eq!(names(&f), covered(&[("a", true)]));
 }

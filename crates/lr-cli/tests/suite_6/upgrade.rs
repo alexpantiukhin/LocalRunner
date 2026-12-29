@@ -2989,6 +2989,7 @@ fn registered(dir: &Path) -> Registrations {
         name: "gh".into(),
         dir: dir.display().to_string(),
         ttl_s: 7200,
+        freeze: true,
     }])
 }
 
@@ -3027,6 +3028,9 @@ async fn an_outdated_hook_is_written_again_with_its_directories_after_the_replac
     );
     let at = |what: &str| o.events.iter().position(|e| e == what).expect(what);
     assert!(at("replace") < at("read registrations"), "{:?}", o.events);
+    let helper = format!("helper of gh from {}", installed_binary().display());
+    assert!(at("read registrations") < at(&helper), "{:?}", o.events);
+    assert!(said.contains("the helper is set up"), "{said}");
     assert_eq!(o.unmanaged_asked, [true]);
 }
 
@@ -3231,6 +3235,7 @@ fn gh() -> Vec<Registration> {
         name: "gh".into(),
         dir: "/opt/runner".into(),
         ttl_s: 60,
+        freeze: true,
     }]
 }
 

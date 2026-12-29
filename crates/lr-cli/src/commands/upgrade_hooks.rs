@@ -27,6 +27,13 @@ pub struct Registration {
     pub dir: String,
     /// How long a held slot lives, in seconds.
     pub ttl_s: u64,
+    /// Whether it may be frozen while it must not take new work.
+    #[serde(default = "may_freeze")]
+    pub freeze: bool,
+}
+
+fn may_freeze() -> bool {
+    true
 }
 
 /// The registrations of the broker of this machine.
@@ -48,6 +55,7 @@ pub fn from_pool(per: &[(String, Vec<RunnerInfo>)]) -> Option<Vec<Registration>>
             name: r.name.clone(),
             dir: u.dir.clone()?,
             ttl_s: u.ttl_s,
+            freeze: true,
         })
     });
     Some(found.collect())
@@ -69,6 +77,7 @@ pub fn from_db(root: &Path) -> Result<Vec<Registration>, String> {
             name: r.name,
             dir: r.dir?,
             ttl_s: r.ttl_s,
+            freeze: true,
         })
     });
     Ok(found.collect())

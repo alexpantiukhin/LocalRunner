@@ -844,6 +844,20 @@ pub enum UnmanagedAction {
         /// Client label the slots of this runner are planned with, so a `[[rule]]` with `when = { client_label = "LABEL" }` can give them a priority apart from the orders of the OS user that runs the hooks; without it the slots carry the label of that user.
         #[arg(long, value_name = "LABEL")]
         label: Option<String>,
+        /// Let the helper freeze the idle runner while another one holds the slot of the pool, so it takes no job it could not start: the default for a new registration; undoes `--no-freeze`.
+        #[arg(long, conflicts_with = "no_freeze")]
+        freeze: bool,
+        /// Never freeze this runner: it may take a job from GitHub while the pool is held, and the job then waits in its hook. Kept by a later `add` until `--freeze`.
+        #[arg(long)]
+        no_freeze: bool,
+    },
+    /// The helper of this OS user that freezes idle unmanaged runners while another one holds the
+    /// slot of the pool. `unmanaged add` and `upgrade` set it up, `unmanaged remove` of the last
+    /// runner removes it.
+    Helper {
+        /// What to do.
+        #[command(subcommand)]
+        action: HelperAction,
     },
     /// Set or clear the client label the slots of runner NAME are planned with. Without LABEL the
     /// label is cleared and the slots carry the label of the OS user that runs the hooks again.
@@ -862,6 +876,25 @@ pub enum UnmanagedAction {
     Remove {
         /// Name the runner was registered with.
         name: String,
+    },
+}
+
+/// `unmanaged helper ...`.
+#[derive(Subcommand, Debug)]
+pub enum HelperAction {
+    /// Set the helper up: start it now and with every login of this OS user. Run it as the OS user
+    /// the runners run under. A runner left frozen by an earlier helper runs again.
+    On,
+    /// Stop the helper, let every frozen runner run and remove its autostart entry. The next
+    /// `unmanaged add` or `upgrade` sets it up again; to leave one runner alone for good register it
+    /// with `--no-freeze`.
+    Off,
+    /// Run the helper in this process; its autostart entry starts it.
+    #[command(hide = true)]
+    Run {
+        /// Started by the OS at login.
+        #[arg(long, hide = true)]
+        background: bool,
     },
 }
 

@@ -77,6 +77,7 @@ impl Node {
             name: name.into(),
             dir,
             ttl_s: 60,
+            freeze: true,
         }
     }
 
@@ -399,6 +400,11 @@ async fn a_node_that_is_already_up_to_date_still_updates_the_copies_of_others() 
         assert_eq!(node.text(CI_BIN), if agrees { NEW } else { OLD });
         assert!(o.told.is_empty() && o.copies.is_empty(), "{:?}", o.told);
         assert_eq!(said(&o).contains("run: sudo -u ci -H"), !agrees);
+        assert!(
+            o.events.iter().any(|e| e.starts_with("helper of gh from ")),
+            "the helper is seen to although the versions match: {:?}",
+            o.events
+        );
     }
 }
 

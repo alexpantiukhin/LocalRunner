@@ -1108,6 +1108,20 @@ pub fn unmanaged_checks(infos: &[lr_proto::RunnerInfo], facts: &dyn HookFacts) -
     unmanaged_checks_of(infos, true, facts)
 }
 
+/// Whether each unmanaged runner of the broker of this machine that may be frozen can be, and
+/// whether one is frozen while no slot is held.
+pub fn freeze_checks(_per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> {
+    Vec::new()
+}
+
+/// The listeners a helper that does not run any more left frozen, from its record.
+pub fn left_frozen_checks(
+    _files: &crate::actions_runner::helper::HelperFiles,
+    _table: &dyn crate::actions_runner::ProcessTable,
+) -> Vec<Check> {
+    Vec::new()
+}
+
 /// [`unmanaged_checks`] over the runners of every broker in `per`: the hook files and the hook
 /// log are looked at only for the runners of the broker of this machine, never for a runner a
 /// remote broker reports in its own zone `local`.

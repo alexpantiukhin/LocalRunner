@@ -10,6 +10,7 @@ use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::commands::upgrade_pool::{LinkAnswer, PoolRunner};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
+use lr_cli::render::Level;
 use lr_proto::{DownMode, DrainReason};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -287,6 +288,22 @@ impl Roles for FakeRoles {
         }
         self.unmanaged_asked.lock().unwrap().push(hub);
         self.unmanaged.clone()
+    }
+
+    fn freeze_helper(&self, installed: &Path, found: &Registrations) -> Vec<(Level, String)> {
+        let Registrations::Known(known) = found else {
+            return Vec::new();
+        };
+        let names: Vec<&str> = known.iter().map(|r| r.name.as_str()).collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        self.event(format!(
+            "helper of {} from {}",
+            names.join(","),
+            installed.display()
+        ));
+        vec![(Level::Info, "the helper is set up".into())]
     }
 
     async fn other_copies(&self, binaries: &Binaries, _hub: bool) -> Found {

@@ -1163,6 +1163,16 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
     runners.push(unmanaged_runner("gh-held", "held", true));
     runners.push(unmanaged_runner("gh-idle", "idle", true));
     runners.push(unmanaged_runner("gh-new", "idle", false));
+    for (name, state, freeze) in [
+        ("gh-frozen", "idle", "frozen"),
+        ("gh-left", "idle", "left_frozen"),
+        ("gh-ready", "idle", "ready"),
+        ("gh-holder", "held", "frozen"),
+    ] {
+        let mut runner = unmanaged_runner(name, state, true);
+        runner["unmanaged"]["freeze"] = Value::from(freeze);
+        runners.push(runner);
+    }
     let scenario = r##"
   location.hash = "#tab=nodes";
   handlers.hashchange();
@@ -1192,6 +1202,15 @@ fn the_nodes_tab_lists_an_unmanaged_runner_with_a_state_and_the_pool_share() {
         !idle.contains("pool fully held") && !idle.contains("cores"),
         "{idle}"
     );
+    for (name, word) in [
+        ("gh-frozen", "unmanagedfrozen"),
+        ("gh-left", "unmanagedfrozen"),
+        ("gh-ready", "unmanagedidle"),
+        ("gh-holder", "unmanagedholds the pool"),
+    ] {
+        let row = out["rows"][name].as_str().unwrap().replace("unmanaged ", "unmanaged");
+        assert!(row.contains(word), "{name}: {row}");
+    }
     let new = out["rows"]["gh-new"].as_str().unwrap();
     assert!(new.contains("unknown"), "{new}");
     assert!(!new.contains("no tags"), "{new}");

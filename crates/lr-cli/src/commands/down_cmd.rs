@@ -583,6 +583,15 @@ pub trait Roles: Send + Sync {
     async fn unmanaged_runners(&self, _hub: bool) -> super::upgrade_hooks::Registrations {
         super::upgrade_hooks::Registrations::Known(Vec::new())
     }
+    /// Sets up the helper that freezes the unmanaged runners `found`, for the binary `installed`;
+    /// the lines for the report.
+    fn freeze_helper(
+        &self,
+        _installed: &Path,
+        _found: &super::upgrade_hooks::Registrations,
+    ) -> Vec<(crate::render::Level, String)> {
+        Vec::new()
+    }
     /// The localrunner binaries of other installations that the job hooks of this machine call,
     /// looked up without any rights; `hub`: the hub runs and can be asked.
     async fn other_copies(

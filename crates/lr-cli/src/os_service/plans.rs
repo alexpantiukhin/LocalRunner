@@ -1,7 +1,9 @@
 //! The plans: pure functions from inputs to [`Action`]s, one per OS, so each can be checked on
 //! any machine without touching it.
 
-pub use super::autostart::{autostart_off, autostart_on, task_name, AutostartInputs, Entry};
+pub use super::autostart::{
+    autostart_off, autostart_on, autostart_start, points_at, task_name, AutostartInputs, Entry,
+};
 
 use super::autostart::plist;
 use super::quote::{systemd_command_line, windows_command_line, xml};

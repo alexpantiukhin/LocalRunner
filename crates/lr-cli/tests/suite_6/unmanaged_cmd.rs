@@ -1285,6 +1285,7 @@ async fn the_registrations_are_printed_from_the_database_for_upgrade() {
             name: "gh".into(),
             dir: "/opt/runner".into(),
             ttl_s: 60,
+            freeze: true,
         }]
     );
 }

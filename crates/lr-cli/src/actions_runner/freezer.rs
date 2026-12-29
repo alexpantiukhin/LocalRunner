@@ -10,7 +10,7 @@ use super::{diag, runs_in, ProcessTable, LISTENER, WORKER};
 use crate::os_service::Os;
 use lr_abstractions::Clock;
 use lr_exec::{ControlError, RunState, RunningProcess};
-use lr_proto::{PausedRunner, UnmanagedKind};
+use lr_proto::{Freezable, PausedRunner, UnmanagedKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -137,6 +137,11 @@ impl Freezer {
     /// The listeners that are frozen now.
     pub fn held(&self) -> &[Frozen] {
         &self.held
+    }
+
+    /// Which of `runners` have a listener that can be frozen, and whether it is now.
+    pub fn coverage(&self, _runners: &[PausedRunner]) -> Vec<Freezable> {
+        Vec::new()
     }
 
     fn recover(&mut self) -> Vec<Event> {

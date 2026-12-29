@@ -912,6 +912,11 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         },
         Command::Unmanaged { action } => match action {
             UnmanagedAction::Add { .. } => "unmanaged add: registering the runner",
+            UnmanagedAction::Helper { action } => match action {
+                HelperAction::On => "unmanaged helper on: setting the helper up",
+                HelperAction::Off => "unmanaged helper off: stopping the helper",
+                HelperAction::Run { .. } => return None,
+            },
             UnmanagedAction::Label { .. } => "unmanaged label: changing the label of the runner",
             UnmanagedAction::Registrations => "unmanaged registrations: reading the registrations",
             UnmanagedAction::Remove { .. } => "unmanaged remove: unregistering the runner",

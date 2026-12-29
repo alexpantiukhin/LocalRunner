@@ -1,6 +1,7 @@
 //! `unmanaged add` and `unmanaged remove`: register a GitHub Actions runner the broker does not
 //! start, and write or take back the hook files and `.env` lines that tie it to the broker.
 
+use crate::actions_runner::helper_control::HelperHost;
 use crate::broker_local::{self, BrokerLink};
 use crate::commands::args::{UnmanagedAction, UnmanagedKindArg};
 use crate::commands::slot_cmd::REPLY_WAIT;
@@ -121,6 +122,50 @@ pub async fn run_with(
     env_state: Option<&std::ffi::OsStr>,
     default_root: Option<&Path>,
 ) -> Reported {
+    run_for(
+        layout,
+        &NoHost,
+        exe,
+        os,
+        action,
+        state_flag,
+        config_flag,
+        env_state,
+        default_root,
+    )
+    .await
+}
+
+struct NoHost;
+
+impl HelperHost for NoHost {
+    fn in_container(&self) -> bool {
+        false
+    }
+    fn other_user(&self, _dir: &Path) -> Option<String> {
+        None
+    }
+    fn turn_on(&self, _layout: &Layout, _exe: &Path) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn turn_off(&self, _layout: &Layout) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// [`run_with`] with the machine `host` whose helper it sets up or removes.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_for(
+    layout: &Layout,
+    _host: &dyn HelperHost,
+    exe: &Path,
+    os: Os,
+    action: UnmanagedAction,
+    state_flag: Option<PathBuf>,
+    config_flag: Option<PathBuf>,
+    env_state: Option<&std::ffi::OsStr>,
+    default_root: Option<&Path>,
+) -> Reported {
     match action {
         UnmanagedAction::Add {
             name,
@@ -129,6 +174,7 @@ pub async fn run_with(
             ttl,
             max_wait,
             label,
+            ..
         } => {
             let flags = HookFlags {
                 max_wait,
@@ -148,6 +194,7 @@ pub async fn run_with(
             .await
         }
         UnmanagedAction::Label { name, label } => label_with(layout, &name, label).await,
+        UnmanagedAction::Helper { .. } => Reported::fail("not implemented"),
         UnmanagedAction::Registrations => registrations(layout),
         UnmanagedAction::Remove { name } => remove_with(layout, os, &name).await,
     }

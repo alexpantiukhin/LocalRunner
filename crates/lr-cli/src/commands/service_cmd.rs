@@ -731,7 +731,7 @@ pub fn autostart_units(
         for entry in entries(layout, role) {
             let os = Os::current();
             let runner = match &entry {
-                Entry::Hub => None,
+                Entry::Hub | Entry::Freezer => None,
                 Entry::Runner(n) => Some(
                     n.clone()
                         .unwrap_or_else(|| crate::roles::runner_base_name(layout, None, None)),
@@ -1323,7 +1323,7 @@ pub fn autostart_status(layout: &Layout, role: Option<RoleArg>, json: bool) -> R
         }
         for entry in entries(layout, role) {
             let (role_name, name) = match &entry {
-                Entry::Hub => ("hub", "hub".to_string()),
+                Entry::Hub | Entry::Freezer => ("hub", entry.name()),
                 Entry::Runner(n) => (
                     "runner",
                     n.clone()

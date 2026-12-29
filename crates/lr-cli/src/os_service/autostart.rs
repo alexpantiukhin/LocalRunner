@@ -18,6 +18,8 @@ pub enum Entry {
     Hub,
     /// A runner; `None` for the default runner (`runner run` without a name).
     Runner(Option<String>),
+    /// The helper that freezes idle unmanaged runners of the user.
+    Freezer,
 }
 
 impl Entry {
@@ -25,6 +27,7 @@ impl Entry {
     pub fn name(&self) -> String {
         match self {
             Entry::Hub => "hub".into(),
+            Entry::Freezer => "freezer".into(),
             Entry::Runner(None) => "runner".into(),
             Entry::Runner(Some(n)) => format!("runner-{n}"),
         }
@@ -67,6 +70,7 @@ fn s(p: &Path) -> String {
 fn role_args(a: &AutostartInputs) -> Vec<String> {
     let mut args = Vec::new();
     match &a.entry {
+        Entry::Freezer => args.extend(["unmanaged", "helper", "run"].map(String::from)),
         Entry::Hub => args.extend(["hub", "run"].map(String::from)),
         Entry::Runner(name) => {
             args.extend(["runner", "run"].map(String::from));
@@ -229,6 +233,11 @@ pub fn autostart_on(a: &AutostartInputs) -> Vec<Action> {
             ]
         }
     }
+}
+
+/// Starts the entry of `a` now, after [`autostart_on`]; a running one is started again.
+pub fn autostart_start(_a: &AutostartInputs) -> Vec<Action> {
+    Vec::new()
 }
 
 /// Whether `definition`, the task XML, unit or agent of `a.entry` as the OS holds it, starts

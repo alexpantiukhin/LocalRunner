@@ -1,0 +1,717 @@
+use super::actions_freeze::{Broker, Machine};
+use crate::common::loopback::layout;
+use crate::common::TempDir;
+use lr_abstractions::{Frame, Listener, Transport};
+use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
+use lr_cli::actions_runner::helper_control::{after_upgrade, stop, turn_on, HelperHost};
+use lr_cli::actions_runner::record;
+use lr_cli::broker_local::{self, BrokerLink};
+use lr_cli::commands::unmanaged_cmd::{run_for, Reported};
+use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
+use lr_cli::commands::{Cli, Command};
+use lr_cli::doctor::{freeze_checks, left_frozen_checks, Status};
+use lr_cli::os_service::plans::{autostart_start, points_at, AutostartInputs, Entry};
+use lr_cli::os_service::{Action, Os, System};
+use lr_cli::paths::Layout;
+use lr_cli::render::Level;
+use lr_exec::{RunState, SystemClock};
+use lr_net::{IpcAccess, IpcListener};
+use lr_proto::{
+    BrokerToHub, FreezeMode, FreezeState, HubToBroker, ReadAnswer, ReadReply, RunnerInfo,
+    RunnerKind, UnmanagedDone, UnmanagedInfo, UnmanagedKind, UnmanagedState, Welcome,
+    HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+const HANG: Duration = Duration::from_secs(20);
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+async fn no_broker() -> Result<BrokerLink, String> {
+    Err("no broker".into())
+}
+
+struct Helper {
+    said: mpsc::UnboundedReceiver<String>,
+    stop: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<Result<bool, String>>,
+}
+
+impl Helper {
+    fn start(m: &Machine, files: HelperFiles, layout: Option<Layout>) -> Helper {
+        let (tell, said) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (table, clock) = (m.table.clone(), Arc::new(m.clock.clone()));
+        let task = tokio::spawn(async move {
+            let connect = || {
+                let layout = layout.clone();
+                async move {
+                    match layout {
+                        Some(layout) => broker_local::open(&layout).await,
+                        None => no_broker().await,
+                    }
+                }
+            };
+            let mut say = |line: String| {
+                let _ = tell.send(line);
+            };
+            let stop = async {
+                let _ = stopped.await;
+            };
+            helper::run_with(&files, table, clock, connect, &mut say, stop).await
+        });
+        Helper {
+            said,
+            stop: Some(stop),
+            task,
+        }
+    }
+
+    async fn says(&mut self, what: &str) {
+        let wait = async {
+            while let Some(line) = self.said.recv().await {
+                if line.contains(what) {
+                    return;
+                }
+            }
+            panic!("the helper never said {what}");
+        };
+        tokio::time::timeout(HANG, wait).await.expect(what);
+    }
+
+    async fn ends(&mut self) -> Result<bool, String> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        (&mut self.task).await.unwrap()
+    }
+}
+
+fn files(m: &Machine) -> HelperFiles {
+    HelperFiles::in_dir(m.record().parent().unwrap())
+}
+
+#[tokio::test]
+async fn a_helper_lets_go_what_an_earlier_one_left_frozen_also_without_a_broker() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.left_frozen("a", 11);
+    let mut h = Helper::start(&m, files(&m), None);
+    h.says("listener 11 runs again").await;
+    assert_eq!(m.table.state_of(11), RunState::Running);
+    assert_eq!(h.ends().await, Ok(true));
+    assert!(m.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
+    let m = Machine::new();
+    let a = m.runner("a", 11);
+    let layout = layout(&m.dir);
+    layout.prepare_ipc().unwrap();
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .unwrap();
+    let broker = Broker { listener };
+    let mut h = Helper::start(&m, files(&m), Some(layout));
+    let conn = broker.accept().await;
+    conn.paused(std::slice::from_ref(&a)).await;
+    h.says("listener 11 is frozen").await;
+    conn.0.close().await;
+    h.says("listener 11 runs again").await;
+    h.says("the broker is gone").await;
+    m.clock.wait_for_sleepers(2).await;
+    m.clock.advance(RETRY);
+    let conn = broker.accept().await;
+    conn.paused(&[a]).await;
+    h.says("listener 11 is frozen").await;
+    assert_eq!(h.ends().await, Ok(true));
+    assert_eq!(m.table.state_of(11), RunState::Running);
+}
+
+#[tokio::test]
+async fn one_helper_of_an_installation_runs_at_a_time() {
+    let m = Machine::new();
+    let mut first = Helper::start(&m, files(&m), None);
+    first.says("no broker").await;
+    assert!(files(&m).runs());
+    let mut second = Helper::start(&m, files(&m), None);
+    assert_eq!((&mut second.task).await.unwrap(), Ok(false));
+    assert!(files(&m).runs(), "the first one goes on");
+    assert_eq!(files(&m).info().unwrap().version, VERSION);
+    first.ends().await.unwrap();
+    assert!(!files(&m).runs());
+    assert_eq!(files(&m).info(), None);
+}
+
+#[tokio::test]
+async fn a_helper_that_is_asked_to_stop_lets_go_and_ends() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    let f = files(&m);
+    let mut h = Helper::start(&m, f.clone(), None);
+    h.says("no broker").await;
+    let (table, clock) = (m.table.clone(), m.clock.clone());
+    let asked = tokio::task::spawn_blocking(move || {
+        stop(&f, table, Arc::new(SystemClock), HANG).unwrap()
+    });
+    let beat = async {
+        loop {
+            clock.advance(Duration::from_secs(1));
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        lines = asked => assert!(lines.unwrap().is_empty()),
+        _ = beat => {}
+    }
+    assert_eq!((&mut h.task).await.unwrap(), Ok(true));
+}
+
+#[test]
+fn what_a_killed_helper_left_frozen_is_let_go_by_the_command_that_stops_it() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.left_frozen("a", 11);
+    let lines = stop(
+        &files(&m),
+        m.table.clone(),
+        Arc::new(m.clock.clone()),
+        HANG,
+    )
+    .unwrap();
+    assert!(lines[0].contains("listener 11 runs again"), "{lines:?}");
+    assert_eq!(m.table.state_of(11), RunState::Running);
+    assert!(record::read(&m.record()).unwrap().is_empty());
+}
+
+fn inputs(os: Os, dir: &Path) -> AutostartInputs {
+    AutostartInputs {
+        os,
+        exe: PathBuf::from("/opt/bin/localrunner"),
+        entry: Entry::Freezer,
+        state_dir: dir.to_path_buf(),
+        config_dir: None,
+        home: dir.join("home"),
+        uid: 1000,
+        user: r"PC\alex".into(),
+        principal: "S-1-5-21-1-2-3-1001".into(),
+    }
+}
+
+fn plan_text(os: Os) -> String {
+    let i = inputs(os, Path::new("/home/alex/state"));
+    let mut plan = lr_cli::os_service::plans::autostart_on(&i);
+    plan.extend(autostart_start(&i));
+    format!("{plan:?}")
+}
+
+#[test]
+fn the_helper_starts_at_login_and_now_and_again_after_a_crash() {
+    for (os, parts) in [
+        (
+            Os::Windows,
+            [
+                "unmanaged helper run --background --state-dir",
+                "Al.LocalRunner freezer S-1-5-21-1-2-3-1001",
+                "/Run",
+                "RestartOnFailure",
+            ],
+        ),
+        (
+            Os::Linux,
+            [
+                "\\\"unmanaged\\\" \\\"helper\\\" \\\"run\\\" \\\"--background\\\"",
+                "al-localrunner-freezer.service",
+                "\"restart\"",
+                "Restart=on-failure",
+            ],
+        ),
+        (
+            Os::MacOs,
+            [
+                "<string>helper</string>",
+                "com.al-localrunner.freezer",
+                "bootstrap",
+                "<key>KeepAlive</key>",
+            ],
+        ),
+    ] {
+        let text = plan_text(os);
+        for part in parts {
+            assert!(text.contains(part), "{os:?}: no {part} in {text}");
+        }
+    }
+}
+
+/// A system whose last action starts a helper, which takes the lock of `files`.
+struct Starts {
+    files: HelperFiles,
+    done: Mutex<Vec<String>>,
+    lock: Mutex<Option<helper::Hold>>,
+    starts: bool,
+}
+
+impl Starts {
+    fn new(files: &HelperFiles, starts: bool) -> Starts {
+        Starts {
+            files: files.clone(),
+            done: Mutex::default(),
+            lock: Mutex::default(),
+            starts,
+        }
+    }
+}
+
+impl System for Starts {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        let text = action.to_string();
+        if self.starts && text.contains("restart") {
+            *self.lock.lock().unwrap() = self.files.hold(VERSION).unwrap();
+        }
+        self.done.lock().unwrap().push(text);
+        Ok(())
+    }
+}
+
+#[test]
+fn turning_the_helper_on_installs_and_starts_it_once() {
+    let dir = TempDir::new("helper-on");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = inputs(Os::Linux, dir.path());
+    let system = Starts::new(&files, true);
+    let first = turn_on(&files, &i, &system, None, VERSION, HANG).unwrap();
+    assert!(first, "it was started");
+    let unit = lr_cli::os_service::plans::autostart_on(&i)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .unwrap();
+    assert!(points_at(&unit, &i));
+    let again = Starts::new(&files, true);
+    assert_eq!(
+        turn_on(&files, &i, &again, Some(&unit), VERSION, HANG),
+        Ok(false),
+        "it runs already"
+    );
+    assert!(again.done.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_helper_that_does_not_start_is_an_error() {
+    let dir = TempDir::new("helper-dead");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = inputs(Os::Linux, dir.path());
+    let system = Starts::new(&files, false);
+    let e = turn_on(&files, &i, &system, None, VERSION, Duration::ZERO).unwrap_err();
+    assert!(e.contains("did not start"), "{e}");
+}
+
+#[test]
+fn the_helper_of_another_installation_is_left_alone() {
+    let dir = TempDir::new("helper-foreign");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = inputs(Os::Linux, dir.path());
+    let other = "[Service]\nExecStart=\"/opt/bin/localrunner\" \"unmanaged\" \"helper\" \"run\" \"--background\" \"--state-dir\" \"/elsewhere\"\n";
+    let system = Starts::new(&files, true);
+    let e = turn_on(&files, &i, &system, Some(other), VERSION, HANG).unwrap_err();
+    assert!(e.contains("another installation"), "{e}");
+    assert!(system.done.lock().unwrap().is_empty());
+}
+
+#[derive(Default)]
+struct FakeHost {
+    calls: Mutex<Vec<String>>,
+    container: bool,
+    other: Option<String>,
+    fails: bool,
+}
+
+impl FakeHost {
+    fn call(&self, what: &str) -> Result<Vec<String>, String> {
+        self.calls.lock().unwrap().push(what.into());
+        match self.fails {
+            true => Err("no user session".into()),
+            false => Ok(vec![format!("helper {what}")]),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl HelperHost for FakeHost {
+    fn in_container(&self) -> bool {
+        self.container
+    }
+    fn other_user(&self, _dir: &Path) -> Option<String> {
+        self.other.clone()
+    }
+    fn turn_on(&self, _layout: &Layout, exe: &Path) -> Result<Vec<String>, String> {
+        self.call(&format!("on {}", exe.display()))
+    }
+    fn turn_off(&self, _layout: &Layout) -> Result<Vec<String>, String> {
+        self.call("off")
+    }
+}
+
+fn registered(name: &str, freeze: FreezeState) -> RunnerInfo {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "online": true,
+        "caps": { "platforms": [], "mem_mb": 1, "cpu": 1, "disk_mb": 0, "programs": [], "tags": [], "services": {} },
+        "last_seen": null,
+        "free_mem_mb": 0,
+        "free_cpu": 0,
+        "held_tags": [],
+        "services": [],
+        "unmet": []
+    }))
+    .map(|mut r: RunnerInfo| {
+        r.kind = Some(RunnerKind::Unmanaged);
+        r.unmanaged = Some(UnmanagedInfo {
+            kind: UnmanagedKind::Actions,
+            dir: Some("/opt/runner".into()),
+            ttl_s: 60,
+            state: UnmanagedState::Idle,
+            held_since: None,
+            hooks_seen_at: None,
+            last_hook: None,
+            label: None,
+            freeze: Some(freeze),
+        });
+        r
+    })
+    .unwrap()
+}
+
+async fn answer(listener: &IpcListener, reply: BrokerToHub) -> HubToBroker {
+    let t = listener.accept().await.unwrap();
+    t.recv().await.unwrap();
+    let send = |m: BrokerToHub| Frame::json(&m).unwrap();
+    t.send(send(BrokerToHub::Welcome(Welcome {
+        version: PROTOCOL_VERSION,
+        zone: None,
+        heartbeat_s: HEARTBEAT_INTERVAL_S,
+        broker_lost_kill_s: None,
+        broker_version: None,
+        exclusive_dir: false,
+    })))
+    .await
+    .unwrap();
+    let frame = t.recv().await.unwrap();
+    t.send(send(reply)).await.unwrap();
+    let _ = t.recv().await;
+    lr_proto::decode(frame.as_bytes()).unwrap()
+}
+
+/// Runs `unmanaged <args>` against a broker that lists `left` afterwards; the answer has the
+/// request the broker got.
+async fn unmanaged(
+    host: &FakeHost,
+    args: &[&str],
+    left: Vec<RunnerInfo>,
+) -> (Reported, HubToBroker) {
+    let dir = TempDir::new("helper-cmd");
+    let runner = dir.path().join("runner");
+    std::fs::create_dir_all(&runner).unwrap();
+    let layout = layout(&dir);
+    layout.prepare_ipc().unwrap();
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .unwrap();
+    let runner = runner.display().to_string();
+    let mut argv = vec!["localrunner", "unmanaged"];
+    argv.extend(args.iter().map(|a| if *a == "DIR" { runner.as_str() } else { a }));
+    let Command::Unmanaged { action } = Cli::try_parse_from(argv).unwrap().command else {
+        panic!("not unmanaged");
+    };
+    let done = BrokerToHub::UnmanagedDone(UnmanagedDone {
+        name: "ci".into(),
+        warnings: Vec::new(),
+        dir: None,
+    });
+    let list = BrokerToHub::ReadReply(ReadAnswer {
+        req: 1,
+        reply: ReadReply::Runners {
+            runners: left,
+            pools: Vec::new(),
+        },
+    });
+    let exe = Path::new("/opt/lr/localrunner");
+    let cmd = run_for(
+        &layout,
+        host,
+        exe,
+        Os::current(),
+        action,
+        None,
+        None,
+        None,
+        None,
+    );
+    let broker = async {
+        let first = answer(&listener, done).await;
+        let listed = answer(&listener, list).await;
+        assert!(matches!(listed, HubToBroker::Read(_)), "{listed:?}");
+        first
+    };
+    tokio::time::timeout(HANG, async { tokio::join!(cmd, broker) })
+        .await
+        .unwrap()
+}
+
+fn freeze_of(msg: &HubToBroker) -> Option<FreezeMode> {
+    match msg {
+        HubToBroker::UnmanagedAdd(a) => a.freeze,
+        other => panic!("not an add: {other:?}"),
+    }
+}
+
+const ADD: [&str; 4] = ["add", "ci", "--dir", "DIR"];
+
+#[tokio::test]
+async fn an_added_runner_gets_a_helper_that_freezes_it() {
+    let host = FakeHost::default();
+    let left = vec![registered("ci", FreezeState::NoHelper)];
+    let (out, asked) = unmanaged(&host, &ADD, left).await;
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(freeze_of(&asked), None);
+    assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
+    assert!(out.stdout.iter().any(|l| l.contains("helper on")), "{out:?}");
+}
+
+#[tokio::test]
+async fn the_owner_can_opt_a_runner_out_and_in_again() {
+    let host = FakeHost::default();
+    let mut args = ADD.to_vec();
+    args.push("--no-freeze");
+    let left = vec![registered("ci", FreezeState::Off)];
+    let (out, asked) = unmanaged(&host, &args, left).await;
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(freeze_of(&asked), Some(FreezeMode::Off));
+    assert_eq!(host.calls(), ["off"], "nothing is left to freeze");
+    let host = FakeHost::default();
+    args[4] = "--freeze";
+    let left = vec![registered("ci", FreezeState::NoHelper)];
+    let (_, asked) = unmanaged(&host, &args, left).await;
+    assert_eq!(freeze_of(&asked), Some(FreezeMode::On));
+    assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
+    assert!(Cli::try_parse_from(["localrunner", "unmanaged", "add", "ci", "--freeze", "--no-freeze"]).is_err());
+}
+
+#[tokio::test]
+async fn a_runner_in_a_container_is_registered_as_one_that_cannot_be_frozen() {
+    let host = FakeHost {
+        container: true,
+        ..FakeHost::default()
+    };
+    let left = vec![registered("ci", FreezeState::Container)];
+    let (out, asked) = unmanaged(&host, &ADD, left).await;
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(freeze_of(&asked), Some(FreezeMode::Container));
+    assert!(host.calls().is_empty(), "a container has no helper");
+    assert!(out.stdout.iter().any(|l| l.contains("container")), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_helper_that_cannot_be_set_up_is_a_warning_with_the_command() {
+    let host = FakeHost {
+        fails: true,
+        ..FakeHost::default()
+    };
+    let left = vec![registered("ci", FreezeState::NoHelper)];
+    let (out, _) = unmanaged(&host, &ADD, left).await;
+    assert_eq!(out.code, 0, "the registration stands: {out:?}");
+    let said = out.stderr.join("\n");
+    assert!(
+        said.contains("warning")
+            && said.contains("no user session")
+            && said.contains("unmanaged helper on"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_runner_of_another_user_is_left_to_the_helper_of_that_user() {
+    let host = FakeHost {
+        other: Some("runner".into()),
+        ..FakeHost::default()
+    };
+    let left = vec![registered("ci", FreezeState::NoHelper)];
+    let (out, _) = unmanaged(&host, &ADD, left).await;
+    assert_eq!(out.code, 0);
+    assert!(!host.calls().iter().any(|c| c.starts_with("on")));
+    let said = out.stderr.join("\n");
+    assert!(
+        said.contains("as the OS user runner") && said.contains("unmanaged helper on"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn the_helper_goes_with_the_last_registration_it_serves() {
+    for (left, calls) in [
+        (vec![], vec!["off"]),
+        (vec![registered("x", FreezeState::Off)], vec!["off"]),
+        (vec![registered("x", FreezeState::Ready)], vec![]),
+    ] {
+        let host = FakeHost::default();
+        let (out, _) = unmanaged(&host, &["remove", "ci"], left).await;
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(host.calls(), calls);
+    }
+}
+
+#[tokio::test]
+async fn the_helper_is_turned_on_and_off_by_hand() {
+    let dir = TempDir::new("helper-by-hand");
+    let layout = layout(&dir);
+    for (verb, call, fails) in [
+        ("on", "on /opt/lr/localrunner", false),
+        ("off", "off", false),
+        ("on", "on /opt/lr/localrunner", true),
+    ] {
+        let host = FakeHost {
+            fails,
+            ..FakeHost::default()
+        };
+        let argv = ["localrunner", "unmanaged", "helper", verb];
+        let Command::Unmanaged { action } = Cli::try_parse_from(argv).unwrap().command else {
+            panic!("not unmanaged");
+        };
+        let exe = Path::new("/opt/lr/localrunner");
+        let out = run_for(
+            &layout,
+            &host,
+            exe,
+            Os::current(),
+            action,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(host.calls(), [call]);
+        assert_eq!(out.code, i32::from(fails), "{out:?}");
+    }
+}
+
+fn registration(name: &str, freeze: bool) -> Registration {
+    Registration {
+        name: name.into(),
+        dir: "/opt/runner".into(),
+        ttl_s: 60,
+        freeze,
+    }
+}
+
+#[test]
+fn an_upgrade_sets_the_helper_up_for_the_registrations_that_are_there() {
+    let dir = TempDir::new("helper-upgrade");
+    let layout = layout(&dir);
+    let exe = Path::new("/opt/lr/localrunner");
+    let run = |host: &FakeHost, found: Vec<Registration>| {
+        after_upgrade(host, &layout, exe, &Registrations::Known(found))
+    };
+    let host = FakeHost::default();
+    let lines = run(&host, vec![registration("a", true), registration("b", false)]);
+    assert_eq!(host.calls(), ["on /opt/lr/localrunner"]);
+    assert!(lines.iter().all(|(level, _)| *level == Level::Info), "{lines:?}");
+
+    let host = FakeHost::default();
+    assert!(run(&host, vec![registration("b", false)]).is_empty());
+    assert!(host.calls().is_empty());
+
+    let host = FakeHost {
+        fails: true,
+        ..FakeHost::default()
+    };
+    let lines = run(&host, vec![registration("a", true)]);
+    assert!(
+        matches!(&lines[..], [(Level::Warn, l)] if l.contains("unmanaged helper on")),
+        "{lines:?}"
+    );
+
+    let host = FakeHost {
+        other: Some("runner".into()),
+        ..FakeHost::default()
+    };
+    let lines = run(&host, vec![registration("a", true)]);
+    assert!(host.calls().is_empty());
+    assert!(
+        matches!(&lines[..], [(Level::Warn, l)] if l.contains("as the OS user runner")),
+        "{lines:?}"
+    );
+
+    let host = FakeHost {
+        container: true,
+        ..FakeHost::default()
+    };
+    assert!(run(&host, vec![registration("a", true)]).is_empty());
+    assert!(host.calls().is_empty());
+}
+
+#[test]
+fn doctor_names_what_a_dead_helper_left_frozen() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    m.runner("b", 12);
+    m.left_frozen("a", 11);
+    m.left_frozen("b", 12);
+    m.table.set(12, RunState::Running);
+    let found = left_frozen_checks(&files(&m), &*m.table);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].status, Status::Warn);
+    assert_eq!(found[0].name, "freezing of runner a");
+    assert!(
+        found[0].detail.contains("11") && found[0].detail.contains("unmanaged helper on"),
+        "{}",
+        found[0].detail
+    );
+    let held = files(&m).hold(VERSION).unwrap().unwrap();
+    assert!(
+        left_frozen_checks(&files(&m), &*m.table).is_empty(),
+        "a running helper answers for its listeners"
+    );
+    drop(held);
+    std::fs::write(m.record(), "{").unwrap();
+    let found = left_frozen_checks(&files(&m), &*m.table);
+    assert_eq!(found.len(), 1, "a record that cannot be read is told too");
+}
+
+#[test]
+fn doctor_warns_of_a_runner_nobody_can_freeze_and_of_one_frozen_without_a_slot() {
+    let per = |runners: Vec<RunnerInfo>| vec![(lr_hub::LOCAL_BROKER.to_string(), runners)];
+    for state in [FreezeState::Ready, FreezeState::Off, FreezeState::Container] {
+        let found = freeze_checks(&per(vec![registered("a", state)]));
+        assert!(found.iter().all(|c| c.status == Status::Ok), "{found:?}");
+    }
+    for state in [FreezeState::NoHelper, FreezeState::NotFound] {
+        let found = freeze_checks(&per(vec![registered("a", state)]));
+        assert_eq!(found[0].status, Status::Warn, "{state:?}");
+        assert!(
+            found[0].detail.contains("no helper can freeze this runner"),
+            "{found:?}"
+        );
+    }
+    let frozen = registered("a", FreezeState::Frozen);
+    let found = freeze_checks(&per(vec![frozen.clone()]));
+    assert_eq!(found[0].status, Status::Warn);
+    assert!(found[0].detail.contains("no slot is held"), "{found:?}");
+    let mut holder = registered("b", FreezeState::Ready);
+    holder.unmanaged.as_mut().unwrap().state = UnmanagedState::Held;
+    let found = freeze_checks(&per(vec![frozen, holder]));
+    assert!(found.iter().all(|c| c.status == Status::Ok), "{found:?}");
+    let left = registered("a", FreezeState::LeftFrozen);
+    let found = freeze_checks(&per(vec![left.clone()]));
+    assert_eq!(found[0].status, Status::Warn);
+    assert!(found[0].detail.contains("may still be frozen"), "{found:?}");
+    assert!(freeze_checks(&[("office".to_string(), vec![left])]).is_empty());
+}

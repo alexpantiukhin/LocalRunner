@@ -2116,6 +2116,50 @@ fn runners_table_shows_an_unmanaged_runner_with_its_state() {
     assert!(!text.contains("online"), "{text}");
 }
 
+fn freezing(state: UnmanagedState, freeze: lr_proto::FreezeState) -> RunnerInfo {
+    let mut r = unmanaged("gh", state, Some(SEEN));
+    r.unmanaged.as_mut().unwrap().freeze = Some(freeze);
+    r
+}
+
+#[test]
+fn a_frozen_runner_is_shown_as_frozen_and_the_card_says_how_each_is_kept_from_work() {
+    use lr_proto::FreezeState as F;
+    let state = |r: RunnerInfo| {
+        let view = vec![("office".to_string(), vec![r], vec![default_pool()])];
+        pool_runner_lines(&view).join("\n")
+    };
+    for freeze in [F::Frozen, F::LeftFrozen] {
+        let text = state(freezing(UnmanagedState::Idle, freeze));
+        assert!(has_cells(&text, &["gh", "frozen", "unmanaged"]), "{text}");
+        let text = state(freezing(UnmanagedState::Held, freeze));
+        assert!(has_cells(&text, &["gh", "holds the pool"]), "{text}");
+    }
+    let text = state(freezing(UnmanagedState::Idle, F::Ready));
+    assert!(has_cells(&text, &["gh", "idle", "unmanaged"]), "{text}");
+    for (freeze, said) in [
+        (F::Off, "off (--no-freeze)"),
+        (F::Container, "not freezable: it runs in a container"),
+        (F::NoDirectory, "not freezable: no directory is registered"),
+        (F::NoHelper, "no helper runs"),
+        (F::NotFound, "no helper finds its listener"),
+        (F::Ready, "ready"),
+        (F::Frozen, "frozen"),
+        (F::LeftFrozen, "left frozen"),
+    ] {
+        let card = runner_card(&freezing(UnmanagedState::Idle, freeze));
+        let text = card.lines(&Out::plain()).join("\n");
+        assert!(
+            text.lines()
+                .any(|l| l.trim_start().starts_with("freezing") && l.contains(said)),
+            "{freeze:?}: {text}"
+        );
+    }
+    let old = unmanaged("gh", UnmanagedState::Idle, Some(SEEN));
+    let text = runner_card(&old).lines(&Out::plain()).join("\n");
+    assert!(!text.contains("freezing"), "an older broker: {text}");
+}
+
 #[test]
 fn runners_card_shows_slot_dir_ttl_and_hooks_seen() {
     let held = unmanaged("gh", UnmanagedState::Held, Some(SEEN));
