@@ -326,7 +326,7 @@ async fn reload_asks_for_no_restart_when_the_broker_service_appears() {
         access: PeerAccess::Member,
     }));
     let runner_dir = layout.runner_dir("r1");
-    let text = "[env]\npath = \"/usr/bin:/bin\"\n";
+    let text = "[env]\npath = \"/usr/bin:/bin\"\n\n[limits]\nmax_job_timeout_s = 3600\n";
     std::fs::create_dir_all(&runner_dir).unwrap();
     std::fs::write(runner_dir.join("runner.toml"), text).unwrap();
     let agent = runner_agent(
