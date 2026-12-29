@@ -8,7 +8,7 @@ use crate::layer_store;
 use crate::paths::Layout;
 use crate::profiles_view::{layer_rows, rows, ProfileRow};
 use lr_abstractions::{DataError, ProfileEdit};
-use lr_core::{parse_layer_file, same_project, Profile, ResourceLayer, SeenProject};
+use lr_core::{parse_layer_file, same_project, Profile, ResourceLayer, SeenProject, StepSpec};
 use lr_proto::{CliReply, CliRequest};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -34,6 +34,7 @@ struct Fits {
 struct Row {
     #[serde(flatten)]
     profile: ProfileRow,
+    steps: Vec<String>,
     fits: Fits,
 }
 
@@ -72,6 +73,23 @@ fn projects(seen: Vec<SeenProject>, layered: Vec<String>) -> Vec<Project> {
         }
     }
     out
+}
+
+/// The steps of a profile, one line each: the common ones, then the ones of zones and variants.
+fn step_lines(p: &Profile) -> Vec<String> {
+    let line = |s: &StepSpec| format!("{}: {}", s.name, s.command);
+    let common = p.steps.iter().filter(|_| p.common).map(line);
+    let zones = p.zone_steps.iter().flat_map(|(zone, set)| {
+        set.steps
+            .iter()
+            .map(move |s| format!("zone {zone} · {}", line(s)))
+    });
+    let variants = p.variants.iter().flat_map(|v| {
+        v.steps
+            .iter()
+            .map(move |s| format!("variant {} · {}", v.name, line(s)))
+    });
+    common.chain(zones).chain(variants).collect()
 }
 
 fn unknown(reason: impl Into<String>) -> Fits {
@@ -222,7 +240,15 @@ pub async fn page(
                             Ok(list) => verdict(list.iter().find(|f| f.profile == profile.name)),
                             Err(e) => unknown(e.clone()),
                         };
-                        Row { profile, fits }
+                        let steps = profiles
+                            .iter()
+                            .find(|p| p.name == profile.name)
+                            .map_or_else(Vec::new, step_lines);
+                        Row {
+                            profile,
+                            steps,
+                            fits,
+                        }
                     })
                     .collect();
             }
@@ -233,6 +259,7 @@ pub async fn page(
                     .into_iter()
                     .map(|profile| Row {
                         profile,
+                        steps: Vec::new(),
                         fits: unknown("the folder of the project is not there"),
                     })
                     .collect();

@@ -64,6 +64,9 @@ tr.slot:not(.stale) td[data-col="job"] { font-style: italic; }
 .card dt { color: var(--muted); }
 .card dt.section-head { color: var(--fg); font-weight: 600; }
 .card dd { margin: 0; overflow-wrap: anywhere; }
+.card dd.lines { white-space: pre-line; }
+#pf-table input { width: 8em; }
+.tag { border: 1px solid var(--accent); border-radius: 4px; color: var(--accent); font-size: 12px; padding: 0 4px; }
 .card .bar:has(> .back[hidden]) { display: none; }
 .card .tabs { margin-bottom: 8px; }
 .card table.fits td { white-space: normal; vertical-align: top; }
