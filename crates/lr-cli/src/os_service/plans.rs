@@ -123,6 +123,23 @@ fn copy_binary(i: &ServiceInputs) -> Action {
     }
 }
 
+/// Gives the service binary and its directory to root and closes both to other writers (spec
+/// 3.12): a copy keeps the owner of the file it was made from. Nothing on Windows, whose
+/// program directory is the administrators'.
+pub fn secure_service_binary(os: Os, binary: &Path) -> Vec<Action> {
+    let group = match os {
+        Os::Windows => return Vec::new(),
+        Os::Linux => "root",
+        Os::MacOs => "wheel",
+    };
+    let dir = s(binary.parent().unwrap_or(binary));
+    let binary = s(binary);
+    vec![
+        Action::run("chown", &[&format!("root:{group}"), &dir, &binary]),
+        Action::run("chmod", &["0755", &dir, &binary]),
+    ]
+}
+
 fn windows(i: &ServiceInputs) -> Vec<Action> {
     let name = service_name(i.os);
     let account = service_account(i.os);
@@ -228,8 +245,9 @@ fn linux(i: &ServiceInputs) -> Vec<Action> {
         .tolerating(Tolerate::Codes(vec![9])),
         Action::run("usermod", &["-aG", group, &i.user]),
         copy_binary(i),
-        secure(i),
     ];
+    out.extend(secure_service_binary(i.os, &i.binary));
+    out.push(secure(i));
     out.extend(configs(i));
     out.extend(chown_and_close(i, "0700"));
     let owner = i
@@ -271,8 +289,9 @@ fn macos(i: &ServiceInputs) -> Vec<Action> {
             &["-o", "edit", "-a", &i.user, "-t", "user", group],
         ),
         copy_binary(i),
-        secure(i),
     ];
+    out.extend(secure_service_binary(i.os, &i.binary));
+    out.push(secure(i));
     out.extend(configs(i));
     out.push(Action::CreateDir(ipc.clone()));
     out.extend(chown_and_close(i, "0710"));
@@ -374,20 +393,29 @@ pub fn update_service(os: Os, exe: &Path, binary: &Path) -> Vec<Action> {
             copy,
             Action::run("sc.exe", &["start", name]).tolerating(Tolerate::Codes(vec![1056])),
         ],
-        Os::Linux => vec![
-            Action::run("systemctl", &["stop", &format!("{name}.service")])
-                .tolerating(Tolerate::Anything),
-            replace,
-            Action::run("systemctl", &["start", &format!("{name}.service")]),
-        ],
+        Os::Linux => {
+            let mut out = vec![
+                Action::run("systemctl", &["stop", &format!("{name}.service")])
+                    .tolerating(Tolerate::Anything),
+                replace,
+            ];
+            out.extend(secure_service_binary(os, binary));
+            out.push(Action::run(
+                "systemctl",
+                &["start", &format!("{name}.service")],
+            ));
+            out
+        }
         Os::MacOs => {
             let plist = format!("/Library/LaunchDaemons/{name}.plist");
-            vec![
+            let mut out = vec![
                 Action::run("launchctl", &["bootout", &format!("system/{name}")])
                     .tolerating(Tolerate::Anything),
                 replace,
-                Action::run("launchctl", &["bootstrap", "system", &plist]),
-            ]
+            ];
+            out.extend(secure_service_binary(os, binary));
+            out.push(Action::run("launchctl", &["bootstrap", "system", &plist]));
+            out
         }
     }
 }

@@ -4,6 +4,7 @@ use lr_cli::os_service::plans::{
     AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
+use lr_cli::os_service::trust::{judge_service_binary, Facts};
 use lr_cli::os_service::{
     apply_all, apply_or_undo, ensure_local_user, service_account, Action, Os, System, Tolerate,
 };
@@ -2588,4 +2589,85 @@ fn update_service_retries_its_last_step() {
     .unwrap();
     assert!(!report.unchanged);
     assert_eq!(system.bootstraps(), 3);
+}
+
+const SERVICE_BINARY: &str = "/usr/local/libexec/al-localrunner/localrunner";
+
+fn root_owned_steps(os: Os) -> Vec<String> {
+    let group = if os == Os::MacOs { "wheel" } else { "root" };
+    let dir = "/usr/local/libexec/al-localrunner";
+    vec![
+        format!("chown root:{group} {dir} {SERVICE_BINARY}"),
+        format!("chmod 0755 {dir} {SERVICE_BINARY}"),
+    ]
+}
+
+#[test]
+fn the_service_binary_and_its_directory_belong_to_root_after_install_and_update() {
+    for os in [Os::Linux, Os::MacOs] {
+        let install = install_service(&inputs(os));
+        let update = update_service(
+            os,
+            Path::new("/new/localrunner"),
+            Path::new(SERVICE_BINARY),
+        );
+        for plan in [install, update] {
+            let replaced = position(&plan, |a| {
+                matches!(a, Action::Copy { .. } | Action::ReplaceBinary { .. })
+            });
+            let owned = position(&plan, |a| {
+                matches!(a, Action::Run { program, .. } if program == "chown")
+            });
+            let started = position(&plan, |a| {
+                matches!(a, Action::Run { program, args, .. }
+                    if (program == "launchctl" && args[0] == "bootstrap")
+                        || (program == "systemctl" && ["start", "enable"].contains(&args[0].as_str())))
+            });
+            assert!(replaced[0] < owned[0], "{plan:#?}");
+            assert!(owned[0] < started[0], "{plan:#?}");
+            for step in root_owned_steps(os) {
+                assert!(runs(&plan).contains(&step), "{step}: {plan:#?}");
+            }
+        }
+    }
+    let windows = update_service(
+        Os::Windows,
+        Path::new("/new/localrunner"),
+        Path::new("/svc/localrunner"),
+    );
+    assert!(!runs(&windows).iter().any(|r| r.starts_with("ch")));
+}
+
+fn facts_of(owner: &str, writers: &[&str]) -> Facts {
+    Facts {
+        link: false,
+        owner: Some(owner.into()),
+        writers: Some(writers.iter().map(|w| w.to_string()).collect()),
+        hard_links: 1,
+    }
+}
+
+#[test]
+fn a_service_binary_another_user_can_replace_is_named() {
+    let root = || facts_of("0", &[]);
+    let dir = PathBuf::from("/usr/local/libexec/al-localrunner");
+    let binary = dir.join("localrunner");
+    let chain = |binary_facts: Facts, dir_facts: Facts| {
+        vec![
+            (binary.clone(), binary_facts),
+            (dir.clone(), dir_facts),
+            (PathBuf::from("/usr/local/libexec"), root()),
+        ]
+    };
+    assert_eq!(judge_service_binary(&chain(root(), root())), None);
+    let owned = judge_service_binary(&chain(facts_of("501", &[]), root())).unwrap();
+    assert!(
+        owned.contains("localrunner is owned by uid 501"),
+        "{owned}"
+    );
+    let open = judge_service_binary(&chain(root(), facts_of("0", &["group"]))).unwrap();
+    assert!(open.contains("al-localrunner is writable by group"), "{open}");
+    let mut link = facts_of("0", &["group", "others"]);
+    link.link = true;
+    assert_eq!(judge_service_binary(&chain(root(), link)), None);
 }

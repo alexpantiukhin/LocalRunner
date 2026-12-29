@@ -187,6 +187,7 @@ struct Case {
     closed_config: bool,
     dir: PathBuf,
     service_old: bool,
+    service_needs_repair: bool,
     machine: Option<(Arc<dyn Machine>, Registrations)>,
 }
 
@@ -280,6 +281,7 @@ async fn run(case: Case) -> Outcome {
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
     roles.service_old = case.service_old;
+    roles.service_needs_repair = case.service_needs_repair;
     roles.machine = case.machine.clone();
     roles.env = case.env.clone();
     roles.service_files = case.service_files.clone();
@@ -489,6 +491,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         closed_config: false,
         dir: "bin".into(),
         service_old: true,
+        service_needs_repair: false,
         machine: None,
     }
 }
@@ -3939,4 +3942,21 @@ fn the_command_that_starts_the_broker_service_by_hand() {
         start_service_by_hand(Os::Linux),
         "sudo systemctl start al-localrunner-broker.service"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_to_the_installed_version_still_repairs_the_broker_service() {
+    let mut c = service_case();
+    c.old = Some(c.new);
+    c.service_old = false;
+    c.service_needs_repair = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert!(
+        o.events
+            .contains(&"agree rights: broker update-service".to_string()),
+        "{:?}",
+        o.events
+    );
+    assert!(o.events.contains(&"update service".to_string()), "{:?}", o.events);
 }

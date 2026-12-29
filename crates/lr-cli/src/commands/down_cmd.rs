@@ -619,6 +619,10 @@ pub trait Roles: Send + Sync {
     fn broker_service_is_old(&self) -> bool {
         false
     }
+    /// Whether the broker OS service on this version still needs `broker update-service`.
+    fn broker_service_needs_repair(&self) -> bool {
+        false
+    }
     /// Asks once, before anything stops, whether `upgrade` may run all of `steps` with
     /// administrator rights.
     fn agree_rights(
@@ -929,6 +933,15 @@ impl Roles for IpcRoles<'_> {
             .is_some_and(|v| v.text == env!("CARGO_PKG_VERSION"));
         drop(asking);
         !current
+    }
+
+    fn broker_service_needs_repair(&self) -> bool {
+        let os = Os::current();
+        if os == Os::Windows {
+            return false;
+        }
+        crate::os_service::trust::service_binary_problem(&service_binary(os), 2).is_some()
+            || (os == Os::MacOs && service_running(os) == Some(false))
     }
 
     fn agree_rights(

@@ -329,7 +329,7 @@ pub fn version_line(old: Option<&str>, new: &str) -> String {
 pub fn report_lines(report: &UpdateReport) -> Vec<String> {
     if report.unchanged {
         return vec![format!(
-            "service: {} is already current, nothing to do",
+            "service: {} is already current, nothing to replace",
             report.new
         )];
     }
@@ -379,6 +379,7 @@ pub fn update_service_on(
     if let Some(old_text) = old.as_deref() {
         let number = |t: &str| super::upgrade_cmd::parse_version(t).map(|v| v.number);
         if old_text == new {
+            repair_service(system, os, binary)?;
             return Ok(UpdateReport {
                 old,
                 new: new.to_string(),
@@ -423,6 +424,16 @@ pub fn update_service_on(
         running_new,
         unchanged: false,
     })
+}
+
+/// What `broker update-service` does to a service that already has its version: the owner and
+/// the mode of its binary are set, and a macOS service that launchd does not hold is loaded.
+fn repair_service(system: &dyn System, os: Os, binary: &Path) -> Result<(), String> {
+    let mut plan = plans::secure_service_binary(os, binary);
+    if os == Os::MacOs {
+        plan.extend(plans::start_service(os));
+    }
+    apply_all(system, &plan)
 }
 
 /// The plan that removes the broker service.

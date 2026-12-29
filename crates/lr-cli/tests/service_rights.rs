@@ -731,7 +731,7 @@ fn exit_code_is_zero_only_when_the_service_runs_the_new_version() {
         .unwrap();
         assert_eq!(report.running_new, running_new);
         assert_eq!(report.old.as_deref(), Some("0.1.0"));
-        assert_eq!(system.0.lock().unwrap().len(), 3);
+        assert_eq!(system.0.lock().unwrap().len(), 5);
     }
 }
 
@@ -771,11 +771,14 @@ fn update_with(system: &dyn System, old: &'static str, new: &str) -> Result<Upda
 }
 
 #[test]
-fn a_service_already_on_this_version_is_left_alone() {
+fn a_service_already_on_this_version_is_not_stopped_but_its_binary_is_secured() {
     let system = Recorder::default();
     let report = update_with(&system, "0.1.1", "0.1.1").unwrap();
     assert!(report.unchanged && report.running_new);
-    assert!(system.0.lock().unwrap().is_empty());
+    let done = system.0.lock().unwrap().join("\n");
+    assert!(done.contains("chown root:root /svc /svc/localrunner"), "{done}");
+    assert!(done.contains("chmod 0755 /svc /svc/localrunner"), "{done}");
+    assert!(!done.contains("stop"), "{done}");
     let lines = report_lines(&report).join("\n");
     assert!(lines.contains("already current"), "{lines}");
 }
@@ -808,7 +811,7 @@ fn a_failed_copy_still_starts_the_stopped_service() {
     assert!(err.contains("Text file busy"), "{err}");
     let done = system.0.lock().unwrap().clone();
     assert_eq!(done.len(), 3, "{done:?}");
-    assert!(done[2].contains("start"), "{done:?}");
+    assert!(done.last().unwrap().contains("start"), "{done:?}");
     assert!(err.contains("the service was started again"), "{err}");
 }
 

@@ -1089,7 +1089,8 @@ impl Job<'_> {
     }
 
     fn service_update_due(&self, roles: &dyn Roles) -> bool {
-        self.own_broker_service(roles) && roles.broker_service_is_old()
+        self.own_broker_service(roles)
+            && (roles.broker_service_is_old() || roles.broker_service_needs_repair())
     }
 
     /// The one question about administrator rights, covering every elevated step of this run.

@@ -121,6 +121,7 @@ pub struct FakeRoles {
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
     pub service_old: bool,
+    pub service_needs_repair: bool,
     pub update_fails: bool,
     /// The update of the broker service, run instead of the plain answer when set.
     pub update: Mutex<Option<Update>>,
@@ -182,6 +183,7 @@ impl FakeRoles {
             events: Arc::default(),
             agrees: true,
             service_old: true,
+            service_needs_repair: false,
             update_fails: false,
             update: Mutex::new(None),
             answering: Mutex::default(),
@@ -406,6 +408,10 @@ impl Roles for FakeRoles {
 
     fn broker_service_is_old(&self) -> bool {
         self.service_old
+    }
+
+    fn broker_service_needs_repair(&self) -> bool {
+        self.service_needs_repair
     }
 
     fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {

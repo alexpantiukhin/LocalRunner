@@ -147,6 +147,23 @@ pub fn stale_broker_db(
     })
 }
 
+/// The warning for a broker service binary that a user other than root can replace.
+fn service_binary_check(layout: &Layout) -> Option<Check> {
+    let os = Os::current();
+    if os == Os::Windows || !layout.broker_is_service() {
+        return None;
+    }
+    let binary = crate::os_service::service_binary(os);
+    let found = crate::os_service::trust::service_binary_problem(&binary, usize::MAX)?;
+    Some(check(
+        "broker service binary",
+        Status::Warn,
+        format!(
+            "{found}: a user other than root can replace the program the broker service runs; `sudo localrunner broker update-service` repairs the binary and its directory, for a directory above them run `sudo chown root` and `sudo chmod go-w` on it"
+        ),
+    ))
+}
+
 async fn policy(layout: &Layout, out: &mut Vec<Check>) {
     out.extend(stale_broker_db(
         &layout.root,
@@ -1496,6 +1513,7 @@ pub async fn checks(layout: &Layout) -> Vec<Check> {
 pub async fn checks_with(layout: &Layout, elevated: bool) -> Vec<Check> {
     let mut out = Vec::new();
     basics(layout, elevated, &mut out);
+    out.extend(service_binary_check(layout));
     policy(layout, &mut out).await;
     out.extend(runner_checks(layout, &HostServices).await);
     out.extend(same_user_checks(layout, &HostServices));

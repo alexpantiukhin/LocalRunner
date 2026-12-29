@@ -2,7 +2,7 @@
 //! administrators only (spec 10.3): one that someone else created, linked elsewhere or opened
 //! up is refused before anything is copied into it, then it is closed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What decides whether a file or directory can be trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,38 @@ pub fn judge(path: &Path, facts: &Facts, trusted: &[String]) -> Result<(), Strin
             None => Ok(()),
         },
     }
+}
+
+/// What lets a user other than root replace the Unix service binary: `chain` is the binary and
+/// its parent directories with their [`Facts`]. `None` when only root can. The mode of a link
+/// says nothing, so only its owner counts.
+pub fn judge_service_binary(chain: &[(PathBuf, Facts)]) -> Option<String> {
+    let found: Vec<String> = chain
+        .iter()
+        .filter_map(|(path, facts)| {
+            let path = path.display();
+            match (&facts.owner, &facts.writers) {
+                (Some(owner), _) if owner != "0" => Some(format!("{path} is owned by uid {owner}")),
+                (_, Some(writers)) if !facts.link && !writers.is_empty() => Some(format!(
+                    "{path} is writable by {}",
+                    writers.join(" and ")
+                )),
+                _ => None,
+            }
+        })
+        .collect();
+    (!found.is_empty()).then(|| found.join("; "))
+}
+
+/// [`judge_service_binary`] of the first `depth` entries of `binary` and its parents; an entry
+/// that cannot be read is skipped.
+pub fn service_binary_problem(binary: &Path, depth: usize) -> Option<String> {
+    let chain: Vec<(PathBuf, Facts)> = binary
+        .ancestors()
+        .take(depth)
+        .filter_map(|p| Some((p.to_path_buf(), facts(p).ok()?)))
+        .collect();
+    judge_service_binary(&chain)
 }
 
 /// The facts of `path` itself (a link is not followed).
