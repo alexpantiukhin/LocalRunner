@@ -139,6 +139,22 @@ fn a_log_that_is_not_understood_is_an_error() {
         ("a job without a request", idle(at(0)) + &running(at(5))),
         ("other words", "2026-12-29 listener ready\n".to_string()),
         (
+            "a request in another line format",
+            idle(at(0)) + "2026-12-29 06:54:51 info: Acknowledging runner request 'x'.\n",
+        ),
+        (
+            "a job in another line format",
+            idle(at(0)) + &format!("06:54:51 Job request 0 for plan p job {JOB_A} received.\n"),
+        ),
+        (
+            "other words about a request",
+            idle(at(0)) + &line(at(5), "BrokerMessageListener", "Acknowledging the request x."),
+        ),
+        (
+            "other words about a job",
+            idle(at(0)) + &line(at(5), "JobDispatcher", "Job request x was accepted."),
+        ),
+        (
             "a line cut short",
             idle(at(0)) + "[2026-12-29 06:54:51Z INFO BrokerMessageListener] Ackn",
         ),
@@ -207,6 +223,7 @@ struct Table {
     processes: Mutex<Vec<Fake>>,
     on_suspend: Mutex<Option<Hook>>,
     refuse_resume: Mutex<bool>,
+    unknown: Mutex<bool>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -272,6 +289,9 @@ impl ProcessTable for Table {
     }
 
     fn state(&self, pid: u32, start: u64) -> RunState {
+        if *self.unknown.lock().unwrap() {
+            return RunState::Unknown;
+        }
         let all = self.processes.lock().unwrap();
         all.iter()
             .find(|p| (p.pid, start_of(p.pid)) == (pid, start))
@@ -565,11 +585,82 @@ fn a_listener_left_frozen_on_a_request_for_nine_minutes_is_killed_and_never_resu
         let taken = acknowledged(at(1), JOB_A) + &received(at(3), JOB_A);
         m.log("a", &(idle(at(0)) + &taken));
         m.left_frozen("a", 11);
-        m.clock.advance(Duration::from_secs(1 + age));
+        m.clock.advance(Duration::from_secs(age));
         let (_f, events) = m.start();
         assert_eq!(m.table.calls(), [calls], "{events:?}");
         assert!(!m.record().exists());
     }
+}
+
+fn start_after(m: &Machine, secs: u64) -> Vec<String> {
+    m.left_frozen("a", 11);
+    m.clock.advance(Duration::from_secs(secs));
+    let (_f, events) = m.start();
+    assert!(!m.record().exists(), "{events:?}");
+    m.table.calls()
+}
+
+#[test]
+fn a_listener_frozen_briefly_on_a_long_job_is_let_go() {
+    let m = Machine::new();
+    m.runner("a", 11);
+    let taken = acknowledged(at(1), JOB_A) + &received(at(3), JOB_A) + &running(at(3));
+    m.log("a", &(idle(at(0)) + &taken));
+    m.clock.advance(Duration::from_secs(3600));
+    m.table.set(11, RunState::Suspended);
+    let frozen = Frozen {
+        runner: "a".into(),
+        dir: m.runner_dir("a"),
+        pid: 11,
+        start: start_of(11),
+        since: at(3590),
+    };
+    record::write(&m.record(), &[frozen]).unwrap();
+    let (_f, events) = m.start();
+    assert_eq!(m.table.calls(), ["resume 11"], "{events:?}");
+}
+
+#[test]
+fn a_listener_left_frozen_for_nine_minutes_is_let_go_only_when_its_log_says_that_it_is_idle() {
+    for (what, log, calls) in [
+        ("idle", Some(idle(at(0))), "resume 11"),
+        ("not understood", Some("a new format\n".into()), "kill 11"),
+        ("no log", None, "kill 11"),
+    ] {
+        for (age, calls) in [(539, "resume 11"), (540, calls)] {
+            let m = Machine::new();
+            m.runner("a", 11);
+            match &log {
+                Some(text) => m.log("a", text),
+                None => std::fs::remove_file(m.log_file("a")).unwrap(),
+            }
+            assert_eq!(start_after(&m, age), [calls], "{what} after {age} s");
+        }
+    }
+}
+
+#[test]
+fn a_listener_whose_state_is_unknown_for_nine_minutes_is_killed() {
+    for (age, calls) in [(539, "resume 11"), (540, "kill 11")] {
+        let m = Machine::new();
+        m.runner("a", 11);
+        *m.table.unknown.lock().unwrap() = true;
+        assert_eq!(start_after(&m, age), [calls]);
+    }
+}
+
+#[test]
+fn listeners_are_frozen_one_per_step_so_a_newer_set_waits_for_one_only() {
+    let m = Machine::new();
+    let all = [m.runner("a", 11), m.runner("b", 12)];
+    let mut f = m.freezer();
+    let mut seen = Default::default();
+    assert_eq!(f.step(&all, &mut seen), Some(vec![frozen("a", 11)]));
+    assert_eq!(m.table.state_of(12), RunState::Running);
+    let mut newer = Default::default();
+    assert_eq!(resumed(&f.step(&[], &mut newer).unwrap()), [11]);
+    assert_eq!(f.step(&[], &mut newer), None);
+    assert_eq!(m.table.state_of(12), RunState::Running);
 }
 
 #[test]

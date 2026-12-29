@@ -11,7 +11,7 @@ use crate::os_service::Os;
 use lr_abstractions::Clock;
 use lr_exec::{ControlError, RunState, RunningProcess};
 use lr_proto::{PausedRunner, UnmanagedKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -180,6 +180,12 @@ impl Freezer {
             }
         }
         events
+    }
+
+    /// One step.
+    pub fn step(&mut self, paused: &[PausedRunner], seen: &mut BTreeSet<Id>) -> Option<Vec<Event>> {
+        let _ = seen;
+        Some(self.apply(paused))
     }
 
     /// Lets every frozen listener go.

@@ -99,6 +99,47 @@ async fn the_list_of_processes_names_the_program_of_each() {
     );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_process_is_suspended_only_with_all_its_threads_and_a_resume_leaves_none_behind() {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, SuspendThread, THREAD_SUSPEND_RESUME,
+    };
+    let mut p = pong().await;
+    let mut threads = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == p.pid {
+                threads.push(entry.th32ThreadID);
+            }
+            more = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        for id in &threads[1..] {
+            let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, *id);
+            if !thread.is_null() {
+                SuspendThread(thread);
+                CloseHandle(thread);
+            }
+        }
+    }
+    assert!(threads.len() > 1);
+    assert_eq!(run_state(p.pid, p.start), RunState::Running);
+    suspend_process(p.pid, p.start).unwrap();
+    assert_eq!(run_state(p.pid, p.start), RunState::Suspended);
+    resume_process(p.pid, p.start).unwrap();
+    assert!(p.link.ping().await, "no thread stays suspended");
+}
+
 #[test]
 fn a_process_does_not_suspend_itself() {
     let pid = std::process::id();

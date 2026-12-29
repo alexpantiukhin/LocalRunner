@@ -2853,6 +2853,36 @@ fn closing_a_path_changes_neither_what_a_link_leads_to_nor_a_file_with_a_second_
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn closing_a_path_follows_no_link_another_user_could_have_put_on_the_way() {
+    use lr_cli::os_service::trust::close_to;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("lr-close-way-{}", std::process::id()));
+    let theirs = root.join("theirs/bin");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let open = std::fs::Permissions::from_mode(0o777);
+    std::fs::set_permissions(&root, open).unwrap();
+    let victim = theirs.join("tool");
+    std::fs::write(&victim, "x").unwrap();
+    for p in [&theirs, &victim] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(root.join("theirs"), root.join("way")).unwrap();
+    let meta = std::fs::metadata(&victim).unwrap();
+    let close = |p: &str, dir: bool| close_to(&root.join(p), dir, meta.uid(), meta.gid());
+    for (path, dir) in [("way/bin/tool", false), ("way/bin", true), ("way/new", true)] {
+        let err = close(path, dir).unwrap_err();
+        assert!(err.contains("way is a link"), "{path}: {err}");
+    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+    assert_eq!((mode(&theirs), mode(&victim)), (0o700, 0o700));
+    assert!(!root.join("theirs/new").exists());
+    close("made/on/the/way", true).unwrap();
+    assert_eq!(mode(&root.join("made/on/the/way")), 0o755);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn root_runs_the_service_binary_only_as_the_service_account() {
     use lr_cli::commands::service_cmd::service_version_as;
