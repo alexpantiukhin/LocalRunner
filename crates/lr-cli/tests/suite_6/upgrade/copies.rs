@@ -735,7 +735,7 @@ fn another_copy_of_the_hooks_owner_tells_its_version_as_that_user() {
     );
     let ran = node.ran.lock().unwrap().clone();
     assert_eq!(ran.len(), 1, "{ran:?}");
-    assert!(ran[0].contains(&CI.to_string()), "{ran:?}");
+    assert!(ran[0].starts_with("ci: version of"), "{ran:?}");
 }
 
 #[test]
