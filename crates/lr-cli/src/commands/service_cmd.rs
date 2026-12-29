@@ -9,8 +9,8 @@ use crate::os_service::plans::{self, AutostartInputs, Entry, ServiceInputs};
 use crate::os_service::runner_service::{self, RunnerServiceInputs};
 use crate::os_service::state::{named_restart_command, named_status_command};
 use crate::os_service::{
-    apply_all, apply_or_undo, current_uid, home_dir, original_user, service_binary,
-    service_installed, Action, DryRun, Os, OsSystem, System,
+    apply_all, apply_one, apply_or_undo, current_uid, home_dir, original_user, service_binary,
+    service_installed, service_name, Action, DryRun, Os, OsSystem, System,
 };
 use crate::paths::{service_root, Layout};
 use crate::runner_config::SecretFrom;
@@ -295,6 +295,16 @@ pub fn restart_runner_services_on(
     code
 }
 
+/// The command that starts the installed broker service of `os` by hand.
+pub fn start_service_by_hand(os: Os) -> String {
+    let name = service_name(os);
+    match os {
+        Os::Windows => format!("sc.exe start {name} (as administrator)"),
+        Os::Linux => format!("sudo systemctl start {name}.service"),
+        Os::MacOs => format!("sudo launchctl bootstrap system /Library/LaunchDaemons/{name}.plist"),
+    }
+}
+
 /// What `broker update-service` did to the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateReport {
@@ -387,11 +397,11 @@ pub fn update_service_on(
     let plan = plans::update_service(os, exe, binary);
     let (mut stopped, mut down) = (None, Duration::ZERO);
     for (i, action) in plan.iter().enumerate() {
-        if let Err(e) = system.apply(action) {
+        if let Err(e) = apply_one(system, action) {
             let mut message = format!("{action}: {e}");
             if i > 0 && i + 1 < plan.len() {
                 let restart = &plan[plan.len() - 1];
-                message.push_str(&match system.apply(restart) {
+                message.push_str(&match apply_one(system, restart) {
                     Ok(()) => "; the service was started again with its old binary".to_string(),
                     Err(e2) => format!("; starting the service again failed too: {e2}"),
                 });

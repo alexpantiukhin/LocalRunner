@@ -598,12 +598,13 @@ impl Job<'_> {
                 let why = found.why_rights(&self.new.text);
                 let steps = elevated_steps(update_due, false, why.as_deref());
                 let rights = self.rights_agreed(roles, &steps, console);
+                let mut not_updated = None;
                 if update_due && rights {
                     let settings = service_refusals(roles, &self.new.text);
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
                     }
-                    update_service(roles, &installed).await;
+                    not_updated = update_service(roles, &installed).await;
                 }
                 let done = self
                     .finish_copies(
@@ -627,7 +628,15 @@ impl Job<'_> {
                         summary.line(level, line);
                     }
                 }
-                return Ok(Ended::current(if partly { 2 } else { 0 }, summary));
+                if let Some(why) = &not_updated {
+                    summary.line(Level::Fail, service_failure_line(why));
+                }
+                let code = if partly || not_updated.is_some() {
+                    2
+                } else {
+                    0
+                };
+                return Ok(Ended::current(code, summary));
             }
             Verdict::Downgrade => {
                 return Err("the new binary is older than the installed one: database schemas do not go back; nothing changed".into());
@@ -790,9 +799,10 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
-        if update_agreed && replaced.is_ok() {
-            update_service(roles, &installed).await;
-        }
+        let not_updated = match update_agreed && replaced.is_ok() {
+            true => update_service(roles, &installed).await,
+            false => None,
+        };
         let mut code = i32::from(!policy_written);
         let mut started_any = false;
         for role in again {
@@ -893,6 +903,9 @@ impl Job<'_> {
         if partly {
             code = if code == 0 { 2 } else { code };
         }
+        if not_updated.is_some() && code == 0 {
+            code = 2;
+        }
         let mut summary = Report::new();
         match left.is_empty() {
             true if partly => summary.line(
@@ -917,6 +930,9 @@ impl Job<'_> {
                     left.iter().cloned().collect::<Vec<_>>().join(", ")
                 ),
             ),
+        }
+        if let Some(why) = &not_updated {
+            summary.line(Level::Fail, service_failure_line(why));
         }
         if !policy_written {
             summary.line(
@@ -1449,11 +1465,21 @@ fn write_policy(roles: &dyn Roles, change: &Change) -> bool {
     }
 }
 
-async fn update_service(roles: &dyn Roles, installed: &Path) {
+/// Updates the broker service; why it was not updated.
+async fn update_service(roles: &dyn Roles, installed: &Path) -> Option<String> {
     let _step = roles.step(Ticker::new("updating the broker service"));
-    if let Err(e) = roles.update_broker_service(installed).await {
+    let failed = roles.update_broker_service(installed).await.err();
+    if let Some(e) = &failed {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
+    failed
+}
+
+fn service_failure_line(why: &str) -> String {
+    format!(
+        "broker service not updated: {why}; if it does not run, start it: {}",
+        super::service_cmd::start_service_by_hand(crate::os_service::Os::current())
+    )
 }
 
 /// How long a job may stay listed as running after its runner has gone before `upgrade` stops

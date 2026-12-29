@@ -4,11 +4,50 @@ use super::trust::{require_trusted, secure_service_dir};
 use super::{service_account, Action, Os, System, Tolerate};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const BOOTSTRAP_ATTEMPTS: u32 = 60;
+const BOOTSTRAP_PAUSE: Duration = Duration::from_secs(1);
+
+/// Carries out one action. A `launchctl bootstrap` that fails is tried again for a bounded time,
+/// since launchd refuses it while it still removes the service that a `bootout` stopped.
+pub fn apply_one(system: &dyn System, action: &Action) -> Result<(), String> {
+    let Action::Run {
+        program,
+        args,
+        tolerate,
+    } = action
+    else {
+        return system.apply(action);
+    };
+    if program != "launchctl" || args.first().is_none_or(|a| a != "bootstrap") {
+        return system.apply(action);
+    }
+    let mut attempt = 1;
+    loop {
+        let Err(e) = system.apply(action) else {
+            return Ok(());
+        };
+        if let Tolerate::Loaded(target) = tolerate {
+            if system
+                .apply(&Action::run("launchctl", &["print", target]))
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if attempt == BOOTSTRAP_ATTEMPTS {
+            return Err(e);
+        }
+        attempt += 1;
+        system.pause(BOOTSTRAP_PAUSE);
+    }
+}
 
 /// Carries out `actions` in order and stops at the first failure.
 pub fn apply_all(system: &dyn System, actions: &[Action]) -> Result<(), String> {
     for a in actions {
-        system.apply(a).map_err(|e| format!("{a}: {e}"))?;
+        apply_one(system, a).map_err(|e| format!("{a}: {e}"))?;
     }
     Ok(())
 }
@@ -86,7 +125,7 @@ fn run(program: &str, args: &[String], tolerate: &Tolerate) -> Result<(), String
     };
     let code = out.status.code().unwrap_or(-1);
     let fine = match tolerate {
-        Tolerate::Nothing => code == 0,
+        Tolerate::Nothing | Tolerate::Loaded(_) => code == 0,
         Tolerate::Codes(c) => code == 0 || c.contains(&code),
         Tolerate::Anything => true,
     };

@@ -2293,11 +2293,7 @@ async fn a_refused_service_update_still_starts_the_node() {
     let mut c = service_case();
     c.update_fails = true;
     let o = run(c).await;
-    assert_eq!(
-        o.result,
-        Ok(0),
-        "the exit code 2 comes from the service version"
-    );
+    assert_eq!(o.result, Ok(2), "the node is not upgraded fully");
     assert!(
         o.said
             .iter()
@@ -3913,4 +3909,34 @@ async fn an_upgrade_that_replaced_nothing_starts_no_dashboard_when_none_ran() {
     let o = run(c).await;
     assert!(o.result.is_err());
     assert_eq!(o.dashboard_starts, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_service_update_is_in_the_summary_with_the_command_that_starts_it() {
+    let start = lr_cli::commands::service_cmd::start_service_by_hand(Os::current());
+    let mut upgraded = service_case();
+    upgraded.update_fails = true;
+    let mut current = service_case();
+    current.update_fails = true;
+    current.old = Some(current.new);
+    for c in [upgraded, current] {
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(2), "{:?}", o.said);
+        let report = report_of(&o);
+        assert!(report.contains("broker service not updated"), "{report}");
+        assert!(report.contains(&start), "{report}");
+    }
+}
+
+#[test]
+fn the_command_that_starts_the_broker_service_by_hand() {
+    use lr_cli::commands::service_cmd::start_service_by_hand;
+    assert_eq!(
+        start_service_by_hand(Os::MacOs),
+        "sudo launchctl bootstrap system /Library/LaunchDaemons/com.al-localrunner.broker.plist"
+    );
+    assert_eq!(
+        start_service_by_hand(Os::Linux),
+        "sudo systemctl start al-localrunner-broker.service"
+    );
 }

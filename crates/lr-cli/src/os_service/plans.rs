@@ -353,7 +353,7 @@ pub fn start_service(os: Os) -> Vec<Action> {
                 &format!("/Library/LaunchDaemons/{name}.plist"),
             ],
         )
-        .tolerating(Tolerate::Codes(vec![5]))],
+        .tolerating(Tolerate::Loaded(format!("system/{name}")))],
     }
 }
 

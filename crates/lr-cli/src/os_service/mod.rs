@@ -20,7 +20,7 @@ pub mod trust;
 pub mod windows_host;
 
 pub use actions::{
-    apply_all, apply_or_undo, ensure_local_user, path_script, profile_line, profile_without,
+    apply_all, apply_one, apply_or_undo, ensure_local_user, path_script, profile_line, profile_without,
     DryRun, OsSystem,
 };
 
@@ -290,6 +290,9 @@ pub enum Tolerate {
     Nothing,
     /// These exit codes succeed too (an account that exists, a service already stopped).
     Codes(Vec<i32>),
+    /// A launchd `bootstrap` whose failure is fine when `launchctl` shows the service of this
+    /// target loaded.
+    Loaded(String),
     /// Any outcome is fine (best-effort cleanup).
     Anything,
 }
@@ -456,4 +459,9 @@ impl fmt::Display for Action {
 pub trait System {
     /// Carries out one action.
     fn apply(&self, action: &Action) -> Result<(), String>;
+
+    /// Waits before an action is tried again.
+    fn pause(&self, by: std::time::Duration) {
+        std::thread::sleep(by);
+    }
 }

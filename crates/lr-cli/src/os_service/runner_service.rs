@@ -747,7 +747,7 @@ pub fn apply_install(
                 }
             }
         }
-        if let Err(e) = system.apply(a) {
+        if let Err(e) = super::apply_one(system, a) {
             failed = Some((n, format!("{a}: {e}")));
             break;
         }

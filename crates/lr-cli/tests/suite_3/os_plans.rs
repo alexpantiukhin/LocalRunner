@@ -1,11 +1,11 @@
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, definition_owner, install_service, install_service_no_start,
-    install_service_undo, owned_by_another, start_service, task_name, uninstall_service,
+    install_service_undo, owned_by_another, start_service, task_name, uninstall_service, update_service,
     AutostartInputs, Entry, ServiceInputs,
 };
 use lr_cli::os_service::runner_service::{self, RunnerServiceInputs};
 use lr_cli::os_service::{
-    apply_or_undo, ensure_local_user, service_account, Action, Os, System, Tolerate,
+    apply_all, apply_or_undo, ensure_local_user, service_account, Action, Os, System, Tolerate,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -2481,4 +2481,111 @@ fn only_a_definition_that_names_another_state_directory_is_foreign() {
     );
     let same = Path::new(r"c:\users\alex\appdata\local\al.localrunner\");
     assert!(!owned_by_another(Os::Windows, Some(&windows), same));
+}
+
+struct Launchd {
+    done: RefCell<Vec<String>>,
+    bootstrap_fails: std::cell::Cell<u32>,
+    loaded: bool,
+    pauses: std::cell::Cell<u32>,
+}
+
+impl Launchd {
+    fn failing(times: u32, loaded: bool) -> Launchd {
+        Launchd {
+            done: RefCell::new(Vec::new()),
+            bootstrap_fails: std::cell::Cell::new(times),
+            loaded,
+            pauses: std::cell::Cell::new(0),
+        }
+    }
+
+    fn bootstraps(&self) -> usize {
+        let done = self.done.borrow();
+        done.iter().filter(|a| a.contains("bootstrap")).count()
+    }
+}
+
+impl System for Launchd {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        self.done.borrow_mut().push(action.to_string());
+        let Action::Run { program, args, .. } = action else {
+            return Ok(());
+        };
+        match args.first().map(String::as_str) {
+            Some("bootstrap") if program == "launchctl" && self.bootstrap_fails.get() > 0 => {
+                self.bootstrap_fails.set(self.bootstrap_fails.get() - 1);
+                Err("exit code 5: Bootstrap failed: 5: Input/output error".into())
+            }
+            Some("print") if !self.loaded => Err("exit code 113: Could not find service".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn pause(&self, _by: std::time::Duration) {
+        self.pauses.set(self.pauses.get() + 1);
+    }
+}
+
+fn mac_plans_with_a_bootstrap() -> Vec<Vec<Action>> {
+    let exe = Path::new("/new/localrunner");
+    let binary = Path::new("/usr/local/libexec/al-localrunner/localrunner");
+    vec![
+        install_service(&inputs(Os::MacOs)),
+        update_service(Os::MacOs, exe, binary),
+        runner_service::install(&runner_service(Os::MacOs, "box")),
+        autostart_on(&autostart(Os::MacOs, Entry::Hub)),
+    ]
+}
+
+#[test]
+fn bootstrap_is_retried_until_launchd_has_removed_the_old_service() {
+    for plan in mac_plans_with_a_bootstrap() {
+        let system = Launchd::failing(3, false);
+        apply_all(&system, &plan).unwrap();
+        assert_eq!(system.bootstraps(), 4, "{plan:#?}");
+        assert_eq!(system.pauses.get(), 3);
+    }
+}
+
+#[test]
+fn a_bootstrap_that_keeps_failing_is_given_up_after_a_bounded_time() {
+    let system = Launchd::failing(u32::MAX, true);
+    let plan = &mac_plans_with_a_bootstrap()[1];
+    let err = apply_all(&system, plan).unwrap_err();
+    assert!(err.contains("Bootstrap failed"), "{err}");
+    assert_eq!(system.bootstraps(), 60);
+    assert_eq!(system.pauses.get(), 59);
+}
+
+#[test]
+fn start_service_accepts_a_failed_bootstrap_only_of_a_loaded_service() {
+    let plan = start_service(Os::MacOs);
+    let loaded = Launchd::failing(u32::MAX, true);
+    apply_all(&loaded, &plan).unwrap();
+    assert_eq!(loaded.bootstraps(), 1);
+    assert!(loaded
+        .done
+        .borrow()
+        .iter()
+        .any(|a| a.contains("print system/com.al-localrunner.broker")));
+    let absent = Launchd::failing(u32::MAX, false);
+    let err = apply_all(&absent, &plan).unwrap_err();
+    assert!(err.contains("Bootstrap failed"), "{err}");
+}
+
+#[test]
+fn update_service_retries_its_last_step() {
+    let system = Launchd::failing(2, false);
+    let report = lr_cli::commands::service_cmd::update_service_on(
+        &system,
+        Os::MacOs,
+        Path::new("/new/localrunner"),
+        Path::new("/svc/localrunner"),
+        &|_: &Path| Some("0.1.0".to_string()),
+        "0.1.1",
+    )
+    .unwrap();
+    assert!(!report.unchanged);
+    assert_eq!(system.bootstraps(), 3);
 }
