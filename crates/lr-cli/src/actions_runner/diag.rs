@@ -7,6 +7,7 @@ use lr_core::Timestamp;
 use std::path::{Path, PathBuf};
 
 const MOST_PAGES: usize = 3;
+const REQUEST_MARKS: [&str; 2] = ["Acknowledging", "Job request"];
 
 struct Request {
     since: Timestamp,
@@ -51,16 +52,29 @@ fn ended(message: &str) -> Option<&str> {
     rest.split_once(" processed ").map(|(job, _)| job)
 }
 
+fn unknown(line: &str) -> String {
+    let line: String = line.chars().take(120).collect();
+    format!("the runner log has a line about a request that is not understood: {line}")
+}
+
 /// Since when the listener whose log is `text` has worked on a request that has not ended; `None`
 /// when it is idle. An error when the text is not the log of a listener that waits for jobs as this
-/// version knows it: then nothing is known about its requests.
+/// version knows it, also when a single line about a request is not understood: then nothing is
+/// known about its requests.
 pub fn parse(text: &str) -> Result<Option<Timestamp>, String> {
     if !text.ends_with('\n') {
         return Err("the last line of the runner log is not complete".into());
     }
     let mut open: Vec<Request> = Vec::new();
     let (mut started, mut listening, mut known) = (false, false, false);
-    for e in text.lines().filter_map(entry) {
+    for line in text.lines() {
+        let marked = REQUEST_MARKS.iter().any(|mark| line.contains(mark));
+        let Some(e) = entry(line) else {
+            match marked {
+                true => return Err(unknown(line)),
+                false => continue,
+            }
+        };
         if begins_a_process(&e) {
             started = true;
             listening = false;
@@ -90,6 +104,8 @@ pub fn parse(text: &str) -> Result<Option<Timestamp>, String> {
             }
         } else if let Some(job) = ended(e.message) {
             open.retain(|r| r.job.as_deref() != Some(job));
+        } else if marked {
+            return Err(unknown(line));
         }
     }
     if started && !listening {
