@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use lr_abstractions::{
     ActiveOrder, BrokerLink, HubStore, OutboxBacklog, OutboxEntry, OutboxKind, StoreError,
 };
-use lr_core::{JobId, Timestamp, Zone};
+use lr_core::{JobId, SeenProject, Timestamp, Zone};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::any::Any;
 use std::future::Future;
@@ -439,5 +439,13 @@ impl HubStore for SqliteHubStore {
     async fn append_log_copy(&self, path: &Path, data: &[u8]) -> Result<(), StoreError> {
         let (path, data): (PathBuf, Vec<u8>) = (path.to_path_buf(), data.to_vec());
         self.db.run(move |_| append_copy(&path, &data)).await
+    }
+
+    async fn see_project(&self, seen: SeenProject) -> Result<(), StoreError> {
+        todo!("{seen:?}")
+    }
+
+    async fn projects(&self) -> Result<Vec<SeenProject>, StoreError> {
+        todo!()
     }
 }

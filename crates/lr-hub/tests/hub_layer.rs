@@ -148,3 +148,53 @@ async fn a_dry_run_shows_the_hub_values() {
         other => panic!("{other:?}"),
     }
 }
+
+async fn projects(rig: &Rig) -> Vec<(String, String)> {
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Projects).await;
+    match cli.reply().await {
+        CliReply::Projects { projects } => {
+            projects.into_iter().map(|p| (p.project, p.root)).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_submit_records_the_project() {
+    let (mut rig, local) = started();
+    let req = submit("unit", None);
+    let root = req.identity.worktree_root.clone().unwrap();
+    sent(&mut rig, &local, req).await;
+    assert_eq!(
+        projects(&rig).await,
+        [("acme/app".to_string(), root.display().to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_dry_run_records_nothing() {
+    let (rig, _local) = started();
+    let cli = rig.cli().await;
+    let mut req = submit("unit", None);
+    req.dry_run = true;
+    cli.send(CliRequest::Submit(req)).await;
+    cli.reply().await;
+    assert_eq!(projects(&rig).await, []);
+}
+
+#[tokio::test]
+async fn a_profile_command_records_the_project() {
+    let (rig, _local) = started();
+    let cli = rig.cli().await;
+    cli.send(CliRequest::SeeProject {
+        project: "o/r".into(),
+        root: "/r".into(),
+    })
+    .await;
+    assert_eq!(cli.reply().await, CliReply::Seen);
+    assert_eq!(
+        projects(&rig).await,
+        [("o/r".to_string(), "/r".to_string())]
+    );
+}

@@ -276,6 +276,16 @@ pub enum CliRequest {
     Cancel(CancelRequest),
     /// Read state, history, log and the rest.
     Read(CliRead),
+    /// A `profile` command ran for this project: the hub remembers it; answered with
+    /// [`CliReply::Seen`].
+    SeeProject {
+        /// The key of the project.
+        project: String,
+        /// The folder its profiles are read from.
+        root: String,
+    },
+    /// The projects this hub remembers; answered with [`CliReply::Projects`].
+    Projects,
     /// List the known brokers.
     Brokers,
     /// `jobs --mine`: the caller's jobs this hub knows (same OS user and label `--as`).
@@ -309,6 +319,13 @@ pub enum CliRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CliReply {
+    /// The project was remembered.
+    Seen,
+    /// The remembered projects, the newest first.
+    Projects {
+        /// The projects.
+        projects: Vec<lr_core::SeenProject>,
+    },
     /// The JobId of a placed order.
     Submitted {
         /// The job.

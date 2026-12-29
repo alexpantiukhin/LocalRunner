@@ -37,6 +37,11 @@ pub fn cli_requests() -> Vec<CliRequest> {
             broker: Some("local".into()),
             request: ReadRequest::Runners,
         }),
+        CliRequest::SeeProject {
+            project: "o/r".into(),
+            root: "/r".into(),
+        },
+        CliRequest::Projects,
         CliRequest::Brokers,
         CliRequest::Jobs {
             label: "agent".into(),
@@ -123,6 +128,14 @@ pub fn cli_replies() -> Vec<CliReply> {
         CliReply::Stopping,
         CliReply::Reloaded,
         CliReply::Watching,
+        CliReply::Seen,
+        CliReply::Projects {
+            projects: vec![lr_core::SeenProject {
+                project: "o/r".into(),
+                root: "/r".into(),
+                seen_at: lr_core::Timestamp(5),
+            }],
+        },
         CliReply::Event(DashboardEvent {
             broker: "local".into(),
             event: QueueEvent::JobStarted {

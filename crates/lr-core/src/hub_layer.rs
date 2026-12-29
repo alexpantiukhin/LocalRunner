@@ -108,6 +108,17 @@ pub fn project_key(identity: &Identity, profiles_root: &Path) -> String {
     root.display().to_string()
 }
 
+/// A project a hub has had an order or a profile command for.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeenProject {
+    /// The key hub values are stored under: see [`project_key`].
+    pub project: String,
+    /// The folder its profiles were read from.
+    pub root: String,
+    /// When it was last seen.
+    pub seen_at: crate::Timestamp,
+}
+
 /// Whether two project keys name one project.
 pub fn same_project(a: &str, b: &str) -> bool {
     let (x, y) = (Path::new(a), Path::new(b));

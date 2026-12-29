@@ -1,6 +1,6 @@
 use super::{OutboxBacklog, OutboxEntry, OutboxKind, StoreError};
 use async_trait::async_trait;
-use lr_core::{JobId, Timestamp, Zone};
+use lr_core::{JobId, SeenProject, Timestamp, Zone};
 use std::path::Path;
 
 /// Row of `active_order`: a job of this hub that has not reached its final state, with what
@@ -169,4 +169,11 @@ pub trait HubStore: Send + Sync {
     /// Appends output to the log copy `temp/runner/<job-id>.log` at `path` in the submitter's
     /// directory, creating it and its directory.
     async fn append_log_copy(&self, path: &Path, data: &[u8]) -> Result<(), StoreError>;
+
+    /// Remembers that the project was seen in this folder; a pair seen before takes the new
+    /// time.
+    async fn see_project(&self, seen: SeenProject) -> Result<(), StoreError>;
+
+    /// The remembered projects, the newest first.
+    async fn projects(&self) -> Result<Vec<SeenProject>, StoreError>;
 }

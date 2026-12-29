@@ -38,6 +38,9 @@ impl Engine {
             CliRequest::Wait { job } => self.wait(e.conn, &job, &e.reply, &e.hangup),
             CliRequest::Cancel(req) => Some(self.cancel(&e.os_user, req).await),
             CliRequest::Read(r) => self.read(&e.os_user, r, &e.reply),
+            CliRequest::SeeProject { .. } | CliRequest::Projects => {
+                Some(error(ProtocolErrorCode::Malformed, "not implemented"))
+            }
             CliRequest::Brokers => Some(self.brokers().await),
             CliRequest::Jobs { label, active } => Some(self.jobs(&e.os_user, &label, active)),
             CliRequest::Orders => Some(self.orders(&e.os_user)),

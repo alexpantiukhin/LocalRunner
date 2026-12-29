@@ -77,12 +77,27 @@ fn hub_db_has_the_tables_and_columns_of_the_er_diagram() {
             "job_id, broker, last_seq, label, os_user, submitter_pid, submitter_start, handle_path, detached, spec_json",
         ),
         ("hub_meta", "name, value"),
+        ("seen_project", "project, root, seen_at"),
         (
             "broker_link",
             "broker, address, fingerprint, key_id, machine_id, last_zone",
         ),
     ]);
     assert_eq!(columns(&path), want);
+}
+
+#[test]
+fn an_old_hub_db_gets_the_table_of_seen_projects() {
+    let d = common::dir();
+    let path = d.path().join("hub.db");
+    SqliteHubStore::open(&path).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE IF EXISTS seen_project; PRAGMA user_version = 2;")
+        .unwrap();
+    SqliteHubStore::open(&path).unwrap();
+    assert!(columns(&path).contains_key("seen_project"));
+    assert_eq!(version_of(&path), schema::HUB.version);
 }
 
 #[test]

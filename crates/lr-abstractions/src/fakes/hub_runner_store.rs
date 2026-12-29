@@ -5,7 +5,7 @@ use crate::store::{
 };
 use crate::store::{CacheEntry, CacheKey, ServiceRow};
 use async_trait::async_trait;
-use lr_core::{JobId, Timestamp, Zone};
+use lr_core::{JobId, SeenProject, Timestamp, Zone};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -272,6 +272,14 @@ impl HubStore for MemoryHubStore {
             .or_default()
             .extend_from_slice(data);
         Ok(())
+    }
+
+    async fn see_project(&self, seen: SeenProject) -> Result<(), StoreError> {
+        todo!("{seen:?}")
+    }
+
+    async fn projects(&self) -> Result<Vec<SeenProject>, StoreError> {
+        todo!()
     }
 }
 
