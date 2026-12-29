@@ -256,7 +256,10 @@ pub async fn page(
                     }
                 }
                 let limit = Some(FITS_WITHIN);
-                judge(Ok(client), &profiles, &mut listed, limit, &|_| Step::default()).await;
+                judge(Ok(client), &profiles, &mut listed, limit, &|_| {
+                    Step::default()
+                })
+                .await;
                 out.rows = listed
                     .into_iter()
                     .map(|profile| {

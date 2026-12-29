@@ -1,12 +1,12 @@
 //! `profile check`: a summary of the project profiles and the secrets they ask for, checked before a run.
 
 use super::args::ProfileAction;
-use super::slow::{self, Step};
 use super::profile_summary::{
     command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
     platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
     zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
+use super::slow::{self, Step};
 use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;

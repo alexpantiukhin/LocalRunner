@@ -1,14 +1,14 @@
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::profile_cmd::{hub_fits, Shape};
-use lr_cli::commands::slow::Step;
-use lr_cli::profiles_page::judge;
-use lr_cli::profiles_view::rows;
 use lr_cli::commands::profile_summary::{
     compact_fit_lines, compact_secret_lines, fit_lines, Problem,
 };
 use lr_cli::commands::profile_summary::{run_warnings, summarize, summary_lines, verdict};
+use lr_cli::commands::slow::Step;
 use lr_cli::ipc_client::IpcClient;
+use lr_cli::profiles_page::judge;
+use lr_cli::profiles_view::rows;
 use lr_core::{parse_profile_file, parse_profiles};
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
@@ -975,7 +975,10 @@ async fn a_check_with_a_limit_says_the_brokers_did_not_answer_in_time() {
     let file = parse_profile_file(UNIT).unwrap();
     let mut listed = rows(&file, None);
     let limit = Some(Duration::from_secs(5));
-    judge(Ok(&client), &file.profiles, &mut listed, limit, &|_| Step::default()).await;
+    judge(Ok(&client), &file.profiles, &mut listed, limit, &|_| {
+        Step::default()
+    })
+    .await;
     let fits = listed[0].fits.as_ref().expect("judged");
     assert_eq!(fits.ok, None);
     assert_eq!(
