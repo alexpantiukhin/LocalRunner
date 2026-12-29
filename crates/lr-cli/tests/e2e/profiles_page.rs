@@ -80,6 +80,11 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
         .expect("reset");
     let page = source.profiles(None).await.expect("profiles");
     assert_eq!(row(&page, "quick")["mem_mb"]["value"], 64, "{page}");
+    assert_eq!(
+        row(&page, "quick")["steps"],
+        serde_json::json!(["run: echo hi"]),
+        "{page}"
+    );
 
     source
         .set_profile_value(set_mem(&page, Some(32)))
