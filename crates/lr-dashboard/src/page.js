@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, n: 0, sort: { col: "name", dir: 1 } }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, swapping: false, n: 0, sort: { col: "name", dir: 1 } }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -258,7 +258,7 @@
     fillResource(td, row, key);
     td.addEventListener("click", function () { if (!S.pf.editing) editCell(td, row, key); });
     td.addEventListener("focusout", function (e) {
-      if (!td.contains(e.relatedTarget) && document.activeElement !== td.children[0]) leaveCell(td, row, key);
+      if (!S.pf.swapping && !td.contains(e.relatedTarget) && document.activeElement !== td.children[0]) leaveCell(td, row, key);
     });
   }
   function leaveCell(td, row, key) {
@@ -301,8 +301,10 @@
       if (e.key === "Escape") cancel();
       else if (e.key === "Enter") save();
     });
+    S.pf.swapping = true;
     td.replaceChildren(input, button("✓", "Save (Enter)", save), button("✕", "Cancel (Esc)", cancel));
     input.focus();
+    S.pf.swapping = false;
   }
   function setProfileValue(profile, key, value) {
     var failed = function (text) { S.pf.error = text; drawProfiles(); };
