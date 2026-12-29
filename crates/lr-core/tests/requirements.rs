@@ -639,3 +639,47 @@ fn a_runner_that_has_not_reported_and_also_lacks_memory_is_not_awaited() {
     let m = satisfies(&runner(), &r).unwrap_err();
     assert!(!m.awaits_secrets());
 }
+
+const OWN_PROGRAMS: &str = r#"
+[profile.p]
+zones = ["local"]
+programs = ["git"]
+command = "python x.py"
+timeout_s = 600
+[profile.p.variant.mac]
+when = { os = ["macos"] }
+programs = ["python3@3.12"]
+command = "python3 x.py"
+[profile.p.variant.posix]
+when = { os = ["linux", "macos"] }
+command = "sh x.sh"
+"#;
+
+#[test]
+fn a_matching_variant_replaces_the_profile_programs() {
+    let r = req(OWN_PROGRAMS, None);
+    let on = |os: &str, programs: &[&str]| {
+        let mut caps = runner();
+        caps.platforms = set(&[os]);
+        caps.programs = set(programs);
+        caps.program_versions = BTreeMap::from([("python3".into(), vec!["3.12.1".into()])]);
+        caps
+    };
+    assert!(satisfies(&on("macos", &["python3"]), &r).is_ok());
+    assert_eq!(
+        reasons(&on("macos", &["git"]), &r),
+        [MismatchReason::Program {
+            name: "python3@3.12".into(),
+            versions: None
+        }],
+        "the runner matches `mac` and does not fall through to `posix`"
+    );
+    let lacks_git = [MismatchReason::Program {
+        name: "git".into(),
+        versions: None,
+    }];
+    for os in ["linux", "windows"] {
+        assert!(satisfies(&on(os, &["git"]), &r).is_ok(), "{os}");
+        assert_eq!(reasons(&on(os, &["python3"]), &r), lacks_git, "{os}");
+    }
+}
