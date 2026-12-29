@@ -455,6 +455,28 @@ impl Choice {
                 _ => None,
             })
             .collect();
+        let above_pool = |code: &ReasonCode| {
+            matches!(
+                code,
+                ReasonCode::Rejected(RejectReason::PoolMemory | RejectReason::PoolCpu)
+            )
+        };
+        let pooled: Vec<_> = refused.iter().filter(|(_, c, _)| above_pool(c)).collect();
+        if let Some((_, code, _)) = pooled
+            .first()
+            .filter(|_| refused.len() == answers.len() && refused.len() > 1)
+        {
+            let mut lines: Vec<String> = pooled
+                .iter()
+                .map(|(n, _, d)| format!("broker {n}: {d}"))
+                .collect();
+            match refused.len() - pooled.len() {
+                0 => {}
+                1 => lines.push("1 other broker has no runner for it".into()),
+                k => lines.push(format!("{k} other brokers have no runner for it")),
+            }
+            return Pass::Refused((**code).clone(), lines.join("\n"));
+        }
         if let Some((_, code, only)) = refused.first().filter(|_| refused.len() == answers.len()) {
             let text = match refused.len() {
                 1 => (*only).clone(),
