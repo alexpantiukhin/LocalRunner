@@ -1879,3 +1879,104 @@ async fn the_record_of_a_run_of_a_restarted_runner_carries_the_cause() {
         "hidden with the other order fields"
     );
 }
+
+async fn others_fixture(h: &Harness) -> (Conn, Conn, Conn) {
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    let mut bob = h.local_hub("bob").await;
+    finished_runs(h, &mut r, &mut [(&mut alex, "a1"), (&mut bob, "b1")]).await;
+    let mut hook = h.local_slot("alex").await;
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: Some("/opt/actions-runner".into()),
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    h.clock.advance(std::time::Duration::from_secs(20));
+    hook.send(&HubToBroker::SlotRelease(SlotRelease {
+        name: "ci".into(),
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotReleased(_)));
+    let root = h.local_hub("root").await;
+    (alex, bob, root)
+}
+
+async fn stats_of(who: &mut Conn, filter: StatsFilter) -> StatsView {
+    match who.read(ReadRequest::Stats(filter)).await {
+        ReadReply::Stats(stats) => stats,
+        other => panic!("expected stats, got {other:?}"),
+    }
+}
+
+async fn load_of(who: &mut Conn, filter: LoadFilter) -> LoadView {
+    match who.read(ReadRequest::Load(filter)).await {
+        ReadReply::Load(load) => *load,
+        other => panic!("expected load, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn others_are_counted_with_the_slot_unless_their_orders_are_hidden() {
+    let both = Some(Others {
+        runs: 2,
+        busy_ms: 23_000,
+    });
+    for (setting, expected) in [("summary", both), ("full", both), ("none", None)] {
+        let h = Harness::start(&format!("[visibility]\nothers_orders = \"{setting}\"\n"));
+        let (_alex, mut bob, _root) = others_fixture(&h).await;
+        let stats = stats_of(&mut bob, StatsFilter::default()).await;
+        assert_eq!(stats.own_only, Some(true), "{setting}");
+        assert_eq!(stats.others, expected, "{setting}");
+        assert_eq!(stats.clients.len(), 1, "{setting}");
+        let load = load_of(&mut bob, LoadFilter::default()).await;
+        assert_eq!(load.own_only, Some(true), "{setting}");
+        assert_eq!(load.others, expected, "{setting}");
+        assert_eq!(load.all.runs, 1, "{setting}");
+    }
+}
+
+#[tokio::test]
+async fn others_of_a_filter_by_a_hidden_field_are_left_out() {
+    let none = StatsFilter {
+        profile: Some("no-such-profile".into()),
+        ..StatsFilter::default()
+    };
+    let project = StatsFilter {
+        project: Some("no-such-project".into()),
+        ..StatsFilter::default()
+    };
+    for filter in [none, project] {
+        let h = Harness::start("");
+        let (_alex, mut bob, _root) = others_fixture(&h).await;
+        let stats = stats_of(&mut bob, filter.clone()).await;
+        assert_eq!((stats.own_only, stats.others), (Some(true), None), "{filter:?}");
+
+        let h = Harness::start("[visibility]\nothers_orders = \"full\"\n");
+        let (_alex, mut bob, _root) = others_fixture(&h).await;
+        let stats = stats_of(&mut bob, filter.clone()).await;
+        assert_eq!(stats.others, Some(Others::default()), "{filter:?}");
+    }
+}
+
+#[tokio::test]
+async fn others_are_not_marked_for_the_owner() {
+    let h = Harness::start("");
+    let (_alex, _bob, mut root) = others_fixture(&h).await;
+    let stats = stats_of(&mut root, StatsFilter::default()).await;
+    assert_eq!((stats.own_only, stats.others), (Some(false), None));
+    let load = load_of(&mut root, LoadFilter::default()).await;
+    assert_eq!((load.own_only, load.others), (Some(false), None));
+}

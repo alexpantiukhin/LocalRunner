@@ -581,6 +581,8 @@ fn log_printer_masks_secrets_even_when_a_chunk_splits_them() {
 #[test]
 fn stats_print_declared_and_real_memory_with_a_verdict() {
     let view = |declared, max| StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: Some(lr_proto::MemoryStatsView {
                 declared_mb: declared,
@@ -629,6 +631,8 @@ fn stats_print_declared_and_real_memory_with_a_verdict() {
     let none = stats_lines(&[(
         "local".into(),
         StatsView {
+            own_only: None,
+            others: None,
             profiles: Vec::new(),
             clients: Vec::new(),
         },
@@ -643,6 +647,8 @@ fn stats_print_declared_and_real_memory_with_a_verdict() {
 #[test]
 fn stats_and_runners_print_per_broker() {
     let stats = StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: None,
             profile: "unit".into(),
@@ -2900,4 +2906,29 @@ fn history_help_names_the_maximum_of_limit() {
     let help = history_command(&["--help"]);
     let out = String::from_utf8_lossy(&help.stdout);
     assert!(out.contains("500 at most"), "{out}");
+}
+
+#[test]
+fn stats_say_that_others_are_left_out_and_add_them_up() {
+    let view = |own_only, others| StatsView {
+        own_only,
+        others,
+        profiles: Vec::new(),
+        clients: Vec::new(),
+    };
+    let text = |own_only, others| stats_lines(&[("vps".into(), view(own_only, others))]).join("\n");
+    let others = Some(lr_proto::Others {
+        runs: 162,
+        busy_ms: 62_000,
+    });
+    let both = text(Some(true), others);
+    assert!(both.contains("only your own runs are counted"), "{both}");
+    assert!(both.contains("others: 162 runs, busy 1m02s"), "{both}");
+    let hidden = text(Some(true), None);
+    assert!(hidden.contains("only your own runs are counted"), "{hidden}");
+    assert!(!hidden.contains("others:"), "{hidden}");
+    for unmarked in [text(Some(false), None), text(None, None)] {
+        assert!(!unmarked.contains("your own"), "{unmarked}");
+        assert!(!unmarked.contains("others:"), "{unmarked}");
+    }
 }

@@ -237,6 +237,8 @@ pub fn spread() -> SpreadView {
 
 pub fn stats() -> StatsView {
     StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: None,
             profile: "build".into(),

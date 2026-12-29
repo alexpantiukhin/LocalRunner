@@ -373,6 +373,8 @@ fn spread(s: &Spread) -> SpreadView {
 /// The wire form of the statistics.
 pub fn stats_view(s: &Stats) -> StatsView {
     StatsView {
+        own_only: None,
+        others: None,
         profiles: s
             .profiles
             .iter()

@@ -320,6 +320,8 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
             selected: false,
         },
         ReadRequest::Load(_) => ReadReply::Load(Box::new(LoadView {
+            own_only: None,
+            others: None,
             now: Timestamp(11_000),
             since: Timestamp(1_000),
             truncated: false,

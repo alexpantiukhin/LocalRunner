@@ -89,6 +89,8 @@ impl Acc {
             peak_vs_req_pct: self.peak_vs_req_pct.summary(),
             only_here: None,
             any: None,
+            own_only: None,
+            others: None,
         }
     }
 }

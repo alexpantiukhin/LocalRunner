@@ -334,6 +334,26 @@ fn a_broker_without_load_is_named_in_a_note() {
 }
 
 #[test]
+fn a_broker_that_counts_only_your_runs_says_so_and_adds_up_the_others() {
+    let mut r = report();
+    r["brokers"][1]["own_only"] = json!(true);
+    r["brokers"][1]["others"] = json!({"runs": 162, "busy_ms": 3_600_000u64});
+    let out = run_with(
+        LIVE,
+        &r,
+        r##"press("g"); press("s"); await tick(); out.text = shown();"##,
+        "a_broker_that_counts_only_your_runs",
+    );
+    let shown = text(&out, "text");
+    assert!(
+        shown.contains("vps: only your own runs are counted"),
+        "{shown}"
+    );
+    assert!(shown.contains("vps: others: 162 runs, busy 1h"), "{shown}");
+    assert!(!shown.contains("home: only"), "{shown}");
+}
+
+#[test]
 fn a_broker_that_failed_with_its_old_figures_shown_is_named_in_the_mark() {
     let mut r = report();
     r["without_load"] = json!(["old", "vps"]);

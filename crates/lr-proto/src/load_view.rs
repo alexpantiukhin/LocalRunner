@@ -1,3 +1,4 @@
+use crate::Others;
 use lr_core::{Dist, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -165,6 +166,13 @@ pub struct LoadView {
     /// The pool of the broker; absent from older brokers and from an answer for one runner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<PoolCapacity>,
+    /// The figures cover only the runs of the asking client; absent from an older broker, which
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_only: Option<bool>,
+    /// The runs of the other clients; only with `own_only` and as far as `[visibility]` allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Others>,
 }
 
 impl LoadView {
