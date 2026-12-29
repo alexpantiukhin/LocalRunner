@@ -23,7 +23,7 @@ use crate::paths::Layout;
 use async_trait::async_trait;
 use lr_abstractions::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
-    Verdicts,
+    ProfileEdit, Verdicts,
 };
 use lr_core::JobId;
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
@@ -426,6 +426,17 @@ impl DataSource for HubSource {
         let by = Instant::now() + ANSWER_WITHIN;
         let report = build_load(&self.desk, brokers, &query, by).await;
         serde_json::to_value(report).map_err(unavailable)
+    }
+
+    async fn profiles(&self, project: Option<String>) -> Result<serde_json::Value, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let page = crate::profiles_page::page(&self.layout, &client, project).await;
+        client.close().await;
+        page
+    }
+
+    async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
+        crate::profiles_page::edit(&self.layout, &edit)
     }
 
     async fn cancel(&self, job: &JobId, request: CancelRequest) -> Result<(), DataError> {

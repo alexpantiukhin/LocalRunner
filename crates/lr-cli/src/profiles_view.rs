@@ -102,6 +102,27 @@ fn shown(cell: &Cell) -> String {
     }
 }
 
+/// The rows a layer alone gives, for a project whose folder is not there.
+pub fn layer_rows(layer: &LayerFile) -> Vec<ProfileRow> {
+    let alone = |hub: Option<u64>| cell(None, hub);
+    layer
+        .profiles
+        .iter()
+        .map(|(name, set)| ProfileRow {
+            name: name.clone(),
+            runs: String::new(),
+            timeout_s: alone(set.timeout_s),
+            mem_mb: alone(set.mem_mb),
+            cpu: alone(set.cpu.map(u64::from)),
+            disk_mb: alone(set.disk_mb),
+            zones: Vec::new(),
+            tags: Vec::new(),
+            args: Vec::new(),
+            error: None,
+        })
+        .collect()
+}
+
 /// The rows as aligned text.
 pub fn text(rows: &[ProfileRow]) -> String {
     let head = [

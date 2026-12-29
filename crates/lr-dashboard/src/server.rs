@@ -213,6 +213,10 @@ where
             .route("/api/explain/{job}", get(explain::<D>))
             .route("/api/moves/{job}", get(moves::<D>))
             .route("/api/load", get(load::<D>))
+            .route(
+                "/api/profiles",
+                get(profiles::<D>).post(actions::set_profile::<D>),
+            )
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
             .layer(middleware::from_fn_with_state(state.clone(), guard::<D>))
@@ -440,6 +444,24 @@ where
     };
     match state.source.load(query).await {
         Ok(report) => Json(report).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ProfilesParams {
+    project: Option<String>,
+}
+
+async fn profiles<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Query(params): Query<ProfilesParams>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    match state.source.profiles(named(params.project)).await {
+        Ok(page) => Json(page).into_response(),
         Err(e) => data_error(&e),
     }
 }
