@@ -305,10 +305,13 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
     }
 }
 
+/// A platform and why a runner does not take the profile on it.
+type OnPlatform = (Option<String>, Vec<String>);
+
 /// The verdicts of one broker on a profile for each of its platforms as one list: a runner that
 /// takes the profile on some platform fits, the others say why on each.
 fn on_any_platform(verdicts: Vec<(Option<String>, Vec<RunnerFit>)>) -> Vec<RunnerFit> {
-    let mut out: Vec<(RunnerFit, Vec<(Option<String>, Vec<String>)>)> = Vec::new();
+    let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
     for (platform, fits) in verdicts {
         for fit in fits {
             let reasons = (platform.clone(), fit.reasons.clone());
@@ -321,7 +324,7 @@ fn on_any_platform(verdicts: Vec<(Option<String>, Vec<RunnerFit>)>) -> Vec<Runne
             }
         }
     }
-    let merged = |(fit, all): (RunnerFit, Vec<(Option<String>, Vec<String>)>)| {
+    let merged = |(fit, all): (RunnerFit, Vec<OnPlatform>)| {
         let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
         let mut reasons = Vec::new();
         if !fit.fits {

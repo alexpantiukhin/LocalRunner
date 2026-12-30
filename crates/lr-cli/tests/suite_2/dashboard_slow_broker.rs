@@ -362,15 +362,22 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
             detail.needs = Some(needs_of_a_job());
             ReadReply::Job(Box::new(detail))
         }
-        ReadRequest::Fits { .. } => ReadReply::Fits {
-            fits: vec![RunnerFit {
-                runner: format!("r-{name}"),
-                fits: true,
-                reasons: Vec::new(),
-                state: RunnerLiveness::Online,
-                unmanaged: false,
-            }],
-        },
+        ReadRequest::Fits { needs } => {
+            let apple = |p: &&String| ["ios", "macos"].contains(&p.as_str());
+            let platform = needs.requirements.platform.as_ref().filter(apple);
+            let reasons = platform.map_or_else(Vec::new, |p| {
+                vec!["the runner is small".into(), format!("no {p} here")]
+            });
+            ReadReply::Fits {
+                fits: vec![RunnerFit {
+                    runner: format!("r-{name}"),
+                    fits: reasons.is_empty(),
+                    reasons,
+                    state: RunnerLiveness::Online,
+                    unmanaged: false,
+                }],
+            }
+        }
         _ => ReadReply::NotFound {
             what: "nothing".into(),
         },
@@ -852,6 +859,14 @@ timeout_s = 60
 
 [profile.unit.args.ref]
 
+[profile.apple]
+zones = ["local"]
+platforms = ["ios", "macos"]
+command = "xcodebuild"
+timeout_s = 60
+mem_mb = 64
+cpu = 1
+
 [profile.multi]
 zones = ["local"]
 platforms = ["linux", "macos"]
@@ -891,7 +906,7 @@ async fn the_page_of_the_profiles_asks_no_broker() {
     let page = within("the page", source.profiles(None))
         .await
         .expect("a page");
-    let unit = &page["rows"][1];
+    let unit = &page["rows"][2];
     assert_eq!(unit["name"], "unit", "{page}");
     assert_eq!(unit["commands"][0]["variant"], "common", "{page}");
     assert_eq!(
@@ -956,6 +971,19 @@ async fn a_profile_of_several_platforms_is_judged_for_each_of_them() {
     let (told, _) = of_profile(&source, "multi").await;
     assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
     assert_eq!(told.note, None);
+    let fit = &told.fits.as_ref().unwrap()[0].fit;
+    assert!(fit.fits && fit.reasons.is_empty(), "{fit:?}");
+    let (told, _) = of_profile(&source, "apple").await;
+    let fit = &told.fits.as_ref().unwrap()[0].fit;
+    assert!(!fit.fits);
+    assert_eq!(
+        fit.reasons,
+        [
+            "the runner is small",
+            "on ios: no ios here",
+            "on macos: no macos here"
+        ]
+    );
     let asked = hub.asked.lock().unwrap();
     let mut platforms: Vec<_> = asked
         .iter()
@@ -965,7 +993,7 @@ async fn a_profile_of_several_platforms_is_judged_for_each_of_them() {
         })
         .collect();
     platforms.sort();
-    assert_eq!(platforms, ["linux", "macos"]);
+    assert_eq!(platforms, ["ios", "linux", "macos", "macos"]);
 }
 
 #[tokio::test(start_paused = true)]
