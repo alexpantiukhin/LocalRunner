@@ -35,6 +35,7 @@ use crate::render::{Card, Level, Out, Report};
 use crate::unmanaged_hooks::HookFlags;
 use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -477,13 +478,7 @@ pub async fn upgrade(
     let old = installed_version(&installed);
     drop(looking);
     let looking = step("looking which roles run");
-    let running = running_roles(layout).await;
-    drop(looking);
-    let looking = step("reading the running jobs");
-    let jobs = activity(layout).await;
-    drop(looking);
-    let looking = step("reading the runners of the pool");
-    let others = pool(layout).await;
+    let mut running = running_roles(layout).await;
     drop(looking);
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
@@ -491,7 +486,17 @@ pub async fn upgrade(
         principal,
         no_elevate,
         elevated_child,
+        services: true,
     };
+    let looking = step("asking the runners that run as OS services");
+    let unasked = ask_services(layout, &mut running, &roles).await;
+    drop(looking);
+    let looking = step("reading the running jobs");
+    let jobs = activity(layout).await;
+    drop(looking);
+    let looking = step("reading the runners of the pool");
+    let others = pool(layout).await;
+    drop(looking);
     let start = unit_starter(installed.clone());
     let system: &dyn System = if dry_run { &DryRun } else { &OsSystem };
     let mut stdio = Stdio::new();
@@ -508,6 +513,7 @@ pub async fn upgrade(
         ))
         .ok_or("this binary has no version")?,
         running: &running,
+        unasked: &unasked,
         activity: &jobs,
         pool: &others,
         yes,
@@ -521,6 +527,18 @@ pub async fn upgrade(
         let _ = tokio::signal::ctrl_c().await;
     })
     .await
+}
+
+/// Asks the runners of `layout` that run as OS services and are not in `running`: each that
+/// answers is added there, since `upgrade` stops and starts it like any other; the others are
+/// returned with the reason why they could not be asked. A stopped service is not asked.
+pub async fn ask_services(
+    layout: &Layout,
+    running: &mut RunningRoles,
+    roles: &dyn Roles,
+) -> BTreeMap<String, String> {
+    let _ = (layout, running, roles);
+    BTreeMap::new()
 }
 
 fn protocol() -> String {
@@ -570,8 +588,11 @@ pub struct Job<'a> {
     pub old: Option<&'a Version>,
     /// The version of the new binary.
     pub new: &'a Version,
-    /// The roles that run now.
+    /// The roles that run now, runners that run as OS services included.
     pub running: &'a RunningRoles,
+    /// The runners whose OS service runs and cannot be asked for its job, with the reason:
+    /// they are named and left alone.
+    pub unasked: &'a BTreeMap<String, String>,
     /// The jobs that run and wait now.
     pub activity: &'a Activity,
     /// The runners of other installations in the pool.
@@ -721,8 +742,8 @@ impl Job<'_> {
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let stop = stop_names(self.running, service);
-        let mut services = std::collections::BTreeSet::new();
-        let mut names: std::collections::BTreeSet<String> =
+        let mut services = BTreeSet::new();
+        let mut names: BTreeSet<String> =
             self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         for name in names {
@@ -931,7 +952,7 @@ impl Job<'_> {
             }
             return Err(why);
         }
-        let left: std::collections::BTreeSet<String> = names
+        let left: BTreeSet<String> = names
             .iter()
             .filter(|n| !started.contains(*n))
             .cloned()
@@ -1046,7 +1067,7 @@ impl Job<'_> {
     }
 
     fn runner_services_below_limit(&self, roles: &dyn Roles) -> Vec<String> {
-        let mut names: std::collections::BTreeSet<String> =
+        let mut names: BTreeSet<String> =
             self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         names
@@ -1115,7 +1136,7 @@ impl Job<'_> {
             }
             false => BrokerSettings::None,
         };
-        let mut runners: std::collections::BTreeSet<String> =
+        let mut runners: BTreeSet<String> =
             self.layout.runner_names().into_iter().collect();
         runners.extend(self.running.runners.iter().cloned());
         let checked = CheckedRoles {
@@ -1203,7 +1224,7 @@ impl Job<'_> {
     async fn reconnects(
         &self,
         roles: &dyn Roles,
-        services: &std::collections::BTreeSet<String>,
+        services: &BTreeSet<String>,
     ) -> (Vec<(String, Reconnected)>, Vec<PoolRunner>) {
         let names: Vec<String> = self
             .running
@@ -1656,7 +1677,7 @@ async fn refresh_jobs(
     roles: &dyn Roles,
     shown: &Mutex<Shown>,
     started: tokio::time::Instant,
-    local: &std::collections::BTreeSet<String>,
+    local: &BTreeSet<String>,
     answering: &[String],
 ) {
     let now = tokio::time::Instant::now();

@@ -41,6 +41,7 @@ pub mod purge;
 pub mod release;
 pub mod render;
 pub mod roles;
+pub mod runner_channel;
 pub mod runner_config;
 pub mod runner_file;
 pub mod runner_keys;

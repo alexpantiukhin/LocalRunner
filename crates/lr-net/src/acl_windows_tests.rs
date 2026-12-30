@@ -146,6 +146,37 @@ async fn admin_channel_pipe_admits_owner_system_and_administrators_only() {
 }
 
 #[tokio::test]
+async fn a_service_runner_pipe_admits_the_owner_and_the_installing_user_and_nobody_else() {
+    if skip_elevated(
+        "a_service_runner_pipe_admits_the_owner_and_the_installing_user_and_nobody_else",
+    ) {
+        return;
+    }
+    let installer = "S-1-5-21-9-9-9-1001";
+    let sddl = pipe_sddl_of(IpcAccess::OwnerAnd(installer.into())).await;
+    let own = own_sid();
+    assert!(sddl.starts_with(&format!("O:{own}D:P")), "{sddl}");
+    assert!(
+        sddl.contains(&format!("(A;;0x12018b;;;{installer})")),
+        "{sddl}"
+    );
+    assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
+    assert!(
+        !sddl.contains(";;;SY)") && !sddl.contains(";;;BA)"),
+        "{sddl}"
+    );
+}
+
+#[tokio::test]
+async fn a_pipe_whose_guest_is_its_owner_has_the_owner_alone() {
+    if skip_elevated("a_pipe_whose_guest_is_its_owner_has_the_owner_alone") {
+        return;
+    }
+    let sddl = pipe_sddl_of(IpcAccess::OwnerAnd(own_sid())).await;
+    assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
+}
+
+#[tokio::test]
 async fn listed_principal_gets_client_rights_only() {
     if skip_elevated("listed_principal_gets_client_rights_only") {
         return;

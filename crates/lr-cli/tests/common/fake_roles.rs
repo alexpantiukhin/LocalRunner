@@ -12,6 +12,7 @@ use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
 use lr_cli::render::Level;
 use lr_proto::{DownMode, DrainReason};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -83,7 +84,10 @@ pub struct FakeRoles {
     pub broker_unreachable: bool,
     pub broker_state: ServiceState,
     pub after_restart: Mutex<Vec<PoolRunner>>,
-    pub service_runner: Option<Option<bool>>,
+    /// The runners installed as OS services: whether each runs (`None`: not known).
+    pub service_runners: BTreeMap<String, Option<bool>>,
+    /// The runners whose control channel cannot be opened, with the reason.
+    pub closed_channels: BTreeMap<String, String>,
     pub service_unreachable: bool,
     pub pool_hangs: bool,
     /// The runners show up in `after_restart` only this long after the first question.
@@ -162,7 +166,8 @@ impl FakeRoles {
             broker_unreachable: false,
             broker_state: ServiceState::NotInstalled,
             after_restart: Mutex::new(Vec::new()),
-            service_runner: None,
+            service_runners: BTreeMap::new(),
+            closed_channels: BTreeMap::new(),
             service_unreachable: false,
             pool_hangs: false,
             back_after: None,
@@ -243,8 +248,12 @@ impl Roles for FakeRoles {
         Ok(!self.service_unreachable)
     }
 
-    async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
-        self.service_runner
+    async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
+        self.service_runners.get(name).copied()
+    }
+
+    async fn runner_channel(&self, name: &str) -> Result<(), String> {
+        self.closed_channels.get(name).cloned().map_or(Ok(()), Err)
     }
 
     async fn dashboard_running(&self) -> bool {
@@ -346,6 +355,7 @@ impl Roles for FakeRoles {
     }
 
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
+        self.event(format!("start services {}", names.join(" ")));
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.service_starts.lock().unwrap().push(names.to_vec());
         if !self.service_rights {

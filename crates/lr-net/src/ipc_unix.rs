@@ -46,7 +46,7 @@ pub(crate) fn machine_name() -> String {
 
 fn mode(access: &IpcAccess) -> u32 {
     match access {
-        IpcAccess::OwnerOnly | IpcAccess::OwnerAndAdmins => 0o600,
+        IpcAccess::OwnerOnly | IpcAccess::OwnerAndAdmins | IpcAccess::OwnerAnd(_) => 0o600,
         IpcAccess::Principals(_) => 0o660,
     }
 }

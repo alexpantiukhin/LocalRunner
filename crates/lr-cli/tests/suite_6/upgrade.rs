@@ -7,8 +7,8 @@ use lr_cli::commands::slow::Ticker;
 use lr_cli::commands::up_cmd::RunningRoles;
 use lr_cli::commands::upgrade_cmd::RECONNECT_WITHIN;
 use lr_cli::commands::upgrade_cmd::{
-    parse_duration, parse_version, restart_roles, restart_summary, stop_names, verdict, Job,
-    Verdict,
+    ask_services, parse_duration, parse_version, restart_roles, restart_summary, stop_names,
+    verdict, Job, Verdict,
 };
 use lr_cli::commands::upgrade_copies::{As, Input, Machine, Ran};
 use lr_cli::commands::upgrade_hooks::{
@@ -26,6 +26,7 @@ use lr_cli::os_service::runner_service::definition_user;
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::unmanaged_hooks::{hook_texts, write_hooks_with, HookFiles, HookFlags};
 use lr_proto::{DownMode, DrainReason};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -154,7 +155,8 @@ struct Case {
     copy_fails: bool,
     pool: Vec<PoolRunner>,
     after_restart: Vec<PoolRunner>,
-    service_runner: Option<Option<bool>>,
+    service_runners: BTreeMap<String, Option<bool>>,
+    closed_channels: BTreeMap<String, String>,
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
     before_back: Vec<PoolRunner>,
@@ -301,7 +303,8 @@ async fn run(case: Case) -> Outcome {
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
-    roles.service_runner = case.service_runner;
+    roles.service_runners = case.service_runners.clone();
+    roles.closed_channels = case.closed_channels.clone();
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
     roles.before_back = case.before_back.clone();
@@ -348,13 +351,16 @@ async fn run(case: Case) -> Outcome {
         Ok(1)
     };
     let (old, new) = (case.old.map(v), v(case.new));
+    let mut now = case.running.clone();
+    let unasked = ask_services(&layout, &mut now, &roles).await;
     let job = Job {
         layout: &layout,
         dir: &case.dir,
         exe: Path::new("new/localrunner"),
         old: old.as_ref(),
         new: &new,
-        running: &case.running,
+        running: &now,
+        unasked: &unasked,
         activity: &case.activity,
         pool: &case.pool,
         yes: case.yes,
@@ -467,7 +473,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         copy_fails: false,
         pool: Vec::new(),
         after_restart: Vec::new(),
-        service_runner: None,
+        service_runners: BTreeMap::new(),
+        closed_channels: BTreeMap::new(),
         pool_hangs: false,
         back_after: None,
         before_back: Vec::new(),
@@ -506,6 +513,10 @@ fn case(old: &'static str, new: &'static str) -> Case {
         old_autostart_entries: false,
         machine: None,
     }
+}
+
+fn service(name: &str, runs: bool) -> BTreeMap<String, Option<bool>> {
+    [(name.to_string(), Some(runs))].into()
 }
 
 fn hub_case() -> Case {
@@ -672,7 +683,7 @@ async fn every_long_step_of_the_upgrade_names_itself() {
 async fn the_steps_on_services_and_on_the_jobs_name_themselves() {
     let mut c = busy_case();
     c.broker_service = true;
-    c.service_runner = Some(Some(true));
+    c.service_runners = service("r1", true);
     c.answers = 3;
     let o = run(c).await;
     for name in [
@@ -1625,34 +1636,160 @@ fn a_runner_that_did_not_come_back_or_keeps_its_secret_in_the_keychain_is_not_ju
     assert_eq!(other.len(), 1, "{other:?}");
 }
 
+/// A node without a hub whose only runner is an OS service with a running job.
+fn busy_service() -> Case {
+    let mut c = hubless();
+    c.running = running(false, false, &[]);
+    c.service_runners = service("r1", true);
+    c.activity = Activity {
+        running: vec!["j1 on local:r1 (tests)".into()],
+        running_jobs: vec![RunningJob {
+            job: "j1".into(),
+            runner: Some("local:r1".into()),
+            running_ms: Some(10),
+        }],
+        listing: true,
+        ..Activity::default()
+    };
+    c.answers = 3;
+    c
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_runner_service_is_not_started_again_nor_waited_for_and_its_restart_is_named() {
-    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
-    c.service_runner = Some(Some(true));
-    c.pool = vec![peer("local:r1", "local:alex", Some("0.1.0"), true)];
-    c.after_restart = vec![peer("local:r1", "local:alex", Some("0.1.1"), true)];
-    let started = tokio::time::Instant::now();
-    let o = run(c).await;
-    assert_eq!(o.result, Ok(0), "the upgrade itself succeeded");
-    assert!(
-        started.elapsed() < RECONNECT_WITHIN,
-        "{:?}",
-        started.elapsed()
+async fn a_runner_service_with_a_running_job_is_waited_for_and_only_then_started_again() {
+    let o = run(busy_service()).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.told[0], ("r1".to_string(), DownMode::Drain));
+    assert_eq!(
+        o.events,
+        [
+            "agree rights: runner restart-service",
+            "drain r1",
+            "replace",
+            "start services r1"
+        ]
     );
     assert!(o.started.is_empty(), "no user copy: {:?}", o.started);
     let said = o.said.join("\n");
     assert!(
-        said.contains("runner r1: OS service")
-            && said.contains("starts it again after the binary is replaced (administrator rights)"),
+        said.contains("waiting for 1 job to finish") && said.contains("j1"),
+        "{said}"
+    );
+    assert!(
+        said.contains("starts it again after the binary is replaced (administrator rights)"),
         "{said}"
     );
     assert!(!said.contains("did not reconnect"), "{said}");
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_runner_service_whose_job_goes_on_is_not_restarted_and_its_start_is_named() {
+    let mut c = busy_service();
+    c.answers = usize::MAX;
+    c.wait_timeout = Some(std::time::Duration::from_secs(900));
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let told = o.said_err.join("\n");
+    assert!(
+        told.contains("runner r1") && told.contains("start it as administrator:"),
+        "{told}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_that_has_left_starts_again_when_the_upgrade_is_given_up() {
+    let mut c = busy_service();
+    c.listed = Some(c.activity.running_jobs.clone());
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(1));
+    assert!(o.copies.is_empty(), "{:?}", o.copies);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_that_cannot_be_asked_is_named_with_the_reason_and_left_alone() {
+    let mut c = busy_service();
+    c.closed_channels = [("r1".to_string(), "the pipe is closed to this user".into())].into();
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    assert!(!o.copies.is_empty(), "the node itself is upgraded");
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let plan = o.said[..o.said.len() - o.report.len()].join("\n");
+    let report = report_of(&o);
+    for text in [&plan, &report] {
+        assert!(
+            text.contains("runner r1")
+                && text.contains("the pipe is closed to this user")
+                && text.contains("j1")
+                && text.contains("when its jobs have ended")
+                && text.contains("as administrator:"),
+            "{text}"
+        );
+    }
+    assert!(!plan.contains("starts it again"), "{plan}");
+    assert!(report.trim_start().starts_with("warn"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_is_not_stopped_when_it_could_not_be_started_again() {
+    let mut flag = busy_service();
+    flag.no_elevate = true;
+    flag.agrees = false;
+    let mut no = busy_service();
+    no.agrees = false;
+    for c in [flag, no] {
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(2), "{:?}", o.said);
+        assert!(!o.copies.is_empty(), "the node itself is upgraded");
+        assert!(o.told.is_empty(), "{:?}", o.told);
+        assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+        let report = report_of(&o);
+        assert!(
+            report.contains("runner r1")
+                && report.contains("when its jobs have ended")
+                && report.contains("as administrator:"),
+            "{report}"
+        );
+        assert!(report.trim_start().starts_with("warn"), "{report}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_service_left_alone_does_not_keep_the_other_runners_from_the_upgrade() {
+    let mut c = busy_service();
+    c.running = running(false, false, &["r2"]);
+    c.closed_channels = [("r1".to_string(), "it is old".into())].into();
+    c.starts_answer = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    assert!(
+        !o.told.is_empty() && o.told.iter().all(|(n, _)| n == "r2"),
+        "{:?}",
+        o.told
+    );
+    let said = o.said.join("\n");
+    assert!(!said.contains("waiting for 1 job"), "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_runner_service_is_not_asked() {
+    let mut c = hubless();
+    c.running = running(false, false, &[]);
+    c.service_runners = service("r1", false);
+    c.closed_channels = [("r1".to_string(), "nobody listens".into())].into();
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_restarted_runner_service_is_reported_once_by_the_step_that_restarts_it() {
     let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
-    c.service_runner = Some(Some(false));
+    c.service_runners = service("r1", false);
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(o.service_starts, vec![vec!["r1".to_string()]]);
@@ -1671,7 +1808,7 @@ async fn a_restarted_runner_service_is_reported_once_by_the_step_that_restarts_i
 async fn a_runner_service_left_stopped_ends_with_code_1_a_failed_result_and_the_command_to_start_it(
 ) {
     let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
-    c.service_runner = Some(Some(false));
+    c.service_runners = service("r1", false);
     c.service_rights = false;
     let o = run(c).await;
     assert_eq!(o.result, Ok(1));
@@ -2375,7 +2512,7 @@ async fn one_wait_and_the_service_is_updated_while_everything_is_stopped() {
 #[tokio::test(start_paused = true)]
 async fn one_rights_question_names_every_elevated_step_before_anything_stops() {
     let mut c = service_case();
-    c.service_runner = Some(Some(true));
+    c.service_runners = service("r1", true);
     let o = run(c).await;
     assert_eq!(o.result, Ok(0));
     assert_eq!(
@@ -2397,7 +2534,7 @@ async fn one_rights_question_names_every_elevated_step_before_anything_stops() {
 #[tokio::test(start_paused = true)]
 async fn a_no_to_the_rights_question_runs_no_elevated_step_and_leaves_the_command() {
     let mut c = service_case();
-    c.service_runner = Some(Some(false));
+    c.service_runners = service("r1", false);
     c.agrees = false;
     let o = run(c).await;
     assert_eq!(o.result, Ok(1));
@@ -2796,7 +2933,7 @@ async fn the_dashboard_and_the_runner_services_start_from_the_installed_binary()
     let o = run(c).await;
     assert_eq!(o.started_from, vec![installed.clone()]);
     let mut c = hubless();
-    c.service_runner = Some(Some(false));
+    c.service_runners = service("r1", false);
     let o = run(c).await;
     assert_eq!(o.started_from, vec![installed]);
 }
@@ -2844,6 +2981,7 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
         principal,
         no_elevate: true,
         elevated_child: false,
+        services: true,
     };
     let answer = roles.runner_link("r1").await;
     assert!(
@@ -3475,6 +3613,7 @@ fn the_real_roles_read_the_environment_of_this_shell() {
         principal: lr_net::current_os_principal().unwrap(),
         no_elevate: true,
         elevated_child: false,
+        services: true,
     };
     assert!(std::env::var("PATH").is_ok());
     assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());
@@ -3875,7 +4014,7 @@ async fn a_harmless_change_while_the_upgrade_waited_does_not_stop_it() {
 #[tokio::test(start_paused = true)]
 async fn an_upgrade_given_up_after_the_wait_starts_the_runner_services_again() {
     let mut c = policy_case(OLD_POLICY);
-    c.service_runner = Some(Some(true));
+    c.service_runners = service("r1", true);
     c.changed_at_stop = Some(("policy.toml".into(), "nonsense = 1\n".into()));
     let o = run(c).await;
     assert!(o.result.is_err());
@@ -4096,7 +4235,7 @@ async fn an_upgrade_to_the_installed_version_restarts_idle_runner_services_below
     let mut idle = service_case();
     idle.old = Some(idle.new);
     idle.service_old = false;
-    idle.service_runner = Some(Some(true));
+    idle.service_runners = service("r1", true);
     idle.runner_needs_limit = true;
     idle.activity = Activity::default();
     let o = run(idle).await;
@@ -4106,7 +4245,7 @@ async fn an_upgrade_to_the_installed_version_restarts_idle_runner_services_below
     let mut busy = service_case();
     busy.old = Some(busy.new);
     busy.service_old = false;
-    busy.service_runner = Some(Some(true));
+    busy.service_runners = service("r1", true);
     busy.runner_needs_limit = true;
     let o = run(busy).await;
     assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
@@ -4120,7 +4259,7 @@ async fn a_runner_service_that_took_a_job_meanwhile_is_not_restarted_for_the_fil
         let mut c = service_case();
         c.old = Some(c.new);
         c.service_old = false;
-        c.service_runner = Some(Some(true));
+        c.service_runners = service("r1", true);
         c.runner_needs_limit = true;
         c.activity = Activity::default();
         c

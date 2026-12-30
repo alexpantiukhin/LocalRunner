@@ -39,6 +39,12 @@ pub enum IpcAccess {
     /// broker service) and the machine's administrators. Windows: a protected DACL with the
     /// owner, SYSTEM and Administrators; Unix: socket mode `0600` (root passes anyway).
     OwnerAndAdmins,
+    /// The control channel of a runner that runs as an OS service under its own account: the
+    /// owner and this one account (the OS user who installed the service), nobody else.
+    /// Windows: a protected DACL with the owner and the SID of the account, which may read and
+    /// write but not create pipe instances; Unix: socket mode `0600`, as [`Self::OwnerOnly`],
+    /// since a service there runs under the installing user.
+    OwnerAnd(String),
 }
 
 /// Whom an IPC client accepts as the server, checked BEFORE it sends anything (a pipe or

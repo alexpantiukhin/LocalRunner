@@ -245,15 +245,11 @@ where
 }
 
 async fn runner(
-    layout: &Layout,
-    principal: &str,
-    name: &str,
+    opened: Result<IpcClient, String>,
     mode: DownMode,
     reason: Option<DrainReason>,
 ) -> Result<bool, String> {
-    crate::runner_config::check_runner_name(name)?;
-    let address = layout.runner_ipc(principal, name);
-    let c = match IpcClient::connect(&address, IpcChannel::RunnerControl).await {
+    let c = match opened {
         Ok(c) => c,
         Err(e) => return not_reached(&e),
     };
@@ -271,8 +267,8 @@ async fn runner(
     }
 }
 
-async fn link_at(address: &str) -> LinkAnswer {
-    let client = match IpcClient::connect(address, IpcChannel::RunnerControl).await {
+async fn link_of(opened: Result<IpcClient, String>) -> LinkAnswer {
+    let client = match opened {
         Ok(client) => client,
         Err(e) => return channel_failure(&e),
     };
@@ -545,6 +541,10 @@ pub trait Roles: Send + Sync {
     fn live_end(&self) {}
     /// Whether runner `name` still answers on its control channel.
     async fn runner_answers(&self, name: &str) -> bool;
+    /// Whether the control channel of runner `name` can be opened, why not as an error.
+    async fn runner_channel(&self, _name: &str) -> Result<(), String> {
+        Err("its control channel cannot be opened here".into())
+    }
     /// Stops the hub; `false` when it does not run.
     async fn stop_hub(&self) -> Result<bool, String>;
     /// Asks the dashboard of this user to stop; `false` when none runs.
@@ -728,6 +728,21 @@ pub struct IpcRoles<'a> {
     pub no_elevate: bool,
     /// This process is the elevated re-run of a command.
     pub elevated_child: bool,
+    /// Whether a runner that runs as an OS service under another account is asked and told to
+    /// stop too, over the channel of that account; only `upgrade`, which starts it again, does.
+    pub services: bool,
+}
+
+impl IpcRoles<'_> {
+    async fn open_runner(&self, name: &str) -> Result<IpcClient, String> {
+        let account = async {
+            match self.services {
+                true => crate::runner_channel::service_account(name).await,
+                false => None,
+            }
+        };
+        crate::runner_channel::connect(self.layout, &self.principal, account, name).await
+    }
 }
 
 #[async_trait]
@@ -754,7 +769,8 @@ impl Roles for IpcRoles<'_> {
         mode: DownMode,
         reason: Option<DrainReason>,
     ) -> Result<bool, String> {
-        runner(self.layout, &self.principal, name, mode, reason).await
+        crate::runner_config::check_runner_name(name)?;
+        runner(self.open_runner(name).await, mode, reason).await
     }
 
     async fn running_jobs(&self) -> Option<Vec<String>> {
@@ -791,8 +807,17 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn runner_answers(&self, name: &str) -> bool {
-        let address = self.layout.runner_ipc(&self.principal, name);
-        answers(&address, IpcChannel::RunnerControl).await
+        self.runner_channel(name).await.is_ok()
+    }
+
+    async fn runner_channel(&self, name: &str) -> Result<(), String> {
+        match self.open_runner(name).await {
+            Ok(c) => {
+                c.close().await;
+                Ok(())
+            }
+            Err(e) => Err(crate::runner_channel::unasked_reason(&e)),
+        }
     }
 
     async fn stop_hub(&self) -> Result<bool, String> {
@@ -818,22 +843,7 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn runner_link(&self, name: &str) -> LinkAnswer {
-        let answer = link_at(&self.layout.runner_ipc(&self.principal, name)).await;
-        if answer != LinkAnswer::Silent || self.runner_service(name).await.is_none() {
-            return answer;
-        }
-        let os = Os::current();
-        let runner = name.to_string();
-        let owner = ask_manager(None, move || {
-            crate::os_service::runner_service::service_principal(os, &runner)
-        })
-        .await;
-        match owner {
-            Some(owner) if owner != self.principal => {
-                link_at(&self.layout.runner_ipc(&owner, name)).await
-            }
-            _ => answer,
-        }
+        link_of(self.open_runner(name).await).await
     }
 
     async fn stop_broker(&self) -> Result<Option<Vec<String>>, String> {
@@ -1072,6 +1082,7 @@ pub async fn down(layout: &Layout, names: Vec<String>, cancel: bool) -> Result<i
         principal,
         no_elevate: false,
         elevated_child: false,
+        services: false,
     };
     down_with(layout, names, cancel, &roles, ctrl_c()).await
 }
@@ -1092,6 +1103,7 @@ pub async fn down_cli(
         principal,
         no_elevate: false,
         elevated_child: false,
+        services: false,
     };
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
@@ -1335,6 +1347,7 @@ pub async fn stop_one(layout: &Layout, target: Target, within: Duration) -> Resu
         principal,
         no_elevate: false,
         elevated_child: false,
+        services: false,
     };
     stop_one_with(target, within, &roles).await
 }

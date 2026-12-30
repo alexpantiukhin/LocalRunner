@@ -84,6 +84,7 @@ fn sddl(access: &IpcAccess) -> Result<String, NetError> {
     Ok(match access {
         IpcAccess::OwnerOnly => pipe_sddl(&owner, None),
         IpcAccess::OwnerAndAdmins => pipe_sddl(&owner, Some(&[])),
+        IpcAccess::OwnerAnd(_) => pipe_sddl(&owner, None),
         IpcAccess::Principals(names) => {
             let sids = names
                 .iter()

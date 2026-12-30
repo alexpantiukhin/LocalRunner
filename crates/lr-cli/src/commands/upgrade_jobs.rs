@@ -318,7 +318,7 @@ async fn runner_reports(layout: &Layout) -> Vec<(String, Option<ReportedJob>)> {
             running_client_label,
             running_since,
             ..
-        }) = crate::config_drift::runner_status(layout, &principal, &name).await
+        }) = crate::runner_channel::status(layout, &principal, &name).await
         {
             let job = running_job.map(|job| ReportedJob {
                 job,
