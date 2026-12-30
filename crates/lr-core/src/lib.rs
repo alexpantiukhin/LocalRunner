@@ -1,6 +1,7 @@
 //! Generic core model: jobs, profiles, requirements and runner capabilities.
 
 pub mod admission;
+mod command_rows;
 mod condition;
 mod condition_toml;
 mod cpu_held;
@@ -32,6 +33,7 @@ pub mod zone;
 pub use admission::{
     same_host, Admission, ForeignLoadMode, LoadResource, MachineLoad, DEFAULT_MEM_HEADROOM_MB,
 };
+pub use command_rows::{command_rows, CommandRow};
 pub use condition::{glob_match, Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
 pub use condition_toml::RawWhen;
 pub use cpu_held::CpuHeld;
