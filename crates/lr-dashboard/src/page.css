@@ -60,6 +60,12 @@ tr.slot:not(.stale) td[data-col="job"] { font-style: italic; }
 .state-moved { color: var(--muted); }
 .card { position: fixed; z-index: 6; right: 0; top: 0; bottom: 0; width: min(720px, 100%); overflow-y: auto;
   background: var(--bg); border-left: 1px solid var(--line); box-shadow: -4px 0 12px rgba(0,0,0,.2); }
+.card.wide { width: min(1100px, 100%); }
+.card h3 { font-size: 14px; margin: 12px 12px 4px; }
+.step-cmd { margin: 0 0 6px; flex: 1 1 100%; min-width: 0; }
+.step-cmd summary { cursor: pointer; overflow-wrap: anywhere; }
+.cmd { margin: 2px 0 0; padding: 4px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.35 ui-monospace, monospace; }
 .card dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; padding: 0 12px; margin: 0; }
 .card dt { color: var(--muted); }
 .card dt.section-head { color: var(--fg); font-weight: 600; }

@@ -6,7 +6,7 @@
   var params = new URLSearchParams(location.search);
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
-    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, swapping: false, n: 0, sort: { col: "name", dir: 1 } }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, swapping: false, n: 0, sort: { col: "name", dir: 1 }, filters: {} }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
     load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -161,6 +161,7 @@
   function filtersOn() {
     var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState, S.nodeQuery]
       : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; }).concat(S.load.period !== LD_DEFAULT.period)
+      : S.tab === "profiles" ? PF_FILTERS.map(function (k) { return S.pf.filters[k]; })
       : FILTERS.map(function (k) { return S.filters[k]; });
     return chosen.filter(Boolean).length;
   }
@@ -178,6 +179,12 @@
       askLoad();
       return;
     }
+    if (S.tab === "profiles") {
+      PF_FILTERS.forEach(function (k) { S.pf.filters[k] = ""; $("pf-f-" + k).value = ""; });
+      saveState();
+      drawProfiles();
+      return;
+    }
     FILTERS.forEach(function (k) { S.filters[k] = ""; $("f-" + k).value = ""; });
     S.hp.offset = 0;
     setSel(-1);
@@ -185,8 +192,29 @@
     render();
     refresh();
   }
-  var PF_COLS = [["name", "Profile"], ["runs", "Runs"], ["mem_mb", "mem_mb"], ["cpu", "cpu"], ["timeout_s", "timeout_s"], ["disk_mb", "disk_mb"], ["zones", "Zones"], ["tags", "Tags"], ["runners", "Runners"]];
+  var PF_COLS = [["name", "Profile"], ["mem_mb", "mem_mb"], ["cpu", "cpu"], ["timeout_s", "timeout_s"], ["disk_mb", "disk_mb"], ["zones", "Zones"], ["tags", "Tags"]];
   var PF_RESOURCES = ["mem_mb", "cpu", "timeout_s", "disk_mb"];
+  var PF_FILTERS = PF_COLS.map(function (c) { return c[0]; });
+  function pfRange(text) {
+    var t = text.trim(), range = /^(\d*)\.\.(\d*)$/.exec(t);
+    if (t === "-") return function (v) { return v == null; };
+    if (/^\d+$/.test(t)) return function (v) { return v === Number(t); };
+    if (!range || !range[1] && !range[2]) return null;
+    return function (v) { return v != null && (!range[1] || v >= Number(range[1])) && (!range[2] || v <= Number(range[2])); };
+  }
+  function pfFilter() {
+    var f = S.pf.filters, tests = [], wrong = [];
+    var has = function (v, q) { return v.toLowerCase().indexOf(q.toLowerCase()) >= 0; };
+    if (f.name) tests.push(function (r) { return has(r.name, f.name); });
+    if (f.zones) tests.push(function (r) { return !r.error && r.zones.indexOf(f.zones) >= 0; });
+    if (f.tags) tests.push(function (r) { return !r.error && r.tags.some(function (t) { return has(t, f.tags); }); });
+    PF_RESOURCES.forEach(function (k) {
+      var fits = f[k] ? pfRange(f[k]) : null;
+      if (f[k] && !fits) wrong.push(k + ": " + f[k] + " is not a number, a range (1024..4096, 1024.., ..4096) or - for no value");
+      if (fits) tests.push(function (r) { return !r.error && fits(r[k].value); });
+    });
+    return { shows: function (r) { return tests.every(function (t) { return t(r); }); }, wrong: wrong };
+  }
   function askProfiles() {
     var pf = S.pf, n = ++pf.n;
     var failed = function (text) { if (n !== pf.n) return; pf.error = text; drawProfiles(); };
@@ -195,28 +223,24 @@
       return r.json().then(function (page) {
         if (n !== pf.n) return;
         pf.page = page; pf.error = "";
+        if (S.cur && S.cur.type === "profile") { S.cur.asked = S.cur.asking = false; S.cur.gen += 1; }
         if (!pf.editing) drawProfiles();
       });
     }).catch(function (e) { failed(String(e)); });
   }
-  function fitsText(f) {
-    if (!f || f.ok == null) return "not checked";
-    return f.ok ? f.runners.join(", ") : "none";
-  }
   function pfValue(row, col) {
-    if (col === "runners") return fitsText(row.fits);
     if (PF_RESOURCES.indexOf(col) >= 0) return row[col].value == null ? -1 : row[col].value;
     return Array.isArray(row[col]) ? row[col].join(", ") : row[col];
   }
   function drawProfiles() {
-    var pf = S.pf, page = pf.page || { projects: [], rows: [], orphans: [] };
+    var pf = S.pf, page = pf.page || { projects: [], rows: [], orphans: [] }, filter = pfFilter();
     pf.editing = false;
     var select = $("pf-project");
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
     $("pf-root").textContent = page.loading ? "loading…" : page.caption || "";
     $("pf-forget").hidden = !page.project || !page.forget;
-    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].filter(Boolean);
+    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].concat(filter.wrong).filter(Boolean);
     $("pf-note").hidden = !notes.length;
     $("pf-note").textContent = notes.join(" · ");
     var head = $("pf-head");
@@ -228,26 +252,35 @@
       th.addEventListener("keydown", function (e) { if (e.key === "Enter") flip(); });
       return th;
     }));
-    var rows = page.rows.slice().sort(function (a, b) {
+    var rows = page.rows.filter(filter.shows).sort(function (a, b) {
       var x = pfValue(a, pf.sort.col), y = pfValue(b, pf.sort.col);
       return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * pf.sort.dir;
     });
     var body = $("pf-body");
     body.replaceChildren.apply(body, rows.map(profileRow));
+    var empty = $("pf-empty");
+    empty.hidden = !!rows.length || !page.rows.length;
+    empty.replaceChildren(el("span", { text: "No profile matches the filters. " }), link("Reset filters", resetFilters));
+    renderMenu();
+    redrawProfile(page);
+  }
+  function redrawProfile(page) {
+    var c = S.cur;
+    if (!c || c.type !== "profile") return;
+    var row = page.project === c.project && page.rows.filter(function (r) { return r.name === c.name; })[0];
+    if (!row) { closeCard(); return; }
+    c.row = row;
+    fillProfile(c);
   }
   function profileRow(row) {
-    var cells = PF_COLS.map(function (c) {
+    var cells = (row.error ? PF_COLS.slice(0, 2) : PF_COLS).map(function (c) {
       var col = c[0], td = el("td", { "data-col": col, "data-label": c[1] });
       if (col === "name") {
         td.appendChild(link(row.name, function () { openProfile(row); }));
       } else if (row.error) {
-        if (col === "runs") { td.textContent = row.error; td.className = "state-failed"; }
+        if (col === "mem_mb") { td.textContent = row.error; td.className = "state-failed"; td.setAttribute("colspan", String(PF_COLS.length - 1)); }
       } else if (PF_RESOURCES.indexOf(col) >= 0) {
         resourceCell(td, row, col);
-      } else if (col === "runners") {
-        td.textContent = fitsText(row.fits);
-        td.title = row.fits.reason || "";
-        if (row.fits.ok === false) td.className = "state-failed";
       } else {
         td.textContent = String(pfValue(row, col));
       }
@@ -334,18 +367,78 @@
     }).catch(function (e) { failed(String(e)); });
   }
   function openProfile(row) {
-    closeCard();
-    var dl = $("node-card-fields");
-    dl.replaceChildren();
-    $("node-card-title").textContent = row.name;
-    var args = row.args.map(function (a) { return a.name + (a.required ? " (required)" : a.default == null ? " (optional)" : " (default " + a.default + ")"); });
-    [["Error", row.error], ["Runs", row.runs], ["Steps", (row.steps || []).join("\n")], ["Arguments", args.join(", ")], ["Zones", row.zones.join(", ")], ["Tags", row.tags.join(", ")],
-      ["Runners", row.fits.ok ? row.fits.runners.join(", ") : row.fits.reason || fitsText(row.fits)]].forEach(function (p) {
-      if (!p[1]) return;
-      dl.appendChild(el("dt", { text: p[0] }));
-      dl.appendChild(el("dd", { cls: "lines", text: p[1] }));
+    go({ type: "profile", project: S.pf.page.project, name: row.name, row: row, tab: S.profileTab || "details", gen: 0 }, false);
+  }
+  var PROFILE_TABS = ["details", "commands", "runners"];
+  function setProfileTab(t) {
+    if (!S.cur || S.cur.type !== "profile") return;
+    S.cur.tab = t;
+    S.profileTab = t;
+    showProfileTab();
+  }
+  function showProfileTab() {
+    var c = S.cur;
+    PROFILE_TABS.forEach(function (t) {
+      $("profile-tab-" + t).setAttribute("aria-selected", String(c.tab === t));
+      $("profile-" + t).hidden = c.tab !== t;
     });
-    $("node-card").hidden = false;
+    if (c.tab !== "runners") return;
+    if (c.row.error) { $("profile-runners").replaceChildren(el("p", { cls: "note", text: c.row.error })); return; }
+    if (!c.asked) askFits(c);
+    renderFits(c);
+  }
+  function putRows(dl, rows) {
+    rows.forEach(function (r) {
+      dl.appendChild(el("dt", { text: r.label }));
+      dl.appendChild(el("dd", { cls: r.tone && r.tone !== "plain" ? "tone-" + r.tone : "", text: r.value }));
+    });
+  }
+  function fillProfile(c) {
+    var row = c.row, dl = $("profile-fields");
+    $("profile-card-title").textContent = row.name;
+    dl.replaceChildren();
+    sectionHead(dl, "Description");
+    putRows(dl, row.error ? [{ label: "Error", value: row.error, tone: "bad" }] : row.description);
+    if (row.requested.length) {
+      var asked = splitRows(row.requested, 1);
+      sectionHead(dl, "Requested");
+      putRows(dl, asked.caps.concat(asked.rest));
+    }
+    fillCommands(row);
+    $("profile-card").hidden = false;
+    showProfileTab();
+  }
+  function cardTable(heads, rows) {
+    return el("div", { cls: "scroll" }, [el("table", { cls: "fits" }, [
+      el("thead", {}, [el("tr", {}, heads.map(function (h) { return el("th", { text: h }); }))]),
+      el("tbody", {}, rows.map(function (cells) {
+        return el("tr", {}, cells.map(function (v, i) { return el("td", { "data-label": heads[i] }, [].concat(v)); }));
+      }))
+    ])]);
+  }
+  function stepBlock(st) {
+    var text = st.command, code = el("pre", { cls: "cmd", text: text });
+    if (text.length <= 160 && text.indexOf("\n") < 0) return el("div", { cls: "step-cmd" }, [el("strong", { text: st.name }), code]);
+    return el("details", { cls: "step-cmd" }, [el("summary", {}, [el("strong", { text: st.name }), " " + text.split("\n")[0].slice(0, 80) + "…"]), code]);
+  }
+  function osText(row) {
+    if (row.os.length) return row.os.join(", ");
+    return row.os_except.length ? "any except " + row.os_except.join(", ") : "any";
+  }
+  function acceptsText(a) {
+    var what = a.one_of ? "one of " + a.one_of.join(", ") : a.pattern ? "pattern " + a.pattern : "any";
+    return what + (a.many ? "; may be repeated" : "");
+  }
+  function fillCommands(row) {
+    var note = function (text) { return el("p", { cls: "note", text: text }); };
+    if (row.error) { $("profile-commands").replaceChildren(note(row.error)); return; }
+    var args = row.args.map(function (a) { return [a.name, a.required ? "yes" : "no", a.default == null ? "-" : a.default, acceptsText(a)]; });
+    var commands = row.commands.map(function (r) {
+      return [r.variant, r.zones.join(", ") || "none", osText(r), r.conditions.length ? r.conditions.map(function (x) { return el("div", { text: x }); }) : "-", r.steps.map(stepBlock)];
+    });
+    $("profile-commands").replaceChildren(
+      el("h3", { text: "Arguments" }), args.length ? cardTable(["Argument", "Required", "Default", "Accepts"], args) : note("The profile takes no arguments."),
+      el("h3", { text: "Commands" }), commands.length ? cardTable(["Variant", "Zones", "OS", "Other conditions", "Steps"], commands) : note("The profiles file of the project is not there: the commands are not known."));
   }
 
   function sortChoice() {
@@ -359,10 +452,11 @@
     var n = filtersOn(), toggle = $("menu-toggle");
     $("ld-controls").hidden = S.tab !== "stats" || !config.live;
     if (S.tab !== "nodes") $("menu-nodes").replaceChildren();
-    toggle.hidden = S.tab === "profiles" || S.tab === "stats" && !config.live;
+    toggle.hidden = S.tab === "stats" && !config.live;
     toggle.textContent = n ? "Filters (" + n + ")" : "Filters";
     $("f-reset").disabled = !n;
     $("ld-reset").disabled = !n;
+    if (config.live) $("pf-reset").disabled = !n;
     toggle.setAttribute("aria-expanded", String(menuOpen()));
     var sortable = S.tab === "nodes" ? nodeViewName() === "table" : S.tab !== "stats" && S.tab !== "profiles";
     $("sort-bar").hidden = !sortable;
@@ -591,7 +685,7 @@
     b.addEventListener("click", function (e) { if (e && e.stopPropagation) e.stopPropagation(); open(); });
     return b;
   }
-  function navLabel(c) { return c.type === "job" ? "job " + c.id : c.type === "runner" ? "runner " + c.name : "machine " + c.broker; }
+  function navLabel(c) { return c.type === "job" ? "job " + c.id : c.type === "runner" || c.type === "profile" ? c.type + " " + c.name : "machine " + c.broker; }
   function go(entry, inside) {
     if (inside && S.cur) { NAV.push(S.cur); } else { NAV = []; }
     S.cur = entry;
@@ -604,7 +698,7 @@
   }
   function backButtons() {
     var prev = NAV[NAV.length - 1];
-    ["card-back", "node-card-back"].forEach(function (id) {
+    ["card-back", "node-card-back"].concat(config.live ? "profile-card-back" : []).forEach(function (id) {
       var b = $(id);
       b.hidden = !prev;
       b.textContent = prev ? "← Back to " + navLabel(prev) : "";
@@ -635,6 +729,7 @@
   }
   function showCur() {
     var c = S.cur;
+    if (config.live && c.type !== "profile") $("profile-card").hidden = true;
     if (c.type === "job") {
       $("node-card").hidden = true;
       S.node = null;
@@ -645,7 +740,12 @@
       $("card").hidden = true;
       S.open = null;
       S.logGen += 1;
-      if (c.type === "runner") {
+      if (c.type === "profile") {
+        $("node-card").hidden = true;
+        S.node = null;
+        S.nodeRunner = null;
+        fillProfile(c);
+      } else if (c.type === "runner") {
         S.node = c.broker;
         S.nodeRunner = c.name;
         fillRunner(c.broker, c.name);
@@ -682,21 +782,30 @@
       renderFits(c);
     }
   }
+  function fitsUrl(c) {
+    if (c.type !== "profile") return "/api/explain/" + encodeURIComponent(c.id);
+    return "/api/profiles/fits?project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name);
+  }
   function askFits(c) {
+    var gen = c.gen;
     c.asked = true;
     c.asking = true;
     c.late = [];
     if (S.awaiting.indexOf(c) < 0) S.awaiting.push(c);
-    fetch("/api/explain/" + encodeURIComponent(c.id), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
-      .catch(function () { return null; })
+    fetch(fitsUrl(c), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { return { failed: r.status + " " + t }; }); })
+      .catch(function (e) { return { failed: String(e) }; })
       .then(function (d) {
+        if (gen !== c.gen) return;
         c.asking = false;
+        c.failed = d && d.failed || "";
+        if (c.failed) d = null;
+        c.note = d ? d.note || "" : c.note;
         if (d || !c.fits) {
           c.fits = d && Array.isArray(d.fits) ? d.fits : null;
           c.pending = d && d.pending || [];
           c.unanswered = d && d.unanswered || [];
         }
-        if (S.cur === c) showTab();
+        if (S.cur === c) { if (c.type === "profile") showProfileTab(); else showTab(); }
         askLateFits(c, c.late.splice(0));
         if (!c.asking && !c.pending.length) S.awaiting = S.awaiting.filter(function (x) { return x !== c; });
       });
@@ -728,13 +837,14 @@
   }
   var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
   function renderFits(c) {
-    var pane = $("card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
+    var profile = c.type === "profile", pane = $(profile ? "profile-runners" : "card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
     var note = el("div", { cls: "bar" }, [el("span", { cls: "rn-warn", text: "The runners of every broker, as they are now." }), mark]);
-    if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: "Asking the broker…" })); return; }
+    if (c.fits === undefined) { pane.replaceChildren(note, el("p", { cls: "note", text: profile ? "Asking the brokers…" : "Asking the broker…" })); return; }
     var silent = c.pending.map(function (b) { return { broker: b, pending: true }; }).concat(c.unanswered.map(function (b) { return { broker: b, note: "it did not answer" }; }));
     markAwaited(mark, silent, "runners");
     if (c.fits === null) {
-      var why = silent.length ? silentText(silent, "runners") : [noVerdicts(c.broker)];
+      var none = profile ? c.failed || "No broker gives verdicts on its runners." : noVerdicts(c.broker);
+      var why = silent.length ? silentText(silent, "runners") : [none];
       pane.replaceChildren.apply(pane, why.map(function (t) { return el("p", { cls: "note", text: t }); }));
       return;
     }
@@ -749,9 +859,10 @@
     });
     var table = el("table", { cls: "fits" }, [
       el("thead", {}, [el("tr", {}, FIT_COLS.map(function (h) { return el("th", { text: h }); }))]),
-      el("tbody", { id: "card-fits" }, rows)
+      el("tbody", { id: profile ? "profile-fits" : "card-fits" }, rows)
     ]);
-    var list = rows.length ? [el("div", { cls: "scroll" }, [table])] : silent.length ? [] : [el("p", { cls: "note", text: "The broker knows no runner." })];
+    var list = rows.length ? [el("div", { cls: "scroll" }, [table])] : silent.length ? [] : [el("p", { cls: "note", text: profile ? "No broker knows a runner." : "The broker knows no runner." })];
+    if (c.note) list.unshift(el("p", { cls: "note", text: c.note }));
     pane.replaceChildren.apply(pane, [note].concat(list));
   }
   function zoneOf(broker, name) {
@@ -1184,6 +1295,7 @@
     document.querySelectorAll(".tabs button[data-tab]").forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)); });
     document.querySelectorAll(".tab").forEach(function (t) { t.hidden = t.id !== "tab-" + S.tab; });
     $("filters").hidden = S.tab === "stats" || S.tab === "nodes" || S.tab === "profiles";
+    if (config.live) $("pf-filters").hidden = S.tab !== "profiles";
     $("f-result").hidden = S.tab !== "history";
     if (S.full && (S.tab !== "nodes" || nodeViewName() === "table")) setFull(false);
     brokerOptions();
@@ -1214,6 +1326,7 @@
     S.nodeBrokers.forEach(function (name) { h.append("n_broker", name); });
     if (S.nodeZone) h.set("n_zone", S.nodeZone);
     if (S.nodeState) h.set("n_state", S.nodeState);
+    PF_FILTERS.forEach(function (k) { if (S.pf.filters[k]) h.set("pf_" + k, S.pf.filters[k]); });
     history.replaceState(null, "", "#" + h.toString());
     store("filters", JSON.stringify(S.filters));
     var keep = { show: S.load.show };
@@ -1231,6 +1344,7 @@
     S.nodeBrokers = h.getAll("n_broker");
     S.nodeZone = h.get("n_zone") || "";
     S.nodeState = h.get("n_state") || "";
+    PF_FILTERS.forEach(function (k) { S.pf.filters[k] = h.get("pf_" + k) || ""; if (config.live) $("pf-f-" + k).value = S.pf.filters[k]; });
     var savedLoad = {};
     try { savedLoad = JSON.parse(load("load") || "{}") || {}; } catch (e) { savedLoad = {}; }
     var ldHash = LD_KEYS.some(function (k) { return h.has("ld_" + k); }), choice = {};
@@ -1379,7 +1493,7 @@
     fetch("/api/log/" + encodeURIComponent(id), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.text() : ""; })
       .then(function (t) { if (gen === S.logGen && S.open && S.open.detail.summary.job === id && t) { S.log = t; showLog(); S.stick = false; } }).catch(function () { return; });
   }
-  function closeCard() { $("card").hidden = true; $("node-card").hidden = true; S.node = null; S.nodeRunner = null; S.open = null; S.logGen += 1; NAV = []; S.cur = null; }
+  function closeCard() { $("card").hidden = true; $("node-card").hidden = true; if (config.live) $("profile-card").hidden = true; S.node = null; S.nodeRunner = null; S.open = null; S.logGen += 1; NAV = []; S.cur = null; }
 
   function askCancel(jobs) {
     if (!jobs.length) return;
@@ -1487,7 +1601,7 @@
       if (tab && (config.live || tab !== "profiles")) openTab(tab);
       return;
     }
-    if (e.key === "/") { e.preventDefault(); setMenu(true); $("f-text").focus(); } else if (e.key === "j") { move(1); } else if (e.key === "k") { move(-1); } else if (e.key === "g") { pendingG = true; } else if (e.key === "?") { $("help-dialog").showModal(); } else if (e.key === "Enter" && S.rows && S.rows[S.sel]) { openRow(S.rows[S.sel].j, false); }
+    if (e.key === "/") { e.preventDefault(); setMenu(true); $(S.tab === "profiles" ? "pf-f-name" : "f-text").focus(); } else if (e.key === "j") { move(1); } else if (e.key === "k") { move(-1); } else if (e.key === "g") { pendingG = true; } else if (e.key === "?") { $("help-dialog").showModal(); } else if (e.key === "Enter" && S.rows && S.rows[S.sel]) { openRow(S.rows[S.sel].j, false); }
   });
 
   function openTab(t) { S.tab = t; S.pf.editing = false; setSel(-1); saveState(); render(); askTab(); }
@@ -1497,6 +1611,11 @@
     $("pf-forget").addEventListener("click", askForget);
     $("forget-no").addEventListener("click", function () { $("forget-dialog").close(); });
     $("forget-yes").addEventListener("click", doForget);
+    $("pf-reset").addEventListener("click", resetFilters);
+    PF_FILTERS.forEach(function (k) { $("pf-f-" + k).addEventListener("input", function (e) { S.pf.filters[k] = e.target.value; saveState(); drawProfiles(); }); });
+    $("profile-card-close").addEventListener("click", closeCard);
+    $("profile-card-back").addEventListener("click", back);
+    PROFILE_TABS.forEach(function (t) { $("profile-tab-" + t).addEventListener("click", function () { setProfileTab(t); }); });
   }
   function dropRows() {
     var page = S.pf.page;
