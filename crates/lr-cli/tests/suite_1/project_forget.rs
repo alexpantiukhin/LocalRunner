@@ -205,7 +205,10 @@ async fn values_that_cannot_be_deleted_after_the_hub_forgot_are_an_error_and_a_r
     let e = done.unwrap_err();
     let (gone, kept) = e.split_once("still in force: ").expect(&e);
     assert!(gone.contains("deleted: ") && gone.contains("a.toml"), "{e}");
-    assert!(kept.contains("mine.toml") && !kept.contains("a.toml"), "{e}");
+    assert!(
+        kept.contains("mine.toml") && !kept.contains("a.toml"),
+        "{e}"
+    );
     assert!(e.contains("repeat"), "{e}");
     assert!(!out.contains("is removed"), "{out}");
 
