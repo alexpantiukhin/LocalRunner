@@ -1,9 +1,12 @@
-use crate::common::TempDir;
+use crate::common::{self, TempDir};
 use crate::support::*;
 use lr_abstractions::{DataSource, ProfileEdit};
+use lr_cli::commands::{args::ProfileAction, profile_cmd};
 use lr_cli::dashboard::HubSource;
+use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners};
 use serde_json::Value;
+use std::path::Path;
 
 const PROFILES: &str = r#"
 [profile.quick]
@@ -112,6 +115,111 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
     assert_eq!(row(&page, "quick")["mem_mb"]["value"], 32, "{page}");
 
     runner.stopped().await;
+    hub.stopped().await;
+    broker.stopped().await;
+}
+
+/// `profile list` of the project in `folder`, which the hub remembers.
+async fn called_from(layout: &Layout, folder: &Path) {
+    let action = ProfileAction::List {
+        project: Some(folder.display().to_string()),
+        repo_only: false,
+        json: true,
+    };
+    assert_eq!(profile_cmd::run(layout, action).await, Ok(0));
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    let list = list.as_array().unwrap_or_else(|| panic!("no list: {list}"));
+    list.iter().map(|r| r["name"].as_str().unwrap()).collect()
+}
+
+const DRAFT: &str = r#"
+[profile.draft]
+zones = ["local"]
+command = "echo draft"
+timeout_s = 60
+mem_mb = 64
+cpu = 1
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_page_reads_the_main_folder_after_a_call_from_a_worktree() {
+    let dir = TempDir::new("e2e-profiles-main");
+    let main = layout(&dir, "main", "");
+    let repo = repo(&dir, PROFILES);
+    let tree = dir.path().join("tree");
+    let tree_arg = tree.display().to_string();
+    common::git(&repo, &["worktree", "add", "-q", "--detach", &tree_arg]);
+    std::fs::write(tree.join(".localrunner").join("profiles.toml"), DRAFT).unwrap();
+    let root = common::session(LABEL, None, &repo)
+        .unwrap()
+        .repo_root
+        .unwrap();
+    let broker = start_broker(&main, false).await.expect("broker starts");
+    let hub = start_hub(&main, false).await.expect("hub starts");
+    until_hub(&main, "the broker is available", || broker_available(&main)).await;
+
+    called_from(&main, &tree).await;
+
+    let page = HubSource::new(main.clone())
+        .profiles(None)
+        .await
+        .expect("profiles");
+    assert_eq!(names(&page["rows"]), ["quick", "stranded"], "{page}");
+    assert_eq!(
+        page["caption"],
+        format!(
+            "Profiles are read from the main folder: {} (worktrees are not shown)",
+            root.display()
+        ),
+        "{page}"
+    );
+    let listed = profile_cmd::listing(&main, Some(&tree_arg), false)
+        .await
+        .expect("listing");
+    assert_eq!(names(&listed["profiles"]), ["draft"], "{listed}");
+
+    std::fs::remove_dir_all(repo.join(".localrunner")).unwrap();
+    let page = HubSource::new(main.clone())
+        .profiles(None)
+        .await
+        .expect("profiles");
+    assert_eq!(names(&page["rows"]), Vec::<&str>::new(), "{page}");
+    let caption = page["caption"].as_str().unwrap_or_default();
+    assert!(
+        caption.starts_with("No .localrunner/profiles.toml in the main folder: "),
+        "{page}"
+    );
+
+    hub.stopped().await;
+    broker.stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_git_the_page_names_the_folder_of_the_profiles_file() {
+    let dir = TempDir::new("e2e-profiles-plain");
+    let main = layout(&dir, "main", "");
+    let folder = dir.path().join("plain");
+    std::fs::create_dir_all(folder.join(".localrunner")).unwrap();
+    std::fs::write(folder.join(".localrunner").join("profiles.toml"), DRAFT).unwrap();
+    let broker = start_broker(&main, false).await.expect("broker starts");
+    let hub = start_hub(&main, false).await.expect("hub starts");
+    until_hub(&main, "the broker is available", || broker_available(&main)).await;
+
+    called_from(&main, &folder).await;
+
+    let page = HubSource::new(main.clone())
+        .profiles(None)
+        .await
+        .expect("profiles");
+    assert_eq!(names(&page["rows"]), ["draft"], "{page}");
+    assert_eq!(
+        page["caption"],
+        format!("Profiles are read from the folder: {}", folder.display()),
+        "{page}"
+    );
+
     hub.stopped().await;
     broker.stopped().await;
 }

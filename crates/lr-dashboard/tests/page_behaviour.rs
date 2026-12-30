@@ -4146,6 +4146,7 @@ const PROFILES: &str = r#"
   var profiles = function (name) {
     return {
       projects: [{ project: "o/r", root: "/r" }], project: "o/r", root: "/r", file: "r.toml", orphans: [], error: null,
+      caption: "Profiles are read from the main folder: /r (worktrees are not shown)",
       rows: [{ name: name, runs: "command", timeout_s: cell(600, 600, false), mem_mb: cell(8000, 4000, true),
         cpu: cell(2, 2, false), disk_mb: cell(null, null, false), zones: ["local"], tags: [], args: [],
         steps: ["run: cargo build"], error: null, fits: { ok: true, runners: ["home/box-1"], reason: null } }]
@@ -4190,6 +4191,21 @@ fn profiles_tab_renders_hub_and_repo_values() {
     assert_eq!(out["card"]["hidden"], false);
     let card = out["card"]["text"].as_str().unwrap();
     assert!(card.contains("run: cargo build"), "{card}");
+}
+
+#[test]
+fn the_profiles_tab_says_which_folder_the_profiles_are_read_from() {
+    let out = profiles(
+        "the_profiles_tab_says_which_folder_the_profiles_are_read_from",
+        r#"
+  await open("build");
+  out.caption = $("pf-root").textContent;
+"#,
+    );
+    assert_eq!(
+        out["caption"],
+        "Profiles are read from the main folder: /r (worktrees are not shown)"
+    );
 }
 
 #[test]
