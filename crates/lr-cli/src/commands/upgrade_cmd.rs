@@ -925,7 +925,7 @@ impl Job<'_> {
             this.give_services_back(roles, &names, rights, &installed)
                 .await;
             stopped?;
-            if !this.running.runners.is_empty() {
+            if this.running.runners.iter().any(|r| !names.contains(r)) {
                 let _ = up_with(self.layout, Some(RoleArg::Runner), STARTED_WITHIN, start).await;
             }
             return Ok(Ended::unchanged(1));
