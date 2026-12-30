@@ -410,6 +410,14 @@ async fn the_helper_leaves_without_a_change_when_nobody_waits_for_it() {
 }
 
 #[tokio::test]
+async fn a_helper_that_cannot_see_its_signals_is_never_ready() {
+    let t = told(FakeElevator::default());
+    t.signals.abort();
+    let (code, out) = t.serve(async {}).await;
+    assert_eq!((code, out.as_str()), (1, ""));
+}
+
+#[tokio::test]
 async fn a_binary_that_changed_since_the_prompt_is_not_used() {
     let t = told(FakeElevator {
         changed: true,

@@ -257,6 +257,9 @@ pub async fn serve(
     out: &mut (dyn Write + Send),
 ) -> i32 {
     let mut left = steps.phases();
+    if signals.aborted() || !parent_lives() {
+        return 1;
+    }
     tell(out, &Message::Ready);
     while !left.is_empty() {
         let next = left.iter().position(|phase| signals.told(*phase));
