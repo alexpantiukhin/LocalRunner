@@ -1,10 +1,10 @@
 **New:**
 
-- A broker serves only the runners of its own machine. A runner of another machine is refused unless the owner allows it: `localrunner policy allow-remote-runner`.
-- Unmanaged GitHub Actions runners can be frozen while they have no free slot: a helper of the runner user suspends the idle listeners (`unmanaged helper on|off`). It is on by default, and `upgrade` installs its login entry for the registrations that exist.
-- `status` and `explain` say why a waiting order was not moved to another runner.
-- Services and autostart entries give jobs at least 4096 open files; on macOS the broker service restarts reliably and its binary belongs to root.
-- The dashboard shows the zone on every row of the queue, the number of jobs and separate zone rings of the Nodes graph.
-- The `repo-setup` skill writes profiles that fit as many runners as possible.
+- A profile variant may list its own `programs`, which replace the list of the profile.
+- `[snippet]` of the profiles file: a text written once and used in commands as `{@name}`.
+- The dashboard profile card has Details, Commands, Runners and History tabs, the table of profiles has filters by its columns, and a project can be removed from the list, also with `profile forget`.
+- `upgrade` asks for administrator rights once, right after the confirmation, and waits for the jobs of runners that run as OS services before it restarts them.
+- `stats` tells a client that sees only its own runs what the others used, where the visibility policy allows it.
+- Fixes of `history` totals, `submit --dry-run` and `profile list` with a silent broker, `upgrade --dry-run` in an elevated shell, and of the output of `upgrade` staying open on Windows.
 
-**Upgrade:** joined runners of other machines are refused right after the upgrade; allow them with `allow-remote-runner`, and the result of an order running on one at that moment is lost. A job that starts while `upgrade` restarts a runner service is stopped, so upgrade a machine when it is idle. The broker database moves to schema 15: an older broker does not open it, a rollback needs `broker.db.bak-14`. Update the plugin of your agent to 0.41.0.
+**Upgrade:** profiles with variant `programs` or `[snippet]` need the hub and the brokers on 0.42.0, so upgrade every machine before using them. A literal `{@name}` in a command without such a snippet is now an error. A Windows runner service started by 0.41.0 or older is not restarted by this upgrade: restart it as administrator once, when it runs no job. Update the plugin of your agent to 0.42.0.
