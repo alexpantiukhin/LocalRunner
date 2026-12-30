@@ -253,9 +253,45 @@ pub async fn serve(
     clock: &dyn Clock,
     out: &mut (dyn Write + Send),
 ) -> i32 {
-    let _ = (steps.phases(), parent_lives, clock.now(), work.unchanged());
+    let mut left = steps.phases();
     tell(out, &Message::Ready);
-    i32::from(signals.aborted() || signals.told(Phase::Broker))
+    while !left.is_empty() {
+        let next = left.iter().position(|phase| signals.told(*phase));
+        if signals.aborted() || !parent_lives() {
+            return 1;
+        }
+        let Some(next) = next else {
+            clock.sleep(LOOK_EVERY).await;
+            continue;
+        };
+        let phase = left.remove(next);
+        let mut copies = None;
+        let done = match work.unchanged() {
+            Err(why) => Err(why),
+            Ok(()) if signals.aborted() || !parent_lives() => return 1,
+            Ok(()) => {
+                tell(out, &Message::Began(phase));
+                match (phase, &steps.copies) {
+                    (Phase::Broker, _) => work.broker().await,
+                    (Phase::Runners, _) => work.runners(&steps.runners).await,
+                    (Phase::Copies, Some(step)) => {
+                        copies = Some(work.copies(step).await);
+                        Ok(())
+                    }
+                    (Phase::Copies, None) => Ok(()),
+                }
+            }
+        };
+        tell(
+            out,
+            &Message::Done {
+                phase,
+                failed: done.err(),
+                copies,
+            },
+        );
+    }
+    0
 }
 
 /// The SHA-256 of the file `path` in hex.

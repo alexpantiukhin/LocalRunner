@@ -9,12 +9,13 @@ use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::down_cmd::{RESTART_SERVICES, UPDATE_SERVICE};
 use super::rights::Need;
+use super::rights_helper::{CopiesStep, Helper, Phase, Steps};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
 };
-use super::upgrade_copies::{need, Binaries, Finished, Found};
+use super::upgrade_copies::{need, Binaries, Finished, Found, Machine, OsMachine};
 use super::upgrade_hooks::Registrations;
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
@@ -731,7 +732,7 @@ impl Job<'_> {
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
                     }
-                    not_updated = update_service(roles, &installed).await;
+                    not_updated = update_service(roles, &installed, None).await;
                 }
                 let done = self
                     .finish_copies(
@@ -740,6 +741,7 @@ impl Job<'_> {
                         &found,
                         found.registrations.clone(),
                         rights && why.is_some(),
+                        None,
                     )
                     .await;
                 let idle = match restart && rights {
@@ -937,14 +939,48 @@ impl Job<'_> {
         let update_due = self.service_update_due(roles);
         let why = found.why_rights(&self.new.text);
         let steps = elevated_steps(update_due, services.len() > kept.len(), why.as_deref());
-        let rights = self.rights_agreed(roles, &steps, console);
+        let mut rights = self.rights_agreed(roles, &steps, console);
+        let _lock = write(
+            self.layout,
+            &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
+        )?;
+        let (mut helper, mut refused) = (None, None);
+        if rights {
+            let wanted = Steps {
+                broker: update_due,
+                runners: services
+                    .iter()
+                    .filter(|n| !kept.contains_key(*n))
+                    .cloned()
+                    .collect(),
+                copies: why.is_some().then(|| CopiesStep {
+                    user: OsMachine::default().me(),
+                    installed: installed.clone(),
+                    found: found.clone(),
+                }),
+            };
+            match roles.start_helper(self.exe, &wanted).await {
+                Ok(started) => helper = started,
+                Err(why) => {
+                    roles.say_err(&format!("no administrator rights: {why}"));
+                    rights = false;
+                    refused = Some(why);
+                }
+            }
+        }
+        if helper.is_some() {
+            roles.say("administrator rights are given: the steps that need them run later without another prompt");
+        }
         let update_agreed = update_due && rights;
         if !rights {
+            let why = match &refused {
+                Some(why) => format!("the administrator rights its start needs are not given: {why}"),
+                None => "nobody agreed to the administrator rights its start needs".into(),
+            };
             for name in &services {
                 if this.running.runners.contains(name) {
-                    let why = "nobody agreed to the administrator rights its start needs";
-                    roles.say(&runner_service::kept_line(os, name, why));
-                    kept.insert(name.clone(), why.to_string());
+                    roles.say(&runner_service::kept_line(os, name, &why));
+                    kept.insert(name.clone(), why.clone());
                 }
             }
         }
@@ -968,14 +1004,11 @@ impl Job<'_> {
         if this.running.runners.iter().all(|r| names.contains(r)) {
             again.retain(|r| *r != RoleArg::Runner);
         }
-        let _lock = write(
-            self.layout,
-            &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
-        )?;
         let stopped = this
             .stop_roles(roles, mode, &blocking, update_agreed, &names, interrupt)
             .await;
         if !matches!(stopped, Ok(true)) {
+            leave(helper.take()).await;
             this.give_services_back(roles, &names, rights, &installed)
                 .await;
             stopped?;
@@ -997,9 +1030,12 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
+        if replaced.is_err() {
+            leave(helper.take()).await;
+        }
         let not_updated = match update_agreed && replaced.is_ok() {
-            true => update_service(roles, &installed).await,
-            false => None,
+            true => update_service(roles, &installed, helper.as_mut()).await,
+            false => refused.filter(|_| update_due),
         };
         let mut code = i32::from(!policy_written);
         let mut started_any = false;
@@ -1049,7 +1085,16 @@ impl Job<'_> {
             true => Vec::new(),
             false => {
                 let _step = roles.step(Ticker::new("starting the runner services"));
-                roles.start_runner_services(&names, &installed).await
+                match &mut helper {
+                    Some(helper) => match helper.run(Phase::Runners).await {
+                        Ok(_) => names.clone(),
+                        Err(why) => {
+                            roles.say_err(&format!("runner services not started: {why}"));
+                            Vec::new()
+                        }
+                    },
+                    None => roles.start_runner_services(&names, &installed).await,
+                }
             }
         };
         let left: BTreeSet<String> = names
@@ -1091,8 +1136,10 @@ impl Job<'_> {
                 &found,
                 registrations,
                 rights && why.is_some(),
+                helper.as_mut(),
             )
             .await;
+        leave(helper).await;
         let mut hooks = self.refresh_hooks(&installed, &copies.registrations);
         hooks.extend(roles.freeze_helper(&installed, &copies.all));
         hooks.extend(roles.raise_autostart_entries());
@@ -1282,12 +1329,21 @@ impl Job<'_> {
         found: &Found,
         registrations: Registrations,
         rights: bool,
+        helper: Option<&mut Helper>,
     ) -> Finished {
         let binaries = Binaries {
             old: None,
             ..self.binaries(installed, installed)
         };
         let _step = rights.then(|| roles.step(Ticker::new("updating other localrunner binaries")));
+        if let Some(helper) = helper.filter(|_| rights) {
+            let binaries = &binaries;
+            return helper
+                .copies(registrations, |now| async move {
+                    roles.finish_copies(binaries, found, now, false).await
+                })
+                .await;
+        }
         roles
             .finish_copies(&binaries, found, registrations, rights)
             .await
@@ -1769,10 +1825,24 @@ impl Job<'_> {
     }
 }
 
-/// Updates the broker service; why it was not updated.
-async fn update_service(roles: &dyn Roles, installed: &Path) -> Option<String> {
+/// Tells the helper, if there is one, to leave without a further step.
+async fn leave(helper: Option<Helper>) {
+    if let Some(helper) = helper {
+        helper.close().await;
+    }
+}
+
+/// Updates the broker service, through `helper` when there is one; why it was not updated.
+async fn update_service(
+    roles: &dyn Roles,
+    installed: &Path,
+    helper: Option<&mut Helper>,
+) -> Option<String> {
     let _step = roles.step(Ticker::new("updating the broker service"));
-    let failed = roles.update_broker_service(installed).await.err();
+    let failed = match helper {
+        Some(helper) => helper.run(Phase::Broker).await.err(),
+        None => roles.update_broker_service(installed).await.err(),
+    };
     if let Some(e) = &failed {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }

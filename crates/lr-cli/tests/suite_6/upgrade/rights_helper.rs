@@ -315,7 +315,7 @@ async fn nothing_is_asked_when_no_step_needs_the_rights_or_nothing_is_done() {
 fn all_steps() -> Steps {
     Steps {
         broker: true,
-        runners: vec!["r1".into(), "r 2".into()],
+        runners: vec!["r1".into(), "r2".into()],
         copies: Some(CopiesStep {
             user: 1000,
             installed: "/home/a \"b\"/localrunner".into(),
@@ -472,8 +472,9 @@ async fn a_prompt_nobody_answers_ends_the_question_and_a_late_answer_changes_not
     });
     let clock = ManualClock::new(Timestamp(1));
     let steps = all_steps();
+    let events = elevator.events.clone();
     let started = start(
-        elevator.clone(),
+        elevator,
         Arc::new(clock.clone()),
         dir.path(),
         &exe,
@@ -489,7 +490,7 @@ async fn a_prompt_nobody_answers_ends_the_question_and_a_late_answer_changes_not
     assert_eq!(left, ["localrunner"], "the signals are gone");
     answer.send(()).unwrap();
     assert_eq!(code.recv(), Ok(1));
-    assert_eq!(*elevator.events.lock().unwrap(), ["prompt"]);
+    assert_eq!(*events.lock().unwrap(), ["prompt"]);
 }
 
 #[test]
@@ -504,12 +505,7 @@ fn the_arguments_of_the_helper_survive_the_command_line_and_stay_out_of_the_help
     let read = parsed(&args.argv());
     assert_eq!(read, args);
     let mut steps = all_steps();
-    steps.runners = vec!["r1".into()];
-    let good = HelperArgs {
-        steps: serde_json::to_string(&steps).unwrap(),
-        ..args.clone()
-    };
-    assert_eq!(good.steps(), Ok(steps.clone()));
+    assert_eq!(read.steps(), Ok(steps.clone()));
     steps.runners = vec!["../r1".into()];
     let bad = HelperArgs {
         steps: serde_json::to_string(&steps).unwrap(),
