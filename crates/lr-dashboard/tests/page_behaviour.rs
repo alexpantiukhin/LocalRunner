@@ -4642,6 +4642,53 @@ fn an_older_answer_does_not_hide_the_failure_of_a_newer_request_for_the_runs() {
 }
 
 #[test]
+fn the_runs_are_shown_while_newer_requests_wait_and_never_go_back_to_an_older_answer() {
+    let out = profile_runs(
+        "the_runs_are_shown_while_newer_requests_wait",
+        r#"
+  runs([run("j-0")], { offset: 0, limit: 20, total: 1 });
+  await openRuns();
+  var held = [], plainRuns = globalThis.fetch;
+  globalThis.fetch = function (u) {
+    if (String(u).indexOf("/api/profiles/runs") !== 0) return plainRuns(u);
+    return new Promise(function (resolve) { held.push(resolve); });
+  };
+  var update = async function () { sources[0].listeners.update({ data: JSON.stringify({ broker: "home" }) }); await run_later(); };
+  var answer = async function (i, id) {
+    held[i]({ ok: true, json: function () { return Promise.resolve({ jobs: [run(id)], brokers: [], history_page: { offset: 0, limit: 20, total: 1 }, history_silent: [] }); } });
+    await tick();
+    return listed();
+  };
+  var fail = async function (i) {
+    held[i]({ ok: false, status: 502, text: function () { return Promise.resolve("the hub is gone"); } });
+    await tick();
+    return $("pr-text").textContent;
+  };
+  await update(); await update();
+  out.first = await answer(0, "j-1");
+  await update(); await update();
+  out.second = await answer(2, "j-3");
+  out.late = await answer(1, "j-2");
+  await update();
+  out.failed = await fail(3);
+  out.recovered = [await answer(4, "j-5"), $("pr-text").textContent];
+  out.held = held.length;
+"#,
+    );
+    assert_eq!(out["held"], 5, "{out}");
+    assert_eq!(out["first"], serde_json::json!(["j-1"]), "{out}");
+    assert_eq!(out["second"], serde_json::json!(["j-3"]), "{out}");
+    assert_eq!(out["late"], serde_json::json!(["j-3"]), "{out}");
+    let failed = out["failed"].as_str().unwrap();
+    assert!(failed.contains("the hub is gone"), "{failed}");
+    assert_eq!(
+        out["recovered"],
+        serde_json::json!([["j-5"], "shown 1 of 1 runs, page 1 of 1"]),
+        "{out}"
+    );
+}
+
+#[test]
 fn an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard() {
     let out = profile_runs(
         "an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard",
