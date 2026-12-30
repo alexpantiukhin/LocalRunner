@@ -65,7 +65,7 @@ pub async fn forget(
         CliReply::Forgotten => {}
         other => return Err(format!("unexpected answer from the hub: {other:?}")),
     }
-    Ok(aside.delete())
+    aside.delete()
 }
 
 /// `profile forget`: asks, naming the project, its hub values and their file, then forgets it.

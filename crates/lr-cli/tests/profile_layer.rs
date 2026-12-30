@@ -283,7 +283,7 @@ fn removing_a_project_deletes_every_file_of_it_and_no_other() {
     let dir = Dir::new();
     assert_eq!(
         set_aside(&dir.0, "o/r").unwrap().delete(),
-        Default::default(),
+        Ok(Default::default()),
         "no folder yet"
     );
     dir.put(
@@ -292,12 +292,29 @@ fn removing_a_project_deletes_every_file_of_it_and_no_other() {
     );
     dir.put("b.toml", "project = \"o/r\"\n");
     dir.put("c.toml", "project = \"o/other\"\n");
-    let held = set_aside(&dir.0, "o/r").unwrap().delete();
+    let held = set_aside(&dir.0, "o/r").unwrap().delete().unwrap();
     assert_eq!(held.values, ["build (mem_mb 4096, cpu 2)"]);
     assert_eq!(held.files.len(), 2, "{held:?}");
     let left = files(&dir.0).unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].0.ends_with("c.toml"), "{left:?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_deleted_is_an_error_and_gets_its_name_back() {
+    let dir = Dir::new();
+    dir.put("a.toml", "project = \"o/r\"\n");
+    dir.put("b.toml", "project = \"o/r\"\n");
+    let aside = set_aside(&dir.0, "o/r").unwrap();
+    let stuck = dir.0.join("a.toml.forgotten");
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir(&stuck).unwrap();
+    let e = aside.delete().unwrap_err();
+    assert!(e.contains("a.toml") && !e.contains("b.toml"), "{e}");
+    assert!(dir.0.join("a.toml").is_dir(), "the name is given back");
+    assert!(!stuck.exists());
+    assert!(!dir.0.join("b.toml").exists());
+    assert!(!dir.0.join("b.toml.forgotten").exists());
 }
 
 #[test]

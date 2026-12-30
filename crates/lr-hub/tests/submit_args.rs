@@ -421,3 +421,43 @@ async fn submit_and_dry_run_warn_about_a_listed_zone_without_steps() {
     }
     until(&local, "order sent", || local.orders().len() == 1).await;
 }
+
+#[test]
+fn profile_needs_keeps_every_step_a_missing_required_argument_does_not_touch() {
+    let text = r#"
+[profile.t]
+zones = ["local", "lan"]
+timeout_s = 60
+mem_mb = 1
+cpu = 1
+steps = [{ name = "ref", command = "git fetch {ref}", timeout_s = 9 }, { name = "build", command = "make {mode}", timeout_s = 9 }, { name = "test", command = "check{? --only {ref}}", timeout_s = 9 }]
+[profile.t.args.ref]
+[profile.t.args.mode]
+default = "debug"
+[profile.t.zone.lan]
+steps = [{ name = "ref", command = "clone {ref}", timeout_s = 9 }, { name = "build", command = "lan make", timeout_s = 9 }, { name = "test", command = "lan check", timeout_s = 9 }]
+[profile.t.zone.remote]
+steps = [{ name = "ref", command = "r1", timeout_s = 9 }, { name = "build", command = "r2", timeout_s = 9 }, { name = "test", command = "r3", timeout_s = 9 }]
+[profile.t.variant.win]
+when = { zone = ["lan"], os = ["windows"] }
+steps = [{ name = "ref", command = "win clone {ref}", timeout_s = 9 }, { name = "build", command = "nmake", timeout_s = 9 }, { name = "test", command = "win check", timeout_s = 9 }]
+"#;
+    let profile = lr_core::parse_profiles(text).unwrap().remove(0);
+    let needs = lr_hub::profile_needs(&profile).unwrap();
+    assert!(needs.left_to_run.is_empty());
+    let [only] = needs.platforms.as_slice() else {
+        panic!("{needs:?}");
+    };
+    let commands: Vec<&str> = only.commands.iter().map(String::as_str).collect();
+    assert_eq!(
+        commands,
+        [
+            "check",
+            "lan check",
+            "lan make",
+            "make debug",
+            "nmake",
+            "win check"
+        ]
+    );
+}

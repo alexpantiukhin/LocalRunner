@@ -15,6 +15,14 @@ type Forgotten = Arc<Mutex<Vec<String>>>;
 /// A hub that has seen `o/r`; an `old` one skips `ForgetProject` without an answer, as a
 /// released hub does with a request it does not know.
 async fn fake_hub(old: bool) -> (IpcClient, Forgotten) {
+    hub_that(old, || ()).await
+}
+
+/// [`fake_hub`] that calls `forgets` before it answers `ForgetProject`.
+async fn hub_that(
+    old: bool,
+    forgets: impl Fn() + Send + Sync + 'static,
+) -> (IpcClient, Forgotten) {
     let peer = || Peer {
         endpoint: Endpoint::Ipc {
             os_user: "alex".into(),
@@ -46,6 +54,7 @@ async fn fake_hub(old: bool) -> (IpcClient, Forgotten) {
                 },
                 CliRequest::ForgetProject { .. } if old => continue,
                 CliRequest::ForgetProject { project } => {
+                    forgets();
                     log.lock().unwrap().push(project);
                     CliReply::Forgotten
                 }
@@ -179,6 +188,31 @@ async fn values_that_cannot_be_removed_leave_the_project_whole_and_a_repeat_forg
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, [".lock"]);
+}
+
+#[tokio::test]
+async fn values_that_cannot_be_deleted_after_the_hub_forgot_are_an_error_and_a_repeat_deletes_them()
+{
+    let dir = TempDir::new("forget-undeleted");
+    let layout = installation(&dir);
+    let values = dir.path().join("values");
+    let stuck = values.join("mine.toml.forgotten");
+    let (client, _) = hub_that(false, move || {
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+    })
+    .await;
+    let (done, out) = asked(&layout, &client, "o/r", None, true).await;
+    let e = done.unwrap_err();
+    assert!(e.contains("mine.toml") && e.contains("repeat"), "{e}");
+    assert!(!out.contains("is removed"), "{out}");
+
+    std::fs::remove_dir(values.join("mine.toml")).unwrap();
+    std::fs::write(values.join("mine.toml"), "project = \"o/r\"\n").unwrap();
+    let (client, _) = fake_hub(false).await;
+    let (done, out) = asked(&layout, &client, "o/r", None, true).await;
+    assert_eq!(done, Ok(0), "{out}");
+    assert_eq!(value_files(&layout), 0);
 }
 
 #[tokio::test]

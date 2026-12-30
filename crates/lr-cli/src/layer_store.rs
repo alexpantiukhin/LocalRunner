@@ -131,11 +131,11 @@ pub struct SetAside {
 impl SetAside {
     /// Deletes the files and returns what they held. A file that cannot be deleted keeps its new
     /// name, under which it sets nothing.
-    pub fn delete(mut self) -> ProjectValues {
+    pub fn delete(mut self) -> Result<ProjectValues, String> {
         for (_, aside) in std::mem::take(&mut self.moved) {
             let _ = std::fs::remove_file(aside);
         }
-        std::mem::take(&mut self.held)
+        Ok(std::mem::take(&mut self.held))
     }
 }
 

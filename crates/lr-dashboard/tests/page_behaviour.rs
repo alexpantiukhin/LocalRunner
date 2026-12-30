@@ -4479,6 +4479,8 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
   filter("mem_mb", "4096"); out.exact = names();
   filter("mem_mb", "-"); out.unset = names();
   filter("mem_mb", "much"); out.wrong = [names().length, $("pf-note").textContent];
+  filter("mem_mb", "4096..1024"); out.backwards = [names().length, $("pf-note").textContent];
+  filter("mem_mb", "1024..1024"); out.single = names();
   filter("mem_mb", "");
   filter("tags", "pyt"); out.tag = names();
   filter("cpu", "7"); out.none = [names().length, $("pf-empty").hidden, $("pf-empty").text()];
@@ -4513,6 +4515,15 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
             .contains("mem_mb: much is not"),
         "{out}"
     );
+    assert_eq!(out["backwards"][0], 4, "{out}");
+    assert!(
+        out["backwards"][1]
+            .as_str()
+            .unwrap()
+            .contains("mem_mb: 4096..1024 is not"),
+        "{out}"
+    );
+    assert_eq!(out["single"], serde_json::json!(["unit-lan"]));
     assert_eq!(out["tag"], serde_json::json!(["docs"]));
     assert_eq!(out["none"][0], 0);
     assert_eq!(out["none"][1], false);

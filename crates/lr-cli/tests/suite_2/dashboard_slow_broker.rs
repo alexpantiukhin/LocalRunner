@@ -98,13 +98,22 @@ impl FakeHub {
             .lock()
             .unwrap()
             .push((name.clone(), read.request.clone()));
-        let gate = self.held.lock().unwrap().get(&name).cloned();
+        let platform = match &read.request {
+            ReadRequest::Fits { needs } => needs.requirements.platform.as_deref(),
+            _ => None,
+        };
+        let on_platform = format!("{name}/{}", platform.unwrap_or_default());
+        let gate = {
+            let held = self.held.lock().unwrap();
+            held.get(&name).or_else(|| held.get(&on_platform)).cloned()
+        };
         if let Some(mut gate) = gate {
             let _ = gate.wait_for(|open| *open).await;
         }
         let no_card = matches!(read.request, ReadRequest::HistoryShow { .. })
             && self.hiding_cards.lock().unwrap().contains(&name);
-        if no_card || self.refusing.lock().unwrap().contains(&name) {
+        let refuses = |key: &String| self.refusing.lock().unwrap().contains(key);
+        if no_card || refuses(&name) || refuses(&on_platform) {
             return CliReply::Error(ProtocolError {
                 code: ProtocolErrorCode::Unavailable,
                 message: format!("broker {name} did not answer"),
@@ -994,6 +1003,76 @@ async fn a_profile_of_several_platforms_is_judged_for_each_of_them() {
         .collect();
     platforms.sort();
     assert_eq!(platforms, ["ios", "linux", "macos", "macos"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answers_of_a_broker_are_shown_while_one_platform_is_awaited() {
+    let dir = TempDir::new("slow-broker-platform-late");
+    let hub = FakeHub::new(&["home"]);
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let macos = hub.hold("home/macos");
+    let (told, _) = of_profile(&source, "multi").await;
+    assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
+    assert!(told.fits.as_ref().unwrap()[0].fit.fits, "linux is enough");
+    assert_eq!(told.pending, ["home"]);
+
+    let (told, _) = of_profile(&source, "apple").await;
+    let fit = &told.fits.as_ref().unwrap()[0].fit;
+    assert!(!fit.fits);
+    assert_eq!(
+        fit.reasons,
+        [
+            "on ios: the runner is small",
+            "on ios: no ios here",
+            "on macos: no answer yet"
+        ]
+    );
+    assert_eq!(told.pending, ["home"]);
+
+    macos.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "home");
+    assert_eq!(late(&mut events).await, "home");
+    let (told, _) = of_profile(&source, "apple").await;
+    let fit = &told.fits.as_ref().unwrap()[0].fit;
+    assert_eq!(
+        fit.reasons,
+        [
+            "the runner is small",
+            "on ios: no ios here",
+            "on macos: no macos here"
+        ]
+    );
+    assert!(told.pending.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_platform_hides_neither_the_answers_nor_the_awaited_one() {
+    let dir = TempDir::new("slow-broker-platform-fails");
+    let hub = FakeHub::new(&["home"]);
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    hub.refusing.lock().unwrap().insert("home/ios".into());
+    let (told, _) = of_profile(&source, "apple").await;
+    let fit = &told.fits.as_ref().unwrap()[0].fit;
+    assert!(!fit.fits);
+    assert_eq!(
+        fit.reasons,
+        [
+            "on macos: the runner is small",
+            "on macos: no macos here",
+            "on ios: the broker did not answer"
+        ]
+    );
+    assert_eq!(told.unanswered, ["home"]);
+
+    let _macos = hub.hold("home/macos");
+    let source = self::source(&hub, &dir);
+    let (told, _) = of_profile(&source, "apple").await;
+    assert_eq!(told.fits, None);
+    assert_eq!(told.pending, ["home"], "the answer is still awaited");
+    assert!(told.unanswered.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

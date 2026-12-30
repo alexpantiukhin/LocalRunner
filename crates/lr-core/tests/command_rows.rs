@@ -189,3 +189,45 @@ command = "c"
     );
     assert_eq!(rows(&text)[2].steps[0].command, "b");
 }
+
+#[test]
+fn a_platform_override_of_resources_only_changes_no_row() {
+    let text = with(
+        r#"
+command = "a"
+platforms = ["linux", "ios"]
+[profile.t.platform.ios]
+mem_mb = 64
+timeout_s = 30
+"#,
+    );
+    assert_eq!(
+        shown(&text),
+        ["common | local,shared | ios,linux |  | run"]
+    );
+}
+
+#[test]
+fn a_variant_serves_only_the_platforms_the_profile_lists() {
+    let text = with(
+        r#"
+command = "a"
+platforms = ["linux", "windows"]
+[profile.t.variant.mac]
+when = { zone = ["lan"], os = ["macos"] }
+command = "b"
+[profile.t.variant.win]
+when = { zone = ["shared"], os = ["windows", "macos"] }
+command = "c"
+"#,
+    );
+    assert_eq!(
+        shown(&text),
+        [
+            "common | local | linux,windows |  | run",
+            "common | shared | linux |  | run",
+            "variant mac |  | macos |  | run",
+            "variant win | shared | windows |  | run",
+        ]
+    );
+}
