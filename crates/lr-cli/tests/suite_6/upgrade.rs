@@ -1858,6 +1858,18 @@ async fn a_runner_service_that_cannot_be_asked_is_named_with_the_reason_and_left
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_runner_service_of_the_same_account_that_gives_no_status_is_left_alone_too() {
+    let mut c = busy_service();
+    c.running = running(false, false, &["r1"]);
+    c.closed_channels = [("r1".to_string(), "it gave no status".into())].into();
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    assert!(report_of(&o).contains("it gave no status"), "{:?}", o.said);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_runner_service_is_not_stopped_when_it_could_not_be_started_again() {
     let mut flag = busy_service();
     flag.no_elevate = true;
