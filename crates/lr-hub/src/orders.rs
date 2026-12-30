@@ -384,8 +384,11 @@ pub fn profile_needs(profile: &Profile) -> Result<ProfileNeeds, String> {
             let [step] = step;
             Some(step.command)
         };
-        requirements.commands = resolved
-            .zone_steps_effective()
+        let mut zone_steps = resolved.zone_steps_effective();
+        if let Some(allowed) = &requirements.zones {
+            zone_steps.retain(|z, _| allowed.contains(z));
+        }
+        requirements.commands = zone_steps
             .values()
             .flatten()
             .chain(resolved.variants.iter().flat_map(|v| &v.steps))

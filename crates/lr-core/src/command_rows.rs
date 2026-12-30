@@ -1,6 +1,7 @@
 use crate::model::Zone;
 use crate::profile::{
-    effective_zones, listed_platforms, resolve_for_platform, Profile, StepSpec, VariantWhen,
+    effective_zones, listed_platforms, resolve_for_platform, PlatformOverride, Profile, StepSpec,
+    VariantWhen,
 };
 use serde::Serialize;
 
@@ -192,10 +193,11 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
             after: p.variants.len(),
             steps: steps.to_vec(),
         };
+    let replaces = |over: &PlatformOverride| over.command.is_some() || over.steps.is_some();
     let mut blocks = Vec::new();
     if p.common {
         let plain = listed.clone().map(|list| {
-            let own = |os: &String| !p.platform_overrides.contains_key(os);
+            let own = |os: &String| !p.platform_overrides.get(os).is_some_and(replaces);
             list.into_iter().filter(own).collect::<Vec<_>>()
         });
         let left = match plain.as_ref().is_some_and(Vec::is_empty) {
@@ -210,14 +212,24 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
         blocks.push(block(name, served, listed.clone(), &own.steps));
     }
     for (after, v) in p.variants.iter().enumerate() {
-        let wanted = |zone: &Zone| v.when.zones.is_empty() || v.when.zones.contains(zone);
+        let mut os = match v.when.os.is_empty() {
+            true => listed.clone(),
+            false => Some(v.when.os.clone()),
+        };
+        let mut unlisted = false;
+        if let (Some(os), Some(listed)) = (&mut os, &listed) {
+            unlisted = !os.iter().any(|x| listed.contains(x));
+            if !unlisted {
+                os.retain(|x| listed.contains(x));
+            }
+        }
+        let wanted = |zone: &Zone| {
+            !unlisted && (v.when.zones.is_empty() || v.when.zones.contains(zone))
+        };
         blocks.push(Block {
             variant: format!("variant {}", v.name),
             zones: zones.iter().copied().filter(wanted).collect(),
-            os: match v.when.os.is_empty() {
-                true => listed.clone(),
-                false => Some(v.when.os.clone()),
-            },
+            os,
             when: &v.when,
             programs: v
                 .programs
@@ -228,7 +240,7 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
         });
     }
     for (platform, over) in &p.platform_overrides {
-        if !p.common && over.command.is_none() && over.steps.is_none() {
+        if !replaces(over) {
             continue;
         }
         let steps = resolve_for_platform(p, platform).map_or_else(|_| p.steps.clone(), |r| r.steps);

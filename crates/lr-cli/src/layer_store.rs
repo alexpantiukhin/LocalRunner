@@ -129,13 +129,22 @@ pub struct SetAside {
 }
 
 impl SetAside {
-    /// Deletes the files and returns what they held. A file that cannot be deleted keeps its new
-    /// name, under which it sets nothing.
+    /// Deletes the files and returns what they held. A file that cannot be deleted is an error
+    /// and gets its name back, so its values stay in force and can be deleted again.
     pub fn delete(mut self) -> Result<ProjectValues, String> {
-        for (_, aside) in std::mem::take(&mut self.moved) {
-            let _ = std::fs::remove_file(aside);
+        let mut failed = Vec::new();
+        self.moved
+            .retain(|(file, aside)| match std::fs::remove_file(aside) {
+                Ok(()) => false,
+                Err(e) => {
+                    failed.push(format!("{}: {e}", file.display()));
+                    true
+                }
+            });
+        match failed.is_empty() {
+            true => Ok(std::mem::take(&mut self.held)),
+            false => Err(failed.join("; ")),
         }
-        Ok(std::mem::take(&mut self.held))
     }
 }
 

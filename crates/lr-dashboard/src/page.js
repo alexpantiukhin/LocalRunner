@@ -200,6 +200,7 @@
     if (t === "-") return function (v) { return v == null; };
     if (/^\d+$/.test(t)) return function (v) { return v === Number(t); };
     if (!range || !range[1] && !range[2]) return null;
+    if (range[1] && range[2] && Number(range[1]) > Number(range[2])) return null;
     return function (v) { return v != null && (!range[1] || v >= Number(range[1])) && (!range[2] || v <= Number(range[2])); };
   }
   function pfFilter() {

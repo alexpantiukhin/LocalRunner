@@ -309,8 +309,12 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
 type OnPlatform = (Option<String>, Vec<String>);
 
 /// The verdicts of one broker on a profile for each of its platforms as one list: a runner that
-/// takes the profile on some platform fits, the others say why on each.
-fn on_any_platform(verdicts: Vec<(Option<String>, Vec<RunnerFit>)>) -> Vec<RunnerFit> {
+/// takes the profile on some platform fits, the others say why on each. `silent` are the
+/// platforms the broker gave no verdicts for, with what is known of them.
+fn on_any_platform(
+    verdicts: Vec<(Option<String>, Vec<RunnerFit>)>,
+    silent: &[OnPlatform],
+) -> Vec<RunnerFit> {
     let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
     for (platform, fits) in verdicts {
         for fit in fits {
@@ -324,7 +328,8 @@ fn on_any_platform(verdicts: Vec<(Option<String>, Vec<RunnerFit>)>) -> Vec<Runne
             }
         }
     }
-    let merged = |(fit, all): (RunnerFit, Vec<OnPlatform>)| {
+    let merged = |(fit, mut all): (RunnerFit, Vec<OnPlatform>)| {
+        all.extend_from_slice(silent);
         let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
         let mut reasons = Vec::new();
         if !fit.fits {
@@ -497,14 +502,27 @@ impl DataSource for HubSource {
         let mut silent = Vec::new();
         let mut answered = brokers.is_empty();
         for (at, name) in names.iter().enumerate() {
-            let of_broker = || judged.iter().map(|(p, all)| (p, &all[at].1));
-            silent.extend(of_broker().find_map(|(_, got)| Some(got.missing.as_ref()?.of(name))));
-            let fits: Option<Vec<_>> = of_broker()
-                .map(|(p, got)| Some((p.clone(), got.value.as_ref()?.to_vec())))
-                .collect();
-            if let Some(fits) = fits {
+            let (mut told, mut untold, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+            for (platform, all) in &judged {
+                let got = &all[at].1;
+                let lacks = got.missing.as_ref().map(|m| m.of(name));
+                match &got.value {
+                    Some(fits) => told.push((platform.clone(), fits.to_vec())),
+                    None => {
+                        let why = match lacks.as_ref().is_some_and(|s| s.pending) {
+                            true => "no answer yet",
+                            false => "the broker did not answer",
+                        };
+                        untold.push((platform.clone(), vec![why.to_string()]));
+                    }
+                }
+                missing.extend(lacks);
+            }
+            missing.sort_by_key(|s| !s.pending);
+            silent.extend(missing.into_iter().next());
+            if !told.is_empty() {
                 answered = true;
-                rows.extend(rows_of(name, on_any_platform(fits)));
+                rows.extend(rows_of(name, on_any_platform(told, &untold)));
             }
         }
         let mut told = verdicts(answered.then_some(rows), silent);
