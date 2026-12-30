@@ -354,6 +354,42 @@ fn a_broker_that_counts_only_your_runs_says_so_and_adds_up_the_others() {
 }
 
 #[test]
+fn the_own_only_notes_of_an_older_answer_are_grey() {
+    let mut old = report();
+    old["stale"] = json!(["vps"]);
+    for i in [0, 1] {
+        old["brokers"][i]["own_only"] = json!(true);
+        old["brokers"][i]["others"] = json!({"runs": 3, "busy_ms": 60_000u64});
+    }
+    let out = run_with(
+        LIVE,
+        &old,
+        r##"
+  press("g"); press("s"); await tick();
+  out.grey = []; out.plain = [];
+  $("ld-blocks").children.forEach(function (n) {
+    var grey = /\bstale\b/.test(n.className || n.attrs["class"] || "");
+    (grey ? out.grey : out.plain).push(n.text());
+  });
+"##,
+        "own_only_notes_of_an_older_answer",
+    );
+    let has = |key: &str, start: &str| {
+        out[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t.as_str().unwrap().starts_with(start))
+    };
+    for start in ["vps: only your own runs", "vps: others: 3 runs"] {
+        assert!(has("grey", start) && !has("plain", start), "{start}: {out}");
+    }
+    for start in ["home: only your own runs", "home: others: 3 runs"] {
+        assert!(has("plain", start) && !has("grey", start), "{start}: {out}");
+    }
+}
+
+#[test]
 fn a_broker_that_failed_with_its_old_figures_shown_is_named_in_the_mark() {
     let mut r = report();
     r["without_load"] = json!(["old", "vps"]);
