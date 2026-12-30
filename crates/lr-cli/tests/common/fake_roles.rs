@@ -14,7 +14,7 @@ use lr_cli::render::Level;
 use lr_proto::{DownMode, DrainReason};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A service manager that restarts every service asked of it.
@@ -60,6 +60,26 @@ impl Watch {
     }
 }
 
+/// How often something was asked.
+pub struct Probes(pub tokio::sync::Semaphore);
+
+impl Default for Probes {
+    fn default() -> Probes {
+        Probes(tokio::sync::Semaphore::new(0))
+    }
+}
+
+/// A job the runner services hold until the test ends it: until then no service that was told
+/// to stop has stopped.
+#[derive(Default)]
+pub struct HeldJob {
+    pub ended: AtomicBool,
+    /// The services do not answer on their control channel while the job runs.
+    pub channel_lost: bool,
+    /// Gets a permit each time a drained runner is asked whether it is still there.
+    pub probed: Probes,
+}
+
 /// Running roles whose runners keep answering for `answers_left` probes (`usize::MAX`: they
 /// never exit); the broker is an OS service when `service`.
 pub struct FakeRoles {
@@ -88,6 +108,7 @@ pub struct FakeRoles {
     pub service_runners: BTreeMap<String, Option<bool>>,
     /// The runners whose control channel cannot be opened, with the reason.
     pub closed_channels: BTreeMap<String, String>,
+    pub held_job: Option<Arc<HeldJob>>,
     pub service_unreachable: bool,
     pub pool_hangs: bool,
     /// The runners show up in `after_restart` only this long after the first question.
@@ -168,6 +189,7 @@ impl FakeRoles {
             after_restart: Mutex::new(Vec::new()),
             service_runners: BTreeMap::new(),
             closed_channels: BTreeMap::new(),
+            held_job: None,
             service_unreachable: false,
             pool_hangs: false,
             back_after: None,
@@ -249,7 +271,15 @@ impl Roles for FakeRoles {
     }
 
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
-        self.service_runners.get(name).copied()
+        let state = self.service_runners.get(name).copied()?;
+        let told = self.told.lock().unwrap().iter().any(|(n, _)| n == name);
+        if !told || state.is_none() {
+            return Some(state);
+        }
+        Some(Some(match &self.held_job {
+            Some(job) => !job.ended.load(Ordering::SeqCst),
+            None => self.answers_left.load(Ordering::SeqCst) > 0,
+        }))
     }
 
     async fn runner_channel(&self, name: &str) -> Result<(), String> {
@@ -423,6 +453,10 @@ impl Roles for FakeRoles {
     }
 
     async fn runner_answers(&self, _name: &str) -> bool {
+        if let Some(job) = &self.held_job {
+            job.probed.0.add_permits(1);
+            return !job.channel_lost && !job.ended.load(Ordering::SeqCst);
+        }
         let left = self.answers_left.load(Ordering::SeqCst);
         if left == usize::MAX {
             return true;

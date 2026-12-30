@@ -1,5 +1,6 @@
 use crate::common::loopback::{layout, until_ready};
 use crate::common::TempDir;
+use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::commands::down_cmd::{IpcRoles, Roles};
 use lr_cli::commands::reload_cmd::reload_all;
 use lr_cli::commands::upgrade_pool::LinkAnswer;
@@ -8,12 +9,63 @@ use lr_cli::config_drift::{disk_differs, drift_line, hash_text, lines};
 use lr_cli::roles::{start_broker, start_hub, start_runners};
 use lr_cli::runner_channel;
 use lr_net::{IpcAccess, IpcListener};
-use lr_proto::ControlReply;
+use lr_proto::{ControlReply, IpcOpenReply, PROTOCOL_VERSION};
 
 const NOBODY: &str = match cfg!(windows) {
     true => "S-1-5-21-9-9-9-1001",
     false => "4000000001",
 };
+
+/// Serves the control channel of runner `r1` and answers a request with `reply`; without one it
+/// hangs up instead.
+async fn serve_r1(listener: IpcListener, reply: Option<ControlReply>) {
+    while let Ok(t) = listener.accept().await {
+        t.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        t.send(Frame::json(&ready).unwrap()).await.unwrap();
+        if t.recv().await.is_ok() {
+            if let Some(reply) = &reply {
+                t.send(Frame::json(reply).unwrap()).await.unwrap();
+                let _ = t.recv().await;
+            }
+        }
+        t.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_runner_counts_as_asked_only_when_it_answers_the_status_request() {
+    let refused = ControlReply::Failed {
+        message: "unknown control command".into(),
+    };
+    for (reply, asked) in [
+        (Some(link(None)), true),
+        (Some(ControlReply::Ok), false),
+        (Some(refused), false),
+        (None, false),
+    ] {
+        let dir = TempDir::new("asked");
+        let layout = layout(&dir);
+        layout.prepare_own_ipc().unwrap();
+        let principal = lr_net::current_os_principal().unwrap();
+        let listener = IpcListener::bind(&layout.runner_ipc(&principal, "r1"), IpcAccess::OwnerOnly)
+            .await
+            .unwrap();
+        let server = tokio::spawn(serve_r1(listener, reply.clone()));
+        let roles = IpcRoles {
+            layout: &layout,
+            principal,
+            no_elevate: true,
+            elevated_child: false,
+            services: false,
+        };
+        let answer = roles.runner_channel("r1").await;
+        assert_eq!(answer.is_ok(), asked, "{reply:?}: {answer:?}");
+        server.abort();
+    }
+}
 
 #[tokio::test]
 async fn a_service_channel_that_another_account_serves_is_not_trusted() {

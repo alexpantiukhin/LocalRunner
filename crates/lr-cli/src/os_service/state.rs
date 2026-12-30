@@ -55,6 +55,17 @@ pub fn parse_launchctl_state(output: &str) -> Option<bool> {
     })
 }
 
+/// The settled state from the output of the question of [`named_service_running`]:
+/// `Some(false)` only for a service that has stopped, `None` for one on its way (starting,
+/// stopping, about to be restarted) and when the state is not known.
+pub fn parse_settled(os: Os, output: &str) -> Option<bool> {
+    match os {
+        Os::Windows => parse_sc_state(output),
+        Os::Linux => parse_systemctl_active(output),
+        Os::MacOs => parse_launchctl_state(output),
+    }
+}
+
 fn output_of(program: &str, args: &[&str]) -> Option<String> {
     let path = programs::program_path(program).ok()?;
     let out = Command::new(path).args(args).output().ok()?;
