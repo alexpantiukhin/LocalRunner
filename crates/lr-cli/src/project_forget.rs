@@ -7,7 +7,6 @@ use crate::layer_store::{self, ProjectValues};
 use crate::paths::Layout;
 use lr_core::same_project;
 use lr_proto::{CliReply, CliRequest};
-use std::io::Write;
 
 const OLD_HUB: &str = "the running hub is older than this binary and cannot forget a project; nothing was removed: restart the hub from this binary (localrunner down hub, then localrunner up hub) and repeat";
 
