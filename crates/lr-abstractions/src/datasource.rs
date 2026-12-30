@@ -60,6 +60,10 @@ pub struct HistorySearch {
     pub text: Option<String>,
     /// Substring of the project.
     pub project: Option<String>,
+    /// Exactly this project, by the name its runs carry.
+    pub exact_project: Option<String>,
+    /// Exactly this profile.
+    pub exact_profile: Option<String>,
     /// Source kind: `session` or `github`.
     pub source: Option<String>,
     /// Substring of the `--as` label.
@@ -203,6 +207,23 @@ pub trait DataSource: Send + Sync {
         profile: &str,
     ) -> Result<Verdicts<Self::Verdict>, DataError> {
         let _ = (project, profile);
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
+    /// A snapshot whose history is the finished runs of `profile` of `project` over all brokers,
+    /// newest first: `limit` of them (the source's own size without it) from run number `offset`;
+    /// it carries no live jobs. A source that does not serve profiles answers
+    /// [`DataError::Unavailable`], which this default does.
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Self::Snapshot, DataError> {
+        let _ = (project, profile, offset, limit);
         Err(DataError::Unavailable(
             "profiles are not served by this source".into(),
         ))

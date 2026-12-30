@@ -4451,6 +4451,215 @@ fn a_runner_opened_from_a_profile_leads_back_to_it() {
     assert_eq!(out["back"], serde_json::json!([false, true, false]));
 }
 
+const RUNS: &str = r#"
+  var run = function (id, more) {
+    var j = JSON.parse(JSON.stringify(nextData.jobs[0]));
+    j.list = "history"; j.broker = "home"; j.detail.steps = [];
+    Object.assign(j.detail.summary, { job: id, state: "passed", project: "o/r", profile: "build", started_at: 1700000000000, finished_at: 1700000060000 }, more);
+    return j;
+  };
+  var runs = function (jobs, page, silent) { routes["/api/profiles/runs"] = { body: { jobs: jobs, brokers: [], history_page: page, history_silent: silent || [] } }; };
+  var runUrls = function () { return urls.filter(function (u) { return u.indexOf("/api/profiles/runs") === 0; }); };
+  var listed = function () { return $("pr-body").children.map(function (tr) { return tr.children[0].text(); }); };
+  var openRuns = async function () { await open("build"); openCard(); $("profile-tab-history").fire("click"); await tick(); };
+"#;
+
+fn profile_runs(test: &str, scenario: &str) -> Value {
+    profiles(test, &format!("{LATER}{RUNS}{scenario}"))
+}
+
+#[test]
+fn the_history_of_a_profile_lists_its_runs_without_project_and_profile() {
+    let out = profile_runs(
+        "the_history_of_a_profile_lists_its_runs_without_project_and_profile",
+        r#"
+  runs([run("j-1"), run("j-3", { finished_at: 1700000090000, state: "failed" }), run("j-2", { finished_at: 1700000070000 })], { offset: 0, limit: 20, total: 3 });
+  await open("build");
+  openCard();
+  out.before = runUrls().length;
+  $("profile-tab-history").fire("click");
+  out.asking = $("pr-text").textContent;
+  await tick();
+  out.urls = runUrls();
+  out.shown = [$("profile-details").hidden, $("profile-history").hidden, $("pr-empty").hidden];
+  out.head = $("pr-head").children.map(function (th) { return th.textContent; });
+  out.rows = listed();
+  out.state = $("pr-body").children[0].children[1].textContent;
+  out.text = $("pr-text").textContent;
+  out.note = $("pr-note").textContent;
+  $("pr-head").children[0].fire("click");
+  out.sorted = listed();
+  $("pr-body").children[0].fire("click"); await tick();
+  out.job = [$("card").hidden, $("profile-card").hidden, $("card-title").textContent, $("card-back").textContent];
+  $("card-back").fire("click");
+  out.back = [$("card").hidden, $("profile-card").hidden, $("profile-history").hidden];
+  out.kept = listed();
+"#,
+    );
+    assert_eq!(out["before"], 0, "{out}");
+    assert_eq!(out["asking"], "Asking the brokers…");
+    assert_eq!(
+        out["urls"],
+        serde_json::json!(["/api/profiles/runs?project=o%2Fr&profile=build&offset=0&limit=20"])
+    );
+    assert_eq!(out["shown"], serde_json::json!([true, false, true]));
+    assert_eq!(
+        out["head"],
+        serde_json::json!([
+            "Job",
+            "Result",
+            "Source",
+            "Client label",
+            "Directory",
+            "Runner",
+            "Zone",
+            "Priority",
+            "Broker",
+            "Queued",
+            "Finished",
+            "Duration"
+        ])
+    );
+    assert_eq!(out["rows"], serde_json::json!(["j-3", "j-2", "j-1"]));
+    assert_eq!(out["state"], "failed");
+    assert_eq!(out["text"], "shown 3 of 3 runs, page 1 of 1");
+    let note = out["note"].as_str().unwrap();
+    assert!(note.contains("only your own runs"), "{note}");
+    assert!(!note.contains("no origin"), "{note}");
+    assert_eq!(out["sorted"], serde_json::json!(["j-1", "j-2", "j-3"]));
+    assert_eq!(
+        out["job"],
+        serde_json::json!([false, true, "j-1 · passed", "← Back to profile build"])
+    );
+    assert_eq!(out["back"], serde_json::json!([true, false, false]));
+    assert_eq!(out["kept"], out["sorted"]);
+}
+
+#[test]
+fn the_history_of_a_profile_is_paged_by_the_server() {
+    let out = profile_runs(
+        "the_history_of_a_profile_is_paged_by_the_server",
+        r#"
+  runs([run("j-1")], { offset: 0, limit: 20, total: 41 });
+  await openRuns();
+  out.first = [$("pr-prev").disabled, $("pr-next").disabled, $("pr-text").textContent];
+  runs([run("j-2")], { offset: 20, limit: 20, total: 41 });
+  $("pr-next").fire("click");
+  out.loading = $("pr-text").textContent;
+  await tick();
+  out.second = [$("pr-prev").disabled, $("pr-next").disabled, $("pr-text").textContent, listed()];
+  runs([], { offset: 40, limit: 20, total: 5 });
+  $("pr-next").fire("click"); await tick();
+  out.stepped = runUrls().slice(-1)[0];
+  $("pr-size").value = "50";
+  $("pr-size").fire("change"); await tick();
+  out.size = runUrls().slice(-1)[0];
+"#,
+    );
+    assert_eq!(
+        out["first"],
+        serde_json::json!([true, false, "shown 1 of 41 runs, page 1 of 3"]),
+        "{out}"
+    );
+    assert_eq!(out["loading"], "loading the page…");
+    assert_eq!(
+        out["second"],
+        serde_json::json!([false, false, "shown 1 of 41 runs, page 2 of 3", ["j-2"]])
+    );
+    assert_eq!(
+        out["stepped"], "/api/profiles/runs?project=o%2Fr&profile=build&offset=0&limit=20",
+        "a page past the end leads to the last one: {out}"
+    );
+    assert_eq!(
+        out["size"],
+        "/api/profiles/runs?project=o%2Fr&profile=build&offset=0&limit=50"
+    );
+}
+
+#[test]
+fn an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard() {
+    let out = profile_runs(
+        "an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard",
+        r#"
+  runs([], { offset: 0, limit: 20, total: 0 });
+  await openRuns();
+  out.empty = [$("pr-empty").hidden, $("pr-empty").textContent];
+  runs([], { offset: 0, limit: 20, total: 0, partial: true }, [{ broker: "office", note: "still waiting", pending: true }, { broker: "vps", note: "no connection" }]);
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "office" }) });
+  await run_later();
+  out.partial = $("pr-empty").textContent;
+  out.mark = $("pr-wait").textContent;
+  routes["/api/profiles/runs"] = { ok: false, body: "the hub is gone" };
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "office" }) });
+  await run_later();
+  out.failed = $("pr-text").textContent;
+"#,
+    );
+    assert_eq!(
+        out["empty"],
+        serde_json::json!([false, "No finished runs of this profile."]),
+        "{out}"
+    );
+    let partial = out["partial"].as_str().unwrap();
+    assert!(
+        partial.contains("office") && partial.contains("vps (no connection)"),
+        "{partial}"
+    );
+    assert!(!partial.contains("No finished runs"), "{partial}");
+    assert_eq!(out["mark"], "waiting: office · no answer: vps");
+    let failed = out["failed"].as_str().unwrap();
+    assert!(failed.contains("the hub is gone"), "{failed}");
+}
+
+#[test]
+fn the_history_of_a_profile_follows_the_live_updates_while_it_is_open() {
+    let out = profile_runs(
+        "the_history_of_a_profile_follows_the_live_updates_while_it_is_open",
+        r#"
+  var update = async function () { sources[0].listeners.update({ data: JSON.stringify({ broker: "home" }) }); await run_later(); };
+  runs([run("j-1")], { offset: 0, limit: 20, total: 1 });
+  await openRuns();
+  runs([run("j-1"), run("j-2", { finished_at: 1700000070000 })], { offset: 0, limit: 20, total: 2 });
+  await update();
+  out.added = listed();
+  $("profile-tab-details").fire("click");
+  var asked = runUrls().length;
+  await update();
+  out.hidden = runUrls().length - asked;
+  $("profile-tab-history").fire("click"); await tick();
+  out.reopened = runUrls().length - asked;
+  $("profile-tab-history").fire("click"); await tick();
+  out.again = runUrls().length - asked;
+"#,
+    );
+    assert_eq!(out["added"], serde_json::json!(["j-2", "j-1"]), "{out}");
+    assert_eq!(out["hidden"], 0, "{out}");
+    assert_eq!(out["reopened"], 1, "{out}");
+    assert_eq!(out["again"], 1, "{out}");
+}
+
+#[test]
+fn the_history_of_a_project_without_origin_names_the_folder_its_runs_are_found_by() {
+    let out = profile_runs(
+        "the_history_of_a_project_without_origin_names_the_folder_its_runs_are_found_by",
+        r#"
+  runs([], { offset: 0, limit: 20, total: 0 });
+  var page = profiles("build");
+  page.project = "D:\work\tool";
+  routes["/api/profiles"] = { body: page };
+  sources[0].onopen(); await tick();
+  press("g"); press("p"); await tick();
+  openCard(); $("profile-tab-history").fire("click"); await tick();
+  out.note = $("pr-note").textContent;
+"#,
+    );
+    let note = out["note"].as_str().unwrap();
+    assert!(
+        note.contains("no origin") && note.contains("folder tool"),
+        "{note}"
+    );
+}
+
 #[test]
 fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
     let out = profiles(

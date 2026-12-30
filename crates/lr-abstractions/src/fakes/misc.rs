@@ -315,6 +315,7 @@ struct Feed<S, E, F> {
     profiles: Option<serde_json::Value>,
     projects_asked: Vec<Option<String>>,
     profile_fits: HashMap<(String, String), Verdicts<F>>,
+    runs_asked: Vec<(String, String, u64, Option<u64>)>,
     edits: Vec<ProfileEdit>,
     forgotten: Vec<String>,
 }
@@ -346,6 +347,7 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 profiles: None,
                 projects_asked: Vec::new(),
                 profile_fits: HashMap::new(),
+                runs_asked: Vec::new(),
                 edits: Vec::new(),
                 forgotten: Vec::new(),
             })),
@@ -372,6 +374,11 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     /// The projects asked for through `profiles`, in order.
     pub fn projects_asked(&self) -> Vec<Option<String>> {
         self.feed.lock().unwrap().projects_asked.clone()
+    }
+
+    /// The runs asked for through `profile_runs`, in order: project, profile, offset and limit.
+    pub fn runs_asked(&self) -> Vec<(String, String, u64, Option<u64>)> {
+        self.feed.lock().unwrap().runs_asked.clone()
     }
 
     /// The profile edits made so far.
@@ -507,6 +514,20 @@ where
             .get(&key)
             .cloned()
             .ok_or(DataError::NotFound)
+    }
+
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<S, DataError> {
+        self.check()?;
+        let mut feed = self.feed.lock().unwrap();
+        feed.runs_asked
+            .push((project.into(), profile.into(), offset, limit));
+        Ok(feed.snapshot.clone())
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

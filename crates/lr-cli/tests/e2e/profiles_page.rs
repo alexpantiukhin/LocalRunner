@@ -76,6 +76,19 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
         "{stranded:?}"
     );
 
+    until_hub(&main, "the run of the profile", || async {
+        let runs = source.profile_runs(project, "quick", 0, None).await.ok()?;
+        let told = |j: &lr_proto::DashboardJob| j.detail.summary.job == job;
+        (runs.jobs.len() == 1 && told(&runs.jobs[0])).then_some(())
+    })
+    .await;
+    until_hub(&main, "that the other profile has no run", || async {
+        let runs = source.profile_runs(project, "stranded", 0, None).await;
+        let page = runs.ok()?.history_page?;
+        (page.total == 0 && !page.partial).then_some(())
+    })
+    .await;
+
     let folder = repo.display().to_string();
     let listed = lr_cli::commands::profile_cmd::listing(&main, Some(&folder), false)
         .await

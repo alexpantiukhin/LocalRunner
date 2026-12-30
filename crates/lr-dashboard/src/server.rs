@@ -378,6 +378,7 @@ where
             broker: named(query.h_broker),
             result: named(query.h_result),
             period_s,
+            ..HistorySearch::default()
         },
     };
     match state.source.snapshot_page(window).await {

@@ -1088,6 +1088,66 @@ async fn an_unknown_profile_has_no_verdicts() {
     assert_eq!(hub.asked_of("home"), 0);
 }
 
+async fn runs_of(source: &HubSource, project: &str) -> DashboardSnapshot {
+    let runs = source.profile_runs(project, "unit", 0, Some(20));
+    within("the runs of the profile", runs)
+        .await
+        .expect("the runs")
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_runs_of_a_profile_take_a_late_broker_and_ask_for_nothing_else() {
+    let dir = TempDir::new("slow-broker-profile-runs");
+    let hub = FakeHub::new(&["office", "home", "gone"]);
+    hub.down.lock().unwrap().insert("gone".into());
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let office = hub.hold("office");
+    let first = runs_of(&source, "acme/app").await;
+    assert_eq!(ids(&first, true), fresh(&["done-home"]));
+    assert!(ids(&first, false).is_empty(), "no live job is carried");
+    assert_eq!(
+        awaited(&first.history_silent),
+        [("gone", false), ("office", true)]
+    );
+    assert!(first.history_page.expect("paging").partial);
+
+    office.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "office");
+    let last = runs_of(&source, "acme/app").await;
+    assert_eq!(ids(&last, true), fresh(&["done-home", "done-office"]));
+    assert_eq!(awaited(&last.history_silent), [("gone", false)]);
+    let asked = hub.asked.lock().unwrap();
+    for (broker, request) in asked.iter() {
+        assert!(
+            matches!(request, ReadRequest::HistoryDetails(_)),
+            "{broker}: {request:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_runs_of_a_project_without_origin_are_asked_by_the_name_of_its_folder() {
+    let dir = TempDir::new("slow-broker-profile-folder");
+    let hub = FakeHub::new(&["home"]);
+    let source = source(&hub, &dir);
+    let folder = dir.path().join("tool").display().to_string();
+    for project in ["acme/app", folder.as_str()] {
+        runs_of(&source, project).await;
+    }
+    let asked = hub.asked.lock().unwrap();
+    let names: Vec<_> = asked
+        .iter()
+        .filter_map(|(_, request)| match request {
+            ReadRequest::HistoryDetails(f) if f.jobs.is_none() => {
+                Some((f.project.as_deref()?, f.profile.as_deref()?))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, [("acme/app", "unit"), ("tool", "unit")]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn older_rows_of_a_failing_broker_take_no_place_on_a_page() {
     let dir = TempDir::new("slow-broker-paging");

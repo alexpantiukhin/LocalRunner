@@ -29,6 +29,7 @@ const READ: &[&str] = &[
     "/api/load",
     "/api/profiles",
     "/api/profiles/fits",
+    "/api/profiles/runs",
     "/api/events",
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
@@ -557,6 +558,44 @@ async fn the_fits_of_a_profile_are_asked_by_project_and_name() {
     let asked = ask("/api/profiles/fits?project=o%2Fother&profile=unit");
     assert_eq!(send(&router, asked).await.0, StatusCode::NOT_FOUND);
     let asked = get("/api/profiles/fits?project=o%2Fr&profile=unit", &host());
+    assert_eq!(
+        send(&router, asked).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the route is guarded"
+    );
+}
+
+#[tokio::test]
+async fn the_runs_of_a_profile_are_asked_by_project_name_and_page() {
+    let source = common::source();
+    let dash = dashboard(source.clone());
+    let token = dash.launch_token().to_string();
+    let router = dash.router(PORT);
+    let (cookie, _) = login(&router, &token).await;
+    let ask = |uri: &str| {
+        Request::get(uri)
+            .header(header::HOST, host())
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let asked = ask("/api/profiles/runs?project=o%2Fr&profile=unit&offset=20&limit=50");
+    let (status, _, body) = send(&router, asked).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["jobs"][0]["detail"]["summary"]["job"], "j-run");
+    let asked = ask("/api/profiles/runs?project=o%2Fr&profile=unit");
+    assert_eq!(send(&router, asked).await.0, StatusCode::OK);
+    assert_eq!(
+        source.runs_asked(),
+        [
+            ("o/r".into(), "unit".into(), 20, Some(50)),
+            ("o/r".into(), "unit".into(), 0, None),
+        ]
+    );
+    let asked = ask("/api/profiles/runs?project=o%2Fr");
+    assert_eq!(send(&router, asked).await.0, StatusCode::BAD_REQUEST);
+    let asked = get("/api/profiles/runs?project=o%2Fr&profile=unit", &host());
     assert_eq!(
         send(&router, asked).await.0,
         StatusCode::UNAUTHORIZED,
