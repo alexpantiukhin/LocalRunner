@@ -1,5 +1,5 @@
 use crate::acl_windows::{
-    handle_owner, pipe_sddl, set_handle_dacl, Descriptor, PIPE_CLIENT_ACCESS,
+    handle_owner, pipe_sddl, pipe_sddl_with_guest, set_handle_dacl, Descriptor, PIPE_CLIENT_ACCESS,
 };
 use crate::error::NetError;
 use crate::ipc::{read_preamble, IpcAccess, ServerIdentity, PREAMBLE};
@@ -84,7 +84,7 @@ fn sddl(access: &IpcAccess) -> Result<String, NetError> {
     Ok(match access {
         IpcAccess::OwnerOnly => pipe_sddl(&owner, None),
         IpcAccess::OwnerAndAdmins => pipe_sddl(&owner, Some(&[])),
-        IpcAccess::OwnerAnd(_) => pipe_sddl(&owner, None),
+        IpcAccess::OwnerAnd(guest) => pipe_sddl_with_guest(&owner, &account_sid(guest)?),
         IpcAccess::Principals(names) => {
             let sids = names
                 .iter()

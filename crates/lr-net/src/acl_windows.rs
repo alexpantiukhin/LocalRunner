@@ -76,6 +76,16 @@ pub(crate) fn pipe_sddl(owner: &str, admitted: Option<&[String]>) -> String {
     sddl
 }
 
+/// SDDL of a named pipe owned by `owner` that `guest` may open too, with
+/// [`PIPE_CLIENT_ACCESS`] only; nobody else, not even an administrator.
+pub(crate) fn pipe_sddl_with_guest(owner: &str, guest: &str) -> String {
+    let mut sddl = pipe_sddl(owner, None);
+    if !guest.eq_ignore_ascii_case(owner) {
+        sddl.push_str(&format!("(A;;0x{PIPE_CLIENT_ACCESS:08X};;;{guest})"));
+    }
+    sddl
+}
+
 /// Replaces the DACL of `path` with one that grants full access to the current user only and
 /// inherits nothing from the parent directory.
 pub(crate) fn restrict_to_owner(path: &Path) -> Result<(), NetError> {

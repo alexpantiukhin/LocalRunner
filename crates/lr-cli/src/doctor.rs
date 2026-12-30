@@ -264,6 +264,11 @@ pub fn set_installation_owner(user: String) {
     let _ = INSTALLATION_OWNER.set(user);
 }
 
+/// The user named with [`set_installation_owner`]; `None` in a process of the user itself.
+pub fn installation_owner() -> Option<String> {
+    INSTALLATION_OWNER.get().cloned()
+}
+
 /// The risk of spec 3.12 when the broker of `layout` runs under this OS user, not as an OS
 /// service, next to a runner of the same user (`with_runner`) while its policy (the default
 /// one without `policy.toml`) admits clients other than the owner (a `[listen]` address or a
@@ -297,7 +302,7 @@ pub fn same_user_risk_for(
     }
     let owner = owner
         .map(str::to_string)
-        .or_else(|| INSTALLATION_OWNER.get().cloned())
+        .or_else(installation_owner)
         .or_else(|| lr_net::current_os_user().ok());
     let others = file
         .local_users

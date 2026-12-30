@@ -992,10 +992,10 @@ pub fn unreachable_line(os: Os, name: &str, running: Option<bool>, what: &str) -
     )
 }
 
-/// What `upgrade` says of runner `name` installed as an OS service: the service keeps running
-/// the old binary (Windows) or stays stopped after the drain (Linux, macOS), and `up` does not
-/// start a copy of it, so `upgrade` asks for administrator rights and starts the service again,
-/// unless `no_elevate` leaves that to the user.
+/// What `upgrade` says of runner `name` installed as an OS service that it starts: the service
+/// stays stopped after the drain and `up` does not start a copy of it, so `upgrade` asks for
+/// administrator rights and starts the service again, unless `no_elevate` leaves that to the
+/// user (a service that runs is then not stopped either, see [`kept_line`]).
 pub fn upgrade_line(os: Os, name: &str, no_elevate: bool) -> String {
     let service = service_name(os, name);
     let start = match no_elevate {
@@ -1004,6 +1004,26 @@ pub fn upgrade_line(os: Os, name: &str, no_elevate: bool) -> String {
     };
     format!(
         "runner {name}: OS service {service}\n  {start}\n  by hand: {}",
+        super::state::named_restart_command(os, &service)
+    )
+}
+
+/// What `upgrade` says, on one line, of runner `name` whose OS service it neither stops nor
+/// starts again, `why`: it keeps running the old binary until an administrator restarts it.
+pub fn kept_line(os: Os, name: &str, why: &str) -> String {
+    let service = service_name(os, name);
+    format!(
+        "runner {name}: OS service {service} is not restarted and keeps running the old version: {why}; when its jobs have ended, restart it as administrator: {}",
+        super::state::named_restart_command(os, &service)
+    )
+}
+
+/// What an `upgrade` that was given up says of runner `name` whose OS service it told to drain
+/// and that still works: the service stops when its job ends.
+pub fn draining_line(os: Os, name: &str) -> String {
+    let service = service_name(os, name);
+    format!(
+        "runner {name}: its OS service {service} takes no new job and stops when its job ends; then start it as administrator: {}",
         super::state::named_restart_command(os, &service)
     )
 }

@@ -17,8 +17,16 @@ pub fn control_access(
     owner: Option<&str>,
     resolve: impl FnOnce(&str) -> Result<String, String>,
 ) -> (IpcAccess, Option<String>) {
-    let _ = (owner, resolve);
-    (IpcAccess::OwnerOnly, None)
+    match owner.map(|user| (user, resolve(user))) {
+        None => (IpcAccess::OwnerOnly, None),
+        Some((_, Ok(id))) => (IpcAccess::OwnerAnd(id), None),
+        Some((user, Err(why))) => (
+            IpcAccess::OwnerOnly,
+            Some(format!(
+                "the account {user} is not known ({why}), so its control channel admits only the account of the service and `upgrade` cannot ask it for its job"
+            )),
+        ),
+    }
 }
 
 /// The account the OS service of runner `name` runs under, as its channel is named after it.
@@ -44,8 +52,23 @@ pub async fn connect(
         IpcChannel::RunnerControl,
     )
     .await;
-    let _ = service;
-    own
+    let nobody_there = |e: &str| {
+        !protocol_refusal(e) && !access_denied(e) && !e.contains("untrusted_server")
+    };
+    match own {
+        Err(e) if nobody_there(&e) => match service.await {
+            Some(account) if account != principal => {
+                IpcClient::connect_to(
+                    &layout.runner_ipc(&account, name),
+                    IpcChannel::RunnerControl,
+                    ServerIdentity::principal(account),
+                )
+                .await
+            }
+            _ => Err(e),
+        },
+        own => own,
+    }
 }
 
 /// What runner `name` answers to a status request on its own channel or on that of its service.

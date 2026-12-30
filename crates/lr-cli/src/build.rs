@@ -550,8 +550,19 @@ pub async fn runner(
     let secrets = RedactingSecrets::new(config_secrets, logger.redactor());
     let principal = current_os_principal().map_err(|e| e.to_string())?;
     let address = layout.runner_ipc(&principal, name);
+    let owner = crate::doctor::installation_owner();
+    let (access, unknown_owner) = tokio::task::spawn_blocking(move || {
+        crate::runner_channel::control_access(owner.as_deref(), |user| {
+            lr_net::account_principal(user).map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(why) = unknown_owner {
+        crate::os_service::service_run::service_log_in(&dir, &format!("runner {name}: {why}"));
+    }
     let control = Arc::new(
-        IpcListener::bind(&address, IpcAccess::OwnerOnly)
+        IpcListener::bind(&address, access)
             .await
             .map_err(|e| format!("runner control IPC {address}: {e}"))?,
     );
