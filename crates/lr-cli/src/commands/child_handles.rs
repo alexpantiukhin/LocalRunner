@@ -83,7 +83,7 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
 /// is not valid UTF-16. A Windows path has no quotes, so it only needs them around it.
 fn command_line(exe: &OsStr, args: &[String]) -> io::Result<Vec<u16>> {
     let mut line: Vec<u16> = exe.encode_wide().collect();
-    let blank = |unit: &u16| [b' ', b'\t', b'\n'].map(u16::from).contains(unit);
+    let blank = |unit: &u16| b" \t\n".iter().any(|b| u16::from(*b) == *unit);
     if line.is_empty() || line.iter().any(blank) {
         line.insert(0, u16::from(b'"'));
         line.push(u16::from(b'"'));
