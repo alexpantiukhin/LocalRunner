@@ -50,9 +50,10 @@ async fn a_runner_counts_as_asked_only_when_it_answers_the_status_request() {
         let layout = layout(&dir);
         layout.prepare_own_ipc().unwrap();
         let principal = lr_net::current_os_principal().unwrap();
-        let listener = IpcListener::bind(&layout.runner_ipc(&principal, "r1"), IpcAccess::OwnerOnly)
-            .await
-            .unwrap();
+        let listener =
+            IpcListener::bind(&layout.runner_ipc(&principal, "r1"), IpcAccess::OwnerOnly)
+                .await
+                .unwrap();
         let server = tokio::spawn(serve_r1(listener, reply.clone()));
         let roles = IpcRoles {
             layout: &layout,

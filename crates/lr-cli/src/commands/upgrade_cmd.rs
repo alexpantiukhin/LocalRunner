@@ -545,7 +545,10 @@ pub async fn ask_services(
             None | Some(Some(false)) => continue,
             Some(None) => {
                 running.runners.remove(&name);
-                unasked.insert(name, "the service manager does not say whether it runs".into());
+                unasked.insert(
+                    name,
+                    "the service manager does not say whether it runs".into(),
+                );
                 continue;
             }
             Some(Some(true)) if running.runners.contains(&name) => continue,
