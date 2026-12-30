@@ -992,5 +992,9 @@ async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() 
         }) => Some(needs.requirements.commands.len()),
         _ => None,
     });
-    assert_eq!(commands, Some(0), "a command without its argument is not known");
+    assert_eq!(
+        commands,
+        Some(0),
+        "a command without its argument is not known"
+    );
 }

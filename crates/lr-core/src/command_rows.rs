@@ -134,10 +134,17 @@ impl Block<'_> {
         .collect();
         conditions.extend(self.programs.as_ref().map(|own| match own.is_empty() {
             true => "needs no programs, whatever the profile lists".to_string(),
-            false => format!("needs {} instead of the programs of the profile", own.join(", ")),
+            false => format!(
+                "needs {} instead of the programs of the profile",
+                own.join(", ")
+            ),
         }));
         if !served.is_empty() {
-            conditions.extend(first.iter().map(|name| format!("not taken by variant {name}")));
+            conditions.extend(
+                first
+                    .iter()
+                    .map(|name| format!("not taken by variant {name}")),
+            );
         }
         let mut areas: Vec<(Vec<Zone>, Platforms)> = Vec::new();
         for (zone, os) in served {
@@ -172,13 +179,11 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
     let zones = effective_zones(p);
     let listed = Some(listed_platforms(p)).filter(|l| !l.is_empty());
     let unserved = |zone: &Zone| {
-        p.common
-            && matches!(zone, Zone::Local | Zone::Shared)
-            && !p.zone_steps.contains_key(zone)
+        p.common && matches!(zone, Zone::Local | Zone::Shared) && !p.zone_steps.contains_key(zone)
     };
     let common: Vec<Zone> = zones.iter().copied().filter(unserved).collect();
-    let block = |variant: String, zones: Vec<Zone>, os: Option<Vec<String>>, steps: &[StepSpec]| {
-        Block {
+    let block =
+        |variant: String, zones: Vec<Zone>, os: Option<Vec<String>>, steps: &[StepSpec]| Block {
             variant,
             zones,
             os,
@@ -186,8 +191,7 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
             programs: None,
             after: p.variants.len(),
             steps: steps.to_vec(),
-        }
-    };
+        };
     let mut blocks = Vec::new();
     if p.common {
         let plain = listed.clone().map(|list| {
@@ -229,7 +233,12 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
         }
         let steps = resolve_for_platform(p, platform).map_or_else(|_| p.steps.clone(), |r| r.steps);
         let os = Some(vec![platform.clone()]);
-        blocks.push(block(format!("platform {platform}"), common.clone(), os, &steps));
+        blocks.push(block(
+            format!("platform {platform}"),
+            common.clone(),
+            os,
+            &steps,
+        ));
     }
     blocks.into_iter().flat_map(|b| b.rows(p)).collect()
 }

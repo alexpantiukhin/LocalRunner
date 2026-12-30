@@ -695,7 +695,8 @@ pub enum OutboxAction {
 }
 
 fn parse_whole(text: &str) -> Result<u64, String> {
-    text.parse().map_err(|_| format!("`{text}` is not a number"))
+    text.parse()
+        .map_err(|_| format!("`{text}` is not a number"))
 }
 
 fn parse_size_span(text: &str) -> Result<Span, String> {

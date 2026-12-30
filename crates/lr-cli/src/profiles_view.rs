@@ -117,7 +117,8 @@ pub struct RowFilter {
 impl RowFilter {
     /// Whether `row` passes every field. A profile that cannot be used has only its name.
     pub fn shows(&self, row: &ProfileRow) -> bool {
-        let part = |text: &str, wanted: &String| text.to_lowercase().contains(&wanted.to_lowercase());
+        let part =
+            |text: &str, wanted: &String| text.to_lowercase().contains(&wanted.to_lowercase());
         let columns = [
             (self.mem_mb, &row.mem_mb),
             (self.cpu, &row.cpu),

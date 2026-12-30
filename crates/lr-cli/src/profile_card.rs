@@ -53,7 +53,9 @@ fn sourced(cell: &Cell, asked: Option<u64>, flag: Option<&str>) -> Option<String
         (false, _) => "repository".to_string(),
     };
     Some(match asked.filter(|n| *n > value) {
-        Some(asked) => format!("{asked} (the largest of the steps; the profile: {value}, {source})"),
+        Some(asked) => {
+            format!("{asked} (the largest of the steps; the profile: {value}, {source})")
+        }
         None => format!("{value} ({source})"),
     })
 }

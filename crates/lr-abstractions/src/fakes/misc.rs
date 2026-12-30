@@ -499,11 +499,7 @@ where
             .ok_or_else(|| DataError::Unavailable("no profiles".into()))
     }
 
-    async fn profile_fits(
-        &self,
-        project: &str,
-        profile: &str,
-    ) -> Result<Verdicts<F>, DataError> {
+    async fn profile_fits(&self, project: &str, profile: &str) -> Result<Verdicts<F>, DataError> {
         self.check()?;
         let key = (project.to_string(), profile.to_string());
         let feed = self.feed.lock().unwrap();

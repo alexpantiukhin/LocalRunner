@@ -352,11 +352,10 @@ pub async fn page(
         });
         out.file = layer.as_ref().map(|(file, _)| file.clone());
         let layer = layer.map(|(_, layer)| layer);
-        let parsed = out.root.as_ref().and_then(|root| {
-            parsed_in(Path::new(root))
-                .map_err(|e| errors.push(e))
-                .ok()
-        });
+        let parsed = out
+            .root
+            .as_ref()
+            .and_then(|root| parsed_in(Path::new(root)).map_err(|e| errors.push(e)).ok());
         let shown = |profile: ProfileRow, of: Option<&Profile>| Row {
             description: described(&project, of),
             requested: requested(&profile, of),

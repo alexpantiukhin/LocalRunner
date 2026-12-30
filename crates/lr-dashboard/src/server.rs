@@ -6,9 +6,7 @@ use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
-use lr_abstractions::{
-    DataError, DataSource, HistorySearch, HistoryWindow, LoadQuery, Verdicts,
-};
+use lr_abstractions::{DataError, DataSource, HistorySearch, HistoryWindow, LoadQuery, Verdicts};
 use lr_core::JobId;
 use lr_proto::DashboardSnapshot;
 use serde::{Deserialize, Serialize};

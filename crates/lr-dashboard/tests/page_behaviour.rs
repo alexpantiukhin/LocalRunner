@@ -4205,7 +4205,15 @@ fn profiles_tab_renders_hub_and_repo_values() {
     );
     assert_eq!(
         out["head"],
-        serde_json::json!(["Profile", "mem_mb", "cpu", "timeout_s", "disk_mb", "Zones", "Tags"])
+        serde_json::json!([
+            "Profile",
+            "mem_mb",
+            "cpu",
+            "timeout_s",
+            "disk_mb",
+            "Zones",
+            "Tags"
+        ])
     );
     assert_eq!(
         out["row"],
@@ -4307,7 +4315,12 @@ fn the_commands_of_a_profile_are_its_arguments_then_a_row_per_block() {
         out["args"],
         serde_json::json!([
             ["ref", "yes", "-", "pattern [0-9a-f]+"],
-            ["mode", "no", "debug", "one of debug, release; may be repeated"]
+            [
+                "mode",
+                "no",
+                "debug",
+                "one of debug, release; may be repeated"
+            ]
         ])
     );
     assert_eq!(

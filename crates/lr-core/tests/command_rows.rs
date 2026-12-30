@@ -27,7 +27,8 @@ fn shown(text: &str) -> Vec<String> {
         .collect()
 }
 
-const HEAD: &str = "[profile.t]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ntimeout_s = 60\n";
+const HEAD: &str =
+    "[profile.t]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ntimeout_s = 60\n";
 
 fn with(rest: &str) -> String {
     format!("{HEAD}{rest}")

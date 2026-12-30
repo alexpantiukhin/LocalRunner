@@ -176,16 +176,21 @@ async fn list_with_a_late_broker(name: &str, json: bool) -> (String, String) {
         shown: shown.clone(),
         release,
     };
-    let steps = Steps::new(false, Box::new(named), Box::new(OneLook(AtomicUsize::new(0))));
+    let steps = Steps::new(
+        false,
+        Box::new(named),
+        Box::new(OneLook(AtomicUsize::new(0))),
+    );
     let folder = dir.path().display().to_string();
     let mut out = Vec::new();
+    let every = RowFilter::default();
     let awaiting = |broker: &str| steps.step(Ticker::new(awaiting_text(broker)));
     let done = list_to(
         &layout,
         Some(&folder),
         false,
         json,
-        &RowFilter::default(),
+        &every,
         &awaiting,
         &mut out,
     );
@@ -312,7 +317,10 @@ async fn profile_list_narrows_by_the_columns_of_the_table() {
     }
     let none = ["profile", "list", "--tag", "nothing"];
     let (ok, text) = printed(&dir, &layout, &none).await;
-    assert!(ok && text.contains("no profile matches the filters"), "{text}");
+    assert!(
+        ok && text.contains("no profile matches the filters"),
+        "{text}"
+    );
     for wrong in ["much", "..", "4..x", "8..4"] {
         let args = ["profile", "list", "--mem", wrong];
         let (ok, text) = printed(&dir, &layout, &args).await;
@@ -336,7 +344,10 @@ async fn profile_show_lists_the_commands_of_every_block() {
         line("common"),
         "common local, shared, lan any not taken by variant win ref, test"
     );
-    assert_eq!(line("variant win "), "variant win lan windows tags cargo run");
+    assert_eq!(
+        line("variant win "),
+        "variant win lan windows tags cargo run"
+    );
     assert!(text.contains("\n  test: cargo test {ref}\n"), "{text}");
     assert!(text.contains("\nvariant win:\n  run: test.cmd"), "{text}");
 
