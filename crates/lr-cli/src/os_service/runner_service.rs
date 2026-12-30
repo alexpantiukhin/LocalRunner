@@ -1018,6 +1018,16 @@ pub fn kept_line(os: Os, name: &str, why: &str) -> String {
     )
 }
 
+/// What `upgrade` says of runner `name` whose OS service did not run before it: `upgrade` does
+/// not start it.
+pub fn stays_stopped_line(os: Os, name: &str) -> String {
+    let service = service_name(os, name);
+    format!(
+        "runner {name}: its OS service {service} was stopped before the upgrade and stays stopped; start it as administrator: {}",
+        super::state::named_restart_command(os, &service)
+    )
+}
+
 /// What an `upgrade` that was given up says of runner `name` whose OS service it told to drain
 /// and that still works: the service stops when its job ends.
 pub fn draining_line(os: Os, name: &str) -> String {
@@ -1548,6 +1558,12 @@ pub fn installed(os: Os, name: &str) -> bool {
 /// the service manager cannot be asked).
 pub fn running(os: Os, name: &str) -> Option<bool> {
     super::state::named_service_running(os, &service_name(os, name))
+}
+
+/// As [`running`], but `Some(false)` only once the service has stopped: `None` while it is
+/// starting, stopping or about to be restarted.
+pub fn settled_state(os: Os, name: &str) -> Option<bool> {
+    super::state::named_service_settled(os, &service_name(os, name))
 }
 
 /// `autostart on runner <name> --service`: registers the runner with the service manager under

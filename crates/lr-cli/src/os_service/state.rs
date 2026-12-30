@@ -25,6 +25,10 @@ pub async fn ask_manager<T: Send + 'static>(
 /// when a localised `sc.exe` translates the key, by position: `TYPE` is the first line whose
 /// value starts with a number, the state is the second, and its number 4 means running.
 pub fn parse_sc_state(output: &str) -> Option<bool> {
+    sc_code(output).map(|code| code == 4)
+}
+
+fn sc_code(output: &str) -> Option<u32> {
     let numbered: Vec<(&str, u32)> = output
         .lines()
         .filter_map(|line| {
@@ -36,7 +40,7 @@ pub fn parse_sc_state(output: &str) -> Option<bool> {
         .iter()
         .find(|(key, _)| *key == "STATE")
         .or_else(|| numbered.get(1))?;
-    Some(*code == 4)
+    Some(*code)
 }
 
 /// The state from `systemctl is-active` output: `Some(true)` for `active`, `Some(false)` for any
@@ -60,9 +64,20 @@ pub fn parse_launchctl_state(output: &str) -> Option<bool> {
 /// stopping, about to be restarted) and when the state is not known.
 pub fn parse_settled(os: Os, output: &str) -> Option<bool> {
     match os {
-        Os::Windows => parse_sc_state(output),
-        Os::Linux => parse_systemctl_active(output),
-        Os::MacOs => parse_launchctl_state(output),
+        Os::Windows => match sc_code(output)? {
+            4 => Some(true),
+            1 => Some(false),
+            _ => None,
+        },
+        Os::Linux => match output.trim() {
+            "active" => Some(true),
+            "inactive" | "failed" => Some(false),
+            _ => None,
+        },
+        Os::MacOs => match output.contains("state = spawn") {
+            true => None,
+            false => parse_launchctl_state(output),
+        },
     }
 }
 
@@ -101,13 +116,24 @@ pub fn service_running(os: Os) -> Option<bool> {
 /// Whether the service `name` (a Windows service, a system unit, a `system/` launchd label) is
 /// running, as for [`service_running`].
 pub fn named_service_running(os: Os, name: &str) -> Option<bool> {
+    let output = state_output(os, name)?;
     match os {
-        Os::Windows => parse_sc_state(&output_of("sc.exe", &["query", name])?),
-        Os::Linux => parse_systemctl_active(&output_of("systemctl", &["is-active", name])?),
-        Os::MacOs => {
-            let target = format!("system/{name}");
-            parse_launchctl_state(&output_of("launchctl", &["print", &target])?)
-        }
+        Os::Windows => parse_sc_state(&output),
+        Os::Linux => parse_systemctl_active(&output),
+        Os::MacOs => parse_launchctl_state(&output),
+    }
+}
+
+/// The settled state of the service `name`, see [`parse_settled`].
+pub fn named_service_settled(os: Os, name: &str) -> Option<bool> {
+    parse_settled(os, &state_output(os, name)?)
+}
+
+fn state_output(os: Os, name: &str) -> Option<String> {
+    match os {
+        Os::Windows => output_of("sc.exe", &["query", name]),
+        Os::Linux => output_of("systemctl", &["is-active", name]),
+        Os::MacOs => output_of("launchctl", &["print", &format!("system/{name}")]),
     }
 }
 

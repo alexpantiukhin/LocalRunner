@@ -8,6 +8,7 @@ use crate::paths::Layout;
 use lr_net::{IpcAccess, ServerIdentity};
 use lr_proto::{ControlReply, IpcChannel, RunnerControl};
 use std::future::Future;
+use std::time::Duration;
 
 /// Who may open the control channel of a runner whose service names `owner` as the user it was
 /// installed for (`None`: a runner of the user itself): that user besides the account of the
@@ -67,6 +68,30 @@ pub async fn connect(
             _ => Err(e),
         },
         own => own,
+    }
+}
+
+/// How long a runner may take to answer a status request before it counts as not asked.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// Asks the runner behind `opened` for its status: only a status in answer counts, anything
+/// else is the reason why it could not be asked.
+pub async fn asked(opened: Result<IpcClient, String>) -> Result<(), String> {
+    let c = opened.map_err(|e| unasked_reason(&e))?;
+    let reply = tokio::time::timeout(
+        ANSWER_WITHIN,
+        c.call::<_, ControlReply>(&RunnerControl::Status),
+    )
+    .await;
+    c.close().await;
+    match reply {
+        Ok(Ok(ControlReply::Link { .. })) => Ok(()),
+        Ok(Ok(ControlReply::Failed { message })) => {
+            Err(format!("it refused the status request ({message})"))
+        }
+        Ok(Ok(_)) => Err("it gave an unexpected answer to the status request".into()),
+        Ok(Err(e)) => Err(format!("it did not answer the status request ({e})")),
+        Err(_) => Err("it did not answer the status request in time".into()),
     }
 }
 

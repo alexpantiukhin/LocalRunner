@@ -1,6 +1,6 @@
 use crate::common::loopback::{layout, until_ready};
 use crate::common::TempDir;
-use lr_abstractions::{Frame, Listener, Transport};
+use lr_abstractions::{Frame, Listener};
 use lr_cli::commands::down_cmd::{IpcRoles, Roles};
 use lr_cli::commands::reload_cmd::reload_all;
 use lr_cli::commands::upgrade_pool::LinkAnswer;

@@ -530,8 +530,10 @@ pub async fn upgrade(
 }
 
 /// Asks the runners of `layout` that run as OS services and are not in `running`: each that
-/// answers is added there, since `upgrade` stops and starts it like any other; the others are
-/// returned with the reason why they could not be asked. A stopped service is not asked.
+/// answers with its status is added there, since `upgrade` stops and starts it like any other;
+/// the others are returned with the reason why they could not be asked. A service whose state the
+/// service manager does not tell is taken out of `running` and returned too, as its stop could
+/// not be seen. A stopped service is not asked.
 pub async fn ask_services(
     layout: &Layout,
     running: &mut RunningRoles,
@@ -539,10 +541,15 @@ pub async fn ask_services(
 ) -> BTreeMap<String, String> {
     let mut unasked = BTreeMap::new();
     for name in layout.runner_names() {
-        if running.runners.contains(&name)
-            || matches!(roles.runner_service(&name).await, None | Some(Some(false)))
-        {
-            continue;
+        match roles.runner_service(&name).await {
+            None | Some(Some(false)) => continue,
+            Some(None) => {
+                running.runners.remove(&name);
+                unasked.insert(name, "the service manager does not say whether it runs".into());
+                continue;
+            }
+            Some(Some(true)) if running.runners.contains(&name) => continue,
+            Some(Some(true)) => {}
         }
         match roles.runner_channel(&name).await {
             Ok(()) => {
@@ -562,6 +569,27 @@ fn without<'a>(running: &RunningRoles, kept: impl Iterator<Item = &'a String>) -
         out.runners.remove(name);
     }
     out
+}
+
+/// Whether a runner that was told to stop is still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Present {
+    Answers,
+    /// Its channel is lost, but its OS service has not stopped, so its job may still run.
+    Silent,
+    Gone,
+}
+
+/// Looks for runner `name`. One of the OS `services` is gone only when the service manager says
+/// that it has stopped: a lost control channel alone does not tell that its job has ended.
+async fn still_there(roles: &dyn Roles, name: &String, services: &[String]) -> Present {
+    if roles.runner_answers(name).await {
+        return Present::Answers;
+    }
+    match services.contains(name) && roles.runner_service(name).await != Some(Some(false)) {
+        true => Present::Silent,
+        false => Present::Gone,
+    }
 }
 
 fn protocol() -> String {
@@ -677,8 +705,16 @@ impl Job<'_> {
                 }
                 let why = found.why_rights(&self.new.text);
                 let low = self.runner_services_below_limit(roles);
+                let mut awake = Vec::new();
+                for name in &low {
+                    if self.running.runners.contains(name)
+                        || roles.runner_service(name).await != Some(Some(false))
+                    {
+                        awake.push(name.clone());
+                    }
+                }
                 let busy = self.activity.blocking(&self.running.runners).busy();
-                let restart = !low.is_empty() && !busy;
+                let restart = !awake.is_empty() && !busy;
                 let steps = elevated_steps(update_due, restart, why.as_deref());
                 let rights = self.rights_agreed(roles, &steps, console);
                 let mut not_updated = None;
@@ -699,7 +735,7 @@ impl Job<'_> {
                     )
                     .await;
                 let idle = match restart && rights {
-                    true => roles.idle_runners(&low).await,
+                    true => roles.idle_runners(&awake).await,
                     false => Vec::new(),
                 };
                 let started = match idle.is_empty() {
@@ -764,12 +800,16 @@ impl Job<'_> {
         let looking = roles.step(Ticker::new("reading the services of this machine"));
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
-        let mut services = BTreeMap::new();
+        let (mut services, mut asleep) = (BTreeSet::new(), Vec::new());
         let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         for name in names {
-            if let Some(runs) = roles.runner_service(&name).await {
-                services.insert(name, runs);
+            match roles.runner_service(&name).await {
+                None => {}
+                Some(Some(false)) if !self.running.runners.contains(&name) => asleep.push(name),
+                Some(_) => {
+                    services.insert(name);
+                }
             }
         }
         let os = crate::os_service::Os::current();
@@ -787,18 +827,21 @@ impl Job<'_> {
                 roles.say(&line);
             }
         }
-        for name in services.keys() {
+        for name in &services {
             roles.say(&match kept.get(name) {
                 Some(why) => runner_service::kept_line(os, name, why),
                 None => runner_service::upgrade_line(os, name, self.no_elevate),
             });
+        }
+        for name in &asleep {
+            roles.say(&runner_service::stays_stopped_line(os, name));
         }
         drop(looking);
         let found = self.other_copies(roles, &installed).await;
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&this.running.runners);
         for line in blocking.lines(self.cancel, self.yes, self.wait_timeout.is_some()) {
-            println!("{line}");
+            roles.say(&line);
         }
         for line in self.activity.elsewhere_lines(&this.running.runners) {
             println!("{line}");
@@ -816,7 +859,7 @@ impl Job<'_> {
             .running
             .runners
             .iter()
-            .filter(|n| !services.contains_key(*n))
+            .filter(|n| !services.contains(*n))
         {
             if let Some(why) = super::upgrade_pool::runner_refusal(self.layout, name) {
                 println!(
@@ -885,8 +928,8 @@ impl Job<'_> {
         let rights = self.rights_agreed(roles, &steps, console);
         let update_agreed = update_due && rights;
         if !rights {
-            for (name, runs) in &services {
-                if *runs != Some(false) && this.running.runners.contains(name) {
+            for name in &services {
+                if this.running.runners.contains(name) {
                     let why = "nobody agreed to the administrator rights its start needs";
                     roles.say(&runner_service::kept_line(os, name, why));
                     kept.insert(name.clone(), why.to_string());
@@ -905,7 +948,7 @@ impl Job<'_> {
             }
         }
         let names: Vec<String> = services
-            .keys()
+            .iter()
             .filter(|n| !kept.contains_key(*n))
             .cloned()
             .collect();
@@ -918,7 +961,7 @@ impl Job<'_> {
             &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
         )?;
         let stopped = this
-            .stop_roles(roles, mode, &blocking, update_agreed, interrupt)
+            .stop_roles(roles, mode, &blocking, update_agreed, &names, interrupt)
             .await;
         if !matches!(stopped, Ok(true)) {
             this.give_services_back(roles, &names, rights, &installed)
@@ -1119,15 +1162,18 @@ impl Job<'_> {
         for (name, why) in &kept {
             summary.line(Level::Warn, runner_service::kept_line(os, name, why));
         }
+        for name in &asleep {
+            summary.line(Level::Info, runner_service::stays_stopped_line(os, name));
+        }
         Ok(Ended::current(code, summary))
     }
 
-    /// The runner services of `services` (with whether each runs) that this upgrade neither
-    /// stops nor starts again, with the reason: one that cannot be asked for its job, and with
-    /// `--no-elevate` one that runs, since it could not be started again.
-    fn kept_services(&self, services: &BTreeMap<String, Option<bool>>) -> BTreeMap<String, String> {
+    /// The runner services of `services` that this upgrade neither stops nor starts again, with
+    /// the reason: one that cannot be asked for its job, one that started after the others were
+    /// asked, and with `--no-elevate` any, since it could not be started again.
+    fn kept_services(&self, services: &BTreeSet<String>) -> BTreeMap<String, String> {
         let mut kept = BTreeMap::new();
-        for (name, runs) in services {
+        for name in services {
             if let Some(why) = self.unasked.get(name) {
                 let known = self.activity.blocking(&[name.clone()].into()).running_jobs;
                 let jobs: Vec<&str> = known.iter().map(|j| j.job.as_str()).collect();
@@ -1139,8 +1185,10 @@ impl Job<'_> {
                     name.clone(),
                     format!("it cannot be asked whether it runs a job: {why}{jobs}"),
                 );
-            } else if self.no_elevate && *runs != Some(false) && self.running.runners.contains(name)
-            {
+            } else if !self.running.runners.contains(name) {
+                let why = "it started while the upgrade was being prepared";
+                kept.insert(name.clone(), why.to_string());
+            } else if self.no_elevate {
                 let why = "its start needs administrator rights (--no-elevate)";
                 kept.insert(name.clone(), why.to_string());
             }
@@ -1159,9 +1207,9 @@ impl Job<'_> {
     ) {
         let (mut gone, mut left) = (Vec::new(), Vec::new());
         for name in names.iter().filter(|n| self.running.runners.contains(*n)) {
-            match roles.runner_answers(name).await {
-                true => left.push(name.clone()),
-                false => gone.push(name.clone()),
+            match still_there(roles, name, names).await {
+                Present::Gone => gone.push(name.clone()),
+                _ => left.push(name.clone()),
             }
         }
         if !gone.is_empty() && rights {
@@ -1505,13 +1553,15 @@ impl Job<'_> {
     /// Stops the runners (draining or cancelling), waits for them, and only then the hub and a
     /// broker started by hand, so nothing but the runners is down while jobs finish. `false`
     /// when the wait ended early: the hub and the broker are untouched and nothing is replaced.
-    /// `agreed` tells the user during the wait that the broker service is updated after it.
+    /// `agreed` tells the user during the wait that the broker service is updated after it;
+    /// `services` are the runners that run as OS services.
     async fn stop_roles(
         &self,
         roles: &dyn Roles,
         mode: Mode,
         blocking: &super::upgrade_jobs::Activity,
         agreed: bool,
+        services: &[String],
         interrupt: impl Future<Output = ()>,
     ) -> Result<bool, String> {
         let cancel = mode == Mode::Cancel;
@@ -1551,13 +1601,20 @@ impl Job<'_> {
                 jobs: blocking.running_jobs.clone(),
                 frame: 0,
             });
-            let (names, shown) = (&runners, &shown);
+            let silent = Mutex::new(BTreeSet::new());
+            let (names, shown, silent) = (&runners, &shown, &silent);
             let local = &self.running.runners;
             let any_answers = move || async move {
                 let mut any = false;
                 let mut answering = Vec::new();
                 for n in names {
-                    if roles.runner_answers(n).await {
+                    let present = still_there(roles, n, services).await;
+                    if present == Present::Silent && silent.lock().unwrap().insert(n.clone()) {
+                        roles.say(&format!(
+                            "runner {n}: its control channel does not answer, but its OS service has not stopped: waiting for it to stop"
+                        ));
+                    }
+                    if present != Present::Gone {
                         any = true;
                         answering.push(n.clone());
                         let _ = roles

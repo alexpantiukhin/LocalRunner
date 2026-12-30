@@ -541,7 +541,8 @@ pub trait Roles: Send + Sync {
     fn live_end(&self) {}
     /// Whether runner `name` still answers on its control channel.
     async fn runner_answers(&self, name: &str) -> bool;
-    /// Whether the control channel of runner `name` can be opened, why not as an error.
+    /// Asks runner `name` for its status over its control channel: `Ok` only when it answered
+    /// with one, otherwise why it could not be asked.
     async fn runner_channel(&self, _name: &str) -> Result<(), String> {
         Err("its control channel cannot be opened here".into())
     }
@@ -807,17 +808,17 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn runner_answers(&self, name: &str) -> bool {
-        self.runner_channel(name).await.is_ok()
-    }
-
-    async fn runner_channel(&self, name: &str) -> Result<(), String> {
         match self.open_runner(name).await {
             Ok(c) => {
                 c.close().await;
-                Ok(())
+                true
             }
-            Err(e) => Err(crate::runner_channel::unasked_reason(&e)),
+            Err(_) => false,
         }
+    }
+
+    async fn runner_channel(&self, name: &str) -> Result<(), String> {
+        crate::runner_channel::asked(self.open_runner(name).await).await
     }
 
     async fn stop_hub(&self) -> Result<bool, String> {
@@ -955,9 +956,13 @@ impl Roles for IpcRoles<'_> {
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
         let os = Os::current();
         let name = name.to_string();
+        let settled = self.services;
         ask_manager(Some(None), move || {
-            crate::os_service::runner_service::installed(os, &name)
-                .then(|| crate::os_service::runner_service::running(os, &name))
+            use crate::os_service::runner_service::{installed, running, settled_state};
+            installed(os, &name).then(|| match settled {
+                true => settled_state(os, &name),
+                false => running(os, &name),
+            })
         })
         .await
     }
