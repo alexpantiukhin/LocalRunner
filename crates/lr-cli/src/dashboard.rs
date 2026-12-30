@@ -25,10 +25,10 @@ use crate::profiles_page::profile_of;
 use async_trait::async_trait;
 use futures_util::future::join_all;
 use lr_abstractions::{
-    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
-    ProfileEdit, Verdicts,
+    CancelRequest, DataError, DataSource, EventStream, HistorySearch, HistoryWindow, LoadQuery,
+    OrderMoves, ProfileEdit, Verdicts,
 };
-use lr_core::JobId;
+use lr_core::{recorded_project, JobId};
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
 use lr_obs::Redactor;
 use lr_proto::{
@@ -535,6 +535,34 @@ impl DataSource for HubSource {
             )
         });
         Ok(told)
+    }
+
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<DashboardSnapshot, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let brokers = known_brokers(&client).await;
+        client.close().await;
+        let brokers = brokers.map_err(unavailable)?;
+        let window = HistoryWindow {
+            offset,
+            limit,
+            search: HistorySearch {
+                exact_project: Some(recorded_project(project)),
+                exact_profile: Some(profile.to_string()),
+                ..HistorySearch::default()
+            },
+        };
+        let reads = self.desk.history(Instant::now() + ANSWER_WITHIN);
+        let taken_at = now();
+        let slice = history_slice(&reads, &available(&brokers), &window, taken_at).await;
+        let redactor = cli_redactor(&self.layout);
+        let runs = Some((window, slice));
+        Ok(assemble(taken_at, brokers, Vec::new(), runs, &redactor))
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

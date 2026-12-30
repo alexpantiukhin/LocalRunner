@@ -218,6 +218,7 @@ where
                 get(profiles::<D>).post(actions::set_profile::<D>),
             )
             .route("/api/profiles/fits", get(profile_fits::<D>))
+            .route("/api/profiles/runs", get(profile_runs::<D>))
             .route("/api/forget-project", post(actions::forget_project::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
@@ -485,6 +486,35 @@ where
 {
     let told = state.source.profile_fits(&params.project, &params.profile);
     told_fits(told.await)
+}
+
+#[derive(Deserialize)]
+struct ProfileRunsParams {
+    project: String,
+    profile: String,
+    #[serde(default)]
+    offset: u64,
+    limit: Option<u64>,
+}
+
+async fn profile_runs<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Query(params): Query<ProfileRunsParams>,
+) -> Response
+where
+    D: DataSource<Snapshot = DashboardSnapshot> + 'static,
+{
+    let ProfileRunsParams {
+        project,
+        profile,
+        offset,
+        limit,
+    } = params;
+    let runs = state.source.profile_runs(&project, &profile, offset, limit);
+    match runs.await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => data_error(&e),
+    }
 }
 
 #[derive(Deserialize)]

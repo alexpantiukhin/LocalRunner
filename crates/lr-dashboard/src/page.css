@@ -44,7 +44,7 @@ main { padding: 0 12px 12px; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th[data-sort], th[data-nsort] { cursor: pointer; user-select: none; }
+th[data-sort], th[data-nsort], th[data-rsort] { cursor: pointer; user-select: none; }
 .view-switch { padding: 0 0 8px; }
 .view-switch button[aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
 th.asc::after { content: " ▲"; }

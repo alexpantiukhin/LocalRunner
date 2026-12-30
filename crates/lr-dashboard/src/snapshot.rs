@@ -38,10 +38,23 @@ const PROFILE_CARD: &str = r#"<aside id="profile-card" class="card wide" hidden 
     <button type="button" role="tab" id="profile-tab-details">Details</button>
     <button type="button" role="tab" id="profile-tab-commands">Commands</button>
     <button type="button" role="tab" id="profile-tab-runners">Runners</button>
+    <button type="button" role="tab" id="profile-tab-history">History</button>
   </nav>
   <section id="profile-details"><dl id="profile-fields"></dl></section>
   <section id="profile-commands" hidden></section>
   <section id="profile-runners" hidden></section>
+  <section id="profile-history" hidden>
+    <div class="bar">
+      <button type="button" id="pr-prev">Previous</button>
+      <button type="button" id="pr-next">Next</button>
+      <label>Runs per page <select id="pr-size"><option selected>20</option><option>50</option><option>100</option></select></label>
+      <span id="pr-text" role="status"></span>
+      <span id="pr-wait" class="await" role="status"></span>
+    </div>
+    <p id="pr-note" class="bar hint"></p>
+    <p id="pr-empty" class="note" hidden></p>
+    <div id="pr-table" class="scroll"><table><thead><tr id="pr-head"></tr></thead><tbody id="pr-body"></tbody></table></div>
+  </section>
 </aside>
 "#;
 /// The page stylesheet, served at `/app.css` and inlined into snapshots.

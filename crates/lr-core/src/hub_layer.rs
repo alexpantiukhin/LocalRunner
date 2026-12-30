@@ -111,7 +111,11 @@ pub fn project_key(identity: &Identity, profiles_root: &Path) -> String {
 /// The name the runs of the project `key` (see [`project_key`]) carry at a broker: the origin name,
 /// else the name of the folder, which other projects may share.
 pub fn recorded_project(key: &str) -> String {
-    key.to_string()
+    let folder = Path::new(key);
+    match folder.file_name().filter(|_| folder.has_root()) {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => key.to_string(),
+    }
 }
 
 /// A project a hub has had an order or a profile command for.

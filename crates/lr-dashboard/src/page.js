@@ -86,16 +86,24 @@
     }
     return true;
   }
-  function sorted(rows) {
-    var c = S.sort.col, d = S.sort.dir;
-    rows.sort(function (a, b) {
-      var pin = S.tab === "queue" && S.as, pa = pin && a.client_label === S.as ? 0 : 1, pb = pin && b.client_label === S.as ? 0 : 1;
-      if (pa !== pb) return pa - pb;
+  function bySort(sort) {
+    var c = sort.col, d = sort.dir;
+    return function (a, b) {
       if (!c) return 0;
       var x = a[c], y = b[c];
       if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
       if (typeof x === "number" && typeof y === "number") return (x - y) * d;
       return String(x).localeCompare(String(y), undefined, { numeric: true }) * d;
+    };
+  }
+  function newestFirst(a, b) {
+    return a.finished == null || b.finished == null ? (a.finished == null) - (b.finished == null) : b.finished - a.finished || (a.job < b.job ? 1 : a.job > b.job ? -1 : 0);
+  }
+  function sorted(rows) {
+    var chosen = bySort(S.sort);
+    rows.sort(function (a, b) {
+      var pin = S.tab === "queue" && S.as, pa = pin && a.client_label === S.as ? 0 : 1, pb = pin && b.client_label === S.as ? 0 : 1;
+      return pa !== pb ? pa - pb : chosen(a, b);
     });
     return rows;
   }
@@ -107,9 +115,7 @@
       var place = function (r) { return r.j.waiting_slot ? 1e9 : r.position || 0; };
       rows.sort(function (a, b) { return lists.indexOf(a.list) - lists.indexOf(b.list) || place(a) - place(b); });
     }
-    if (S.tab === "history" && !S.sort.col) {
-      rows.sort(function (a, b) { return a.finished == null || b.finished == null ? (a.finished == null) - (b.finished == null) : b.finished - a.finished || (a.job < b.job ? 1 : a.job > b.job ? -1 : 0); });
-    }
+    if (S.tab === "history" && !S.sort.col) rows.sort(newestFirst);
     return sorted(rows);
   }
 
@@ -120,6 +126,13 @@
   }
   function markSel(body) {
     Array.prototype.forEach.call(body.children, function (tr, i) { tr.classList.toggle("sel", i === S.sel); });
+  }
+  function jobCell(r, c, label) {
+    var v = c === "queued" ? when(r.queued) : c === "finished" ? when(r.finished) : c === "duration" ? dur(r.duration) : r[c] == null ? "" : String(r[c]);
+    var td = el("td", { "data-col": c, "data-label": label, text: v }), url = r.j.detail.github_run_url;
+    if (c === "state") td.className = "state-" + r.state;
+    if (c === "source" && url && /^https:\/\//.test(url)) td.replaceChildren(el("a", { href: url, rel: "noreferrer noopener", target: "_blank", text: v }));
+    return td;
   }
   function renderTable(body, cols) {
     var rows = visible();
@@ -132,15 +145,10 @@
     S.waitCells = [];
     body.replaceChildren.apply(body, rows.map(function (r, i) {
       var tr = el("tr", { "data-job": r.job, tabindex: "-1" }, cols.map(function (c) {
-        var v = c === "queued" ? when(r.queued) : c === "finished" ? when(r.finished) : c === "duration" ? dur(r.duration) : r[c] == null ? "" : String(r[c]);
-        var td = el("td", { "data-col": c, "data-label": colLabel(c), text: v });
+        var td = jobCell(r, c, colLabel(c));
         if (c === "wait") {
           S.waitCells.push({ td: td, j: r.j });
           if (r.j.detail.wait_reason) td.title = r.j.detail.wait_reason;
-        }
-        if (c === "state") td.className = "state-" + r.state;
-        if (c === "source" && r.j.detail.github_run_url && /^https:\/\//.test(r.j.detail.github_run_url)) {
-          td.replaceChildren(el("a", { href: r.j.detail.github_run_url, rel: "noreferrer noopener", target: "_blank", text: v }));
         }
         return td;
       }));
@@ -155,9 +163,10 @@
   }
   var QCOLS = ["position", "job", "state", "priority", "project", "source", "client_label", "labels", "profile", "cwd", "runner", "zone", "broker", "wait"];
   var HCOLS = ["job", "state", "project", "source", "client_label", "profile", "cwd", "runner", "zone", "priority", "broker", "queued", "finished", "duration"];
+  var RUN_COLS = HCOLS.filter(function (c) { return c !== "project" && c !== "profile"; });
   var COL_LABELS = { position: "#", job: "Job", state: "State", priority: "Priority", project: "Project", source: "Source", client_label: "Client label", labels: "Labels", profile: "Profile",
     cwd: "Directory", runner: "Runner", zone: "Zone", broker: "Broker", wait: "Waiting / elapsed", queued: "Queued", finished: "Finished", duration: "Duration" };
-  function colLabel(c) { return S.tab === "history" && c === "state" ? "Result" : COL_LABELS[c]; }
+  function colLabel(c) { return S.tab === "history" ? runLabel(c) : COL_LABELS[c]; }
   function filtersOn() {
     var chosen = S.tab === "nodes" ? [S.nodeBrokers.length, S.nodeZone, S.nodeState, S.nodeQuery]
       : S.tab === "stats" ? LD_FILTERS.map(function (k) { return S.load[k]; }).concat(S.load.period !== LD_DEFAULT.period)
@@ -370,7 +379,7 @@
   function openProfile(row) {
     go({ type: "profile", project: S.pf.page.project, name: row.name, row: row, tab: S.profileTab || "details", gen: 0 }, false);
   }
-  var PROFILE_TABS = ["details", "commands", "runners"];
+  var PROFILE_TABS = ["details", "commands", "runners", "history"];
   function setProfileTab(t) {
     if (!S.cur || S.cur.type !== "profile") return;
     S.cur.tab = t;
@@ -383,11 +392,93 @@
       $("profile-tab-" + t).setAttribute("aria-selected", String(c.tab === t));
       $("profile-" + t).hidden = c.tab !== t;
     });
+    if (c.tab === "history") {
+      if (runsOf(c).at !== S.snapN) askRuns(c);
+      renderRuns(c);
+    }
     if (c.tab !== "runners") return;
     if (c.row.error) { $("profile-runners").replaceChildren(el("p", { cls: "note", text: c.row.error })); return; }
     if (!c.asked) askFits(c);
     renderFits(c);
   }
+  function runsOf(c) {
+    if (!c.runs) c.runs = { offset: 0, limit: Number($("pr-size").value) || 20, sort: { col: "", dir: 1 }, data: null, shown: "", failed: "", n: 0, shownN: 0, at: -1 };
+    return c.runs;
+  }
+  function runsUrl(c) {
+    return "/api/profiles/runs?project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name) + "&offset=" + c.runs.offset + "&limit=" + c.runs.limit;
+  }
+  function runsShown() { return !!S.cur && S.cur.type === "profile" && S.cur.tab === "history"; }
+  function askRuns(c) {
+    var r = runsOf(c), n = ++r.n, url = runsUrl(c);
+    var draw = function () { if (S.cur === c && runsShown()) renderRuns(c); };
+    r.at = S.snapN;
+    fetch(url, { credentials: "same-origin" }).then(function (a) {
+      return a.ok ? a.json() : a.text().then(function (t) { throw new Error(a.status + " " + t); });
+    }).then(function (d) {
+      if (n <= r.shownN || url !== runsUrl(c)) return;
+      r.shownN = n;
+      r.data = d;
+      r.shown = url;
+      r.failed = "";
+      var hp = d.history_page;
+      if (hp && !hp.partial && r.offset > 0 && r.offset >= hp.total) { pageRuns(c, lastPage(hp.total, r.limit), r.limit); return; }
+      draw();
+    }).catch(function (e) {
+      if (n !== r.n) return;
+      r.failed = e && e.message ? e.message : String(e);
+      r.at = -1;
+      draw();
+    });
+  }
+  function pageRuns(c, offset, limit) {
+    var r = runsOf(c);
+    r.offset = Math.max(0, offset);
+    r.limit = limit;
+    r.failed = "";
+    askRuns(c);
+    if (S.cur === c && runsShown()) renderRuns(c);
+  }
+  function runsNote(project) {
+    var folder = /^([\\/]|[A-Za-z]:)/.test(project) ? project.split(/[\\/]/).filter(Boolean).pop() : "";
+    return "The finished runs of this profile at every broker. A broker that shows you the orders of others in summary gives only your own runs here."
+      + (folder ? " The project has no origin: its runs are found by the name of its folder " + folder + ", which other projects may share." : "");
+  }
+  function renderRuns(c) {
+    var r = runsOf(c), d = r.data, silent = d && d.history_silent || [], asking = r.shown !== runsUrl(c), hp = d && d.history_page;
+    var rows = d ? d.jobs.map(row).sort(r.sort.col ? bySort(r.sort) : newestFirst) : [];
+    var sort = r.sort.col ? r.sort : { col: "finished", dir: -1 };
+    $("pr-size").value = String(r.limit);
+    $("pr-prev").disabled = r.offset <= 0;
+    $("pr-next").disabled = !hp || r.offset + r.limit >= hp.total;
+    $("pr-text").textContent = r.failed ? "The runs could not be read: " + r.failed + "; they are asked for again with the next update."
+      : !d ? "Asking the brokers…" : asking ? "loading the page…" : pagerText(hp, rows);
+    $("pr-note").textContent = runsNote(c.project);
+    markAwaited($("pr-wait"), silent, "runs");
+    $("pr-empty").hidden = !d || asking || !!rows.length;
+    $("pr-empty").textContent = silent.length ? "No finished runs from the brokers that answered; " + silentText(silent, "runs").join(" · ") : "No finished runs of this profile.";
+    $("pr-table").hidden = !rows.length;
+    var head = $("pr-head"), body = $("pr-body");
+    head.replaceChildren.apply(head, RUN_COLS.map(function (col) {
+      var th = el("th", { "data-rsort": col, text: runLabel(col), tabindex: "0" });
+      if (sort.col === col) th.classList.add(sort.dir > 0 ? "asc" : "desc");
+      var flip = function () { r.sort = { col: col, dir: r.sort.col === col ? -r.sort.dir : 1 }; renderRuns(c); };
+      th.addEventListener("click", flip);
+      th.addEventListener("keydown", function (e) { if (e.key === "Enter") flip(); });
+      return th;
+    }));
+    body.replaceChildren.apply(body, rows.map(function (run) {
+      var show = function () { openRow(run.j, true); };
+      var tr = el("tr", { "data-job": run.job }, RUN_COLS.map(function (col) {
+        if (col !== "job") return jobCell(run, col, runLabel(col));
+        return el("td", { "data-col": col, "data-label": runLabel(col) }, [link(run.job, show)]);
+      }));
+      if (run.j.stale) { tr.classList.add("stale"); tr.title = staleNote(run.j.broker); }
+      tr.addEventListener("click", show);
+      return tr;
+    }));
+  }
+  function runLabel(col) { return col === "state" ? "Result" : COL_LABELS[col]; }
   function putRows(dl, rows) {
     rows.forEach(function (r) {
       dl.appendChild(el("dt", { text: r.label }));
@@ -1218,20 +1309,24 @@
     var open = buildGraph(S.data, { showAll: S.showOld, query: S.nodeQuery }).machines.filter(function (m) { return m.broker === S.node; })[0];
     if (open) fillNode(open); else $("node-card").hidden = true;
   }
+  function pagerText(hp, loaded) {
+    var older = loaded.filter(function (x) { return (x.j || x).stale; }).length, shown = loaded.length - older;
+    if (!hp) return shown + " runs";
+    var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
+    var most = hp.approximate ? "at most " : "";
+    return "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (older ? ", and " + older + " from an older answer" : "") + (hp.partial ? " (incomplete: not every broker answered)" : "");
+  }
+  function lastPage(total, limit) { return Math.floor(Math.max(0, total - 1) / limit) * limit; }
   function renderPager() {
     var hp = S.data.history_page, text = $("hp-text");
     var loaded = S.data.jobs.filter(function (j) { return j.list === "history"; });
-    var older = loaded.filter(function (j) { return j.stale; }).length, shown = loaded.length - older;
     var query = snapshotQuery(), asking = config.live && S.shownQuery !== query, searching = asking && S.shownFilters !== historyQuery();
     $("hp-prev").disabled = searching || !hp || hp.offset <= 0;
     $("hp-next").disabled = searching || !hp || hp.offset + hp.limit >= hp.total;
     if (asking && S.failedQuery === query) { text.textContent = "The search failed: the hub gave no answer; it is made again with the next update."; return; }
     if (searching) { text.textContent = "searching… " + S.rows.length + " of the " + loaded.length + " runs loaded before match"; return; }
     if (asking) { text.textContent = "loading the page…"; return; }
-    if (!hp) { text.textContent = shown + " runs"; return; }
-    var page = Math.floor(hp.offset / hp.limit) + 1, pages = Math.max(1, Math.ceil(hp.total / hp.limit));
-    var most = hp.approximate ? "at most " : "";
-    text.textContent = "shown " + shown + " of " + most + hp.total + " runs, page " + page + " of " + most + pages + (older ? ", and " + older + " from an older answer" : "") + (hp.partial ? " (incomplete: not every broker answered)" : "");
+    text.textContent = pagerText(hp, loaded);
   }
   function queueText(m) {
     if (!m.queue && m.note && m.state === "online") return "unknown";
@@ -1557,10 +1652,11 @@
         if (S.tab === "history") renderPager();
       });
     if (S.open && $("log-follow").checked) loadLog();
+    if (runsShown()) askRuns(S.cur);
   }
   function showsQuery() { S.shownQuery = snapshotQuery(); S.shownFilters = historyQuery(); S.failedQuery = ""; }
   function stepBack(hp) {
-    if (hp && !hp.partial && S.hp.offset > 0 && S.hp.offset >= hp.total) pageTo(Math.floor(Math.max(0, hp.total - 1) / S.hp.limit) * S.hp.limit, S.hp.limit);
+    if (hp && !hp.partial && S.hp.offset > 0 && S.hp.offset >= hp.total) pageTo(lastPage(hp.total, S.hp.limit), S.hp.limit);
   }
   function schedule() { if (!timer) timer = setTimeout(function () { timer = null; refresh(); }, 300); }
   function connect() {
@@ -1617,6 +1713,10 @@
     $("profile-card-close").addEventListener("click", closeCard);
     $("profile-card-back").addEventListener("click", back);
     PROFILE_TABS.forEach(function (t) { $("profile-tab-" + t).addEventListener("click", function () { setProfileTab(t); }); });
+    var turn = function (step) { var r = runsOf(S.cur); pageRuns(S.cur, r.offset + step * r.limit, r.limit); };
+    $("pr-prev").addEventListener("click", function () { turn(-1); });
+    $("pr-next").addEventListener("click", function () { turn(1); });
+    $("pr-size").addEventListener("change", function (e) { pageRuns(S.cur, 0, Number(e.target.value) || 20); });
   }
   function dropRows() {
     var page = S.pf.page;
