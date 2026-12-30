@@ -446,7 +446,7 @@
   }
   function renderRuns(c) {
     var r = runsOf(c), d = r.data, silent = d && d.history_silent || [], asking = r.shown !== runsUrl(c), hp = d && d.history_page;
-    var rows = d ? d.jobs.map(row).sort(r.sort.col ? bySort(r.sort) : newestFirst) : [];
+    var rows = d && !asking ? d.jobs.map(row).sort(r.sort.col ? bySort(r.sort) : newestFirst) : [];
     var sort = r.sort.col ? r.sort : { col: "finished", dir: -1 };
     $("pr-size").value = String(r.limit);
     $("pr-prev").disabled = r.offset <= 0;
