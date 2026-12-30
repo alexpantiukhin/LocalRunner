@@ -178,12 +178,13 @@ async fn list_with_a_late_broker(name: &str, json: bool) -> (String, String) {
     let steps = Steps::new(false, Box::new(named), Box::new(OneLook(AtomicUsize::new(0))));
     let folder = dir.path().display().to_string();
     let mut out = Vec::new();
+    let awaiting = |broker: &str| steps.step(Ticker::new(awaiting_text(broker)));
     let done = list_to(
         &layout,
         Some(&folder),
         false,
         json,
-        &|broker| steps.step(Ticker::new(awaiting_text(broker))),
+        &awaiting,
         &mut out,
     );
     let code = tokio::time::timeout(HANG, done)
