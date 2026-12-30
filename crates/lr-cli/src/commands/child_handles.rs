@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::marker::PhantomData;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use windows_sys::Win32::Foundation::{
@@ -79,6 +79,22 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
     Ok(out)
 }
 
+/// The command line of `exe` with `args`; the path of the program is taken as it is, also when it
+/// is not valid UTF-16. A Windows path has no quotes, so it only needs them around it.
+fn command_line(exe: &OsStr, args: &[String]) -> io::Result<Vec<u16>> {
+    let mut line: Vec<u16> = exe.encode_wide().collect();
+    let blank = |unit: &u16| [b' ', b'\t', b'\n'].map(u16::from).contains(unit);
+    if line.is_empty() || line.iter().any(blank) {
+        line.insert(0, u16::from(b'"'));
+        line.push(u16::from(b'"'));
+    }
+    if !args.is_empty() {
+        line.push(u16::from(b' '));
+        line.extend(crate::os_service::quote::windows_command_line(args).encode_utf16());
+    }
+    wide(&OsString::from_wide(&line))
+}
+
 fn environment_block(
     vars: impl Iterator<Item = (OsString, OsString)>,
     own: (&str, &str),
@@ -112,11 +128,8 @@ pub(crate) fn spawn_detached(exe: &Path, args: &[String], own: (&str, &str)) -> 
         return Err(io::Error::last_os_error());
     }
     let mut list = HandleList::new(&handles)?;
-    let words: Vec<String> = std::iter::once(exe.to_string_lossy().into_owned())
-        .chain(args.iter().cloned())
-        .collect();
     let program = wide(exe.as_os_str())?;
-    let mut line = wide(crate::os_service::quote::windows_command_line(&words).as_ref())?;
+    let mut line = command_line(exe.as_os_str(), args)?;
     let environment = environment_block(std::env::vars_os(), own);
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -164,7 +177,20 @@ pub(crate) fn keep_std_handles_from_children() {
 
 #[cfg(test)]
 mod tests {
-    use super::environment_block;
+    use super::{command_line, environment_block};
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[test]
+    fn the_path_of_the_program_reaches_the_command_line_without_loss() {
+        let mut path: Vec<u16> = r"C:\a b\".encode_utf16().collect();
+        path.push(0xD800);
+        let line = command_line(&OsString::from_wide(&path), &["x y".into()]).unwrap();
+        let mut expected: Vec<u16> = vec![u16::from(b'"')];
+        expected.extend(&path);
+        expected.extend("\" \"x y\"\0".encode_utf16());
+        assert_eq!(line, expected);
+    }
 
     #[test]
     fn the_variable_of_the_starter_replaces_the_inherited_one_and_the_rest_stays() {
