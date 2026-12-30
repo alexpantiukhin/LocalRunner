@@ -30,6 +30,7 @@ struct FakeHub {
     hiding_cards: Mutex<BTreeSet<String>>,
     asked: Mutex<Vec<(String, ReadRequest)>>,
     runs: Mutex<BTreeMap<String, u64>>,
+    recorded_under: Mutex<Option<String>>,
     orders: Mutex<Vec<HubOrder>>,
     projects: Mutex<Vec<SeenProject>>,
     open: watch::Sender<usize>,
@@ -46,6 +47,7 @@ impl FakeHub {
             hiding_cards: Mutex::default(),
             asked: Mutex::default(),
             runs: Mutex::default(),
+            recorded_under: Mutex::default(),
             orders: Mutex::default(),
             projects: Mutex::default(),
             open: watch::channel(0).0,
@@ -143,6 +145,20 @@ impl FakeHub {
                 *total = Some(jobs.len() as u64);
                 *selected = true;
             }
+        }
+        if let (
+            Some(recorded),
+            ReadRequest::HistoryDetails(filter),
+            ReadReply::Details { jobs, total, .. },
+        ) = (
+            self.recorded_under.lock().unwrap().clone(),
+            &read.request,
+            &mut reply,
+        ) {
+            jobs.iter_mut()
+                .for_each(|d| d.summary.project = Some(recorded.clone()));
+            jobs.retain(|_| filter.project.as_ref() == Some(&recorded));
+            *total = Some(jobs.len() as u64);
         }
         CliReply::Read {
             broker: name,
@@ -1130,11 +1146,13 @@ async fn the_runs_of_a_profile_take_a_late_broker_and_ask_for_nothing_else() {
 async fn the_runs_of_a_project_without_origin_are_asked_by_the_name_of_its_folder() {
     let dir = TempDir::new("slow-broker-profile-folder");
     let hub = FakeHub::new(&["home"]);
+    *hub.recorded_under.lock().unwrap() = Some("tool".into());
     let source = source(&hub, &dir);
     let folder = dir.path().join("tool").display().to_string();
-    for project in ["acme/app", folder.as_str()] {
-        runs_of(&source, project).await;
-    }
+    let other = runs_of(&source, "acme/app").await;
+    assert!(ids(&other, true).is_empty());
+    let found = runs_of(&source, &folder).await;
+    assert_eq!(ids(&found, true), fresh(&["done-home"]));
     let asked = hub.asked.lock().unwrap();
     let names: Vec<_> = asked
         .iter()
