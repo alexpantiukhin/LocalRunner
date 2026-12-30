@@ -286,6 +286,12 @@ pub enum CliRequest {
     },
     /// The projects this hub remembers; answered with [`CliReply::Projects`].
     Projects,
+    /// Forgets a project with every folder it was seen in; answered with
+    /// [`CliReply::Forgotten`]. A hub of 0.41.0 and older skips it without an answer.
+    ForgetProject {
+        /// The key of the project.
+        project: String,
+    },
     /// List the known brokers.
     Brokers,
     /// `jobs --mine`: the caller's jobs this hub knows (same OS user and label `--as`).
@@ -321,6 +327,8 @@ pub enum CliRequest {
 pub enum CliReply {
     /// The project was remembered.
     Seen,
+    /// The project was forgotten, or was not known.
+    Forgotten,
     /// The remembered projects, the newest first.
     Projects {
         /// The projects.
@@ -655,6 +663,7 @@ message!(
         "cancel",
         "read",
         "see_project",
+        "forget_project",
         "projects",
         "brokers",
         "jobs",
@@ -684,6 +693,7 @@ message!(
         "reloaded",
         "watching",
         "seen",
+        "forgotten",
         "projects",
         "event",
         "error"

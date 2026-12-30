@@ -666,6 +666,18 @@ fn unset(
     Ok(0)
 }
 
+/// `profile forget`.
+async fn forget(layout: &Layout, project: &str, yes: bool) -> Result<i32, String> {
+    let mut stdio = super::confirm::Stdio::new();
+    let names = [project.to_string(), target(Some(project)).0];
+    let client = super::jobs::hub(layout).await?;
+    let done =
+        crate::project_forget::forget_asked(layout, &client, &names, yes, &mut stdio.console())
+            .await;
+    client.close().await;
+    done
+}
+
 /// `profile show <name>`: the arguments the profile takes.
 pub fn show(profile: &str, file: Option<&Path>, json: bool) -> Result<i32, String> {
     let default = Path::new(".localrunner").join("profiles.toml");
@@ -740,15 +752,19 @@ async fn remember(layout: &Layout, project: Option<&str>) {
 
 /// `profile check ...`: dispatches the action.
 pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> {
-    let project = match &action {
+    let seen = match &action {
+        ProfileAction::Forget { .. } => None,
         ProfileAction::Show { project, .. }
         | ProfileAction::Check { project, .. }
         | ProfileAction::List { project, .. }
         | ProfileAction::Set { project, .. }
-        | ProfileAction::Unset { project, .. } => project.clone(),
+        | ProfileAction::Unset { project, .. } => Some(project.clone()),
     };
-    remember(layout, project.as_deref()).await;
+    if let Some(project) = seen {
+        remember(layout, project.as_deref()).await;
+    }
     match action {
+        ProfileAction::Forget { project, yes } => forget(layout, &project, yes).await,
         ProfileAction::Show {
             profile,
             file,

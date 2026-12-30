@@ -439,6 +439,13 @@ impl DataSource for HubSource {
         crate::profiles_page::edit(&self.layout, &edit)
     }
 
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let done = crate::project_forget::forget(&self.layout, &client, project).await;
+        client.close().await;
+        done.map(|_| ()).map_err(DataError::Refused)
+    }
+
     async fn cancel(&self, job: &JobId, request: CancelRequest) -> Result<(), DataError> {
         let cwd = std::env::current_dir().map_err(unavailable)?;
         let actor =

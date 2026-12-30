@@ -209,6 +209,14 @@ pub trait DataSource: Send + Sync {
         ))
     }
 
+    /// Removes a project from the list of the profiles tab, with the values the hub sets for it.
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        let _ = project;
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
     /// Cancels a job of this hub's key.
     async fn cancel(&self, job: &JobId, request: CancelRequest) -> Result<(), DataError>;
 }

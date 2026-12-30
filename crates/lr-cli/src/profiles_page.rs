@@ -38,6 +38,7 @@ struct Page {
     project: Option<String>,
     root: Option<String>,
     caption: Option<String>,
+    forget: Option<String>,
     file: Option<String>,
     rows: Vec<Row>,
     orphans: Vec<String>,
@@ -304,6 +305,12 @@ pub async fn page(
                 None
             }
         };
+        out.forget = Some(match layer_store::project_values(&dir, &project) {
+            Ok(held) => crate::project_forget::question(&project, &held),
+            Err(e) => {
+                format!("Project {project} cannot be removed while a file of hub values cannot be read: {e}")
+            }
+        });
         out.file = layer.as_ref().map(|(file, _)| file.clone());
         let layer = layer.map(|(_, layer)| layer);
         let parsed = out.root.as_ref().and_then(|root| {
@@ -349,7 +356,8 @@ pub async fn page(
                     .map_or_else(Vec::new, layer_rows)
                     .into_iter()
                     .map(|mut profile| {
-                        profile.fits = Some(unknown("the profiles file of the project is not there"));
+                        profile.fits =
+                            Some(unknown("the profiles file of the project is not there"));
                         Row {
                             profile,
                             steps: Vec::new(),

@@ -278,6 +278,36 @@ pub async fn a_project_seen_again_moves_to_the_front(store: &dyn HubStore) {
     );
 }
 
+/// Forgetting a project drops every folder of it and no other project; it may be seen again.
+pub async fn a_forgotten_project_is_gone_with_every_folder_until_seen_again(store: &dyn HubStore) {
+    let seen = |project: &str, root: &str, secs| SeenProject {
+        project: project.into(),
+        root: root.into(),
+        seen_at: at(secs),
+    };
+    for s in [
+        seen("o/a", "/a", 1),
+        seen("o/a", "/a-wt", 2),
+        seen("o/b", "/b", 3),
+    ] {
+        store.see_project(s).await.unwrap();
+    }
+    store.forget_project("o/a").await.unwrap();
+    store.forget_project("o/unknown").await.unwrap();
+    assert_eq!(store.projects().await.unwrap(), [seen("o/b", "/b", 3)]);
+    store.see_project(seen("o/a", "/a", 4)).await.unwrap();
+    assert_eq!(
+        store.projects().await.unwrap(),
+        [seen("o/a", "/a", 4), seen("o/b", "/b", 3)]
+    );
+    if cfg!(windows) {
+        let folder = "D:\\Work\\Tool";
+        store.see_project(seen(folder, folder, 5)).await.unwrap();
+        store.forget_project("d:/work/tool/").await.unwrap();
+        assert_eq!(store.projects().await.unwrap().len(), 2);
+    }
+}
+
 /// The backlog counts unacknowledged entries and the oldest of them (spec 12.2).
 pub async fn outbox_backlog_counts_pending_and_oldest(store: &dyn HubStore) {
     assert_eq!(

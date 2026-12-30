@@ -217,6 +217,7 @@ where
                 "/api/profiles",
                 get(profiles::<D>).post(actions::set_profile::<D>),
             )
+            .route("/api/forget-project", post(actions::forget_project::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
             .layer(middleware::from_fn_with_state(state.clone(), guard::<D>))

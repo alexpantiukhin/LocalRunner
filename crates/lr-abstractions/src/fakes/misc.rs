@@ -315,6 +315,7 @@ struct Feed<S, E, F> {
     profiles: Option<serde_json::Value>,
     projects_asked: Vec<Option<String>>,
     edits: Vec<ProfileEdit>,
+    forgotten: Vec<String>,
 }
 
 /// A data source serving a settable snapshot, published events, logs, runner verdicts of type
@@ -344,6 +345,7 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 profiles: None,
                 projects_asked: Vec::new(),
                 edits: Vec::new(),
+                forgotten: Vec::new(),
             })),
         }
     }
@@ -367,6 +369,11 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     /// The profile edits made so far.
     pub fn edits(&self) -> Vec<ProfileEdit> {
         self.feed.lock().unwrap().edits.clone()
+    }
+
+    /// The projects forgotten so far.
+    pub fn forgotten(&self) -> Vec<String> {
+        self.feed.lock().unwrap().forgotten.clone()
     }
 
     /// Sets the way that `moves` answers for every job.
@@ -487,6 +494,12 @@ where
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
         self.check()?;
         self.feed.lock().unwrap().edits.push(edit);
+        Ok(())
+    }
+
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        self.check()?;
+        self.feed.lock().unwrap().forgotten.push(project.into());
         Ok(())
     }
 

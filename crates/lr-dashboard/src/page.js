@@ -215,6 +215,7 @@
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
     $("pf-root").textContent = page.loading ? "loading…" : page.caption || "";
+    $("pf-forget").hidden = !page.project || !page.forget;
     var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].filter(Boolean);
     $("pf-note").hidden = !notes.length;
     $("pf-note").textContent = notes.join(" · ");
@@ -311,6 +312,25 @@
     post("/api/profiles", { project: S.pf.page.project, profile: profile, key: key, value: value }).then(function (r) {
       if (r.ok) { S.pf.editing = false; askProfiles(); return null; }
       return r.text().then(function (t) { failed(r.status + " " + t); });
+    }).catch(function (e) { failed(String(e)); });
+  }
+  function askForget() {
+    var page = S.pf.page;
+    if (!page || !page.project || !page.forget) return;
+    S.pf.forget = page.project;
+    $("forget-text").textContent = page.forget;
+    $("forget-error").textContent = "";
+    $("forget-dialog").showModal();
+  }
+  function doForget() {
+    var failed = function (text) { $("forget-error").textContent = text; };
+    post("/api/forget-project", { project: S.pf.forget }).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { failed(r.status + " " + t); });
+      $("forget-dialog").close();
+      S.pf.project = ""; S.pf.page = null; S.pf.error = "";
+      drawProfiles();
+      askProfiles();
+      return null;
     }).catch(function (e) { failed(String(e)); });
   }
   function openProfile(row) {
@@ -1459,7 +1479,7 @@
   var pendingG = false;
   document.addEventListener("keydown", function (e) {
     var typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
-    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else if (!S.full || S.open || S.node || S.cur) closeCard(); else if (!$("help-dialog").open && !$("cancel-dialog").open) setFull(false); return; }
+    if (e.key === "Escape") { if (typing) e.target.blur(); if (menuOpen()) setMenu(false); else if (!S.full || S.open || S.node || S.cur) closeCard(); else if (!$("help-dialog").open && !$("cancel-dialog").open && !(config.live && $("forget-dialog").open)) setFull(false); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (pendingG) {
       pendingG = false;
@@ -1472,7 +1492,12 @@
 
   function openTab(t) { S.tab = t; S.pf.editing = false; setSel(-1); saveState(); render(); askTab(); }
   function askTab() { if (S.tab === "stats") askLoad(); if (S.tab === "profiles") askProfiles(); }
-  if (config.live) $("pf-project").addEventListener("change", function (e) { S.pf.project = e.target.value; dropRows(); askProfiles(); });
+  if (config.live) {
+    $("pf-project").addEventListener("change", function (e) { S.pf.project = e.target.value; dropRows(); askProfiles(); });
+    $("pf-forget").addEventListener("click", askForget);
+    $("forget-no").addEventListener("click", function () { $("forget-dialog").close(); });
+    $("forget-yes").addEventListener("click", doForget);
+  }
   function dropRows() {
     var page = S.pf.page;
     if (!page) return;

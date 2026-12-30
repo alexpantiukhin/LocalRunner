@@ -104,3 +104,29 @@ where
         Err(e) => data_error(&e),
     }
 }
+
+#[derive(Deserialize)]
+pub(crate) struct ForgetBody {
+    project: String,
+}
+
+/// Removes a project from the list with its hub values: `POST` with the anti-forgery header.
+pub(crate) async fn forget_project<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+    Json(body): Json<ForgetBody>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    if body.project.is_empty() {
+        return (StatusCode::BAD_REQUEST, "no project is named").into_response();
+    }
+    match state.source.forget_project(&body.project).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => data_error(&e),
+    }
+}

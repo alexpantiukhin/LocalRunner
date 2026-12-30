@@ -37,6 +37,7 @@ pub mod os_service;
 pub mod paths;
 pub mod profiles_page;
 pub mod profiles_view;
+pub mod project_forget;
 pub mod purge;
 pub mod release;
 pub mod render;

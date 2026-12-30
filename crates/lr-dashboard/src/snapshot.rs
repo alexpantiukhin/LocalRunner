@@ -8,9 +8,15 @@ const LOGO: &str = include_str!("logo.svg");
 const PROFILES_BUTTON: &str =
     "  <button type=\"button\" role=\"tab\" data-tab=\"profiles\">Profiles</button>\n";
 const PROFILES_TAB: &str = r#"  <section id="tab-profiles" class="tab" hidden>
-    <div class="bar"><label>Project <select id="pf-project"></select></label><span id="pf-root" class="caption"></span></div>
+    <div class="bar"><label>Project <select id="pf-project"></select></label><button type="button" id="pf-forget" hidden>Remove project</button><span id="pf-root" class="caption"></span></div>
     <p id="pf-note" class="note" role="status" hidden></p>
     <div class="scroll"><table id="pf-table"><thead><tr id="pf-head"></tr></thead><tbody id="pf-body"></tbody></table></div>
+    <dialog id="forget-dialog">
+      <h2>Remove project</h2>
+      <p id="forget-text"></p>
+      <p id="forget-error" class="error" role="alert"></p>
+      <div class="bar"><span class="grow"></span><button type="button" id="forget-no">Keep</button><button type="button" id="forget-yes" class="danger">Remove project</button></div>
+    </dialog>
   </section>
 "#;
 /// The page stylesheet, served at `/app.css` and inlined into snapshots.

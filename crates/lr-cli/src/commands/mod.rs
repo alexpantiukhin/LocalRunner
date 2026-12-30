@@ -951,6 +951,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
             ProfileAction::List { .. } => "profile list: reading the profiles",
             ProfileAction::Set { .. } => "profile set: writing the hub values",
             ProfileAction::Unset { .. } => "profile unset: writing the hub values",
+            ProfileAction::Forget { .. } => "profile forget: removing the project from the hub",
         },
         Command::Doctor { .. } => "doctor: checking this node",
     })

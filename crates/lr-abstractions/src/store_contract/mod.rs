@@ -151,6 +151,7 @@ macro_rules! hub_store_contract {
             hub::broker_list_upsert_zone_and_remove,
             hub::outbox_backlog_counts_pending_and_oldest,
             hub::a_project_seen_again_moves_to_the_front,
+            hub::a_forgotten_project_is_gone_with_every_folder_until_seen_again,
             seq::hub_seq_gap_is_refused,
         );
         $crate::__store_reopen_cases!($make, $reopen;

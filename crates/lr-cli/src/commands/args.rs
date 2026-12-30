@@ -803,6 +803,17 @@ pub enum ProfileAction {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Remove a project from the list of the hub (the Profiles tab of the dashboard) after a
+    /// confirmation that names it, together with the values the hub sets for it. The files of
+    /// the project are not touched; it is listed again when the hub is next called from it.
+    Forget {
+        /// The project: its name (`owner/repo`) or its folder.
+        #[arg(long)]
+        project: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show what one profile takes: its arguments with whether each is required, its default,
     /// what it accepts (`one_of` or `pattern`) and whether it may repeat. A script reads this
     /// before `submit --arg`; `--json` has the same as a list of objects.

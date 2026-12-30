@@ -74,6 +74,74 @@ fn conflicted(text: &str) -> bool {
         .any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))
 }
 
+/// Locks the folder for a change until the returned file is dropped.
+fn lock(dir: &Path) -> Result<File, String> {
+    let path = dir.join(".lock");
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    Ok(lock)
+}
+
+/// What the hub sets for one project.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectValues {
+    /// The files that name the project.
+    pub files: Vec<String>,
+    /// The values, one entry per profile: `build (mem_mb 4096, cpu 2)`.
+    pub values: Vec<String>,
+}
+
+/// The files and the values of `project`, of every file that names it; a file that cannot be
+/// read is an error, because it may be one of them.
+pub fn project_values(dir: &Path, project: &str) -> Result<ProjectValues, String> {
+    let mut out = ProjectValues::default();
+    for (file, text) in files(dir)? {
+        let layer = parse_layer_file(&file, &text).map_err(|e| e.to_string())?;
+        if !same_project(&layer.project, project) {
+            continue;
+        }
+        out.files.push(file);
+        for (name, values) in &layer.profiles {
+            let set: Vec<String> = pairs(values)
+                .into_iter()
+                .filter_map(|(key, value)| Some(format!("{key} {}", value?)))
+                .collect();
+            if !set.is_empty() {
+                out.values.push(format!("{name} ({})", set.join(", ")));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes every file of `project`, under the lock of the folder; returns what they held.
+pub fn remove_project(dir: &Path, project: &str) -> Result<ProjectValues, String> {
+    if !dir.is_dir() {
+        return Ok(ProjectValues::default());
+    }
+    let _lock = lock(dir)?;
+    let held = project_values(dir, project)?;
+    for file in &held.files {
+        std::fs::remove_file(file).map_err(|e| format!("{file}: {e}"))?;
+    }
+    Ok(held)
+}
+
+fn pairs(values: &ResourceLayer) -> [(&'static str, Option<u64>); 4] {
+    [
+        ("timeout_s", values.timeout_s),
+        ("mem_mb", values.mem_mb),
+        ("cpu", values.cpu.map(u64::from)),
+        ("disk_mb", values.disk_mb),
+    ]
+}
+
 /// Rewrites the file of `project` with `edit` applied to its `[profile]` table, under a lock of
 /// the folder; a new file is made only when `create` is set.
 fn change(
@@ -84,14 +152,7 @@ fn change(
 ) -> Result<PathBuf, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     std::fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
-    let lock_path = dir.join(".lock");
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| failed(&lock_path, e))?;
-    lock.lock().map_err(|e| failed(&lock_path, e))?;
+    let _lock = lock(dir)?;
     let found = files(dir)?;
     if let Some((path, _)) = found.iter().find(|(_, text)| conflicted(text)) {
         return Err(format!("{path}: has a merge conflict; resolve it first"));
@@ -157,13 +218,7 @@ pub fn set_values(
         let Some(table) = profiles.get_mut(profile).and_then(Item::as_table_like_mut) else {
             return;
         };
-        let given = [
-            ("timeout_s", values.timeout_s),
-            ("mem_mb", values.mem_mb),
-            ("cpu", values.cpu.map(u64::from)),
-            ("disk_mb", values.disk_mb),
-        ];
-        for (key, value) in given {
+        for (key, value) in pairs(values) {
             if let Some(value) = value {
                 put(table, key, value);
             }
