@@ -21,7 +21,8 @@ const FITS_WITHIN: Duration = Duration::from_secs(5);
 #[derive(Serialize)]
 struct Project {
     project: String,
-    root: Option<String>,
+    #[serde(skip)]
+    folders: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -36,6 +37,7 @@ struct Page {
     projects: Vec<Project>,
     project: Option<String>,
     root: Option<String>,
+    caption: Option<String>,
     file: Option<String>,
     rows: Vec<Row>,
     orphans: Vec<String>,
@@ -47,7 +49,7 @@ fn has_profiles(root: &Path) -> bool {
 }
 
 /// The projects in the order shown: the seen ones, the newest first, then the ones only a layer
-/// file names. The folder is the newest one that still has profiles.
+/// file names; each with the folders it was seen in, the newest first.
 fn projects(seen: Vec<SeenProject>, layered: Vec<String>) -> Vec<Project> {
     let named = seen
         .into_iter()
@@ -58,14 +60,88 @@ fn projects(seen: Vec<SeenProject>, layered: Vec<String>) -> Vec<Project> {
         }));
     let mut out: Vec<Project> = Vec::new();
     for (project, folder) in named {
-        let root =
-            (folder.is_absolute() && has_profiles(&folder)).then(|| folder.display().to_string());
         match out.iter_mut().find(|p| same_project(&p.project, &project)) {
-            Some(found) => found.root = found.root.take().or(root),
-            None => out.push(Project { project, root }),
+            Some(found) => found.folders.push(folder),
+            None => out.push(Project {
+                project,
+                folders: vec![folder],
+            }),
         }
     }
     out
+}
+
+/// The folder the profiles of a project are read from.
+struct Source {
+    folder: PathBuf,
+    /// Whether it is the main folder of a repository.
+    main: bool,
+    /// Whether it has a profiles file.
+    profiles: bool,
+}
+
+impl Source {
+    /// The main folder of the newest of `folders` that still has profiles, else of the newest
+    /// that is still there. A folder outside git stands for itself.
+    fn of(folders: &[PathBuf]) -> Option<Source> {
+        let mut bare = None;
+        for seen in folders.iter().filter(|f| f.is_absolute() && f.is_dir()) {
+            let (folder, main) =
+                crate::facts::main_folder(seen).unwrap_or_else(|| (seen.clone(), false));
+            let profiles = has_profiles(&folder);
+            let source = Source {
+                folder,
+                main,
+                profiles,
+            };
+            if profiles {
+                return Some(source);
+            }
+            bare = bare.or(Some(source));
+        }
+        bare
+    }
+
+    fn caption(source: Option<&Source>) -> String {
+        let Some(s) = source else {
+            return "The folder of the project is not there: values of the hub only".to_string();
+        };
+        let folder = s.folder.display();
+        let place = match s.main {
+            true => format!("the main folder: {folder} (worktrees are not shown)"),
+            false => format!("the folder: {folder}"),
+        };
+        match s.profiles {
+            true => format!("Profiles are read from {place}"),
+            false => {
+                format!("No .localrunner/profiles.toml in {place}; values of the hub only")
+            }
+        }
+    }
+}
+
+/// The project to show, by its place in `list`, and where its profiles are: the `wanted` one,
+/// else the first that has profiles, else the first.
+fn chosen(
+    list: &[Project],
+    wanted: Option<&str>,
+) -> Result<Option<(usize, Option<Source>)>, DataError> {
+    if let Some(wanted) = wanted {
+        let at = list
+            .iter()
+            .position(|p| same_project(&p.project, wanted))
+            .ok_or(DataError::NotFound)?;
+        return Ok(Some((at, Source::of(&list[at].folders))));
+    }
+    let mut first = None;
+    for (at, project) in list.iter().enumerate() {
+        let source = Source::of(&project.folders);
+        if source.as_ref().is_some_and(|s| s.profiles) {
+            return Ok(Some((at, source)));
+        }
+        first = first.or(Some((at, source)));
+    }
+    Ok(first)
 }
 
 /// The steps of a profile, one line each: the common ones, then the ones of zones and variants.
@@ -184,7 +260,8 @@ pub async fn judge(
     }
 }
 
-/// The page of `wanted`, or of the first project with a folder when none is asked for.
+/// The page of `wanted`, or of the first project with profiles when none is asked for. The
+/// profiles are those of the main folder of the repository, never of a worktree.
 pub async fn page(
     layout: &Layout,
     client: &IpcClient,
@@ -203,27 +280,22 @@ pub async fn page(
     let dir = layer_store::profiles_dir(layout).map_err(unavailable)?;
     let files = layer_store::files(&dir).map_err(unavailable)?;
     let (layered, mut errors) = layered_projects(&files);
-    let mut out = Page {
-        projects: projects(seen, layered),
-        ..Page::default()
-    };
-    let chosen = match &wanted {
-        Some(w) => Some(
-            out.projects
-                .iter()
-                .find(|p| same_project(&p.project, w))
-                .ok_or(DataError::NotFound)?,
-        ),
-        None => out
-            .projects
-            .iter()
-            .find(|p| p.root.is_some())
-            .or(out.projects.first()),
-    };
-    if let Some(chosen) = chosen {
-        out.project = Some(chosen.project.clone());
-        out.root = chosen.root.clone();
+    let listed = projects(seen, layered);
+    let (listed, picked) = tokio::task::spawn_blocking(move || {
+        let picked = chosen(&listed, wanted.as_deref());
+        (listed, picked)
+    })
+    .await
+    .map_err(|e| unavailable(e.to_string()))?;
+    let mut out = Page::default();
+    if let Some((at, source)) = picked? {
+        out.project = Some(listed[at].project.clone());
+        out.caption = Some(Source::caption(source.as_ref()));
+        out.root = source
+            .filter(|s| s.profiles)
+            .map(|s| s.folder.display().to_string());
     }
+    out.projects = listed;
     if let Some(project) = out.project.clone() {
         let layer = match layer_store::layer_of(&dir, &project) {
             Ok(layer) => layer,
@@ -277,7 +349,7 @@ pub async fn page(
                     .map_or_else(Vec::new, layer_rows)
                     .into_iter()
                     .map(|mut profile| {
-                        profile.fits = Some(unknown("the folder of the project is not there"));
+                        profile.fits = Some(unknown("the profiles file of the project is not there"));
                         Row {
                             profile,
                             steps: Vec::new(),

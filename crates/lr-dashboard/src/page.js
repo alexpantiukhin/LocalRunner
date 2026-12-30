@@ -214,7 +214,7 @@
     var select = $("pf-project");
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
-    $("pf-root").textContent = page.loading ? "loading…" : page.root || (page.project ? "the folder is not there: values of the hub only" : "");
+    $("pf-root").textContent = page.loading ? "loading…" : page.caption || "";
     var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].filter(Boolean);
     $("pf-note").hidden = !notes.length;
     $("pf-note").textContent = notes.join(" · ");

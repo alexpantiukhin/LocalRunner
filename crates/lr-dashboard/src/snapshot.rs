@@ -8,7 +8,7 @@ const LOGO: &str = include_str!("logo.svg");
 const PROFILES_BUTTON: &str =
     "  <button type=\"button\" role=\"tab\" data-tab=\"profiles\">Profiles</button>\n";
 const PROFILES_TAB: &str = r#"  <section id="tab-profiles" class="tab" hidden>
-    <div class="bar"><label>Project <select id="pf-project"></select></label><span id="pf-root" class="await"></span></div>
+    <div class="bar"><label>Project <select id="pf-project"></select></label><span id="pf-root" class="caption"></span></div>
     <p id="pf-note" class="note" role="status" hidden></p>
     <div class="scroll"><table id="pf-table"><thead><tr id="pf-head"></tr></thead><tbody id="pf-body"></tbody></table></div>
   </section>

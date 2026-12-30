@@ -65,6 +65,7 @@ tr.slot:not(.stale) td[data-col="job"] { font-style: italic; }
 .card dt.section-head { color: var(--fg); font-weight: 600; }
 .card dd { margin: 0; overflow-wrap: anywhere; }
 .card dd.lines { white-space: pre-line; }
+.caption { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 #pf-table input { width: 8em; }
 #pf-table tbody tr { cursor: default; }
 #pf-table .val { background: none; border: 1px dashed var(--muted); border-radius: 4px; padding: 0 6px; cursor: text; }
