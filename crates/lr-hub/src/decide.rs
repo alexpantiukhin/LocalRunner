@@ -107,6 +107,16 @@ impl Engine {
                     DryRunVerdict::Accepted { broker }
                 }
                 Decision::Wait(reason) => DryRunVerdict::Waits { reason },
+                Decision::Reject(
+                    ReasonCode::Rejected(RejectReason::BrokersUnreachable),
+                    detail,
+                ) => {
+                    DryRunVerdict::Waits {
+                        reason: format!(
+                            "{detail}; no broker that answered has a fit, so `submit` queues the order and refuses it after its attempts if the others stay silent"
+                        ),
+                    }
+                }
                 Decision::Reject(code, detail) => DryRunVerdict::Refused { code, detail },
             };
             let _ = reply
@@ -166,6 +176,7 @@ impl Engine {
                 name: n.clone(),
                 zone: broker_zone(n, l.zone),
                 out: l.out.clone(),
+                variant_programs: l.variant_programs,
             })
             .collect();
         Choice {

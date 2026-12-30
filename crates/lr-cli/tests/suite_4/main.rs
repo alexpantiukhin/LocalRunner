@@ -1,3 +1,4 @@
+mod command_paths;
 #[path = "../common/mod.rs"]
 mod common;
 mod dashboard_parallel;

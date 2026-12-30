@@ -8,10 +8,54 @@ const LOGO: &str = include_str!("logo.svg");
 const PROFILES_BUTTON: &str =
     "  <button type=\"button\" role=\"tab\" data-tab=\"profiles\">Profiles</button>\n";
 const PROFILES_TAB: &str = r#"  <section id="tab-profiles" class="tab" hidden>
-    <div class="bar"><label>Project <select id="pf-project"></select></label><span id="pf-root" class="await"></span></div>
+    <div class="bar"><label>Project <select id="pf-project"></select></label><button type="button" id="pf-forget" hidden>Remove project</button><span id="pf-root" class="caption"></span></div>
     <p id="pf-note" class="note" role="status" hidden></p>
     <div class="scroll"><table id="pf-table"><thead><tr id="pf-head"></tr></thead><tbody id="pf-body"></tbody></table></div>
+    <p id="pf-empty" class="note" role="status" hidden></p>
+    <dialog id="forget-dialog">
+      <h2>Remove project</h2>
+      <p id="forget-text"></p>
+      <p id="forget-error" class="error" role="alert"></p>
+      <div class="bar"><span class="grow"></span><button type="button" id="forget-no">Keep</button><button type="button" id="forget-yes" class="danger">Remove project</button></div>
+    </dialog>
   </section>
+"#;
+const PROFILES_FILTERS: &str = r#"<section class="filters menu-item" id="pf-filters" aria-label="Filters of the profiles" hidden>
+  <input id="pf-f-name" type="search" placeholder="profile ( / )" aria-label="Profile">
+  <input id="pf-f-mem_mb" placeholder="mem_mb" aria-label="mem_mb" title="A number, a range (1024..4096, 1024.., ..4096) or - for no value">
+  <input id="pf-f-cpu" placeholder="cpu" aria-label="cpu" title="A number, a range (2..4, 2.., ..4) or - for no value">
+  <input id="pf-f-timeout_s" placeholder="timeout_s" aria-label="timeout_s" title="A number, a range (60..600, 60.., ..600) or - for no value">
+  <input id="pf-f-disk_mb" placeholder="disk_mb" aria-label="disk_mb" title="A number, a range (1024..4096, 1024.., ..4096) or - for no value">
+  <select id="pf-f-zones" aria-label="Zone"><option value="">any zone</option><option>local</option><option>shared</option><option>lan</option><option>remote</option></select>
+  <input id="pf-f-tags" placeholder="tag" aria-label="Tag">
+  <button type="button" id="pf-reset" disabled>Reset filters</button>
+</section>
+"#;
+const PROFILE_CARD: &str = r#"<aside id="profile-card" class="card wide" hidden aria-label="Profile card">
+  <div class="bar"><button type="button" id="profile-card-back" class="back" hidden></button></div>
+  <div class="bar"><h2 id="profile-card-title"></h2><span class="grow"></span><button type="button" id="profile-card-close" aria-label="Close">×</button></div>
+  <nav class="tabs" role="tablist" aria-label="Profile card">
+    <button type="button" role="tab" id="profile-tab-details">Details</button>
+    <button type="button" role="tab" id="profile-tab-commands">Commands</button>
+    <button type="button" role="tab" id="profile-tab-runners">Runners</button>
+    <button type="button" role="tab" id="profile-tab-history">History</button>
+  </nav>
+  <section id="profile-details"><dl id="profile-fields"></dl></section>
+  <section id="profile-commands" hidden></section>
+  <section id="profile-runners" hidden></section>
+  <section id="profile-history" hidden>
+    <div class="bar">
+      <button type="button" id="pr-prev">Previous</button>
+      <button type="button" id="pr-next">Next</button>
+      <label>Runs per page <select id="pr-size"><option selected>20</option><option>50</option><option>100</option></select></label>
+      <span id="pr-text" role="status"></span>
+      <span id="pr-wait" class="await" role="status"></span>
+    </div>
+    <p id="pr-note" class="bar hint"></p>
+    <p id="pr-empty" class="note" hidden></p>
+    <div id="pr-table" class="scroll"><table><thead><tr id="pr-head"></tr></thead><tbody id="pr-body"></tbody></table></div>
+  </section>
+</aside>
 "#;
 /// The page stylesheet, served at `/app.css` and inlined into snapshots.
 pub(crate) const STYLE: &str = include_str!("page.css");
@@ -216,15 +260,17 @@ pub(crate) fn render(snapshot: &DashboardSnapshot, mode: Mode<'_>) -> String {
         serde_json::to_value(snapshot)
     }
     .unwrap_or(Value::Null);
-    let (profiles_button, profiles_tab) = match mode {
-        Mode::Live { .. } => (PROFILES_BUTTON, PROFILES_TAB),
-        Mode::Snapshot { .. } => ("", ""),
+    let live_only = |part: &str| match mode {
+        Mode::Live { .. } => part.to_string(),
+        Mode::Snapshot { .. } => String::new(),
     };
     fill(
         PAGE,
         &[
-            ("PROFILES_BUTTON", profiles_button.to_string()),
-            ("PROFILES_TAB", profiles_tab.to_string()),
+            ("PROFILES_BUTTON", live_only(PROFILES_BUTTON)),
+            ("PROFILES_TAB", live_only(PROFILES_TAB)),
+            ("PROFILES_FILTERS", live_only(PROFILES_FILTERS)),
+            ("PROFILE_CARD", live_only(PROFILE_CARD)),
             ("CSP", csp),
             ("CSRF", escape_html(&csrf)),
             ("ICON", icon_link()),

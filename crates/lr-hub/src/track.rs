@@ -228,6 +228,8 @@ pub(crate) struct Link {
     pub(crate) version: Option<String>,
     /// Whether the broker said that it runs the orders of one directory one at a time.
     pub(crate) exclusive_dir: bool,
+    /// Whether the broker said that it knows the programs of a profile variant.
+    pub(crate) variant_programs: bool,
 }
 
 impl Link {

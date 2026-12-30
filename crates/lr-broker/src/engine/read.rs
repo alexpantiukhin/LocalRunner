@@ -2,18 +2,18 @@ use super::conn::ConnId;
 use super::wire::log_read_pieces;
 use super::{Client, Engine};
 use crate::api::{
-    access, detail_of, mask_detail, mask_summary, peaks_text, record_summary, source_kind,
-    stats_view, summary_of_job, Access, Viewer,
+    access, detail_of, mask_detail, mask_summary, others_of, peaks_text, record_summary,
+    source_kind, stats_view, summary_of_job, Access, Viewer,
 };
 use crate::policy::OthersOrders;
 use crate::MAX_SUBSCRIPTIONS;
-use lr_abstractions::{Frame, JobFilter, JobKey, JobRecord, JobRow, StatsQuery};
+use lr_abstractions::{Frame, JobFilter, JobKey, JobRecord, JobRow, StatsQuery, StoreError};
 use lr_core::{JobId, JobState};
 use lr_proto::{
     BlockingJob, BrokerToHub, DrainReason, JobNeeds, JobSummary, LogChunk, PoolLoad, QueueItem,
     ReadAnswer, ReadCall, ReadReply, ReadRequest, ReasonCode, RejectReason, Requested,
-    RunnerLiveness, RunningView, StatsFilter, StatusFilter, StatusView, WaitDetail, WaitParts,
-    WireSource,
+    RunnerLiveness, RunningView, StatsFilter, StatsView, StatusFilter, StatusView, WaitDetail,
+    WaitParts, WireSource,
 };
 
 const CAPACITY_WAITS: [&str; 5] = ["runner_busy", "memory", "cpu", "tag", "directory"];
@@ -120,6 +120,16 @@ impl Engine {
         )
     }
 
+    /// Whether the runs of other clients may be read; `by_fields` when they are selected by a
+    /// project, label, profile or source.
+    pub(super) fn others_readable(&self, by_fields: bool) -> bool {
+        match self.policy.file().visibility.others_orders {
+            OthersOrders::Hidden => false,
+            OthersOrders::Summary => !by_fields,
+            OthersOrders::Full => true,
+        }
+    }
+
     /// `filter` narrowed to the runs whose filtered fields `viewer` may see: a hidden run, and one
     /// whose project, label, profile or source is hidden when the filter names it, does not match.
     pub(super) fn readable(&self, viewer: &Viewer, filter: JobFilter) -> JobFilter {
@@ -127,11 +137,7 @@ impl Engine {
             || filter.label.is_some()
             || filter.profile.is_some()
             || filter.source.is_some();
-        let own_only = match self.policy.file().visibility.others_orders {
-            OthersOrders::Hidden => true,
-            OthersOrders::Summary => by_fields,
-            OthersOrders::Full => false,
-        };
+        let own_only = !self.others_readable(by_fields);
         JobFilter {
             readable: (own_only && !viewer.owner).then(|| viewer.key.clone()),
             ..filter
@@ -715,6 +721,7 @@ impl Engine {
     }
 
     async fn stats(&self, viewer: &Viewer, f: StatsFilter) -> ReadReply {
+        let by_fields = f.project.is_some() || f.profile.is_some();
         let query = StatsQuery {
             client: if viewer.owner {
                 f.client
@@ -725,12 +732,33 @@ impl Engine {
             profile: f.profile,
             since: f.since,
         };
-        match self.store.stats(&query).await {
-            Ok(s) => ReadReply::Stats(stats_view(&s)),
+        match self.stats_of(viewer, query, by_fields).await {
+            Ok(view) => ReadReply::Stats(view),
             Err(e) => ReadReply::Failed {
                 message: e.to_string(),
             },
         }
+    }
+
+    async fn stats_of(
+        &self,
+        viewer: &Viewer,
+        query: StatsQuery,
+        by_fields: bool,
+    ) -> Result<StatsView, StoreError> {
+        let mut view = stats_view(&self.store.stats(&query).await?);
+        view.own_only = Some(!viewer.owner);
+        if !viewer.owner && self.others_readable(by_fields) {
+            let pool = self
+                .store
+                .stats(&StatsQuery {
+                    client: None,
+                    ..query
+                })
+                .await?;
+            view.others = Some(others_of(&pool, &viewer.key));
+        }
+        Ok(view)
     }
 }
 

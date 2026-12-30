@@ -260,6 +260,31 @@ fn the_exclusive_directory_is_optional_on_the_wire() {
 }
 
 #[test]
+fn the_programs_of_the_variants_are_optional_on_the_wire() {
+    let mut needs = requirements();
+    let old = serde_json::to_value(&needs).unwrap();
+    assert!(!keys(&old).contains(&"variant_programs".to_string()));
+    needs.variant_programs = vec![lr_core::VariantPrograms {
+        when: lr_core::VariantWhen::default(),
+        programs: Some(vec![lr_core::Program {
+            name: "tool@0.6".into(),
+            check: None,
+        }]),
+    }];
+    let new = serde_json::to_value(&needs).unwrap();
+    let read: lr_core::Requirements = serde_json::from_value(new).unwrap();
+    assert_eq!(read, needs);
+
+    let mut hello = welcome();
+    let old = serde_json::to_value(&hello).unwrap();
+    assert!(!keys(&old).contains(&"variant_programs".to_string()));
+    assert_eq!(serde_json::from_value::<Welcome>(old).unwrap(), hello);
+    hello.variant_programs = true;
+    let new = serde_json::to_value(&hello).unwrap();
+    assert_eq!(serde_json::from_value::<Welcome>(new).unwrap(), hello);
+}
+
+#[test]
 fn the_hub_values_are_optional_on_the_wire() {
     let mut needs = requirements();
     let old = serde_json::to_value(&needs).unwrap();

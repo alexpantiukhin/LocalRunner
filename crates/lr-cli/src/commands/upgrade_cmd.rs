@@ -9,12 +9,13 @@ use super::confirm::{proceed, Console, Stdio, Strength};
 use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Waited};
 use super::down_cmd::{RESTART_SERVICES, UPDATE_SERVICE};
 use super::rights::Need;
+use super::rights_helper::{CopiesStep, Helper, Phase, Steps};
 use super::setup::{binary_name, default_bin_dir, upgrade_plan};
 use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
 };
-use super::upgrade_copies::{need, Binaries, Finished, Found};
+use super::upgrade_copies::{need, Binaries, Finished, Found, Machine, OsMachine};
 use super::upgrade_hooks::Registrations;
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
@@ -29,12 +30,13 @@ use super::upgrade_settings::{
 };
 use crate::config_edit::{needs_rights, Change};
 use crate::init::NodeRole;
-use crate::os_service::{apply_all, Action, DryRun, OsSystem, System};
+use crate::os_service::{apply_all, runner_service, Action, DryRun, OsSystem, System};
 use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
 use crate::unmanaged_hooks::HookFlags;
 use crate::upgrade_lock::{write, UpgradeLock};
 use lr_proto::DrainReason;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -366,7 +368,7 @@ pub fn broker_service_plan(yes: bool, no_elevate: bool) -> Vec<String> {
     }
     let mut out = vec![
         "broker service: updated while the roles are stopped".to_string(),
-        "  needs administrator rights (UAC or sudo)".into(),
+        "  needs administrator rights (UAC or sudo), asked for before anything is stopped".into(),
     ];
     if !yes {
         out.push("  you are asked before it".into());
@@ -417,6 +419,11 @@ pub fn exit_with_service(upgraded: i32, updated: i32, service_old: bool) -> i32 
     updated
 }
 
+/// Whether `upgrade` refuses the shell it runs in.
+pub fn refuses_elevated(elevated: bool, allow_elevated: bool, dry_run: bool) -> bool {
+    elevated && !allow_elevated && !dry_run
+}
+
 /// `upgrade` as the command line runs it: refused as root or administrator unless
 /// `allow_elevated`.
 pub async fn upgrade(
@@ -436,7 +443,8 @@ pub async fn upgrade(
         wait_timeout,
         ..
     } = args.clone();
-    if crate::host::is_elevated() && !allow_elevated {
+    let elevated = crate::host::is_elevated();
+    if refuses_elevated(elevated, allow_elevated, dry_run) {
         return Err("upgrade refuses to run as root or administrator; add --allow-elevated".into());
     }
     let dir = match dir {
@@ -471,13 +479,7 @@ pub async fn upgrade(
     let old = installed_version(&installed);
     drop(looking);
     let looking = step("looking which roles run");
-    let running = running_roles(layout).await;
-    drop(looking);
-    let looking = step("reading the running jobs");
-    let jobs = activity(layout).await;
-    drop(looking);
-    let looking = step("reading the runners of the pool");
-    let others = pool(layout).await;
+    let mut running = running_roles(layout).await;
     drop(looking);
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
@@ -485,7 +487,17 @@ pub async fn upgrade(
         principal,
         no_elevate,
         elevated_child,
+        services: true,
     };
+    let looking = step("asking the runners that run as OS services");
+    let unasked = ask_services(layout, &mut running, &roles).await;
+    drop(looking);
+    let looking = step("reading the running jobs");
+    let jobs = activity(layout).await;
+    drop(looking);
+    let looking = step("reading the runners of the pool");
+    let others = pool(layout).await;
+    drop(looking);
     let start = unit_starter(installed.clone());
     let system: &dyn System = if dry_run { &DryRun } else { &OsSystem };
     let mut stdio = Stdio::new();
@@ -502,11 +514,13 @@ pub async fn upgrade(
         ))
         .ok_or("this binary has no version")?,
         running: &running,
+        unasked: &unasked,
         activity: &jobs,
         pool: &others,
         yes,
         cancel,
         dry_run,
+        elevated: elevated && !allow_elevated,
         wait_timeout,
         no_elevate,
     };
@@ -514,6 +528,77 @@ pub async fn upgrade(
         let _ = tokio::signal::ctrl_c().await;
     })
     .await
+}
+
+const NO_STATE: &str = "the service manager does not say whether it runs";
+
+/// Asks the runners of `layout` that run as OS services. Each that answers with its status is in
+/// `running` afterwards, since `upgrade` stops and starts it like any other; the others are not,
+/// and are returned with the reason why they could not be asked, also one whose state the service
+/// manager does not tell, as its stop could not be seen, and one of which it cannot be told whether
+/// it is a service at all. A stopped service is not asked.
+pub async fn ask_services(
+    layout: &Layout,
+    running: &mut RunningRoles,
+    roles: &dyn Roles,
+) -> BTreeMap<String, String> {
+    let mut unasked = BTreeMap::new();
+    for name in layout.runner_names() {
+        match roles.runner_service(&name).await {
+            None | Some(Some(false)) => continue,
+            Some(None) => {
+                running.runners.remove(&name);
+                let why = match roles.runner_service_doubt(&name).await {
+                    Some(why) => {
+                        format!("it cannot be determined whether it is an OS service ({why})")
+                    }
+                    None => NO_STATE.into(),
+                };
+                unasked.insert(name, why);
+                continue;
+            }
+            Some(Some(true)) => {}
+        }
+        match roles.runner_channel(&name).await {
+            Ok(()) => {
+                running.runners.insert(name);
+            }
+            Err(why) => {
+                running.runners.remove(&name);
+                unasked.insert(name, why);
+            }
+        }
+    }
+    unasked
+}
+
+fn without<'a>(running: &RunningRoles, kept: impl Iterator<Item = &'a String>) -> RunningRoles {
+    let mut out = running.clone();
+    for name in kept {
+        out.runners.remove(name);
+    }
+    out
+}
+
+/// Whether a runner that was told to stop is still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Present {
+    Answers,
+    /// Its channel is lost, but its OS service has not stopped, so its job may still run.
+    Silent,
+    Gone,
+}
+
+/// Looks for runner `name`. One of the OS `services` is gone only when the service manager says
+/// that it has stopped: a lost control channel alone does not tell that its job has ended.
+async fn still_there(roles: &dyn Roles, name: &String, services: &[String]) -> Present {
+    if roles.runner_answers(name).await {
+        return Present::Answers;
+    }
+    match services.contains(name) && roles.runner_service(name).await != Some(Some(false)) {
+        true => Present::Silent,
+        false => Present::Gone,
+    }
 }
 
 fn protocol() -> String {
@@ -563,8 +648,11 @@ pub struct Job<'a> {
     pub old: Option<&'a Version>,
     /// The version of the new binary.
     pub new: &'a Version,
-    /// The roles that run now.
+    /// The roles that run now, runners that run as OS services included.
     pub running: &'a RunningRoles,
+    /// The runners whose OS service runs and cannot be asked for its job, with the reason:
+    /// they are named and left alone.
+    pub unasked: &'a BTreeMap<String, String>,
     /// The jobs that run and wait now.
     pub activity: &'a Activity,
     /// The runners of other installations in the pool.
@@ -575,6 +663,8 @@ pub struct Job<'a> {
     pub cancel: bool,
     /// Print the plan and change nothing.
     pub dry_run: bool,
+    /// A root or administrator shell without `--allow-elevated`: only a dry run gets this far.
+    pub elevated: bool,
     /// With running jobs: stop waiting after this long; nothing is replaced then.
     pub wait_timeout: Option<Duration>,
     /// `--no-elevate`: a step that needs administrator rights is left to the user.
@@ -582,6 +672,12 @@ pub struct Job<'a> {
 }
 
 impl Job<'_> {
+    fn say_elevation(&self, roles: &dyn Roles) {
+        if self.elevated {
+            roles.say("the real run needs --allow-elevated");
+        }
+    }
+
     /// Stops the roles, replaces the binary through `system` and starts the roles again
     /// through `start`; the exit code is 1 when a role did not come back. The summary is
     /// returned, not printed.
@@ -609,6 +705,7 @@ impl Job<'_> {
                 }
                 let found = self.other_copies(roles, &installed).await;
                 if self.dry_run {
+                    self.say_elevation(roles);
                     return Ok(Ended::current(0, Report::new()));
                 }
                 let update_due = self.service_update_due(roles);
@@ -617,8 +714,16 @@ impl Job<'_> {
                 }
                 let why = found.why_rights(&self.new.text);
                 let low = self.runner_services_below_limit(roles);
+                let mut awake = Vec::new();
+                for name in &low {
+                    if self.running.runners.contains(name)
+                        || roles.runner_service(name).await != Some(Some(false))
+                    {
+                        awake.push(name.clone());
+                    }
+                }
                 let busy = self.activity.blocking(&self.running.runners).busy();
-                let restart = !low.is_empty() && !busy;
+                let restart = !awake.is_empty() && !busy;
                 let steps = elevated_steps(update_due, restart, why.as_deref());
                 let rights = self.rights_agreed(roles, &steps, console);
                 let mut not_updated = None;
@@ -627,7 +732,7 @@ impl Job<'_> {
                     if tell_refusals(roles, &settings) {
                         return Err("the broker service would not start on the new version; fix its configuration first: nothing stopped".into());
                     }
-                    not_updated = update_service(roles, &installed).await;
+                    not_updated = update_service(roles, &installed, None).await;
                 }
                 let done = self
                     .finish_copies(
@@ -636,10 +741,11 @@ impl Job<'_> {
                         &found,
                         found.registrations.clone(),
                         rights && why.is_some(),
+                        None,
                     )
                     .await;
                 let idle = match restart && rights {
-                    true => roles.idle_runners(&low).await,
+                    true => roles.idle_runners(&awake).await,
                     false => Vec::new(),
                 };
                 let started = match idle.is_empty() {
@@ -704,42 +810,54 @@ impl Job<'_> {
         let looking = roles.step(Ticker::new("reading the services of this machine"));
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
-        let stop = stop_names(self.running, service);
-        let mut services = std::collections::BTreeSet::new();
-        let mut names: std::collections::BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let (mut services, mut asleep) = (BTreeSet::new(), Vec::new());
+        let mut unsure = BTreeSet::new();
+        let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         for name in names {
-            if roles.runner_service(&name).await.is_some() {
-                services.insert(name);
+            match roles.runner_service(&name).await {
+                None if !self.unasked.contains_key(&name) => {}
+                Some(Some(false)) if !self.running.runners.contains(&name) => asleep.push(name),
+                state => {
+                    if state == Some(None) {
+                        unsure.insert(name.clone());
+                    }
+                    services.insert(name);
+                }
             }
         }
-        let mut again = restart_roles(self.running, service);
-        if self.running.runners.iter().all(|r| services.contains(r)) {
-            again.retain(|r| *r != RoleArg::Runner);
-        }
+        let os = crate::os_service::Os::current();
+        let mut kept = self.kept_services(&services, &unsure);
+        let running = without(self.running, kept.keys());
+        let this = Job {
+            running: &running,
+            ..*self
+        };
+        let stop = stop_names(this.running, service);
         if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
-        } else if self.running.broker && service && roles.broker_service_is_old() {
+        } else if this.running.broker && service && roles.broker_service_is_old() {
             for line in broker_service_plan(self.yes, self.no_elevate) {
                 roles.say(&line);
             }
         }
         for name in &services {
-            roles.say(&crate::os_service::runner_service::upgrade_line(
-                crate::os_service::Os::current(),
-                name,
-                self.no_elevate,
-            ));
+            roles.say(&match kept.get(name) {
+                Some(why) => runner_service::kept_line(os, name, why),
+                None => runner_service::upgrade_line(os, name, self.no_elevate),
+            });
+        }
+        for name in &asleep {
+            roles.say(&runner_service::stays_stopped_line(os, name));
         }
         drop(looking);
         let found = self.other_copies(roles, &installed).await;
         println!("directory: {}", self.dir.display());
-        let blocking = self.activity.blocking(&self.running.runners);
+        let blocking = self.activity.blocking(&this.running.runners);
         for line in blocking.lines(self.cancel, self.yes, self.wait_timeout.is_some()) {
-            println!("{line}");
+            roles.say(&line);
         }
-        for line in self.activity.elsewhere_lines(&self.running.runners) {
+        for line in self.activity.elsewhere_lines(&this.running.runners) {
             println!("{line}");
         }
         for line in plan_lines(self.pool, &self.new.text) {
@@ -748,10 +866,10 @@ impl Job<'_> {
         let old_serves_all = self
             .old
             .is_none_or(|v| !lr_proto::serves_own_machine_only(&v.text));
-        if self.running.broker && old_serves_all {
+        if this.running.broker && old_serves_all {
             self.say_refused_runners(roles).await;
         }
-        for name in self
+        for name in this
             .running
             .runners
             .iter()
@@ -784,11 +902,12 @@ impl Job<'_> {
             roles.say(change.diff().trim_end());
         }
         match stop.is_empty() {
+            true if !kept.is_empty() => println!("no role of this installation is stopped"),
             true => println!("no role of this installation runs"),
             false => println!(
                 "stops: {}; starts again: {}",
                 stop.join(", "),
-                restart_summary(self.running, service)
+                restart_summary(this.running, service)
             ),
         }
         let copies = upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf());
@@ -797,12 +916,13 @@ impl Job<'_> {
             for a in &copies {
                 println!("{a}");
             }
+            self.say_elevation(roles);
             return Ok(Ended::current(0, Report::new()));
         }
         let question = format!("upgrade {old_text} to {}?", self.new.text);
         let Some(mode) = choose(
             &blocking,
-            &self.running.runners,
+            &this.running.runners,
             self.yes,
             self.cancel,
             &question,
@@ -816,25 +936,85 @@ impl Job<'_> {
                 return Ok(Ended::unchanged(1));
             }
         }
-        if mode == Mode::Cancel {
-            for line in self.activity.cancel_lines(&self.running.runners) {
-                roles.say(&line);
-            }
-        }
         let update_due = self.service_update_due(roles);
         let why = found.why_rights(&self.new.text);
-        let steps = elevated_steps(update_due, !services.is_empty(), why.as_deref());
-        let rights = self.rights_agreed(roles, &steps, console);
-        let update_agreed = update_due && rights;
+        let steps = elevated_steps(update_due, services.len() > kept.len(), why.as_deref());
+        let mut rights = self.rights_agreed(roles, &steps, console);
         let _lock = write(
             self.layout,
             &UpgradeLock::of_this_process(&self.new.text, super::timefmt::now()),
         )?;
-        if !self
-            .stop_roles(roles, mode, &blocking, update_agreed, interrupt)
-            .await?
-        {
-            if !self.running.runners.is_empty() {
+        let (mut helper, mut refused) = (None, None);
+        if rights {
+            let wanted = Steps {
+                broker: update_due,
+                runners: services
+                    .iter()
+                    .filter(|n| !kept.contains_key(*n))
+                    .cloned()
+                    .collect(),
+                copies: why.is_some().then(|| CopiesStep {
+                    user: OsMachine::default().me(),
+                    installed: installed.clone(),
+                    found: found.clone(),
+                }),
+            };
+            match roles.start_helper(self.exe, &wanted).await {
+                Ok(started) => helper = started,
+                Err(why) => {
+                    roles.say_err(&format!("no administrator rights: {why}"));
+                    rights = false;
+                    refused = Some(why);
+                }
+            }
+        }
+        if helper.is_some() {
+            roles.say("administrator rights are given: the steps that need them run later without another prompt");
+        }
+        let update_agreed = update_due && rights;
+        if !rights {
+            let why = match &refused {
+                Some(why) => {
+                    format!("the administrator rights its start needs are not given: {why}")
+                }
+                None => "nobody agreed to the administrator rights its start needs".into(),
+            };
+            for name in &services {
+                if this.running.runners.contains(name) {
+                    roles.say(&runner_service::kept_line(os, name, &why));
+                    kept.insert(name.clone(), why.clone());
+                }
+            }
+        }
+        let running = without(this.running, kept.keys());
+        let this = Job {
+            running: &running,
+            ..this
+        };
+        let blocking = self.activity.blocking(&this.running.runners);
+        if mode == Mode::Cancel {
+            for line in self.activity.cancel_lines(&this.running.runners) {
+                roles.say(&line);
+            }
+        }
+        let names: Vec<String> = services
+            .iter()
+            .filter(|n| !kept.contains_key(*n))
+            .cloned()
+            .collect();
+        let mut again = restart_roles(this.running, service);
+        if this.running.runners.iter().all(|r| names.contains(r)) {
+            again.retain(|r| *r != RoleArg::Runner);
+        }
+        let stopped = this
+            .stop_roles(roles, mode, &blocking, update_agreed, &names, interrupt)
+            .await;
+        if !matches!(stopped, Ok(true)) {
+            leave(helper.take()).await;
+            this.give_services_back(roles, &names, rights, &installed)
+                .await;
+            stopped?;
+            if this.running.runners.iter().any(|r| !names.contains(r)) {
                 let _ = up_with(self.layout, Some(RoleArg::Runner), STARTED_WITHIN, start).await;
             }
             return Ok(Ended::unchanged(1));
@@ -852,9 +1032,12 @@ impl Job<'_> {
             Some(change) if new_starts => write_policy(roles, change),
             _ => true,
         };
+        if replaced.is_err() {
+            leave(helper.take()).await;
+        }
         let not_updated = match update_agreed && replaced.is_ok() {
-            true => update_service(roles, &installed).await,
-            false => None,
+            true => update_service(roles, &installed, helper.as_mut()).await,
+            false => refused.filter(|_| update_due),
         };
         let mut code = i32::from(!policy_written);
         let mut started_any = false;
@@ -900,44 +1083,54 @@ impl Job<'_> {
             }),
         };
         drop(starting);
-        let names: Vec<String> = services.iter().cloned().collect();
         let started = match names.is_empty() || !rights {
             true => Vec::new(),
             false => {
                 let _step = roles.step(Ticker::new("starting the runner services"));
-                roles.start_runner_services(&names, &installed).await
+                match &mut helper {
+                    Some(helper) => match helper.run(Phase::Runners).await {
+                        Ok(_) => names.clone(),
+                        Err(why) => {
+                            roles.say_err(&format!("runner services not started: {why}"));
+                            Vec::new()
+                        }
+                    },
+                    None => roles.start_runner_services(&names, &installed).await,
+                }
             }
         };
-        if let Err(why) = replaced {
-            if let Some((_, line)) = dashboard_line {
-                roles.say(&line);
-            }
-            return Err(why);
-        }
-        let left: std::collections::BTreeSet<String> = names
+        let left: BTreeSet<String> = names
             .iter()
             .filter(|n| !started.contains(*n))
             .cloned()
             .collect();
+        if let Err(why) = replaced {
+            if let Some((_, line)) = dashboard_line {
+                roles.say(&line);
+            }
+            for name in &left {
+                roles.say_err(&stopped_line(name));
+            }
+            return Err(why);
+        }
         if !left.is_empty() {
             code = 1;
         }
-        let waiting = (self.running.runners.iter().any(|r| !left.contains(r))
-            || self.running.hub && self.pool.iter().any(|r| r.online))
+        let waiting = (this.running.runners.iter().any(|r| !left.contains(r))
+            || this.running.hub && self.pool.iter().any(|r| r.online))
         .then(|| roles.step(Ticker::new("waiting for the runners to reconnect")));
         let local_back = AtomicBool::new(false);
         let ((restarted, listed), (others, unread)) = tokio::join!(
             async {
-                let seen = self.reconnects(roles, &left).await;
+                let seen = this.reconnects(roles, &left).await;
                 local_back.store(true, Ordering::Relaxed);
                 seen
             },
-            self.pool_again(roles, &local_back)
+            this.pool_again(roles, &local_back)
         );
         drop(waiting);
-        let os = crate::os_service::Os::current();
         let checking = roles.step(Ticker::new("checking the job hooks"));
-        let registrations = roles.unmanaged_runners(self.running.hub).await;
+        let registrations = roles.unmanaged_runners(this.running.hub).await;
         let copies = self
             .finish_copies(
                 roles,
@@ -945,8 +1138,10 @@ impl Job<'_> {
                 &found,
                 registrations,
                 rights && why.is_some(),
+                helper.as_mut(),
             )
             .await;
+        leave(helper).await;
         let mut hooks = self.refresh_hooks(&installed, &copies.registrations);
         hooks.extend(roles.freeze_helper(&installed, &copies.all));
         hooks.extend(roles.raise_autostart_entries());
@@ -958,7 +1153,7 @@ impl Job<'_> {
         if partly {
             code = if code == 0 { 2 } else { code };
         }
-        if not_updated.is_some() && code == 0 {
+        if (not_updated.is_some() || !kept.is_empty()) && code == 0 {
             code = 2;
         }
         let mut summary = Report::new();
@@ -968,6 +1163,14 @@ impl Job<'_> {
                 format!(
                     "this installation is upgraded to {}; {PARTLY}",
                     self.new.text
+                ),
+            ),
+            true if !kept.is_empty() => summary.line(
+                Level::Warn,
+                format!(
+                    "upgraded to {}, but runner service {} keeps running the old version, see below",
+                    self.new.text,
+                    kept.keys().cloned().collect::<Vec<_>>().join(", ")
                 ),
             ),
             true => summary.line(
@@ -1001,7 +1204,7 @@ impl Job<'_> {
         for line in report_lines(&others, &unread, &restarted, self.new, protocol_changed) {
             summary.line(Level::Warn, line);
         }
-        let secrets = match self.running.hub {
+        let secrets = match this.running.hub {
             true => unset_secret_lines(&listed, &restarted),
             false => told_secret_lines(&listed),
         };
@@ -1015,22 +1218,84 @@ impl Job<'_> {
             summary.line(level, line);
         }
         for name in &left {
-            summary.line(
-                Level::Warn,
-                crate::os_service::runner_service::unreachable_line(
-                    os,
-                    name,
-                    Some(false),
-                    "upgrade",
-                ),
-            );
+            summary.line(Level::Warn, stopped_line(name));
+        }
+        for (name, why) in &kept {
+            summary.line(Level::Warn, runner_service::kept_line(os, name, why));
+        }
+        for name in &asleep {
+            summary.line(Level::Info, runner_service::stays_stopped_line(os, name));
         }
         Ok(Ended::current(code, summary))
     }
 
+    /// The runner services of `services` that this upgrade neither stops nor starts again, with
+    /// the reason: one that cannot be asked for its job, one that started after the others were
+    /// asked, one of `unsure`, whose state the service manager no longer tells, and with
+    /// `--no-elevate` any, since it could not be started again.
+    fn kept_services(
+        &self,
+        services: &BTreeSet<String>,
+        unsure: &BTreeSet<String>,
+    ) -> BTreeMap<String, String> {
+        let mut kept = BTreeMap::new();
+        for name in services {
+            if let Some(why) = self.unasked.get(name) {
+                let known = self.activity.blocking(&[name.clone()].into()).running_jobs;
+                let jobs: Vec<&str> = known.iter().map(|j| j.job.as_str()).collect();
+                let jobs = match jobs.is_empty() {
+                    true => String::new(),
+                    false => format!("; its broker says it runs {}", jobs.join(", ")),
+                };
+                kept.insert(
+                    name.clone(),
+                    format!("it cannot be asked whether it runs a job: {why}{jobs}"),
+                );
+            } else if !self.running.runners.contains(name) {
+                let why = "it started while the upgrade was being prepared";
+                kept.insert(name.clone(), why.to_string());
+            } else if unsure.contains(name) {
+                kept.insert(name.clone(), NO_STATE.to_string());
+            } else if self.no_elevate {
+                let why = "its start needs administrator rights (--no-elevate)";
+                kept.insert(name.clone(), why.to_string());
+            }
+        }
+        kept
+    }
+
+    /// After an upgrade that was given up: starts the OS services of `names` that have left
+    /// already again, and names those that still drain or did not start, with the command.
+    async fn give_services_back(
+        &self,
+        roles: &dyn Roles,
+        names: &[String],
+        rights: bool,
+        installed: &Path,
+    ) {
+        let (mut gone, mut left) = (Vec::new(), Vec::new());
+        for name in names.iter().filter(|n| self.running.runners.contains(*n)) {
+            match still_there(roles, name, names).await {
+                Present::Gone => gone.push(name.clone()),
+                _ => left.push(name.clone()),
+            }
+        }
+        if !gone.is_empty() && rights {
+            let _step = roles.step(Ticker::new("starting the runner services"));
+            let started = roles.start_runner_services(&gone, installed).await;
+            gone.retain(|n| !started.contains(n));
+        }
+        for name in left {
+            let os = crate::os_service::Os::current();
+            roles.say_err(&runner_service::draining_line(os, &name));
+        }
+        for name in gone {
+            roles.say_err(&stopped_line(&name));
+        }
+    }
+
     fn runner_services_below_limit(&self, roles: &dyn Roles) -> Vec<String> {
-        let mut names: std::collections::BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         names
             .into_iter()
@@ -1066,12 +1331,21 @@ impl Job<'_> {
         found: &Found,
         registrations: Registrations,
         rights: bool,
+        helper: Option<&mut Helper>,
     ) -> Finished {
         let binaries = Binaries {
             old: None,
             ..self.binaries(installed, installed)
         };
         let _step = rights.then(|| roles.step(Ticker::new("updating other localrunner binaries")));
+        if let Some(helper) = helper.filter(|_| rights) {
+            let binaries = &binaries;
+            return helper
+                .copies(registrations, |now| async move {
+                    roles.finish_copies(binaries, found, now, false).await
+                })
+                .await;
+        }
         roles
             .finish_copies(&binaries, found, registrations, rights)
             .await
@@ -1098,8 +1372,7 @@ impl Job<'_> {
             }
             false => BrokerSettings::None,
         };
-        let mut runners: std::collections::BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let mut runners: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         runners.extend(self.running.runners.iter().cloned());
         let checked = CheckedRoles {
             hub: self.running.hub || recorded.contains(&NodeRole::Hub),
@@ -1186,7 +1459,7 @@ impl Job<'_> {
     async fn reconnects(
         &self,
         roles: &dyn Roles,
-        services: &std::collections::BTreeSet<String>,
+        services: &BTreeSet<String>,
     ) -> (Vec<(String, Reconnected)>, Vec<PoolRunner>) {
         let names: Vec<String> = self
             .running
@@ -1357,13 +1630,15 @@ impl Job<'_> {
     /// Stops the runners (draining or cancelling), waits for them, and only then the hub and a
     /// broker started by hand, so nothing but the runners is down while jobs finish. `false`
     /// when the wait ended early: the hub and the broker are untouched and nothing is replaced.
-    /// `agreed` tells the user during the wait that the broker service is updated after it.
+    /// `agreed` tells the user during the wait that the broker service is updated after it;
+    /// `services` are the runners that run as OS services.
     async fn stop_roles(
         &self,
         roles: &dyn Roles,
         mode: Mode,
         blocking: &super::upgrade_jobs::Activity,
         agreed: bool,
+        services: &[String],
         interrupt: impl Future<Output = ()>,
     ) -> Result<bool, String> {
         let cancel = mode == Mode::Cancel;
@@ -1403,13 +1678,20 @@ impl Job<'_> {
                 jobs: blocking.running_jobs.clone(),
                 frame: 0,
             });
-            let (names, shown) = (&runners, &shown);
+            let silent = Mutex::new(BTreeSet::new());
+            let (names, shown, silent) = (&runners, &shown, &silent);
             let local = &self.running.runners;
             let any_answers = move || async move {
                 let mut any = false;
                 let mut answering = Vec::new();
                 for n in names {
-                    if roles.runner_answers(n).await {
+                    let present = still_there(roles, n, services).await;
+                    if present == Present::Silent && silent.lock().unwrap().insert(n.clone()) {
+                        roles.say(&format!(
+                            "runner {n}: its control channel does not answer, but its OS service has not stopped: waiting for it to stop"
+                        ));
+                    }
+                    if present != Present::Gone {
                         any = true;
                         answering.push(n.clone());
                         let _ = roles
@@ -1483,6 +1765,11 @@ impl Job<'_> {
     }
 }
 
+fn stopped_line(name: &str) -> String {
+    let os = crate::os_service::Os::current();
+    runner_service::unreachable_line(os, name, Some(false), "upgrade")
+}
+
 /// Said when a localrunner binary of this machine is, or may be, still on another version.
 pub const PARTLY: &str =
     "other localrunner binaries of this machine are outdated or could not be checked, see below";
@@ -1540,10 +1827,24 @@ impl Job<'_> {
     }
 }
 
-/// Updates the broker service; why it was not updated.
-async fn update_service(roles: &dyn Roles, installed: &Path) -> Option<String> {
+/// Tells the helper, if there is one, to leave without a further step.
+async fn leave(helper: Option<Helper>) {
+    if let Some(helper) = helper {
+        helper.close().await;
+    }
+}
+
+/// Updates the broker service, through `helper` when there is one; why it was not updated.
+async fn update_service(
+    roles: &dyn Roles,
+    installed: &Path,
+    helper: Option<&mut Helper>,
+) -> Option<String> {
     let _step = roles.step(Ticker::new("updating the broker service"));
-    let failed = roles.update_broker_service(installed).await.err();
+    let failed = match helper {
+        Some(helper) => helper.run(Phase::Broker).await.err(),
+        None => roles.update_broker_service(installed).await.err(),
+    };
     if let Some(e) = &failed {
         roles.say(&format!("warn  broker service not updated: {e}"));
     }
@@ -1639,7 +1940,7 @@ async fn refresh_jobs(
     roles: &dyn Roles,
     shown: &Mutex<Shown>,
     started: tokio::time::Instant,
-    local: &std::collections::BTreeSet<String>,
+    local: &BTreeSet<String>,
     answering: &[String],
 ) {
     let now = tokio::time::Instant::now();

@@ -15,4 +15,5 @@ mod config_edit_target;
 mod config_records;
 mod confirm;
 mod dashboard_cancel;
+mod project_forget;
 mod runner_config_file;

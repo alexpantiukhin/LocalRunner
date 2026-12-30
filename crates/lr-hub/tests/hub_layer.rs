@@ -198,3 +198,23 @@ async fn a_profile_command_records_the_project() {
         [("o/r".to_string(), "/r".to_string())]
     );
 }
+
+#[tokio::test]
+async fn a_forgotten_project_is_back_after_the_next_order() {
+    let (mut rig, local) = started();
+    let req = submit("unit", None);
+    let root = req.identity.worktree_root.clone().unwrap();
+    sent(&mut rig, &local, req.clone()).await;
+    let cli = rig.cli().await;
+    cli.send(CliRequest::ForgetProject {
+        project: "acme/app".into(),
+    })
+    .await;
+    assert_eq!(cli.reply().await, CliReply::Forgotten);
+    assert_eq!(projects(&rig).await, []);
+    cli.submit(req).await;
+    assert_eq!(
+        projects(&rig).await,
+        [("acme/app".to_string(), root.display().to_string())]
+    );
+}

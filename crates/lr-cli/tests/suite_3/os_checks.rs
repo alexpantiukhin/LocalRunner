@@ -6,8 +6,8 @@ use lr_cli::net::NetAdmission;
 use lr_cli::os_service::programs::{unix_program, windows_program};
 use lr_cli::os_service::quote::{systemd_command_line, windows_arg};
 use lr_cli::os_service::state::{
-    ask_manager, parse_launchctl_state, parse_sc_state, parse_systemctl_active, restart_command,
-    MANAGER_WITHIN,
+    ask_manager, parse_launchctl_state, parse_sc_state, parse_settled, parse_systemctl_active,
+    restart_command, MANAGER_WITHIN,
 };
 use lr_cli::os_service::trust::{check_children, facts, judge, trusted_principals, Facts};
 use lr_cli::os_service::{choose_user, path_script, profile_line, profile_without, Os};
@@ -307,6 +307,32 @@ fn sc_query_output_gives_the_running_state() {
     let missing = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\r\n";
     assert_eq!(parse_sc_state(missing), None);
     assert_eq!(parse_sc_state(""), None);
+}
+
+#[test]
+fn a_service_on_its_way_is_neither_running_nor_stopped() {
+    let sc = |state: &str| {
+        format!("SERVICE_NAME: x\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : {state}\r\n")
+    };
+    let launchd = |state: &str| format!("system/x = {{\n\tstate = {state}\n}}\n");
+    for (os, output, state) in [
+        (Os::Windows, sc("4  RUNNING"), Some(true)),
+        (Os::Windows, sc("1  STOPPED"), Some(false)),
+        (Os::Windows, sc("2  START_PENDING"), None),
+        (Os::Windows, sc("3  STOP_PENDING"), None),
+        (Os::Windows, String::new(), None),
+        (Os::Linux, "active\n".into(), Some(true)),
+        (Os::Linux, "inactive\n".into(), Some(false)),
+        (Os::Linux, "failed\n".into(), Some(false)),
+        (Os::Linux, "activating\n".into(), None),
+        (Os::Linux, "deactivating\n".into(), None),
+        (Os::MacOs, launchd("running"), Some(true)),
+        (Os::MacOs, launchd("not running"), Some(false)),
+        (Os::MacOs, launchd("spawn scheduled"), None),
+        (Os::MacOs, "Could not find service\n".into(), None),
+    ] {
+        assert_eq!(parse_settled(os, &output), state, "{os:?} {output}");
+    }
 }
 
 #[test]

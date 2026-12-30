@@ -6,7 +6,7 @@ use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
-use lr_abstractions::{DataSource, HistorySearch, HistoryWindow, LoadQuery};
+use lr_abstractions::{DataError, DataSource, HistorySearch, HistoryWindow, LoadQuery, Verdicts};
 use lr_core::JobId;
 use lr_proto::DashboardSnapshot;
 use serde::{Deserialize, Serialize};
@@ -217,6 +217,9 @@ where
                 "/api/profiles",
                 get(profiles::<D>).post(actions::set_profile::<D>),
             )
+            .route("/api/profiles/fits", get(profile_fits::<D>))
+            .route("/api/profiles/runs", get(profile_runs::<D>))
+            .route("/api/forget-project", post(actions::forget_project::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
             .layer(middleware::from_fn_with_state(state.clone(), guard::<D>))
@@ -376,6 +379,7 @@ where
             broker: named(query.h_broker),
             result: named(query.h_result),
             period_s,
+            ..HistorySearch::default()
         },
     };
     match state.source.snapshot_page(window).await {
@@ -467,6 +471,53 @@ where
 }
 
 #[derive(Deserialize)]
+struct ProfileFitsParams {
+    project: String,
+    profile: String,
+}
+
+async fn profile_fits<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Query(params): Query<ProfileFitsParams>,
+) -> Response
+where
+    D: DataSource + 'static,
+    D::Verdict: Serialize,
+{
+    let told = state.source.profile_fits(&params.project, &params.profile);
+    told_fits(told.await)
+}
+
+#[derive(Deserialize)]
+struct ProfileRunsParams {
+    project: String,
+    profile: String,
+    #[serde(default)]
+    offset: u64,
+    limit: Option<u64>,
+}
+
+async fn profile_runs<D>(
+    State(state): State<Arc<AppState<D>>>,
+    Query(params): Query<ProfileRunsParams>,
+) -> Response
+where
+    D: DataSource<Snapshot = DashboardSnapshot> + 'static,
+{
+    let ProfileRunsParams {
+        project,
+        profile,
+        offset,
+        limit,
+    } = params;
+    let runs = state.source.profile_runs(&project, &profile, offset, limit);
+    match runs.await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+#[derive(Deserialize)]
 struct MovesQuery {
     #[serde(default)]
     client: String,
@@ -504,6 +555,21 @@ struct Fits<T> {
     pending: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unanswered: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+fn told_fits<T: Serialize>(told: Result<Verdicts<T>, DataError>) -> Response {
+    match told {
+        Ok(told) => Json(Fits {
+            fits: told.fits,
+            pending: told.pending,
+            unanswered: told.unanswered,
+            note: told.note,
+        })
+        .into_response(),
+        Err(e) => data_error(&e),
+    }
 }
 
 async fn explain<D>(State(state): State<Arc<AppState<D>>>, Path(job): Path<String>) -> Response
@@ -511,13 +577,5 @@ where
     D: DataSource + 'static,
     D::Verdict: Serialize,
 {
-    match state.source.explain(&JobId(job)).await {
-        Ok(told) => Json(Fits {
-            fits: told.fits,
-            pending: told.pending,
-            unanswered: told.unanswered,
-        })
-        .into_response(),
-        Err(e) => data_error(&e),
-    }
+    told_fits(state.source.explain(&JobId(job)).await)
 }

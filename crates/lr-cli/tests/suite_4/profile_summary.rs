@@ -5,18 +5,31 @@ use lr_cli::commands::profile_summary::{
     compact_fit_lines, compact_secret_lines, fit_lines, Problem,
 };
 use lr_cli::commands::profile_summary::{run_warnings, summarize, summary_lines, verdict};
+use lr_cli::commands::slow::Step;
 use lr_cli::ipc_client::IpcClient;
-use lr_core::parse_profiles;
+use lr_cli::profiles_page::judge;
+use lr_cli::profiles_view::rows;
+use lr_core::{parse_profile_file, parse_profiles};
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, ReadReply, ReadRequest,
     RunnerFit, RunnerLiveness, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 
 type Judge = Box<dyn Fn(&str, &lr_core::Requirements) -> Vec<RunnerFit> + Send>;
 
 async fn fake_hub(brokers: &[&str], judge: Judge) -> (IpcClient, Arc<Mutex<Vec<CliRequest>>>) {
+    fake_hub_held(watch::channel(true).1, brokers, judge).await
+}
+
+/// A hub that holds back every answer about the runners until `release` says so.
+async fn fake_hub_held(
+    mut release: watch::Receiver<bool>,
+    brokers: &[&str],
+    judge: Judge,
+) -> (IpcClient, Arc<Mutex<Vec<CliRequest>>>) {
     let peer = |user: &str| Peer {
         endpoint: Endpoint::Ipc {
             os_user: user.into(),
@@ -62,6 +75,9 @@ async fn fake_hub(brokers: &[&str], judge: Judge) -> (IpcClient, Arc<Mutex<Vec<C
                 },
                 other => panic!("profile check asked {other:?}"),
             };
+            if matches!(req, CliRequest::Read(_)) {
+                let _ = release.wait_for(|r| *r).await;
+            }
             log.lock().unwrap().push(req);
             hub.send(Frame::json(&reply).unwrap()).await.unwrap();
         }
@@ -317,6 +333,32 @@ command = \"sh run.sh\"
     );
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
     assert_eq!(v["variants"][0]["name"], "linux-remote");
+}
+
+#[test]
+fn the_own_programs_of_a_variant_are_shown() {
+    let text = "[profile.t]
+zones = [\"local\"]
+timeout_s = 60
+programs = [\"python\"]
+command = \"python x.py\"
+[profile.t.variant.mac]
+when = { os = [\"macos\"] }
+programs = [\"python3@3.12\"]
+command = \"python3 x.py\"
+[profile.t.variant.win]
+when = { os = [\"windows\"] }
+command = \"py x.py\"
+";
+    let l = lines(text);
+    let line = "  variant mac (os macos), programs instead of the profile's: python3@3.12";
+    assert!(l.contains(&line.to_string()), "{l:?}");
+    let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
+    assert_eq!(
+        v["variants"][0]["programs"],
+        serde_json::json!(["python3@3.12"])
+    );
+    assert!(v["variants"][1]["programs"].is_null());
 }
 
 #[test]
@@ -908,5 +950,51 @@ fn an_exclusive_directory_is_shown_in_the_text_and_in_the_json() {
     assert!(
         l.contains(&"  resources: one order per directory at a time, zones local".to_string()),
         "{l:?}"
+    );
+}
+
+#[tokio::test]
+async fn profile_list_waits_for_a_slow_broker_and_names_it() {
+    let (release, held) = watch::channel(false);
+    let (client, _) = fake_hub_held(held, &["home"], two_brokers()).await;
+    let file = parse_profile_file(UNIT).unwrap();
+    let mut listed = rows(&file, None);
+    let awaited = Arc::new(Mutex::new(Vec::new()));
+    let log = awaited.clone();
+    let naming = move |broker: &str| {
+        log.lock().unwrap().push(broker.to_string());
+        let _ = release.send(true);
+        Step::default()
+    };
+    judge(Ok(&client), &file.profiles, &mut listed, &naming).await;
+    let fits = listed[0].fits.as_ref().expect("judged");
+    assert_eq!(fits.ok, Some(true), "{:?}", fits.reason);
+    assert_eq!(*awaited.lock().unwrap(), ["home"]);
+}
+
+#[tokio::test]
+async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() {
+    let text = "[profile.ship]\nzones = [\"local\"]\ncommand = \"make {what}\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n[profile.ship.args.what]\n";
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let file = parse_profile_file(text).unwrap();
+    let mut listed = rows(&file, None);
+    judge(Ok(&client), &file.profiles, &mut listed, &|_| {
+        Step::default()
+    })
+    .await;
+    let fits = listed[0].fits.as_ref().expect("judged");
+    assert_eq!(fits.ok, Some(true), "{:?}", fits.reason);
+    assert_eq!(fits.runners, ["home/r1"]);
+    let commands = seen.lock().unwrap().iter().find_map(|r| match r {
+        CliRequest::Read(CliRead {
+            request: ReadRequest::Fits { needs },
+            ..
+        }) => Some(needs.requirements.commands.len()),
+        _ => None,
+    });
+    assert_eq!(
+        commands,
+        Some(0),
+        "a command without its argument is not known"
     );
 }

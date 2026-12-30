@@ -1,7 +1,7 @@
 use super::{Cell, Out, Tone};
 
 /// How a line of a report ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Level {
     /// The check passed.
     Ok,

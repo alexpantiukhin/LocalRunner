@@ -39,7 +39,7 @@ fn req(text: &str, platform: Option<&str>) -> Requirements {
 const BASIC: &str = "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 600\nmem_mb = 4096\ncpu = 2\n";
 
 fn reasons(caps: &Capabilities, r: &Requirements) -> Vec<MismatchReason> {
-    satisfies(caps, r).unwrap_err().reasons
+    satisfies(caps, r, "box").unwrap_err().reasons
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn unsupported_platform_fails_derivation() {
 
 #[test]
 fn matching_runner_satisfies() {
-    assert!(satisfies(&runner(), &req(BASIC, Some("linux"))).is_ok());
+    assert!(satisfies(&runner(), &req(BASIC, Some("linux")), "box").is_ok());
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn runner_with_lower_timeout_ceiling_does_not_satisfy() {
         "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 7200\n",
         Some("linux"),
     );
-    let err = satisfies(&runner(), &r).unwrap_err();
+    let err = satisfies(&runner(), &r, "box").unwrap_err();
     assert_eq!(
         err.reasons,
         [MismatchReason::Timeout {
@@ -179,7 +179,7 @@ fn timeout_equal_to_ceiling_satisfies() {
         "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 3600\n",
         Some("linux"),
     );
-    assert!(satisfies(&runner(), &r).is_ok());
+    assert!(satisfies(&runner(), &r, "box").is_ok());
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn runner_without_ceiling_accepts_any_timeout() {
         "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 999999\n",
         Some("linux"),
     );
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn missing_program_reports_which() {
         "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 9\nprograms = [\"git\", \"adb\", \"xcrun\"]\n";
     let mut caps = runner();
     caps.programs = set(&["git"]);
-    let err = satisfies(&caps, &req(text, Some("linux"))).unwrap_err();
+    let err = satisfies(&caps, &req(text, Some("linux")), "box").unwrap_err();
     assert_eq!(
         err.reasons,
         [
@@ -224,7 +224,7 @@ fn not_enough_memory_reports_numbers() {
     );
     let mut caps = runner();
     caps.mem_mb = 8192;
-    let err = satisfies(&caps, &r).unwrap_err();
+    let err = satisfies(&caps, &r, "box").unwrap_err();
     assert_eq!(
         err.reasons,
         [MismatchReason::Memory {
@@ -344,7 +344,7 @@ fn unavailable_service_does_not_satisfy_but_available_does() {
     );
     caps.services
         .insert("build-daemon".into(), ServiceStatus::Available);
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn runner_farther_than_profile_zone_does_not_satisfy() {
         }]
     );
     caps.zone = Zone::Local;
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn a_zoned_profile_without_zone_variants_runs_in_local_and_shared_only() {
     let mut caps = runner();
     for zone in [Zone::Local, Zone::Shared] {
         caps.zone = zone;
-        assert!(satisfies(&caps, &r).is_ok());
+        assert!(satisfies(&caps, &r, "box").is_ok());
     }
     for zone in [Zone::Lan, Zone::Remote] {
         caps.zone = zone;
@@ -496,7 +496,7 @@ fn light_order_does_not_take_reserved_heavy_runner() {
         "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 9\nmem_mb = 8192\n",
         Some("linux"),
     );
-    assert!(satisfies(&caps, &heavy).is_ok());
+    assert!(satisfies(&caps, &heavy, "box").is_ok());
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn secrets_and_cache_do_not_affect_placement() {
     );
     let mut caps = runner();
     caps.secrets = Some(set(&["s"]));
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
@@ -537,7 +537,7 @@ fn command_names_must_all_be_declared_by_the_runner() {
         "command test is not described"
     );
     caps.commands = set(&["build", "test", "lint"]);
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
@@ -567,7 +567,7 @@ fn a_zone_opened_only_by_variants_takes_only_runners_a_variant_matches() {
     let mut remote = runner();
     remote.zone = Zone::Remote;
     remote.platforms = set(&["linux"]);
-    assert!(satisfies(&remote, &r).is_ok());
+    assert!(satisfies(&remote, &r, "box").is_ok());
     remote.platforms = set(&["windows"]);
     let why = reasons(&remote, &r);
     assert!(
@@ -584,7 +584,7 @@ fn a_zone_that_has_other_steps_needs_no_variant() {
     let mut local = runner();
     local.zone = Zone::Local;
     local.platforms = set(&["windows"]);
-    assert!(satisfies(&local, &r).is_ok());
+    assert!(satisfies(&local, &r, "box").is_ok());
 }
 
 const NEEDS_NAMES: &str = "[profile.p]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"x\"\ntimeout_s = 9\nsecrets = [\"registry\", \"signing\"]\nrequires_env = [\"JAVA_HOME\"]\n";
@@ -608,18 +608,18 @@ fn a_runner_that_does_not_declare_a_secret_or_a_variable_does_not_fit_and_names_
         ]
     );
     assert_eq!(
-        satisfies(&caps, &r).unwrap_err().to_string(),
+        satisfies(&caps, &r, "box").unwrap_err().to_string(),
         "secret signing is not declared by the runner; environment variable JAVA_HOME is not provided by the runner"
     );
     caps.secrets = Some(set(&["registry", "signing"]));
     caps.job_env = Some(set(&["JAVA_HOME"]));
-    assert!(satisfies(&caps, &r).is_ok());
+    assert!(satisfies(&caps, &r, "box").is_ok());
 }
 
 #[test]
 fn a_runner_that_reports_no_secret_names_may_declare_them_and_is_awaited() {
     let r = req(NEEDS_NAMES, Some("linux"));
-    let m = satisfies(&runner(), &r).unwrap_err();
+    let m = satisfies(&runner(), &r, "box").unwrap_err();
     assert_eq!(m.reasons, [MismatchReason::SecretsUnreported]);
     assert!(m.awaits_secrets());
     assert_eq!(m.to_string(), "the runner has not reported its secrets yet");
@@ -629,13 +629,77 @@ fn a_runner_that_reports_no_secret_names_may_declare_them_and_is_awaited() {
 fn a_runner_that_reports_no_names_fits_an_order_without_secrets() {
     let mut r = req(NEEDS_NAMES, Some("linux"));
     r.secrets.clear();
-    assert!(satisfies(&runner(), &r).is_ok());
+    assert!(satisfies(&runner(), &r, "box").is_ok());
 }
 
 #[test]
 fn a_runner_that_has_not_reported_and_also_lacks_memory_is_not_awaited() {
     let mut r = req(NEEDS_NAMES, Some("linux"));
     r.mem_mb = u64::MAX;
-    let m = satisfies(&runner(), &r).unwrap_err();
+    let m = satisfies(&runner(), &r, "box").unwrap_err();
     assert!(!m.awaits_secrets());
+}
+
+const OWN_PROGRAMS: &str = r#"
+[profile.p]
+zones = ["local"]
+programs = ["git"]
+command = "python x.py"
+timeout_s = 600
+[profile.p.variant.mac]
+when = { os = ["macos"] }
+programs = ["python3@3.12"]
+command = "python3 x.py"
+[profile.p.variant.posix]
+when = { os = ["linux", "macos"] }
+command = "sh x.sh"
+"#;
+
+#[test]
+fn a_matching_variant_replaces_the_profile_programs() {
+    let r = req(OWN_PROGRAMS, None);
+    let on = |os: &str, programs: &[&str]| {
+        let mut caps = runner();
+        caps.platforms = set(&[os]);
+        caps.programs = set(programs);
+        caps.program_versions = BTreeMap::from([("python3".into(), vec!["3.12.1".into()])]);
+        caps
+    };
+    assert!(satisfies(&on("macos", &["python3"]), &r, "box").is_ok());
+    assert_eq!(
+        reasons(&on("macos", &["git"]), &r),
+        [MismatchReason::Program {
+            name: "python3@3.12".into(),
+            versions: None
+        }],
+        "the runner matches `mac` and does not fall through to `posix`"
+    );
+    let lacks_git = [MismatchReason::Program {
+        name: "git".into(),
+        versions: None,
+    }];
+    for os in ["linux", "windows"] {
+        assert!(satisfies(&on(os, &["git"]), &r, "box").is_ok(), "{os}");
+        assert_eq!(reasons(&on(os, &["python3"]), &r), lacks_git, "{os}");
+    }
+}
+
+#[test]
+fn a_variant_for_a_named_runner_gives_its_programs_to_that_runner_only() {
+    let text = OWN_PROGRAMS.replace("os = [\"macos\"]", "runner = [\"box\"]");
+    let r = req(&text, None);
+    let caps = runner();
+    let names = |runner: &str| {
+        let programs = r.programs_for(Zone::Local, &caps, runner);
+        programs.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names("box"), ["python3@3.12"]);
+    assert_eq!(names("other"), ["git"]);
+    assert!(satisfies(&caps, &r, "box").is_err());
+    assert!(satisfies(&caps, &r, "other").is_ok());
+}
+
+#[test]
+fn variants_without_own_programs_leave_the_requirements_as_before() {
+    assert!(req(GATED, None).variant_programs.is_empty());
 }

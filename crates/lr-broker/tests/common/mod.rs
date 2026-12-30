@@ -32,6 +32,7 @@ pub fn req(mem_mb: u64, cpu: u32) -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        variant_programs: Vec::new(),
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),

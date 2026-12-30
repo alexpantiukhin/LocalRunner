@@ -177,6 +177,8 @@ async fn snapshot(details: bool) -> DashboardSnapshot {
             pools: vec![],
         }),
         ReadRequest::Stats(_) => Some(ReadReply::Stats(StatsView {
+            own_only: None,
+            others: None,
             profiles: Vec::new(),
             clients: Vec::new(),
         })),

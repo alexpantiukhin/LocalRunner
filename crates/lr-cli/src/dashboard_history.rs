@@ -30,6 +30,14 @@ fn select_of(search: &HistorySearch, broker: &str, now: Timestamp) -> HistorySel
     }
 }
 
+fn is_of(search: &HistorySearch, run: &JobDetail) -> bool {
+    let same = |wanted: &Option<String>, value: &Option<String>| {
+        wanted.is_none() || value.as_deref() == wanted.as_deref()
+    };
+    same(&search.exact_project, &run.summary.project)
+        && same(&search.exact_profile, &run.summary.profile)
+}
+
 /// Whether the finished run `run` of `broker` is one that `search` shows at `now`. The fields
 /// match as the filters of the page do: the runner by the name the page shows, the text in any
 /// case.
@@ -40,6 +48,7 @@ pub fn history_matches(
     now: Timestamp,
 ) -> bool {
     search.broker.as_deref().is_none_or(|w| broker == w)
+        && is_of(search, run)
         && select_of(search, broker, now).matches(&run.into())
 }
 
@@ -101,7 +110,7 @@ pub(crate) enum Asked {
     /// All of them.
     Runs,
     /// Those a search selects at a time.
-    Search(HistorySearch, Timestamp),
+    Search(Box<HistorySearch>, Timestamp),
     /// The records of these orders.
     Orders(Vec<JobId>),
 }
@@ -257,6 +266,10 @@ impl BrokerHistory {
         size: u64,
         from_start: bool,
     ) {
+        let (project, profile) = match &self.asked {
+            Asked::Search(s, _) => (s.exact_project.clone(), s.exact_profile.clone()),
+            _ => (None, None),
+        };
         let (search, jobs) = match &self.asked {
             _ if self.is_too_old_to_select() => (None, None),
             Asked::Runs => (None, None),
@@ -267,7 +280,8 @@ impl BrokerHistory {
         let going_on = self.pos > 0 && !matches!(self.asked, Asked::Runs);
         let size = if going_on { HISTORY_LIMIT_MAX } else { size };
         let asked = HistoryFilter {
-            project: filter.project.clone(),
+            project: project.or_else(|| filter.project.clone()),
+            profile,
             source: filter.source,
             label: filter.label.clone(),
             limit: Some(size),
@@ -588,7 +602,7 @@ pub(crate) async fn history_slice(
     };
     let runs = match plain {
         true => Asked::Runs,
-        false => Asked::Search(search.clone(), now),
+        false => Asked::Search(Box::new(search.clone()), now),
     };
     let mut read: Vec<Held> = brokers
         .iter()

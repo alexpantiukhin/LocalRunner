@@ -314,7 +314,10 @@ struct Feed<S, E, F> {
     unavailable: Option<String>,
     profiles: Option<serde_json::Value>,
     projects_asked: Vec<Option<String>>,
+    profile_fits: HashMap<(String, String), Verdicts<F>>,
+    runs_asked: Vec<(String, String, u64, Option<u64>)>,
     edits: Vec<ProfileEdit>,
+    forgotten: Vec<String>,
 }
 
 /// A data source serving a settable snapshot, published events, logs, runner verdicts of type
@@ -343,7 +346,10 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 unavailable: None,
                 profiles: None,
                 projects_asked: Vec::new(),
+                profile_fits: HashMap::new(),
+                runs_asked: Vec::new(),
                 edits: Vec::new(),
+                forgotten: Vec::new(),
             })),
         }
     }
@@ -359,14 +365,30 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
         self.feed.lock().unwrap().profiles = Some(page);
     }
 
+    /// Makes `profile_fits` answer `verdicts` for `profile` of `project`.
+    pub fn set_profile_fits(&self, project: &str, profile: &str, verdicts: Verdicts<F>) {
+        let key = (project.to_string(), profile.to_string());
+        self.feed.lock().unwrap().profile_fits.insert(key, verdicts);
+    }
+
     /// The projects asked for through `profiles`, in order.
     pub fn projects_asked(&self) -> Vec<Option<String>> {
         self.feed.lock().unwrap().projects_asked.clone()
     }
 
+    /// The runs asked for through `profile_runs`, in order: project, profile, offset and limit.
+    pub fn runs_asked(&self) -> Vec<(String, String, u64, Option<u64>)> {
+        self.feed.lock().unwrap().runs_asked.clone()
+    }
+
     /// The profile edits made so far.
     pub fn edits(&self) -> Vec<ProfileEdit> {
         self.feed.lock().unwrap().edits.clone()
+    }
+
+    /// The projects forgotten so far.
+    pub fn forgotten(&self) -> Vec<String> {
+        self.feed.lock().unwrap().forgotten.clone()
     }
 
     /// Sets the way that `moves` answers for every job.
@@ -484,9 +506,39 @@ where
             .ok_or_else(|| DataError::Unavailable("no profiles".into()))
     }
 
+    async fn profile_fits(&self, project: &str, profile: &str) -> Result<Verdicts<F>, DataError> {
+        self.check()?;
+        let key = (project.to_string(), profile.to_string());
+        let feed = self.feed.lock().unwrap();
+        feed.profile_fits
+            .get(&key)
+            .cloned()
+            .ok_or(DataError::NotFound)
+    }
+
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<S, DataError> {
+        self.check()?;
+        let mut feed = self.feed.lock().unwrap();
+        feed.runs_asked
+            .push((project.into(), profile.into(), offset, limit));
+        Ok(feed.snapshot.clone())
+    }
+
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
         self.check()?;
         self.feed.lock().unwrap().edits.push(edit);
+        Ok(())
+    }
+
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        self.check()?;
+        self.feed.lock().unwrap().forgotten.push(project.into());
         Ok(())
     }
 

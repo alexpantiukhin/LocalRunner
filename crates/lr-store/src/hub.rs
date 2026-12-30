@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use lr_abstractions::{
     ActiveOrder, BrokerLink, HubStore, OutboxBacklog, OutboxEntry, OutboxKind, StoreError,
 };
-use lr_core::{JobId, SeenProject, Timestamp, Zone};
+use lr_core::{same_project, JobId, SeenProject, Timestamp, Zone};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::any::Any;
 use std::future::Future;
@@ -471,6 +471,24 @@ impl HubStore for SqliteHubStore {
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(rows)
+            })
+            .await
+    }
+
+    async fn forget_project(&self, project: &str) -> Result<(), StoreError> {
+        let project = project.to_string();
+        self.db
+            .run(move |c| {
+                write(c, |tx| {
+                    let known = tx
+                        .prepare("SELECT DISTINCT project FROM seen_project")?
+                        .query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for key in known.iter().filter(|k| same_project(k, &project)) {
+                        tx.execute("DELETE FROM seen_project WHERE project = ?1", params![key])?;
+                    }
+                    Ok(())
+                })
             })
             .await
     }

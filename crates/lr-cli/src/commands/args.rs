@@ -1,5 +1,6 @@
 //! Arguments of the grouped commands (spec 11.1).
 
+use crate::profiles_view::{RowFilter, Span};
 use clap::error::{ContextKind, ContextValue};
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -693,6 +694,61 @@ pub enum OutboxAction {
     },
 }
 
+fn parse_whole(text: &str) -> Result<u64, String> {
+    text.parse()
+        .map_err(|_| format!("`{text}` is not a number"))
+}
+
+fn parse_size_span(text: &str) -> Result<Span, String> {
+    Span::parse(text, parse_mem_mb)
+}
+
+fn parse_span(text: &str) -> Result<Span, String> {
+    Span::parse(text, parse_whole)
+}
+
+/// The filters of `profile list`: the columns of its table. They work together.
+#[derive(Args, Debug, Clone, Default)]
+pub struct ProfileFilter {
+    /// Only the profiles with this text in the name.
+    #[arg(long, value_name = "TEXT")]
+    profile: Option<String>,
+    /// Only the profiles with this memory: a size (`4096`, `4g`), a range (`1g..4g`, `1g..`,
+    /// `..4g`) or `-` for the ones that set none.
+    #[arg(long, value_name = "SIZES", value_parser = parse_size_span, allow_hyphen_values = true)]
+    mem: Option<Span>,
+    /// Only the profiles with this number of cores: `2`, `2..4`, `2..`, `..4` or `-`.
+    #[arg(long, value_name = "CORES", value_parser = parse_span, allow_hyphen_values = true)]
+    cpu: Option<Span>,
+    /// Only the profiles with this timeout in seconds: `600`, `60..600`, `60..`, `..600` or `-`.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_span, allow_hyphen_values = true)]
+    timeout: Option<Span>,
+    /// Only the profiles with this disk space, as `--mem`.
+    #[arg(long, value_name = "SIZES", value_parser = parse_size_span, allow_hyphen_values = true)]
+    disk: Option<Span>,
+    /// Only the profiles that may run in this zone.
+    #[arg(long, value_name = "ZONE", value_parser = parse_zone)]
+    zone: Option<lr_core::Zone>,
+    /// Only the profiles with this text in a tag.
+    #[arg(long, value_name = "TEXT")]
+    tag: Option<String>,
+}
+
+impl ProfileFilter {
+    /// The filter of the rows.
+    pub fn rows(self) -> RowFilter {
+        RowFilter {
+            name: self.profile,
+            mem_mb: self.mem,
+            cpu: self.cpu,
+            timeout_s: self.timeout,
+            disk_mb: self.disk,
+            zone: self.zone,
+            tag: self.tag,
+        }
+    }
+}
+
 /// `profile ...`.
 #[derive(Subcommand, Debug)]
 pub enum ProfileAction {
@@ -771,6 +827,8 @@ pub enum ProfileAction {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        filter: ProfileFilter,
     },
     /// Set values of one profile on this hub, over the repository file; at least one value.
     Set {
@@ -802,6 +860,17 @@ pub enum ProfileAction {
         /// The project: its name (`owner/repo`) or its folder. Default: the current one.
         #[arg(long)]
         project: Option<String>,
+    },
+    /// Remove a project from the list of the hub (the Profiles tab of the dashboard) after a
+    /// confirmation that names it, together with the values the hub sets for it. The files of
+    /// the project are not touched; it is listed again when the hub is next called from it.
+    Forget {
+        /// The project: its name (`owner/repo`) or its folder.
+        #[arg(long)]
+        project: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
     },
     /// Show what one profile takes: its arguments with whether each is required, its default,
     /// what it accepts (`one_of` or `pattern`) and whether it may repeat. A script reads this

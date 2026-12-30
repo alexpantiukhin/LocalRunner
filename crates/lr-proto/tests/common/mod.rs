@@ -54,6 +54,7 @@ pub fn requirements() -> Requirements {
         zones: Some(Zone::up_to(Zone::Lan)),
         commands: Default::default(),
         variant_gate: Default::default(),
+        variant_programs: Vec::new(),
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
@@ -236,6 +237,8 @@ pub fn spread() -> SpreadView {
 
 pub fn stats() -> StatsView {
     StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: None,
             profile: "build".into(),
@@ -332,6 +335,7 @@ pub fn welcome() -> Welcome {
         broker_lost_kill_s: Some(180),
         broker_version: None,
         exclusive_dir: false,
+        variant_programs: false,
     }
 }
 

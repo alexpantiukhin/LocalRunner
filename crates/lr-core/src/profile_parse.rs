@@ -7,8 +7,10 @@ use crate::profile::{
 };
 use crate::profile_args::{build_args, RawArg};
 use crate::program::ProgramReq;
+use regex::Regex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 #[derive(Deserialize)]
 struct RawFile {
@@ -18,6 +20,8 @@ struct RawFile {
     needs: BTreeMap<String, toml::Value>,
     #[serde(default)]
     defaults: RawDefaults,
+    #[serde(default)]
+    snippet: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -26,19 +30,74 @@ struct RawDefaults {
     prelude: Option<String>,
 }
 
-fn put_prelude(value: &mut toml::Value, prelude: &str) {
+/// Replaces every `command` string under `value` with what `rewrite` makes of its field path and text.
+fn rewrite_commands(
+    value: &mut toml::Value,
+    at: &str,
+    rewrite: &impl Fn(&str, &str) -> Result<String, ProfileError>,
+) -> Result<(), ProfileError> {
     match value {
         toml::Value::Table(t) => {
             for (key, v) in t.iter_mut() {
+                let field = match at {
+                    "" => key.clone(),
+                    _ => format!("{at}.{key}"),
+                };
                 match (key.as_str(), &mut *v) {
-                    ("command", toml::Value::String(c)) => *c = format!("{prelude}\n{c}"),
-                    _ => put_prelude(v, prelude),
+                    ("command", toml::Value::String(c)) => *c = rewrite(&field, c)?,
+                    _ => rewrite_commands(v, &field, rewrite)?,
                 }
             }
         }
-        toml::Value::Array(a) => a.iter_mut().for_each(|v| put_prelude(v, prelude)),
+        toml::Value::Array(a) => {
+            for (i, v) in a.iter_mut().enumerate() {
+                rewrite_commands(v, &format!("{at}[{i}]"), rewrite)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
+}
+
+/// A reference to a snippet; anything else after `{@`, a PowerShell `{@(1)}` for one, is left alone.
+static SNIPPET_REF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{@([A-Za-z0-9_-]+)\}").expect("a valid pattern"));
+
+fn check_snippets(snippets: &BTreeMap<String, String>) -> Result<(), ProfileError> {
+    for (name, text) in snippets {
+        if let Some(inner) = SNIPPET_REF.find(text) {
+            return Err(ProfileError::Syntax(format!(
+                "snippet `{name}` refers to `{}`: a snippet cannot use a snippet",
+                inner.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn expand_snippets(
+    profile: &str,
+    field: &str,
+    command: &str,
+    snippets: &BTreeMap<String, String>,
+) -> Result<String, ProfileError> {
+    let bad = |reason: String| ProfileError::invalid(profile, field, reason);
+    let mut out = String::new();
+    let mut done = 0;
+    for found in SNIPPET_REF.captures_iter(command) {
+        let (reference, [name]) = found.extract();
+        let text = snippets.get(name).ok_or_else(|| {
+            bad(format!(
+                "unknown snippet `{name}`: add `{name} = \"...\"` to [snippet]"
+            ))
+        })?;
+        let start = found.get_match().start();
+        out.push_str(&command[done..start]);
+        out.push_str(text);
+        done = start + reference.len();
+    }
+    out.push_str(&command[done..]);
+    Ok(out)
 }
 
 #[derive(Deserialize, Clone)]
@@ -86,6 +145,7 @@ struct RawWhen {
 #[serde(deny_unknown_fields)]
 struct RawProfileVariant {
     when: Option<RawWhen>,
+    programs: Option<Vec<RawProgram>>,
     command: Option<String>,
     steps: Option<Vec<RawStep>>,
 }
@@ -184,13 +244,13 @@ impl RawNeeds {
     }
 }
 
-/// The top-level keys of a profiles file other than `profile`, `needs` and `defaults`, sorted; the parser ignores them.
+/// The top-level keys of a profiles file other than `profile`, `needs`, `defaults` and `snippet`, sorted; the parser ignores them.
 pub fn ignored_sections(text: &str) -> Result<Vec<String>, ProfileError> {
     let table: toml::Table =
         toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let mut keys: Vec<String> = table
         .keys()
-        .filter(|k| !matches!(k.as_str(), "profile" | "needs" | "defaults"))
+        .filter(|k| !matches!(k.as_str(), "profile" | "needs" | "defaults" | "snippet"))
         .cloned()
         .collect();
     keys.sort();
@@ -244,10 +304,11 @@ pub fn parse_profiles(text: &str) -> Result<Vec<Profile>, ProfileError> {
 
 /// Parses every profile of the file on its own: an error in one profile (an unknown key of a
 /// newer release, a typo) leaves the others usable. Only an error of the file as a whole
-/// (invalid TOML) fails the call.
+/// (invalid TOML, an unknown snippet, a snippet that uses a snippet) fails the call.
 pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let file: RawFile = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
     let order: KeyOrder = toml::from_str(text).map_err(|e| ProfileError::Syntax(e.to_string()))?;
+    check_snippets(&file.snippet)?;
     let mut sets: BTreeMap<String, Result<RawNeeds, ProfileError>> = BTreeMap::new();
     for (name, value) in file.needs {
         let raw: Result<RawNeeds, ProfileError> = value.try_into().map_err(|e: toml::de::Error| {
@@ -260,8 +321,11 @@ pub fn parse_profile_file(text: &str) -> Result<ProfileFile, ProfileError> {
     let prelude = file.defaults.prelude.filter(|p| !p.trim().is_empty());
     for (name, mut value) in file.profile {
         if let Some(p) = &prelude {
-            put_prelude(&mut value, p);
+            rewrite_commands(&mut value, "", &|_, c| Ok(format!("{p}\n{c}")))?;
         }
+        rewrite_commands(&mut value, "", &|field, c| {
+            expand_snippets(&name, field, c, &file.snippet)
+        })?;
         match build_one(&name, value, &sets) {
             Ok(mut p) => {
                 let declared = order.at(&["profile", &name, "args"]);
@@ -376,7 +440,7 @@ fn check_zone_variant_keys(name: &str, profile: &toml::Value) -> Result<(), Prof
     Ok(())
 }
 
-/// A variant takes `when`, `command` or `steps`, and `when` takes `zone`, `os`, `tags`,
+/// A variant takes `when`, `programs`, `command` or `steps`, and `when` takes `zone`, `os`, `tags`,
 /// `programs` and `runner`: names the other key.
 fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileError> {
     let Some(variants) = profile.get("variant").and_then(toml::Value::as_table) else {
@@ -389,12 +453,12 @@ fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileEr
         let field = format!("variant.{variant}");
         if let Some(key) = table
             .keys()
-            .find(|k| !matches!(k.as_str(), "when" | "command" | "steps"))
+            .find(|k| !matches!(k.as_str(), "when" | "programs" | "command" | "steps"))
         {
             return Err(ProfileError::invalid(
                 name,
                 &field,
-                format!("unknown key `{key}` (a variant takes `when`, `command` or `steps`)"),
+                format!("unknown key `{key}` (a variant takes `when`, `programs`, `command` or `steps`)"),
             ));
         }
         let Some(when) = table.get("when").and_then(toml::Value::as_table) else {
@@ -443,6 +507,10 @@ fn build_profile_variants(
             )?,
             runners: w.runner.unwrap_or_default(),
         };
+        let programs = v
+            .programs
+            .map(|list| build_programs(profile, &format!("{field}.programs"), list))
+            .transpose()?;
         let (steps, from_command) = match (v.command, v.steps) {
             (Some(_), Some(_)) => {
                 return Err(ProfileError::invalid(
@@ -470,6 +538,7 @@ fn build_profile_variants(
         out.push(ProfileVariant {
             name: key,
             when,
+            programs,
             steps,
             from_command,
         });
@@ -614,7 +683,7 @@ fn build(
         mem_mb: needs.mem_mb,
         cpu: needs.cpu,
         disk_mb: needs.disk_mb,
-        programs: build_programs(&name, needs.programs.unwrap_or_default())?,
+        programs: build_programs(&name, "programs", needs.programs.unwrap_or_default())?,
         tags: needs.tags.unwrap_or_default(),
         exclusive: needs.exclusive.unwrap_or_default(),
         exclusive_dir: needs.exclusive_dir.unwrap_or_default(),
@@ -737,11 +806,15 @@ fn program_names(
     Ok(names)
 }
 
-fn build_programs(profile: &str, raw: Vec<RawProgram>) -> Result<Vec<Program>, ProfileError> {
+fn build_programs(
+    profile: &str,
+    field: &str,
+    raw: Vec<RawProgram>,
+) -> Result<Vec<Program>, ProfileError> {
     let programs: Vec<Program> = raw.into_iter().map(program).collect();
     program_names(
         profile,
-        "programs",
+        field,
         programs.iter().map(|p| p.name.clone()).collect(),
     )?;
     Ok(programs)

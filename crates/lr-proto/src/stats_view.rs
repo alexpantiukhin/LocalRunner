@@ -76,6 +76,17 @@ pub struct ClientUsageView {
     pub busy_ms: u64,
 }
 
+/// The finished runs of the other clients, added up, without saying whose or what they were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Others {
+    /// Runs counted.
+    #[serde(default)]
+    pub runs: u64,
+    /// Time the runs held a runner, ms.
+    #[serde(default)]
+    pub busy_ms: u64,
+}
+
 /// The `stats` answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsView {
@@ -83,4 +94,11 @@ pub struct StatsView {
     pub profiles: Vec<ProfileStatsView>,
     /// Per client.
     pub clients: Vec<ClientUsageView>,
+    /// The figures cover only the runs of the asking client; absent from an older broker, which
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_only: Option<bool>,
+    /// The runs of the other clients; only with `own_only` and as far as `[visibility]` allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Others>,
 }

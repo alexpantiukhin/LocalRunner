@@ -172,6 +172,8 @@ fn an_older_broker_answers_a_load_request_with_unknown() {
 #[test]
 fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
     let view = LoadView {
+        own_only: None,
+        others: None,
         now: lr_core::Timestamp(9),
         since: lr_core::Timestamp(1),
         truncated: true,
@@ -186,6 +188,14 @@ fn a_load_view_without_the_fields_of_a_newer_minor_parses() {
     assert_eq!(serde_json::from_value::<LoadView>(v.clone()).unwrap(), view);
     v.as_object_mut().unwrap().remove("truncated");
     assert!(!serde_json::from_value::<LoadView>(v).unwrap().truncated);
+}
+
+#[test]
+fn an_older_broker_says_nothing_about_others_in_its_figures() {
+    let stats: StatsView = serde_json::from_value(json!({"profiles": [], "clients": []})).unwrap();
+    assert_eq!((stats.own_only, stats.others), (None, None));
+    let load: LoadView = serde_json::from_value(json!({"now": 9, "since": 1})).unwrap();
+    assert_eq!((load.own_only, load.others), (None, None));
 }
 
 #[test]

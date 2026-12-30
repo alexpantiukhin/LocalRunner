@@ -136,7 +136,7 @@ fn needing(programs: &[&str]) -> Requirements {
 }
 
 fn refusal(runner: &Capabilities, programs: &[&str]) -> String {
-    satisfies(runner, &needing(programs))
+    satisfies(runner, &needing(programs), "box")
         .unwrap_err()
         .to_string()
 }
@@ -145,7 +145,10 @@ fn refusal(runner: &Capabilities, programs: &[&str]) -> String {
 fn a_runner_is_matched_by_the_versions_it_declares() {
     let runner = runner_with(&["0.5.0", "0.6.0"]);
     for wanted in [vec!["tool"], vec!["tool@0.6"], vec!["tool>=0.5.1", "git"]] {
-        assert!(satisfies(&runner, &needing(&wanted)).is_ok(), "{wanted:?}");
+        assert!(
+            satisfies(&runner, &needing(&wanted), "box").is_ok(),
+            "{wanted:?}"
+        );
     }
 }
 
@@ -173,7 +176,7 @@ fn the_mismatch_names_the_requirement_and_the_versions_of_the_runner() {
 #[test]
 fn requirements_on_one_program_are_one_reason() {
     let runner = runner_with(&["0.5.0"]);
-    let reasons = satisfies(&runner, &needing(&["tool@0.6", "tool>=0.7"]))
+    let reasons = satisfies(&runner, &needing(&["tool@0.6", "tool>=0.7"]), "box")
         .unwrap_err()
         .reasons;
     assert_eq!(
@@ -223,8 +226,8 @@ fn a_variant_gate_refuses_a_runner_without_the_version() {
             ..Default::default()
         }],
     );
-    assert!(satisfies(&runner_with(&["0.6.0"]), &order).is_ok());
-    assert!(satisfies(&runner_with(&["0.5.0"]), &order).is_err());
+    assert!(satisfies(&runner_with(&["0.6.0"]), &order, "box").is_ok());
+    assert!(satisfies(&runner_with(&["0.5.0"]), &order, "box").is_err());
 }
 
 #[test]

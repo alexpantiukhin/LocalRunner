@@ -218,12 +218,31 @@ pub fn update_service_with(
     installed: bool,
     deadline: &Deadline<'_>,
 ) -> Result<i32, String> {
+    update_service_as(&exe()?, dry_run, elevated, installed, deadline)
+}
+
+/// `broker update-service` in a process that has the rights, with `new` as the new binary.
+pub fn update_service_from(new: &Path) -> Result<i32, String> {
+    let deadline = Deadline {
+        window: None,
+        clock: &lr_exec::SystemClock,
+    };
+    let installed = service_installed(Os::current());
+    update_service_as(new, false, crate::host::is_elevated(), installed, &deadline)
+}
+
+fn update_service_as(
+    this: &Path,
+    dry_run: bool,
+    elevated: bool,
+    installed: bool,
+    deadline: &Deadline<'_>,
+) -> Result<i32, String> {
     let os = Os::current();
-    let this = exe()?;
     if !dry_run && !elevated {
         return Err(format!(
             "broker update-service needs administrator rights; run: {}",
-            elevated_command(os, &this)
+            elevated_command(os, this)
         ));
     }
     if !installed {
@@ -237,11 +256,11 @@ pub fn update_service_with(
     admin_marker(dry_run, elevated);
     if dry_run {
         println!("{}", version_line(read(&binary).as_deref(), new));
-        return apply(&plans::update_service(os, &this, &binary), true).map(|()| 0);
+        return apply(&plans::update_service(os, this, &binary), true).map(|()| 0);
     }
     let low = crate::os_service::broker_service_definition(os)
         .is_some_and(|d| plans::with_open_files(os, &d).is_some());
-    let report = update_service_before(deadline, &OsSystem, os, &this, &binary, &read, new)?;
+    let report = update_service_before(deadline, &OsSystem, os, this, &binary, &read, new)?;
     for line in report_lines(&report) {
         println!("{line}");
     }

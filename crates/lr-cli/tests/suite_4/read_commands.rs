@@ -2,13 +2,13 @@ use clap::Parser;
 use lr_abstractions::fakes::{channel_pair, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
 use lr_cli::commands::history_cmd::{
-    history_filter, history_lines, newest_first, overlaps, show_lines,
+    history_filter, history_json, history_lines, limit_warning, newest_first, overlaps, show_lines,
 };
 use lr_cli::commands::jobs::{ended_json, Ended};
 use lr_cli::commands::log_cmd::{log_header, log_on, LogPrinter};
 use lr_cli::commands::read_cmd::{
     hidden_long_offline_text, pool_runner_lines, runner_card, runner_lines, runners_document,
-    stats_lines, without_long_offline,
+    stats_document, stats_lines, without_long_offline,
 };
 use lr_cli::commands::timefmt::{format_ms, format_time, parse_since, parse_time, Since};
 use lr_cli::commands::view::{
@@ -581,6 +581,8 @@ fn log_printer_masks_secrets_even_when_a_chunk_splits_them() {
 #[test]
 fn stats_print_declared_and_real_memory_with_a_verdict() {
     let view = |declared, max| StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: Some(lr_proto::MemoryStatsView {
                 declared_mb: declared,
@@ -629,6 +631,8 @@ fn stats_print_declared_and_real_memory_with_a_verdict() {
     let none = stats_lines(&[(
         "local".into(),
         StatsView {
+            own_only: None,
+            others: None,
             profiles: Vec::new(),
             clients: Vec::new(),
         },
@@ -643,6 +647,8 @@ fn stats_print_declared_and_real_memory_with_a_verdict() {
 #[test]
 fn stats_and_runners_print_per_broker() {
     let stats = StatsView {
+        own_only: None,
+        others: None,
         profiles: vec![ProfileStatsView {
             mem: None,
             profile: "unit".into(),
@@ -2422,6 +2428,7 @@ fn requirements() -> Requirements {
         zones: None,
         commands: Default::default(),
         variant_gate: Default::default(),
+        variant_programs: Vec::new(),
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
@@ -2660,5 +2667,304 @@ fn explain_of_a_waiting_order_says_why_it_is_not_moved() {
     assert!(
         lines.contains(&"not moved  vps: would wait".to_string()),
         "{lines:?}"
+    );
+}
+
+fn matching_runs() -> Vec<JobSummary> {
+    let mut runs: Vec<JobSummary> = (0..8)
+        .map(|i| summary(&format!("j{i}"), 10 * H + i))
+        .collect();
+    for run in runs.iter_mut().take(6) {
+        run.state = JobState::Cancelled;
+    }
+    for run in runs.iter_mut().take(4) {
+        run.reason = Some(lr_proto::ReasonCode::Rejected(
+            lr_proto::RejectReason::NoMatchingRunner,
+        ));
+    }
+    runs
+}
+
+fn runs_outside_the_window() -> Vec<JobSummary> {
+    [H, H + 1, 15 * H, 15 * H + 1]
+        .into_iter()
+        .enumerate()
+        .map(|(i, at)| summary(&format!("outside{i}"), at))
+        .collect()
+}
+
+async fn history_hub(search_known: bool, counts: bool) -> IpcClient {
+    fake_history_hub(search_known, counts, true).await
+}
+
+async fn history_hub_ignoring_the_window() -> IpcClient {
+    fake_history_hub(true, true, false).await
+}
+
+async fn fake_history_hub(search_known: bool, counts: bool, window_known: bool) -> IpcClient {
+    let peer = |user: &str| Peer {
+        endpoint: Endpoint::Ipc {
+            os_user: user.into(),
+        },
+        key: None,
+        access: PeerAccess::Local,
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp(0)));
+    let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+    tokio::spawn(async move {
+        let _hello = hub.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = hub.recv().await {
+            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+            let reply = match &req {
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: vec![BrokerStatus {
+                        name: "office".into(),
+                        zone: Some(Zone::Lan),
+                        available: true,
+                        outbox: 0,
+                        since: None,
+                        version: None,
+                    }],
+                },
+                CliRequest::Read(CliRead {
+                    broker,
+                    request: ReadRequest::History(f),
+                }) => {
+                    let name = broker.clone().unwrap();
+                    let mut jobs = match name.as_str() {
+                        "hub" => {
+                            let mut refused = summary("refused", 9 * H);
+                            refused.started_at = None;
+                            refused.state = JobState::Cancelled;
+                            refused.reason = Some(lr_proto::ReasonCode::Rejected(
+                                lr_proto::RejectReason::NoMatchingRunner,
+                            ));
+                            match f.ran_since.is_some() || f.ran_until.is_some() {
+                                true => vec![refused],
+                                false => Vec::new(),
+                            }
+                        }
+                        _ => {
+                            let mut all = matching_runs();
+                            all.extend(runs_outside_the_window());
+                            all
+                        }
+                    };
+                    jobs.retain(|s| {
+                        f.state.is_none_or(|state| s.state == state)
+                            && f.since.is_none_or(|t| s.queued_at >= t)
+                            && (!window_known || overlaps(s, f.ran_since, f.ran_until))
+                    });
+                    let selects = search_known
+                        && f.search
+                            .as_ref()
+                            .is_some_and(|s| s.result.as_deref() == Some("rejected"));
+                    if selects {
+                        jobs.retain(lr_proto::is_rejected);
+                    }
+                    let total = (name != "hub" && counts).then_some(jobs.len() as u64);
+                    jobs.truncate(f.effective_limit() as usize);
+                    CliReply::Read {
+                        broker: name,
+                        reply: ReadReply::History {
+                            jobs,
+                            next: None,
+                            total,
+                            moved: None,
+                            selected: selects,
+                        },
+                    }
+                }
+                CliRequest::Read(CliRead { broker, .. }) => CliReply::Read {
+                    broker: broker.clone().unwrap(),
+                    reply: ReadReply::Unknown,
+                },
+                other => panic!("history asked {other:?}"),
+            };
+            hub.send(Frame::json(&reply).unwrap()).await.unwrap();
+        }
+    });
+    IpcClient::open(Box::new(cli), IpcChannel::Cli)
+        .await
+        .expect("the fake hub opens the channel")
+}
+
+async fn counted(search_known: bool, flags: &[&str]) -> (u64, u64, bool) {
+    counted_by(history_hub(search_known, true).await, flags).await
+}
+
+async fn counted_by(client: IpcClient, flags: &[&str]) -> (u64, u64, bool) {
+    let (jobs, total, truncated) = listed_by(client, flags).await;
+    (jobs.len() as u64, total, truncated)
+}
+
+async fn listed_by(client: IpcClient, flags: &[&str]) -> (Vec<String>, u64, bool) {
+    let mut argv = vec!["history", "--json", "--all"];
+    argv.extend_from_slice(flags);
+    let Command::History(a) = parse(&argv) else {
+        panic!("history");
+    };
+    let answer = history_json(&client, &a.filters, Timestamp(20 * H))
+        .await
+        .expect("the history is read");
+    (
+        answer["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j["job"].as_str().unwrap().to_string())
+            .collect(),
+        answer["total"].as_u64().unwrap(),
+        answer["truncated"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_cut_history_counts_every_match_and_says_so() {
+    for (flags, total) in [
+        (&["--since", "11h"][..], 10),
+        (&["--ran-since", "11h"], 10),
+        (&["--ran-until", "9h"], 10),
+        (&["--result", "rejected"], 4),
+    ] {
+        let mut argv = flags.to_vec();
+        argv.extend_from_slice(&["--limit", "3"]);
+        let answer = listed_by(history_hub(true, true).await, &argv).await;
+        let newest = ["j2", "j1", "j0"].map(String::from).to_vec();
+        assert_eq!(answer, (newest, total, true), "{flags:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_history_narrowed_here_is_truncated() {
+    let answer = counted(false, &["--result", "rejected", "--limit", "5"]).await;
+    assert_eq!(answer, (4, 4, true));
+    let answer = counted(false, &["--result", "rejected"]).await;
+    assert_eq!(answer, (4, 4, false));
+}
+
+#[tokio::test]
+async fn a_page_with_rows_outside_the_window_does_not_vouch_for_the_total() {
+    let client = history_hub_ignoring_the_window().await;
+    let answer = counted_by(client, &["--ran-since", "11h", "--limit", "9"]).await;
+    assert_eq!(answer, (8, 8, true));
+}
+
+#[tokio::test]
+async fn a_page_of_matches_does_not_vouch_for_the_total_of_a_broker_without_the_search() {
+    let answer = counted(false, &["--result", "rejected", "--limit", "3"]).await;
+    assert_eq!(answer, (3, 3, true));
+}
+
+#[tokio::test]
+async fn a_full_page_of_a_broker_without_a_total_is_truncated() {
+    let client = history_hub(false, false).await;
+    let answer = counted_by(client, &["--since", "11h", "--limit", "3"]).await;
+    assert_eq!(answer, (3, 3, true));
+}
+
+#[test]
+fn a_limit_above_the_maximum_is_warned_about() {
+    assert_eq!(
+        limit_warning(Some(10_000)).as_deref(),
+        Some("--limit above 500: showing at most 500")
+    );
+    assert_eq!(limit_warning(Some(500)), None);
+    assert_eq!(limit_warning(None), None);
+}
+
+fn history_command(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("history")
+        .args(args)
+        .env_remove("GITHUB_ACTIONS")
+        .env(
+            "LOCALRUNNER_STATE_DIR",
+            std::env::temp_dir().join("lr-cli-no-state"),
+        )
+        .output()
+        .expect("the binary runs")
+}
+
+#[test]
+fn history_warns_about_a_limit_above_the_maximum() {
+    let warning = "--limit above 500: showing at most 500";
+    let above = history_command(&["--all", "--limit", "501"]);
+    let err = String::from_utf8_lossy(&above.stderr);
+    assert!(err.contains(warning), "{err}");
+    let within = history_command(&["--all", "--limit", "500"]);
+    let err = String::from_utf8_lossy(&within.stderr);
+    assert!(!err.contains("--limit above"), "{err}");
+}
+
+#[test]
+fn history_help_names_the_maximum_of_limit() {
+    let help = history_command(&["--help"]);
+    let out = String::from_utf8_lossy(&help.stdout);
+    assert!(out.contains("500 at most"), "{out}");
+}
+
+#[test]
+fn stats_say_that_others_are_left_out_and_add_them_up() {
+    let view = |own_only, others| StatsView {
+        own_only,
+        others,
+        profiles: Vec::new(),
+        clients: Vec::new(),
+    };
+    let text = |own_only, others| stats_lines(&[("vps".into(), view(own_only, others))]).join("\n");
+    let others = Some(lr_proto::Others {
+        runs: 162,
+        busy_ms: 62_000,
+    });
+    let both = text(Some(true), others);
+    assert!(both.contains("only your own runs are counted"), "{both}");
+    assert!(both.contains("others: 162 runs, busy 1m02s"), "{both}");
+    let hidden = text(Some(true), None);
+    assert!(
+        hidden.contains("only your own runs are counted"),
+        "{hidden}"
+    );
+    assert!(!hidden.contains("others:"), "{hidden}");
+    for unmarked in [text(Some(false), None), text(None, None)] {
+        assert!(!unmarked.contains("your own"), "{unmarked}");
+        assert!(!unmarked.contains("others:"), "{unmarked}");
+    }
+}
+
+#[test]
+fn stats_json_carries_the_own_only_mark_and_the_others() {
+    let view = |own_only, others| StatsView {
+        own_only,
+        others,
+        profiles: Vec::new(),
+        clients: Vec::new(),
+    };
+    let others = Some(lr_proto::Others {
+        runs: 162,
+        busy_ms: 62_000,
+    });
+    let doc = stats_document(
+        &[
+            ("vps".into(), view(Some(true), others)),
+            ("old".into(), view(None, None)),
+        ],
+        &[],
+    );
+    let vps = &doc["brokers"][0]["stats"];
+    assert_eq!(vps["own_only"], true, "{doc}");
+    assert_eq!(
+        vps["others"],
+        serde_json::json!({"runs": 162, "busy_ms": 62_000}),
+        "{doc}"
+    );
+    let old = &doc["brokers"][1]["stats"];
+    assert!(
+        old.get("own_only").is_none() && old.get("others").is_none(),
+        "{doc}"
     );
 }

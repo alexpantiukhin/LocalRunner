@@ -273,11 +273,12 @@ impl Mismatch {
     }
 }
 
-/// Checks that a runner has everything the order requires (spec 4, 3.10, 3.11).
+/// Checks that the runner named `runner` has everything the order requires (spec 4, 3.10, 3.11).
 ///
+/// The programs are the ones of the profile variant the runner matches, when it has its own.
 /// Memory and CPU are compared with the runner capacity; the free pool budget is
 /// the scheduler's concern.
-pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch> {
+pub fn satisfies(caps: &Capabilities, req: &Requirements, runner: &str) -> Result<(), Mismatch> {
     let mut reasons = Vec::new();
     if let Some(platform) = &req.platform {
         if !caps.platforms.contains(platform) {
@@ -304,7 +305,10 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements) -> Result<(), Mismatch
             available: caps.disk_mb,
         });
     }
-    let wanted = req.programs.iter().map(|p| p.name.as_str());
+    let wanted = req
+        .programs_for(caps.zone, caps, runner)
+        .iter()
+        .map(|p| p.name.as_str());
     for (name, versions) in unmet(wanted, &caps.programs, &caps.program_versions) {
         reasons.push(MismatchReason::Program { name, versions });
     }

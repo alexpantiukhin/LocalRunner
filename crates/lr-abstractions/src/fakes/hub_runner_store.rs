@@ -291,6 +291,14 @@ impl HubStore for MemoryHubStore {
         });
         Ok(seen)
     }
+
+    async fn forget_project(&self, project: &str) -> Result<(), StoreError> {
+        let mut s = self.state.lock().unwrap();
+        s.injected("forget_project")?;
+        s.seen
+            .retain(|p| !lr_core::same_project(&p.project, project));
+        Ok(())
+    }
 }
 
 #[derive(Default)]

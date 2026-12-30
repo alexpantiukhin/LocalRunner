@@ -358,6 +358,21 @@ fn consent_is_asked_ahead_of_the_step_only_when_the_rights_are_needed() {
 }
 
 #[test]
+fn a_prompt_of_the_os_is_only_for_a_session_without_the_rights_that_may_ask() {
+    use lr_cli::commands::rights::asks_the_os;
+    let but = |change: fn(&mut Session)| {
+        let mut session = plain();
+        change(&mut session);
+        asks_the_os(&session)
+    };
+    assert!(but(|_| {}));
+    assert!(!but(|s| s.elevated = true));
+    assert!(!but(|s| s.child = true));
+    assert!(!but(|s| s.dry_run = true));
+    assert!(!but(|s| s.no_elevate = true));
+}
+
+#[test]
 fn one_question_covers_every_elevated_step() {
     let restart = Need {
         what: "runner restart-service",

@@ -1,4 +1,4 @@
-use crate::RejectedCount;
+use crate::{Others, RejectedCount};
 use lr_core::{Summary, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,12 @@ pub struct GroupReport {
     /// Runs of the window that fit this runner and at least one more; as `only_here`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any: Option<u64>,
+    /// As `own_only` of the load view; only on broker rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_only: Option<bool>,
+    /// As `others` of the load view; only on broker rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Others>,
 }
 
 /// The load of the brokers of a hub in one window.

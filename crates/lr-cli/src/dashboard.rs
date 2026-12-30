@@ -20,12 +20,15 @@ use crate::dashboard_reads::{with_late_answers, Desk};
 use crate::ipc_client::IpcClient;
 use crate::load_model::build_load;
 use crate::paths::Layout;
+use crate::profile_card::needs_of;
+use crate::profiles_page::profile_of;
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use lr_abstractions::{
-    CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
-    ProfileEdit, Verdicts,
+    CancelRequest, DataError, DataSource, EventStream, HistorySearch, HistoryWindow, LoadQuery,
+    OrderMoves, ProfileEdit, Verdicts,
 };
-use lr_core::JobId;
+use lr_core::{recorded_project, JobId};
 use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
 use lr_obs::Redactor;
 use lr_proto::{
@@ -298,7 +301,49 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
         fits,
         pending: names(pending),
         unanswered: names(unanswered),
+        note: None,
     }
+}
+
+/// A platform and why a runner does not take the profile on it.
+type OnPlatform = (Option<String>, Vec<String>);
+
+/// The verdicts of one broker on a profile for each of its platforms as one list: a runner that
+/// takes the profile on some platform fits, the others say why on each. `silent` are the
+/// platforms the broker gave no verdicts for, with what is known of them.
+fn on_any_platform(
+    verdicts: Vec<(Option<String>, Vec<RunnerFit>)>,
+    silent: &[OnPlatform],
+) -> Vec<RunnerFit> {
+    let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
+    for (platform, fits) in verdicts {
+        for fit in fits {
+            let reasons = (platform.clone(), fit.reasons.clone());
+            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
+                Some((known, all)) => {
+                    known.fits |= fit.fits;
+                    all.push(reasons);
+                }
+                None => out.push((fit, vec![reasons])),
+            }
+        }
+    }
+    let merged = |(fit, mut all): (RunnerFit, Vec<OnPlatform>)| {
+        all.extend_from_slice(silent);
+        let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
+        let mut reasons = Vec::new();
+        if !fit.fits {
+            let first = all.first().into_iter().flat_map(|(_, reasons)| reasons);
+            reasons.extend(first.filter(|r| everywhere(r)).cloned());
+            for (platform, own) in &all {
+                let on = platform.as_deref().unwrap_or("any platform");
+                let only = own.iter().filter(|r| !everywhere(r));
+                reasons.extend(only.map(|r| format!("on {on}: {r}")));
+            }
+        }
+        RunnerFit { reasons, ..fit }
+    };
+    out.into_iter().map(merged).collect()
 }
 
 fn clean_absolute(path: &std::path::Path) -> bool {
@@ -435,8 +480,100 @@ impl DataSource for HubSource {
         page
     }
 
+    async fn profile_fits(
+        &self,
+        project: &str,
+        profile: &str,
+    ) -> Result<Verdicts<FitRow>, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let profile = profile_of(&self.layout, &client, project, profile).await;
+        let brokers = known_brokers(&client).await;
+        client.close().await;
+        let needs = lr_hub::profile_needs(&profile?).map_err(DataError::Refused)?;
+        let brokers = brokers.map_err(unavailable)?;
+        let names = available(&brokers);
+        let by = Instant::now() + ANSWER_WITHIN;
+        let judged = join_all(needs.platforms.into_iter().map(|r| {
+            let (platform, needs, names) = (r.platform.clone(), needs_of(r), &names);
+            async move { (platform, self.desk.fits(names, &needs, by).await) }
+        }))
+        .await;
+        let mut rows = Vec::new();
+        let mut silent = Vec::new();
+        let mut answered = brokers.is_empty();
+        for (at, name) in names.iter().enumerate() {
+            let (mut told, mut untold, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+            for (platform, all) in &judged {
+                let got = &all[at].1;
+                let lacks = got.missing.as_ref().map(|m| m.of(name));
+                match &got.value {
+                    Some(fits) => told.push((platform.clone(), fits.to_vec())),
+                    None => {
+                        let why = match lacks.as_ref().is_some_and(|s| s.pending) {
+                            true => "no answer yet",
+                            false => "the broker did not answer",
+                        };
+                        untold.push((platform.clone(), vec![why.to_string()]));
+                    }
+                }
+                missing.extend(lacks);
+            }
+            missing.sort_by_key(|s| !s.pending);
+            silent.extend(missing.into_iter().next());
+            if !told.is_empty() {
+                answered = true;
+                rows.extend(rows_of(name, on_any_platform(told, &untold)));
+            }
+        }
+        let mut told = verdicts(answered.then_some(rows), silent);
+        let away = brokers.iter().filter(|b| !b.available);
+        told.unanswered.extend(away.map(|b| b.name.clone()));
+        told.note = (!needs.left_to_run.is_empty()).then(|| {
+            format!(
+                "Every run gives its own values of {}: the runners are judged without them.",
+                needs.left_to_run.join(", ")
+            )
+        });
+        Ok(told)
+    }
+
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<DashboardSnapshot, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let brokers = known_brokers(&client).await;
+        client.close().await;
+        let brokers = brokers.map_err(unavailable)?;
+        let window = HistoryWindow {
+            offset,
+            limit,
+            search: HistorySearch {
+                exact_project: Some(recorded_project(project)),
+                exact_profile: Some(profile.to_string()),
+                ..HistorySearch::default()
+            },
+        };
+        let reads = self.desk.history(Instant::now() + ANSWER_WITHIN);
+        let taken_at = now();
+        let slice = history_slice(&reads, &available(&brokers), &window, taken_at).await;
+        let redactor = cli_redactor(&self.layout);
+        let runs = Some((window, slice));
+        Ok(assemble(taken_at, brokers, Vec::new(), runs, &redactor))
+    }
+
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
         crate::profiles_page::edit(&self.layout, &edit)
+    }
+
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let done = crate::project_forget::forget(&self.layout, &client, project).await;
+        client.close().await;
+        done.map(|_| ()).map_err(DataError::Refused)
     }
 
     async fn cancel(&self, job: &JobId, request: CancelRequest) -> Result<(), DataError> {

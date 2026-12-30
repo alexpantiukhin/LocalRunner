@@ -1,4 +1,5 @@
 use crate::error::ProfileError;
+use crate::matching::Capabilities;
 use crate::model::Zone;
 use crate::profile::{resolve_for_platform, Profile, Program, VariantWhen};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,17 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MachineRef(pub String);
+
+/// One variant of the profile as the choice of a runner sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VariantPrograms {
+    /// Which runners take the variant.
+    pub when: VariantWhen,
+    /// The programs those runners must have instead of the ones of the profile; `None` keeps
+    /// the ones of the profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programs: Option<Vec<Program>>,
+}
 
 /// What a job needs from a runner (spec 4), derived from a profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +64,11 @@ pub struct Requirements {
     /// runner in such a zone must fit one of them; absent from senders that know no variants.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variant_gate: BTreeMap<Zone, Vec<VariantWhen>>,
+    /// Every variant of the profile in the order they are tried, when at least one of them has
+    /// its own programs; empty otherwise and absent from senders of an earlier minor version.
+    /// [`Requirements::programs_for`] reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_programs: Vec<VariantPrograms>,
     /// Opaque key of the client's directory for an order that must not share it: in the zones
     /// that work in that directory, orders of one machine with an equal key run one at a time.
     /// The sender fills it; absent from senders of an earlier minor version.
@@ -88,6 +105,8 @@ struct WireRequirements {
     #[serde(default)]
     variant_gate: BTreeMap<Zone, Vec<VariantWhen>>,
     #[serde(default)]
+    variant_programs: Vec<VariantPrograms>,
+    #[serde(default)]
     exclusive_dir: Option<String>,
     #[serde(default)]
     hub_values: Vec<String>,
@@ -111,13 +130,43 @@ impl From<WireRequirements> for Requirements {
             zones: w.zones.or_else(|| w.max_zone.map(Zone::up_to)),
             commands: w.commands,
             variant_gate: w.variant_gate,
+            variant_programs: w.variant_programs,
             exclusive_dir: w.exclusive_dir,
             hub_values: w.hub_values,
         }
     }
 }
 
+fn unique(programs: &[Program]) -> Vec<Program> {
+    let mut out: Vec<Program> = Vec::new();
+    for program in programs {
+        if !out.iter().any(|x| x.name == program.name) {
+            out.push(program.clone());
+        }
+    }
+    out
+}
+
 impl Requirements {
+    /// The programs the runner named `runner` in `zone` with `caps` must have: the ones of the
+    /// first variant it matches when that variant has its own, else the ones of the profile.
+    pub fn programs_for(&self, zone: Zone, caps: &Capabilities, runner: &str) -> &[Program] {
+        self.variant_programs
+            .iter()
+            .find(|v| {
+                v.when.matches(
+                    zone,
+                    &caps.platforms,
+                    &caps.tags,
+                    &caps.programs,
+                    &caps.program_versions,
+                    runner,
+                )
+            })
+            .and_then(|v| v.programs.as_deref())
+            .unwrap_or(&self.programs)
+    }
+
     /// Whether the order may run only in the `local` zone: with the client, over the local IPC
     /// of its OS user.
     pub fn local_only(&self) -> bool {
@@ -166,12 +215,16 @@ impl Requirements {
             secrets.extend(step.secrets.iter().cloned());
             env.extend(step.requires_env.iter().cloned());
         }
-        let mut programs: Vec<Program> = Vec::new();
-        for program in &p.programs {
-            if !programs.iter().any(|x| x.name == program.name) {
-                programs.push(program.clone());
-            }
-        }
+        let own_programs = p.variants.iter().any(|v| v.programs.is_some());
+        let variant_programs = p
+            .variants
+            .iter()
+            .filter(|_| own_programs)
+            .map(|v| VariantPrograms {
+                when: v.when.clone(),
+                programs: v.programs.as_deref().map(unique),
+            })
+            .collect();
         let mut variant_gate = BTreeMap::new();
         for zone in zones.iter().flatten() {
             let covered = p.zone_steps.contains_key(zone)
@@ -195,7 +248,7 @@ impl Requirements {
             mem_mb,
             cpu,
             disk_mb: p.disk_mb.unwrap_or(0),
-            programs,
+            programs: unique(&p.programs),
             tags,
             exclusive: p.exclusive.iter().cloned().collect(),
             services: p.services.clone(),
@@ -205,6 +258,7 @@ impl Requirements {
             zones,
             commands: BTreeSet::new(),
             variant_gate,
+            variant_programs,
             exclusive_dir: None,
             hub_values: Vec::new(),
         })

@@ -194,6 +194,8 @@ pub fn read_replies() -> Vec<ReadReply> {
         },
         ReadReply::Stats(stats()),
         ReadReply::Load(Box::new(LoadView {
+            own_only: None,
+            others: None,
             now: lr_core::Timestamp(9),
             since: lr_core::Timestamp(1),
             truncated: true,

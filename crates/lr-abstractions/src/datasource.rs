@@ -37,6 +37,8 @@ pub struct Verdicts<V> {
     pub pending: Vec<String>,
     /// The brokers that gave no answer.
     pub unanswered: Vec<String>,
+    /// What the verdicts leave out, when they leave something out.
+    pub note: Option<String>,
 }
 
 impl<V> From<Option<Vec<V>>> for Verdicts<V> {
@@ -45,6 +47,7 @@ impl<V> From<Option<Vec<V>>> for Verdicts<V> {
             fits,
             pending: Vec::new(),
             unanswered: Vec::new(),
+            note: None,
         }
     }
 }
@@ -57,6 +60,10 @@ pub struct HistorySearch {
     pub text: Option<String>,
     /// Substring of the project.
     pub project: Option<String>,
+    /// Exactly this project, by the name its runs carry.
+    pub exact_project: Option<String>,
+    /// Exactly this profile.
+    pub exact_profile: Option<String>,
     /// Source kind: `session` or `github`.
     pub source: Option<String>,
     /// Substring of the `--as` label.
@@ -191,6 +198,37 @@ pub trait DataSource: Send + Sync {
         ))
     }
 
+    /// The verdict of every runner, as the runners are now, on an order of `profile` of
+    /// `project`, without the values of its arguments. A source that does not serve profiles
+    /// answers [`DataError::Unavailable`], which this default does.
+    async fn profile_fits(
+        &self,
+        project: &str,
+        profile: &str,
+    ) -> Result<Verdicts<Self::Verdict>, DataError> {
+        let _ = (project, profile);
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
+    /// A snapshot whose history is the finished runs of `profile` of `project` over all brokers,
+    /// newest first: `limit` of them (the source's own size without it) from run number `offset`;
+    /// it carries no live jobs. A source that does not serve profiles answers
+    /// [`DataError::Unavailable`], which this default does.
+    async fn profile_runs(
+        &self,
+        project: &str,
+        profile: &str,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<Self::Snapshot, DataError> {
+        let _ = (project, profile, offset, limit);
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
     /// The profiles of `project` (of the first known project without one) as the JSON the
     /// profiles tab shows. A source that does not serve them answers [`DataError::Unavailable`],
     /// which this default does.
@@ -204,6 +242,14 @@ pub trait DataSource: Send + Sync {
     /// Sets or resets one hub value of a profile.
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
         let _ = edit;
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
+        ))
+    }
+
+    /// Removes a project from the list of the profiles tab, with the values the hub sets for it.
+    async fn forget_project(&self, project: &str) -> Result<(), DataError> {
+        let _ = project;
         Err(DataError::Unavailable(
             "profiles are not served by this source".into(),
         ))

@@ -118,6 +118,8 @@ fn client(key: &str, label: &str, load: RunLoad) -> ClientLoad {
 
 fn view(runners: Vec<RunnerLoad>, clients: Vec<ClientLoad>, all: RunLoad) -> LoadView {
     LoadView {
+        own_only: None,
+        others: None,
         now: Timestamp(11_000),
         since: Timestamp(1_000),
         truncated: false,
@@ -240,6 +242,33 @@ fn a_removed_runner_adds_neither_requested_time_nor_a_runner_to_its_broker_fill(
     assert_eq!(group.runs, 3);
     assert_eq!(group.mem_fill_bp, Some(12_500));
     assert_eq!(group.cpu_fill_bp, Some(12_500));
+}
+
+#[test]
+fn others_and_the_own_only_mark_of_a_broker_are_on_its_row() {
+    let others = Some(lr_proto::Others {
+        runs: 2,
+        busy_ms: 500,
+    });
+    let mine = LoadView {
+        own_only: Some(true),
+        others,
+        ..view(vec![], vec![], RunLoad::default())
+    };
+    let older = view(vec![], vec![], RunLoad::default());
+    let report = load_report(
+        vec![("vps".into(), mine), ("old".into(), older)],
+        vec![],
+        Timestamp(11_000),
+    );
+    assert_eq!(
+        (report.brokers[0].own_only, report.brokers[0].others),
+        (Some(true), others)
+    );
+    assert_eq!(
+        (report.brokers[1].own_only, report.brokers[1].others),
+        (None, None)
+    );
 }
 
 #[test]

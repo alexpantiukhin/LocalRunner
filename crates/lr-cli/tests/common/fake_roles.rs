@@ -12,8 +12,9 @@ use lr_cli::os_service::{Action, Os, System};
 use lr_cli::paths::Layout;
 use lr_cli::render::Level;
 use lr_proto::{DownMode, DrainReason};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A service manager that restarts every service asked of it.
@@ -59,6 +60,26 @@ impl Watch {
     }
 }
 
+/// How often something was asked.
+pub struct Probes(pub tokio::sync::Semaphore);
+
+impl Default for Probes {
+    fn default() -> Probes {
+        Probes(tokio::sync::Semaphore::new(0))
+    }
+}
+
+/// A job the runner services hold until the test ends it: until then no service that was told
+/// to stop has stopped.
+#[derive(Default)]
+pub struct HeldJob {
+    pub ended: AtomicBool,
+    /// The services do not answer on their control channel while the job runs.
+    pub channel_lost: bool,
+    /// Gets a permit each time a drained runner is asked whether it is still there.
+    pub probed: Probes,
+}
+
 /// Running roles whose runners keep answering for `answers_left` probes (`usize::MAX`: they
 /// never exit); the broker is an OS service when `service`.
 pub struct FakeRoles {
@@ -83,7 +104,13 @@ pub struct FakeRoles {
     pub broker_unreachable: bool,
     pub broker_state: ServiceState,
     pub after_restart: Mutex<Vec<PoolRunner>>,
-    pub service_runner: Option<Option<bool>>,
+    /// The runners installed as OS services: whether each runs (`None`: not known).
+    pub service_runners: BTreeMap<String, Option<bool>>,
+    /// The runners of which it cannot be told whether they are OS services, with the reason.
+    pub service_doubts: BTreeMap<String, String>,
+    /// The runners whose control channel cannot be opened, with the reason.
+    pub closed_channels: BTreeMap<String, String>,
+    pub held_job: Option<Arc<HeldJob>>,
     pub service_unreachable: bool,
     pub pool_hangs: bool,
     /// The runners show up in `after_restart` only this long after the first question.
@@ -137,6 +164,16 @@ pub struct FakeRoles {
     /// The Linux machine whose other localrunner binaries are looked for, with the
     /// registrations known before the upgrade; none is looked for without it.
     pub machine: Option<(Arc<dyn Machine>, Registrations)>,
+    /// What starts the helper with the rights; without it every step asks for itself.
+    pub helper: Option<HelperStart>,
+}
+
+/// The elevation of a helper and the installation it is started for.
+pub struct HelperStart {
+    pub elevator: Arc<dyn lr_cli::config_edit::Elevator + Send + Sync>,
+    pub root: PathBuf,
+    /// A file in place of the new binary.
+    pub exe: PathBuf,
 }
 
 impl FakeRoles {
@@ -162,7 +199,10 @@ impl FakeRoles {
             broker_unreachable: false,
             broker_state: ServiceState::NotInstalled,
             after_restart: Mutex::new(Vec::new()),
-            service_runner: None,
+            service_runners: BTreeMap::new(),
+            service_doubts: BTreeMap::new(),
+            closed_channels: BTreeMap::new(),
+            held_job: None,
             service_unreachable: false,
             pool_hangs: false,
             back_after: None,
@@ -197,6 +237,7 @@ impl FakeRoles {
             answering: Mutex::default(),
             steps: Mutex::default(),
             machine: None,
+            helper: None,
         }
     }
 
@@ -243,8 +284,27 @@ impl Roles for FakeRoles {
         Ok(!self.service_unreachable)
     }
 
-    async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
-        self.service_runner
+    async fn runner_service_doubt(&self, name: &str) -> Option<String> {
+        self.service_doubts.get(name).cloned()
+    }
+
+    async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
+        if self.service_doubts.contains_key(name) {
+            return Some(None);
+        }
+        let state = self.service_runners.get(name).copied()?;
+        let told = self.told.lock().unwrap().iter().any(|(n, _)| n == name);
+        if !told || self.service_unreachable || state.is_none() {
+            return Some(state);
+        }
+        Some(Some(match &self.held_job {
+            Some(job) => !job.ended.load(Ordering::SeqCst),
+            None => self.answers_left.load(Ordering::SeqCst) > 0,
+        }))
+    }
+
+    async fn runner_channel(&self, name: &str) -> Result<(), String> {
+        self.closed_channels.get(name).cloned().map_or(Ok(()), Err)
     }
 
     async fn dashboard_running(&self) -> bool {
@@ -336,6 +396,25 @@ impl Roles for FakeRoles {
         }
     }
 
+    async fn start_helper(
+        &self,
+        _exe: &Path,
+        steps: &lr_cli::commands::rights_helper::Steps,
+    ) -> Result<Option<lr_cli::commands::rights_helper::Helper>, String> {
+        let Some(helper) = &self.helper else {
+            return Ok(None);
+        };
+        let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1));
+        lr_cli::commands::rights_helper::start(
+            helper.elevator.clone(),
+            Arc::new(clock),
+            &helper.root,
+            &helper.exe,
+            steps,
+        )
+        .await
+    }
+
     async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.dashboard_starts.fetch_add(1, Ordering::SeqCst);
@@ -346,6 +425,7 @@ impl Roles for FakeRoles {
     }
 
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
+        self.event(format!("start services {}", names.join(" ")));
         self.started_from.lock().unwrap().push(exe.to_path_buf());
         self.service_starts.lock().unwrap().push(names.to_vec());
         if !self.service_rights {
@@ -413,6 +493,10 @@ impl Roles for FakeRoles {
     }
 
     async fn runner_answers(&self, _name: &str) -> bool {
+        if let Some(job) = &self.held_job {
+            job.probed.0.add_permits(1);
+            return !job.channel_lost && !job.ended.load(Ordering::SeqCst);
+        }
         let left = self.answers_left.load(Ordering::SeqCst);
         if left == usize::MAX {
             return true;

@@ -356,6 +356,8 @@ pub fn spawn_inherited(binary: &Path, argv: &[String]) -> Result<i32, String> {
     let _ = super::upgrade_cmd::installed_version(binary);
     drop(starting);
     let _pause = slow::pause();
+    #[cfg(windows)]
+    super::child_handles::keep_std_handles_from_children();
     std::process::Command::new(binary)
         .args(argv)
         .status()

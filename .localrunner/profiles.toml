@@ -40,7 +40,7 @@ cache     = ["target"]
 
 [profile.rust-gate]
 zones     = ["local", "shared", "lan", "remote"]
-timeout_s = 3600
+timeout_s = 1800
 mem_mb    = 8192
 cpu       = 4
 tags      = ["cargo"]

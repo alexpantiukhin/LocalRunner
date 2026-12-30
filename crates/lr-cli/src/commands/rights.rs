@@ -260,8 +260,13 @@ pub fn agree(
             need.what, need.why
         );
     }
-    let question = format!("ask for them while the roles are stopped ({})?", prompt(os));
+    let question = format!("ask for them now ({})?", prompt(os));
     confirm(first.what, &question, Strength::Normal, yes, console).unwrap_or(false)
+}
+
+/// Whether a step of `session` gets its rights from a prompt of the OS.
+pub fn asks_the_os(session: &Session) -> bool {
+    !(session.elevated || session.child || session.dry_run || session.no_elevate)
 }
 
 fn prompt(os: Os) -> &'static str {

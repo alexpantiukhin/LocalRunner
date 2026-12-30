@@ -1,6 +1,8 @@
 use lr_cli::commands::profile_cmd::profiles_file;
 use lr_cli::commands::{args::ProfileAction, Cli, Command};
-use lr_cli::layer_store::{findings, layer_of, orphans, set_values, unset_values};
+use lr_cli::layer_store::{
+    files, findings, layer_of, orphans, project_values, set_aside, set_values, unset_values,
+};
 use lr_cli::needs_rows::needs_rows;
 use lr_cli::profiles_view::{rows, text, Cell, Fits};
 use lr_core::{parse_profile_file, ResourceLayer};
@@ -274,4 +276,112 @@ timeout_s = 60
     );
     assert!(shown.contains("home/box"), "{shown}");
     assert!(shown.contains("two: home/box: no tag x"), "{shown}");
+}
+
+#[test]
+fn removing_a_project_deletes_every_file_of_it_and_no_other() {
+    let dir = Dir::new();
+    assert_eq!(
+        set_aside(&dir.0, "o/r").unwrap().delete(),
+        Ok(Default::default()),
+        "no folder yet"
+    );
+    dir.put(
+        "a.toml",
+        "project = \"o/r\"\n[profile.build]\nmem_mb = 4096\ncpu = 2\n",
+    );
+    dir.put("b.toml", "project = \"o/r\"\n");
+    dir.put("c.toml", "project = \"o/other\"\n");
+    let held = set_aside(&dir.0, "o/r").unwrap().delete().unwrap();
+    assert_eq!(held.values, ["build (mem_mb 4096, cpu 2)"]);
+    assert_eq!(held.files.len(), 2, "{held:?}");
+    let left = files(&dir.0).unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].0.ends_with("c.toml"), "{left:?}");
+}
+
+#[test]
+fn a_file_that_cannot_be_deleted_is_an_error_and_gets_its_name_back() {
+    let dir = Dir::new();
+    dir.put("a.toml", "project = \"o/r\"\n");
+    dir.put("b.toml", "project = \"o/r\"\n");
+    let aside = set_aside(&dir.0, "o/r").unwrap();
+    let stuck = dir.0.join("a.toml.forgotten");
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir(&stuck).unwrap();
+    let e = aside.delete().unwrap_err();
+    let (gone, kept) = e.split_once("still in force: ").expect(&e);
+    assert!(gone.contains("deleted: ") && gone.contains("b.toml"), "{e}");
+    assert!(kept.contains("a.toml") && !gone.contains("a.toml"), "{e}");
+    assert!(!kept.contains("b.toml"), "{e}");
+    assert!(dir.0.join("a.toml").is_dir(), "the name is given back");
+    assert!(!stuck.exists());
+    assert!(!dir.0.join("b.toml").exists());
+    assert!(!dir.0.join("b.toml.forgotten").exists());
+}
+
+#[test]
+fn a_file_that_cannot_be_deleted_does_not_replace_a_new_one_of_its_name() {
+    let dir = Dir::new();
+    dir.put("a.toml", "project = \"o/r\"\n");
+    let aside = set_aside(&dir.0, "o/r").unwrap();
+    let stuck = dir.0.join("a.toml.forgotten");
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir(&stuck).unwrap();
+    dir.put("a.toml", "project = \"o/new\"\n");
+    let e = aside.delete().unwrap_err();
+    assert!(e.contains("a.toml.forgotten"), "{e}");
+    assert!(!e.contains("in force: "), "{e}");
+    assert!(stuck.is_dir());
+    let kept = std::fs::read_to_string(dir.0.join("a.toml")).unwrap();
+    assert_eq!(kept, "project = \"o/new\"\n");
+}
+
+#[test]
+fn a_leftover_of_an_interrupted_removal_survives_the_next_one_and_is_reported() {
+    let dir = Dir::new();
+    let old = "project = \"o/r\"\n[profile.build]\nmem_mb = 1\n";
+    for name in ["a.toml.forgotten", "a.toml.forgotten-2"] {
+        dir.put(name, old);
+    }
+    dir.put("a.toml", "project = \"o/r\"\n");
+    drop(set_aside(&dir.0, "o/r").unwrap());
+    assert!(dir.0.join("a.toml").is_file(), "the name is given back");
+    set_aside(&dir.0, "o/r").unwrap().delete().unwrap();
+    assert!(!dir.0.join("a.toml").exists());
+    for name in ["a.toml.forgotten", "a.toml.forgotten-2"] {
+        assert_eq!(std::fs::read_to_string(dir.0.join(name)).unwrap(), old);
+    }
+    let lines = findings(&dir.0, None);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, name) in lines.iter().zip(["a.toml.forgotten", "a.toml.forgotten-2"]) {
+        let file = dir.0.join(name).display().to_string();
+        assert!(line.starts_with(&format!("{file}: ")), "{line}");
+        let back = dir.0.join("a.toml").display().to_string();
+        assert!(line.contains(&format!("rename it to {back}")), "{line}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_stops_the_removal() {
+    let dir = Dir::new();
+    dir.put("a.toml", "project = \"o/r\"\n");
+    dir.put("b.toml", "nonsense");
+    let e = set_aside(&dir.0, "o/r").err().expect("refused");
+    assert!(e.contains("b.toml"), "{e}");
+    assert!(project_values(&dir.0, "o/r").is_err());
+    assert_eq!(files(&dir.0).unwrap().len(), 2);
+}
+
+#[test]
+fn forget_needs_a_named_project() {
+    use clap::Parser;
+    assert!(Cli::try_parse_from(["localrunner", "profile", "forget", "--yes"]).is_err());
+    let args = ["localrunner", "profile", "forget", "--project", "o/r"];
+    assert!(matches!(
+        Cli::try_parse_from(args).unwrap().command,
+        Command::Profile {
+            action: ProfileAction::Forget { yes: false, .. }
+        }
+    ));
 }

@@ -1,9 +1,9 @@
 use crate::handles::checked_dir;
 use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
-    apply_layer, bind_args, dropped_zones_warning, parse_profile_file, pick_layer, project_key,
-    resolve_for_platform, validate_label, BrokenProfile, Identity, JobId, Profile, ProfileFile,
-    Requirements, StepSpec, Timestamp, Zone,
+    apply_layer, bind_args, dropped_zones_warning, listed_platforms, parse_profile_file,
+    pick_layer, project_key, resolve_for_platform, validate_label, BrokenProfile, Identity, JobId,
+    Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
 };
 use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
@@ -294,6 +294,7 @@ fn shape(
         .map(|v| lr_proto::OrderVariant {
             name: v.name.clone(),
             when: v.when.clone(),
+            programs: v.programs.clone(),
             steps: v.steps.clone(),
         })
         .collect();
@@ -346,6 +347,61 @@ pub fn order_needs(
         .map(|s| s.command.clone())
         .collect();
     Ok(requirements)
+}
+
+/// What an order of a profile needs as far as the profile alone tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileNeeds {
+    /// The requirements for each platform the profile lists, or the one entry of a profile that
+    /// lists none. `commands` holds the commands that need no argument of the submitter.
+    pub platforms: Vec<Requirements>,
+    /// The flags, such as `--mem`, whose value every run brings; the requirements have 0 for it.
+    pub left_to_run: Vec<&'static str>,
+}
+
+/// What an order of `profile` needs from a runner whatever its arguments are. An error says why
+/// no order of it can be made.
+pub fn profile_needs(profile: &Profile) -> Result<ProfileNeeds, String> {
+    let listed = listed_platforms(profile);
+    let platforms: Vec<Option<&str>> = match listed.is_empty() {
+        true => vec![None],
+        false => listed.iter().map(|p| Some(p.as_str())).collect(),
+    };
+    let mut needs = ProfileNeeds {
+        platforms: Vec::new(),
+        left_to_run: Vec::new(),
+    };
+    for platform in platforms {
+        let mut requirements =
+            Requirements::from_profile(profile, platform).map_err(|e| e.to_string())?;
+        let resolved = match platform {
+            Some(p) => resolve_for_platform(profile, p).map_err(|e| e.to_string())?,
+            None => profile.clone(),
+        };
+        let bound = |step: &StepSpec| {
+            let mut step = [step.clone()];
+            bind_args(&mut step, &profile.args, &[]).ok()?;
+            let [step] = step;
+            Some(step.command)
+        };
+        let mut zone_steps = resolved.zone_steps_effective();
+        if let Some(allowed) = &requirements.zones {
+            zone_steps.retain(|z, _| allowed.contains(z));
+        }
+        requirements.commands = zone_steps
+            .values()
+            .flatten()
+            .chain(resolved.variants.iter().flat_map(|v| &v.steps))
+            .filter_map(bound)
+            .collect();
+        for flag in missing_flags(&resolved, RunResources::default()) {
+            if !needs.left_to_run.contains(&flag) {
+                needs.left_to_run.push(flag);
+            }
+        }
+        needs.platforms.push(requirements);
+    }
+    Ok(needs)
 }
 
 /// The layer files of `dir` as (path, text); a missing folder has none.

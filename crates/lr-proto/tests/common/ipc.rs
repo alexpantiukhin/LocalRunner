@@ -42,6 +42,9 @@ pub fn cli_requests() -> Vec<CliRequest> {
             root: "/r".into(),
         },
         CliRequest::Projects,
+        CliRequest::ForgetProject {
+            project: "o/r".into(),
+        },
         CliRequest::Brokers,
         CliRequest::Jobs {
             label: "agent".into(),
@@ -129,6 +132,7 @@ pub fn cli_replies() -> Vec<CliReply> {
         CliReply::Reloaded,
         CliReply::Watching,
         CliReply::Seen,
+        CliReply::Forgotten,
         CliReply::Projects {
             projects: vec![lr_core::SeenProject {
                 project: "o/r".into(),

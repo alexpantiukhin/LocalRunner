@@ -4,7 +4,7 @@ use crate::api::Viewer;
 use crate::load::{compute_load, count_rejected, read_is_cut, window_start};
 use lr_abstractions::{JobFilter, Level, StoreError};
 use lr_core::{ClientView, JobState, Requirements, Timestamp};
-use lr_proto::{BrokerLoad, LoadFilter, LoadView, PoolCapacity, ReadReply};
+use lr_proto::{BrokerLoad, LoadFilter, LoadView, Others, PoolCapacity, ReadReply};
 use std::collections::BTreeMap;
 
 impl Engine {
@@ -45,6 +45,20 @@ impl Engine {
         }
         match self.load_view(&f, client, now, asker).await {
             Ok(mut view) => {
+                view.own_only = Some(!viewer.owner);
+                if !viewer.owner && self.others_readable(false) {
+                    match self.others_load(&f, &viewer.key, now).await {
+                        Ok((others, cut)) => {
+                            view.others = Some(others);
+                            view.truncated |= cut;
+                        }
+                        Err(e) => {
+                            return ReadReply::Failed {
+                                message: e.to_string(),
+                            }
+                        }
+                    }
+                }
                 view.truncated |= refusals_cut;
                 view.rejected = rejected;
                 ReadReply::Load(Box::new(view))
@@ -53,6 +67,34 @@ impl Engine {
                 message: e.to_string(),
             },
         }
+    }
+
+    async fn others_load(
+        &self,
+        filter: &LoadFilter,
+        own: &str,
+        now: Timestamp,
+    ) -> Result<(Others, bool), StoreError> {
+        let query = JobFilter {
+            runner: filter.runner.clone(),
+            ran_since: Some(window_start(filter, now)),
+            limit: Some(SCAN_LIMIT),
+            ..JobFilter::default()
+        };
+        let mut jobs = self.store.jobs(&query).await?;
+        let cut = read_is_cut(jobs.len(), SCAN_LIMIT);
+        jobs.retain(|rec| rec.job.key.client != own);
+        let all = compute_load(&jobs, filter, now, &BTreeMap::new(), cut, &mut |_| {
+            Vec::new()
+        })
+        .all;
+        Ok((
+            Others {
+                runs: all.runs,
+                busy_ms: all.busy_ms,
+            },
+            cut,
+        ))
     }
 
     async fn load_view(

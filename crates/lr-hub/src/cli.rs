@@ -49,6 +49,12 @@ impl Engine {
                 Ok(projects) => CliReply::Projects { projects },
                 Err(e) => error(ProtocolErrorCode::Unavailable, e.to_string()),
             }),
+            CliRequest::ForgetProject { project } => {
+                Some(match self.s.store.forget_project(&project).await {
+                    Ok(()) => CliReply::Forgotten,
+                    Err(e) => error(ProtocolErrorCode::Unavailable, e.to_string()),
+                })
+            }
             CliRequest::Brokers => Some(self.brokers().await),
             CliRequest::Jobs { label, active } => Some(self.jobs(&e.os_user, &label, active)),
             CliRequest::Orders => Some(self.orders(&e.os_user)),

@@ -34,6 +34,9 @@ pub struct VariantSummary {
     pub name: String,
     /// The filter as `key a, b; key c`, empty for a variant that matches every runner.
     pub when: String,
+    /// The programs its runners must have instead of the ones of the profile; `None` when it
+    /// keeps those.
+    pub programs: Option<Vec<String>>,
     /// The single command of the variant.
     pub command: Option<String>,
     /// The steps of the variant; empty when it has a single command.
@@ -92,6 +95,50 @@ impl ArgSummary {
             (None, None) => "any".to_string(),
         }
     }
+}
+
+/// The lines of `profile show` with the commands: a table of the blocks with the runners each
+/// serves, then the steps of every block.
+pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> Vec<String> {
+    let mut table =
+        crate::render::Table::new(&["VARIANT", "ZONES", "OS", "CONDITIONS", "STEPS"]).fixed(0);
+    let mut steps = Vec::new();
+    let mut last = None;
+    for row in rows {
+        let zones: Vec<&str> = row.zones.iter().map(|z| z.as_str()).collect();
+        let names: Vec<&str> = row.steps.iter().map(|s| s.name.as_str()).collect();
+        let or = |text: String, none: &str| match text.is_empty() {
+            true => none.to_string(),
+            false => text,
+        };
+        let os = match row.os_except.is_empty() {
+            true => or(row.os.join(", "), "any"),
+            false => format!("any except {}", row.os_except.join(", ")),
+        };
+        table.row(
+            [
+                row.variant.clone(),
+                or(zones.join(", "), "none"),
+                os,
+                or(row.conditions.join("; "), "-"),
+                names.join(", "),
+            ]
+            .map(crate::render::Cell::plain)
+            .to_vec(),
+        );
+        if last != Some(&row.variant) {
+            steps.push(format!("{}:", row.variant));
+            for step in &row.steps {
+                let command = step.command.replace('\n', "\n    ");
+                steps.push(format!("  {}: {command}", step.name));
+            }
+        }
+        last = Some(&row.variant);
+    }
+    let mut lines = vec!["commands, with the runners that take each block".to_string()];
+    lines.extend(table.lines(out));
+    lines.extend(steps);
+    lines
 }
 
 /// The lines of `profile show`: the arguments of `p` as a table, or one sentence when it takes
@@ -368,6 +415,10 @@ pub fn summarize(p: &Profile) -> ProfileSummary {
             .map(|v| VariantSummary {
                 name: v.name.clone(),
                 when: when_text(&v.when),
+                programs: v
+                    .programs
+                    .as_ref()
+                    .map(|list| list.iter().map(|x| x.name.clone()).collect()),
                 command: v
                     .from_command
                     .then(|| v.steps.first().map(|s| s.command.clone()))
@@ -513,6 +564,17 @@ pub fn summary_lines_for(list: &[ProfileSummary], commands: bool) -> Vec<String>
                 };
                 if let Some(c) = &v.command {
                     out.push(format!("  variant {}{filter}: {c}", v.name));
+                }
+                if let Some(own) = &v.programs {
+                    let names = if own.is_empty() {
+                        "none".to_string()
+                    } else {
+                        own.join(", ")
+                    };
+                    out.push(format!(
+                        "  variant {}{filter}, programs instead of the profile's: {names}",
+                        v.name
+                    ));
                 }
                 for s in &v.steps {
                     out.push(format!(

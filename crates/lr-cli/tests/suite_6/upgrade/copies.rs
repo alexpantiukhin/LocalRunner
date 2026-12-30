@@ -286,6 +286,41 @@ async fn the_copy_of_another_user_is_updated_as_that_user_with_its_hooks() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_helper_updates_what_was_shown_and_a_copy_registered_later_is_only_named() {
+    let node = Node::new();
+    let dev_bin = "/home/dev/bin/localrunner";
+    node.put(CI_BIN, CI, OLD);
+    node.put(dev_bin, DEV, OLD);
+    let gh = node.runner("gh", CI, CI_BIN, false);
+    let dev = node.runner("dev", DEV, dev_bin, false);
+    let known = Registrations::Known(vec![gh.clone()]);
+    let (node, mut c) = on(node, known, node_case());
+    c.unmanaged = Registrations::Known(vec![gh, dev]);
+    let elevator = Arc::new(super::rights_helper::FakeElevator {
+        events: c.events.clone(),
+        ..Default::default()
+    });
+    c.helper = Some(elevator.clone());
+    let o = run(c).await;
+    let said = said(&o);
+    assert_eq!(o.result, Ok(2), "{said}");
+    assert!(node.ran().is_empty(), "{:?}", node.ran());
+    assert_eq!(*elevator.codes.lock().unwrap(), [0]);
+    assert!(said.contains("copies updated by the helper"), "{said}");
+    assert!(
+        said.contains(&format!("{dev_bin} (OS user dev): 0.1.0, not updated"))
+            || said.contains(&format!(
+                "{dev_bin} (OS user dev): version unknown, not updated"
+            )),
+        "{said}"
+    );
+    assert!(
+        !said.contains(&format!("{CI_BIN} (OS user ci): 0.1.0, not updated")),
+        "{said}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn without_the_rights_every_outdated_copy_is_named_with_its_command_and_nothing_is_run() {
     let node = Node::new();
     let dev_bin = "/home/dev/bin/localrunner";

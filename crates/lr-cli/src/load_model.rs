@@ -89,6 +89,8 @@ impl Acc {
             peak_vs_req_pct: self.peak_vs_req_pct.summary(),
             only_here: None,
             any: None,
+            own_only: None,
+            others: None,
         }
     }
 }
@@ -154,6 +156,8 @@ pub fn load_report(
             row.mem_mb = pool.mem_mb;
             row.cpu = pool.cpu;
         }
+        row.own_only = view.own_only;
+        row.others = view.others;
         brokers.push(row);
         for c in &view.clients {
             let entry = clients.entry(c.client.clone()).or_insert_with(|| {

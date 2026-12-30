@@ -3,6 +3,8 @@
 pub mod admin_cmd;
 pub mod args;
 pub mod bounded;
+#[cfg(windows)]
+mod child_handles;
 pub mod config_cmd;
 pub mod confirm;
 pub mod down_cmd;
@@ -23,6 +25,7 @@ pub mod read_cmd;
 pub mod reload_cmd;
 pub mod restart_cmd;
 pub mod rights;
+pub mod rights_helper;
 pub mod roles_cmd;
 pub mod runner_cache_cmd;
 pub mod runner_config_cmd;
@@ -455,6 +458,9 @@ pub enum Command {
     },
     /// Run by the new binary: stop the roles, replace the installed binary with this one and start the roles again.
     Upgrade(#[command(flatten)] UpgradeArgs),
+    /// Started by `upgrade` with administrator rights: waits and runs its elevated steps.
+    #[command(hide = true)]
+    UpgradeHelper(#[command(flatten)] rights_helper::HelperArgs),
     /// Stop runners, remove autostart, the broker service and the binary; keys and history stay.
     Uninstall {
         /// Also delete the state directory (asks for confirmation).
@@ -844,6 +850,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         | Command::Wait { .. }
         | Command::Slot { .. }
         | Command::Upgrade(_)
+        | Command::UpgradeHelper(_)
         | Command::Dashboard {
             foreground: true, ..
         }
@@ -944,6 +951,7 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
             ProfileAction::List { .. } => "profile list: reading the profiles",
             ProfileAction::Set { .. } => "profile set: writing the hub values",
             ProfileAction::Unset { .. } => "profile unset: writing the hub values",
+            ProfileAction::Forget { .. } => "profile forget: removing the project from the hub",
         },
         Command::Doctor { .. } => "doctor: checking this node",
     })
@@ -985,6 +993,9 @@ pub async fn run(cli: Cli) -> i32 {
         if let Some(note) = layout.state_dir_note(state_flag.as_deref(), env.as_deref()) {
             eprintln!("{note}");
         }
+    }
+    if matches!(cli.command, Command::UpgradeHelper(_)) {
+        std::mem::forget(slow::pause());
     }
     let _step = step_name(&cli.command).map(slow::step);
     let result = match cli.command {
@@ -1369,6 +1380,7 @@ pub async fn run(cli: Cli) -> i32 {
             allow_elevated,
             dry_run,
         } => setup::install(&layout, dir, role, allow_elevated, dry_run),
+        Command::UpgradeHelper(args) => rights_helper::run(&args, crate::host::is_elevated()).await,
         Command::Upgrade(a) => {
             let (dry_run, relay, yes) = (a.dry_run, upgrade_cmd::is_relay(&a), a.yes);
             let bin_dir = a.dir.clone();

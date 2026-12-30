@@ -638,6 +638,8 @@ fn searching(inner: Answer, runs: Runs, old: &'static [&'static str]) -> Answer 
         let mut all: Vec<_> = runs(&name)
             .into_iter()
             .filter(|s| f.runner.is_none() || s.runner == f.runner)
+            .filter(|s| f.project.is_none() || s.project == f.project)
+            .filter(|s| f.profile.is_none() || s.profile == f.profile)
             .map(|s| detail_of(s, Vec::new(), None))
             .collect();
         if selected {
@@ -735,6 +737,53 @@ async fn a_search_over_new_and_old_brokers_counts_the_matches_of_both() {
         assert_eq!(ids[..2], ["home-020", "office-020"], "{old:?}");
         assert_eq!(counted(&snap), (600, false), "{old:?}");
         let none = history_page_of(&client, search_page(0, by_zone("remote"))).await;
+        assert!(history_ids(&none).is_empty(), "{old:?}");
+        assert_eq!(counted(&none), (0, false), "{old:?}");
+    }
+}
+
+fn of_three_profiles(broker: &str) -> Vec<JobSummary> {
+    let of_home = u64::from(broker == "home");
+    (0..600)
+        .map(|i| {
+            let (project, profile) = match i % 3 {
+                0 => ("acme/app", "unit"),
+                1 => ("acme/app-two", "unit"),
+                _ => ("acme/app", "unit-slow"),
+            };
+            JobSummary {
+                project: Some(project.into()),
+                profile: Some(profile.into()),
+                ..done_at(&format!("{broker}-{i:03}"), 100_000 - i * 2 + of_home)
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_runs_of_one_profile_are_selected_exactly_and_paged_over_all_brokers() {
+    let of = |project: &str| lr_abstractions::HistorySearch {
+        exact_project: Some(project.into()),
+        exact_profile: Some("unit".into()),
+        ..Default::default()
+    };
+    for old in [&[][..], &["office"], &["home", "office"]] {
+        let brokers = hub(&["home", "office"], &[], Vec::new());
+        let (client, _) = fake_hub(searching(brokers, of_three_profiles, old)).await;
+        let first = history_page_of(&client, search_page(0, of("acme/app"))).await;
+        let ids = history_ids(&first);
+        assert_eq!(ids.len(), 20, "{old:?}");
+        assert_eq!(
+            ids[..4],
+            ["home-000", "office-000", "home-003", "office-003"],
+            "{old:?}"
+        );
+        assert_eq!(counted(&first), (400, false), "{old:?}");
+        let last = history_page_of(&client, search_page(380, of("acme/app"))).await;
+        let ids = history_ids(&last);
+        assert_eq!(ids.len(), 20, "{old:?}");
+        assert_eq!(ids[19], "office-597", "{old:?}");
+        let none = history_page_of(&client, search_page(0, of("app"))).await;
         assert!(history_ids(&none).is_empty(), "{old:?}");
         assert_eq!(counted(&none), (0, false), "{old:?}");
     }
@@ -1444,6 +1493,7 @@ pub fn needs_of_a_job() -> lr_proto::JobNeeds {
             zones: None,
             commands: Default::default(),
             variant_gate: Default::default(),
+            variant_programs: Vec::new(),
             exclusive_dir: None,
             env: Default::default(),
             hub_values: Vec::new(),

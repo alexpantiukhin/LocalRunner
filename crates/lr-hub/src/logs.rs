@@ -138,7 +138,7 @@ pub fn not_found_hint(runner: &str, exit_code: Option<i32>, output: &str) -> Opt
     let what = program.map_or_else(|| "a program".to_string(), |p| format!("`{p}`"));
     let listed = program.map_or_else(|| "it".to_string(), |p| format!("`{p}`"));
     Some(format!(
-        "=== hint: exit 127: {what} was not found on runner {runner}; if the profile needs it, list {listed} in `programs` of the profile so the order goes to a runner that has it ===\n"
+        "=== hint: exit 127: {what} was not found on runner {runner}; if the profile needs it, list {listed} in `programs` of the profile (or of its variant with its own `programs`) so the order goes to a runner that has it ===\n"
     ))
 }
 

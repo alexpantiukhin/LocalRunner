@@ -176,6 +176,7 @@ fn variant(name: &str, os: &[&str], command: &str) -> OrderVariant {
             os: os.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         },
+        programs: None,
         steps: vec![step(command)],
     }
 }
@@ -242,4 +243,74 @@ async fn without_a_matching_variant_the_steps_of_the_zone_are_kept() {
     hub.accepted().await;
     let assign = runner.assign().await;
     assert_eq!(assign.spec.steps, vec![step("lan")]);
+}
+
+fn program(name: &str) -> lr_core::Program {
+    lr_core::Program {
+        name: name.into(),
+        check: None,
+    }
+}
+
+fn order_with_own_programs(job: &str) -> HubToBroker {
+    let mut own = variant("lin", &["linux"], "linux-steps");
+    own.programs = Some(vec![program("tool@0.6")]);
+    let mut msg = variant_order(job, vec![own.clone()]);
+    if let HubToBroker::Order(o) = &mut msg {
+        o.spec.requirements.programs = vec![program("git")];
+        o.spec.requirements.variant_programs = vec![lr_core::VariantPrograms {
+            when: own.when,
+            programs: own.programs,
+        }];
+    }
+    msg
+}
+
+fn linux_with(programs: &[&str]) -> WireCapabilities {
+    WireCapabilities {
+        programs: programs.iter().map(|p| p.to_string()).collect(),
+        program_versions: BTreeMap::from([("tool".to_string(), vec!["0.6.1".to_string()])]),
+        ..linux()
+    }
+}
+
+#[tokio::test]
+async fn an_assignment_carries_the_programs_of_the_variant_the_runner_matches() {
+    let h = Harness::start(POLICY);
+    let mut runner = h
+        .member_runner("other", "10.0.0.8", linux_with(&["tool"]))
+        .await;
+    let mut hub = h.member_hub("hub", "dev", "10.0.0.5").await;
+    hub.send(&order_with_own_programs("a")).await;
+    hub.accepted().await;
+    let assign = runner.assign().await;
+    assert_eq!(assign.spec.steps, vec![step("linux-steps")]);
+    assert_eq!(assign.spec.requirements.programs, [program("tool@0.6")]);
+    assert!(assign.spec.requirements.variant_programs.is_empty());
+}
+
+#[tokio::test]
+async fn a_runner_without_the_programs_of_its_variant_is_refused() {
+    let h = Harness::start(POLICY);
+    let mut runner = h
+        .member_runner("other", "10.0.0.8", linux_with(&["git"]))
+        .await;
+    let mut hub = h.member_hub("hub", "dev", "10.0.0.5").await;
+    hub.send(&order_with_own_programs("a")).await;
+    let refused = hub.rejected().await;
+    assert!(
+        refused.detail.contains("tool@0.6 not found"),
+        "{}",
+        refused.detail
+    );
+    runner.quiet().await;
+}
+
+#[tokio::test]
+async fn the_broker_says_that_it_knows_the_programs_of_variants() {
+    let h = Harness::start(POLICY);
+    let key = h.seed("hub", MachineKind::Hub, "dev").await;
+    let mut c = h.dial(member_peer(&key, "10.0.0.5")).await;
+    c.send(&hello("hub", None)).await;
+    assert!(c.welcome().await.variant_programs);
 }

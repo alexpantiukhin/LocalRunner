@@ -157,3 +157,24 @@ async fn profiles_are_served_for_the_asked_project() {
     assert!(text.contains("\"o/r\""), "{text}");
     assert_eq!(source.projects_asked(), [Some("o/r".to_string())]);
 }
+
+#[tokio::test]
+async fn a_project_is_forgotten_only_by_a_post_with_the_header_that_names_it() {
+    let source = common::source();
+    let dash = dashboard(source.clone());
+    let router = dash.router(common::http::PORT);
+    let (cookie, csrf) = login(&router, dash.launch_token()).await;
+    for (csrf, project, want) in [
+        (None, "o/r", StatusCode::FORBIDDEN),
+        (Some(csrf.as_str()), "", StatusCode::BAD_REQUEST),
+    ] {
+        let body = serde_json::json!({ "project": project }).to_string();
+        let request = post("/api/forget-project", &cookie, csrf, body);
+        assert_eq!(send(&router, request).await.0, want);
+        assert!(source.forgotten().is_empty());
+    }
+    let body = serde_json::json!({"project": "o/r"}).to_string();
+    let request = post("/api/forget-project", &cookie, Some(&csrf), body);
+    assert_eq!(send(&router, request).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(source.forgotten(), ["o/r"]);
+}

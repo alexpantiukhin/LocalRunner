@@ -12,7 +12,6 @@ use lr_abstractions::Dialer;
 use lr_proto::IpcChannel;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// How long `up` waits for a started role to answer on its channel.
@@ -202,44 +201,33 @@ pub fn up_plan(layout: &Layout, roles: &[NodeRole], running: &RunningRoles) -> V
 }
 
 #[cfg(windows)]
-fn keep_std_handles_from_children() {
-    use windows_sys::Win32::Foundation::{
-        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    };
-    use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(id) };
-        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-        }
-    }
+pub(crate) fn spawn(exe: &Path, args: &[String]) -> std::io::Result<u32> {
+    super::child_handles::spawn_detached(
+        exe,
+        args,
+        (
+            crate::upgrade_lock::OWNER_ENV,
+            &std::process::id().to_string(),
+        ),
+    )
 }
 
+#[cfg(not(windows))]
 pub(crate) fn spawn(exe: &Path, args: &[String]) -> std::io::Result<u32> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    Command::new(exe)
+        .args(args)
         .env(
             crate::upgrade_lock::OWNER_ENV,
             std::process::id().to_string(),
         )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    Ok(cmd.spawn()?.id())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|child| child.id())
 }
 
 async fn broker_ready(layout: &Layout, within: Duration) -> bool {
@@ -417,8 +405,6 @@ pub async fn up(layout: &Layout, names: Vec<String>) -> Result<i32, String> {
     let start = |argv: &[String]| -> std::io::Result<u32> {
         let exe = std::env::current_exe()
             .map_err(|e| std::io::Error::new(e.kind(), format!("cannot find this binary: {e}")))?;
-        #[cfg(windows)]
-        keep_std_handles_from_children();
         spawn(&exe, argv)
     };
     up_selected(
@@ -433,11 +419,7 @@ pub async fn up(layout: &Layout, names: Vec<String>) -> Result<i32, String> {
 
 /// A starter of roles that runs `exe` detached, for [`up_with`].
 pub fn starter(exe: PathBuf) -> impl Fn(&[String]) -> std::io::Result<u32> + Sync {
-    move |argv: &[String]| {
-        #[cfg(windows)]
-        keep_std_handles_from_children();
-        spawn(&exe, argv)
-    }
+    move |argv: &[String]| spawn(&exe, argv)
 }
 
 /// `up [role]` that starts each role through `start` and waits for it at most `within`. When

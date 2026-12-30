@@ -176,4 +176,8 @@ pub trait HubStore: Send + Sync {
 
     /// The remembered projects, the newest first.
     async fn projects(&self) -> Result<Vec<SeenProject>, StoreError>;
+
+    /// Forgets the project with every folder it was seen in, whatever way its key is written
+    /// ([`lr_core::same_project`]); an unknown project is no error.
+    async fn forget_project(&self, project: &str) -> Result<(), StoreError>;
 }

@@ -43,7 +43,7 @@
   <button type="button" id="f-reset" disabled>Reset filters</button>
   <span id="f-wait" class="await" role="status"></span>
 </section>
-<div id="sort-bar" class="bar menu-item">
+{{PROFILES_FILTERS}}<div id="sort-bar" class="bar menu-item">
   <label>Sort by <select id="sort-col"></select></label>
   <button type="button" id="sort-dir"></button>
 </div>
@@ -127,7 +127,7 @@
   <div class="bar"><h2 id="node-card-title"></h2><span class="grow"></span><button type="button" id="node-card-close" aria-label="Close">×</button></div>
   <dl id="node-card-fields"></dl>
 </aside>
-<dialog id="cancel-dialog">
+{{PROFILE_CARD}}<dialog id="cancel-dialog">
   <h2>Cancel</h2>
   <p>This job will be cancelled (counts as <code>--force</code>):</p>
   <ul id="cancel-list"></ul>

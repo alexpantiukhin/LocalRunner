@@ -108,6 +108,16 @@ pub fn project_key(identity: &Identity, profiles_root: &Path) -> String {
     root.display().to_string()
 }
 
+/// The name the runs of the project `key` (see [`project_key`]) carry at a broker: the origin name,
+/// else the name of the folder, which other projects may share.
+pub fn recorded_project(key: &str) -> String {
+    let folder = Path::new(key);
+    match folder.file_name().filter(|_| folder.has_root()) {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => key.to_string(),
+    }
+}
+
 /// A project a hub has had an order or a profile command for.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SeenProject {
@@ -386,6 +396,23 @@ timeout_s = 1800
             "/w/main"
         );
         assert_eq!(project_key(&identity("tree", None), root), "/w/tree");
+    }
+
+    #[test]
+    fn runs_carry_the_origin_name_else_the_name_of_the_folder() {
+        assert_eq!(recorded_project("o/r"), "o/r");
+        assert_eq!(recorded_project("group/sub/r"), "group/sub/r");
+        assert_eq!(recorded_project("/w/main"), "main");
+        #[cfg(windows)]
+        assert_eq!(recorded_project("D:\\Work\\Tool"), "Tool");
+        let root = Path::new("/w/tree");
+        for id in [
+            identity("o/r", Some("/w/main")),
+            identity("main", Some("/w/main")),
+            identity("tree", None),
+        ] {
+            assert_eq!(recorded_project(&project_key(&id, root)), id.project);
+        }
     }
 
     #[test]

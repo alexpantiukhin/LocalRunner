@@ -206,6 +206,13 @@ impl Engine {
                 .map_or(steps, |v| v.steps.clone()),
             _ => steps,
         };
+        let mut requirements = job.entry.order.requirements.clone();
+        if let Some(slot) = self.runners.get(&a.runner) {
+            requirements.programs = requirements
+                .programs_for(a.zone, &slot.caps, &a.runner)
+                .to_vec();
+        }
+        requirements.variant_programs.clear();
         let cache_client = (self.policy.file().cache.share == CacheShare::Project)
             .then(|| SHARED_CACHE_CLIENT.to_string());
         let enforce_limit = self
@@ -220,7 +227,7 @@ impl Engine {
                 spec: Box::new(AssignSpec {
                     client: job.key.client.clone(),
                     project: spec.identity.project.clone(),
-                    requirements: job.entry.order.requirements.clone(),
+                    requirements,
                     steps: steps.clone(),
                     secrets: job
                         .entry

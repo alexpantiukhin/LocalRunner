@@ -2,12 +2,20 @@ mod common;
 
 use common::broker::Script;
 use common::*;
+use lr_core::Zone;
 use lr_proto::{CliReply, CliRequest, DryRunVerdict, ReasonCode, RejectReason};
 
 fn dry(profile: &str) -> lr_proto::SubmitRequest {
     let mut req = submit(profile, None);
     req.dry_run = true;
     req
+}
+
+async fn wait_connected(brokers: &[&common::broker::FakeBroker]) {
+    for b in brokers {
+        until(b, "broker connected", || b.resumed()).await;
+    }
+    settle().await;
 }
 
 #[tokio::test]
@@ -67,4 +75,53 @@ async fn a_dry_run_names_the_refusal_the_broker_would_give() {
         other => panic!("{other:?}"),
     }
     assert!(local.orders().is_empty());
+}
+
+#[tokio::test]
+async fn a_dry_run_with_a_silent_broker_and_no_fit_elsewhere_waits() {
+    let mut rig = Rig::new();
+    rig.join("lan-a").await;
+    rig.join("lan-b").await;
+    let mut silent = Script::linux(Zone::Lan);
+    silent.answer_queries = false;
+    let a = rig.broker("lan-a", Zone::Lan, silent);
+    let mut small = Script::linux(Zone::Lan);
+    small.runners[0].caps.mem_mb = 1024;
+    let b = rig.broker("lan-b", Zone::Lan, small);
+    rig.start();
+    wait_connected(&[&a, &b]).await;
+    let cli = rig.cli().await;
+    let mut req = dry("remote");
+    req.platform = Some("linux".into());
+    cli.send(CliRequest::Submit(req)).await;
+    rig.step(30).await;
+    match cli.reply().await {
+        CliReply::DryRun {
+            verdict, runners, ..
+        } => {
+            match verdict {
+                DryRunVerdict::Waits { reason } => {
+                    assert!(reason.contains("lan-a"), "{reason}");
+                    assert!(reason.contains("no broker that answered"), "{reason}");
+                    assert!(reason.contains("refuses it after"), "{reason}");
+                    assert!(reason.contains("if the others stay silent"), "{reason}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(
+                runners
+                    .iter()
+                    .any(|r| r.broker == "lan-b" && r.runner.is_some() && !r.fits),
+                "{runners:?}"
+            );
+            assert!(
+                runners
+                    .iter()
+                    .any(|r| r.broker == "lan-a" && r.runner.is_none() && r.note == "no answer"),
+                "{runners:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(b.orders().is_empty());
 }

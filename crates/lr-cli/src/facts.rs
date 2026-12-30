@@ -52,6 +52,25 @@ pub(crate) fn git_facts(cwd: &Path) -> Option<GitFacts> {
     })
 }
 
+/// The folder of the main repository `dir` belongs to, and whether it is one: a repository
+/// without a usual `.git` folder gives the root of the work tree. `None` outside git.
+pub(crate) fn main_folder(dir: &Path) -> Option<(PathBuf, bool)> {
+    let out = run_git(
+        dir,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    )?;
+    let (tree, common) = out.split_once('\n')?;
+    let tree = native_path(tree.trim_end_matches('\r'));
+    let root = main_root(&native_path(common), &tree);
+    let main = root.join(".git").is_dir();
+    Some((root, main))
+}
+
 /// The project of `dir` as the hub keys its values, and the folder its profiles are read
 /// from: the origin name, else the folder of the main repository, else `dir` itself.
 pub fn project_of(dir: &Path) -> (String, PathBuf) {

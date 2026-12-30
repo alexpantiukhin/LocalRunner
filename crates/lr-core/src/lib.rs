@@ -1,6 +1,7 @@
 //! Generic core model: jobs, profiles, requirements and runner capabilities.
 
 pub mod admission;
+mod command_rows;
 mod condition;
 mod condition_toml;
 mod cpu_held;
@@ -32,14 +33,15 @@ pub mod zone;
 pub use admission::{
     same_host, Admission, ForeignLoadMode, LoadResource, MachineLoad, DEFAULT_MEM_HEADROOM_MB,
 };
+pub use command_rows::{command_rows, CommandRow};
 pub use condition::{glob_match, Condition, NumAttr, NumTest, StrAttr, StrTest, Term};
 pub use condition_toml::RawWhen;
 pub use cpu_held::CpuHeld;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
 pub use hub_layer::{
-    apply_layer, parse_layer_file, pick_layer, project_key, same_project, LayerError, LayerFile,
-    ResourceLayer, SeenProject,
+    apply_layer, parse_layer_file, pick_layer, project_key, recorded_project, same_project,
+    LayerError, LayerFile, ResourceLayer, SeenProject,
 };
 pub use identity::{
     identity_from_session, may_cancel, normalize_origin, project_name, validate_label,
@@ -68,7 +70,7 @@ pub use queue::{
     RunningJob, ServeLog, SLOT_PREFIX,
 };
 pub use ranking::Ranked;
-pub use requirements::{cache_env_var, MachineRef, Requirements};
+pub use requirements::{cache_env_var, MachineRef, Requirements, VariantPrograms};
 pub use routing::{check_runners, sort_by_preference, sort_by_stages, suitable, suitable_for};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 pub use source_github::identity_from_github;

@@ -177,6 +177,10 @@ pub struct ProfileVariant {
     pub name: String,
     /// Which runners take these steps.
     pub when: VariantWhen,
+    /// The programs these runners must have instead of the ones of the profile; `None` keeps
+    /// the ones of the profile.
+    #[serde(default)]
+    pub programs: Option<Vec<Program>>,
     /// Ordered steps.
     pub steps: Vec<StepSpec>,
     /// Whether they came from a single `command`.
