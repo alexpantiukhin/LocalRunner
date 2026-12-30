@@ -1539,6 +1539,12 @@ fn macos(i: &RunnerServiceInputs) -> Vec<Action> {
     ]
 }
 
+/// Whether the service exists by the exit `code` of `sc.exe query`; an error when the question
+/// itself failed, so nothing is known.
+pub fn sc_registered(code: Option<i32>) -> Result<bool, String> {
+    Ok(code == Some(0))
+}
+
 /// Whether runner `name` is registered as an OS service on this machine.
 pub fn installed(os: Os, name: &str) -> bool {
     match definition_path(os, name) {

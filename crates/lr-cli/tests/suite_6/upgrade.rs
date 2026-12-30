@@ -156,6 +156,7 @@ struct Case {
     pool: Vec<PoolRunner>,
     after_restart: Vec<PoolRunner>,
     service_runners: BTreeMap<String, Option<bool>>,
+    service_doubts: BTreeMap<String, String>,
     closed_channels: BTreeMap<String, String>,
     held_job: Option<Arc<HeldJob>>,
     pool_hangs: bool,
@@ -332,6 +333,7 @@ async fn run(case: Case) -> Outcome {
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
     roles.service_runners = case.service_runners.clone();
+    roles.service_doubts = case.service_doubts.clone();
     roles.closed_channels = case.closed_channels.clone();
     roles.held_job = case.held_job.clone();
     roles.pool_hangs = case.pool_hangs;
@@ -509,6 +511,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         pool: Vec::new(),
         after_restart: Vec::new(),
         service_runners: BTreeMap::new(),
+        service_doubts: BTreeMap::new(),
         closed_channels: BTreeMap::new(),
         held_job: None,
         pool_hangs: false,
@@ -1802,6 +1805,26 @@ async fn a_runner_service_whose_state_is_not_known_is_left_alone() {
         assert!(
             report.contains("the service manager does not say whether it runs"),
             "{report}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_that_may_be_a_service_is_left_alone_with_the_reason_of_the_failed_question() {
+    let mut c = busy_service();
+    c.running = running(false, false, &["r1"]);
+    c.service_doubts = [("r1".to_string(), "`sc.exe query` ended with code 5".into())].into();
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert!(o.started.is_empty(), "{:?}", o.started);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let plan = o.said[..o.said.len() - o.report.len()].join("\n");
+    for text in [plan, report_of(&o)] {
+        assert!(
+            text.contains("cannot be determined whether it is an OS service")
+                && text.contains("ended with code 5"),
+            "{text}"
         );
     }
 }

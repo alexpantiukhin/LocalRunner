@@ -106,6 +106,8 @@ pub struct FakeRoles {
     pub after_restart: Mutex<Vec<PoolRunner>>,
     /// The runners installed as OS services: whether each runs (`None`: not known).
     pub service_runners: BTreeMap<String, Option<bool>>,
+    /// The runners of which it cannot be told whether they are OS services, with the reason.
+    pub service_doubts: BTreeMap<String, String>,
     /// The runners whose control channel cannot be opened, with the reason.
     pub closed_channels: BTreeMap<String, String>,
     pub held_job: Option<Arc<HeldJob>>,
@@ -188,6 +190,7 @@ impl FakeRoles {
             broker_state: ServiceState::NotInstalled,
             after_restart: Mutex::new(Vec::new()),
             service_runners: BTreeMap::new(),
+            service_doubts: BTreeMap::new(),
             closed_channels: BTreeMap::new(),
             held_job: None,
             service_unreachable: false,
@@ -270,7 +273,14 @@ impl Roles for FakeRoles {
         Ok(!self.service_unreachable)
     }
 
+    async fn runner_service_doubt(&self, name: &str) -> Option<String> {
+        self.service_doubts.get(name).cloned()
+    }
+
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
+        if self.service_doubts.contains_key(name) {
+            return Some(None);
+        }
         let state = self.service_runners.get(name).copied()?;
         let told = self.told.lock().unwrap().iter().any(|(n, _)| n == name);
         if !told || self.service_unreachable || state.is_none() {

@@ -635,6 +635,11 @@ pub trait Roles: Send + Sync {
     async fn runner_service(&self, _name: &str) -> Option<Option<bool>> {
         None
     }
+    /// Why it could not be told whether runner `name` is an OS service, when the service manager
+    /// failed to answer that.
+    async fn runner_service_doubt(&self, _name: &str) -> Option<String> {
+        None
+    }
     /// Starts the OS services of runners `names` again with the rights the user agreed to in
     /// [`Roles::agree_rights`]; the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {

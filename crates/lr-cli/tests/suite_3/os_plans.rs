@@ -2347,6 +2347,16 @@ fn restarting_a_runner_service_is_the_service_managers_restart_on_each_os() {
 }
 
 #[test]
+fn only_the_code_of_a_missing_service_says_that_a_runner_is_no_service() {
+    use lr_cli::os_service::runner_service::sc_registered;
+    assert_eq!(sc_registered(Some(0)), Ok(true));
+    assert_eq!(sc_registered(Some(1060)), Ok(false));
+    let refused = sc_registered(Some(5)).unwrap_err();
+    assert!(refused.contains("code 5"), "{refused}");
+    assert!(sc_registered(None).is_err());
+}
+
+#[test]
 fn a_runner_service_that_does_not_restart_gives_exit_code_1_and_the_others_still_restart() {
     use lr_cli::commands::service_cmd::restart_runner_services_on;
     struct Seen(RefCell<Vec<String>>);
