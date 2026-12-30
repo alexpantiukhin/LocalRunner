@@ -1542,22 +1542,35 @@ fn macos(i: &RunnerServiceInputs) -> Vec<Action> {
 /// Whether the service exists by the exit `code` of `sc.exe query`; an error when the question
 /// itself failed, so nothing is known.
 pub fn sc_registered(code: Option<i32>) -> Result<bool, String> {
-    Ok(code == Some(0))
+    match code {
+        Some(0) => Ok(true),
+        Some(1060) => Ok(false),
+        Some(code) => Err(format!("`sc.exe query` ended with code {code}")),
+        None => Err("`sc.exe query` was stopped".into()),
+    }
 }
 
-/// Whether runner `name` is registered as an OS service on this machine.
-pub fn installed(os: Os, name: &str) -> bool {
-    match definition_path(os, name) {
-        Some(p) => p.exists(),
-        None => super::programs::program_path("sc.exe").is_ok_and(|sc| {
-            std::process::Command::new(sc)
-                .args(["query", &service_name(os, name)])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        }),
+/// Whether runner `name` is registered as an OS service on this machine; an error when that cannot
+/// be told.
+pub fn registered(os: Os, name: &str) -> Result<bool, String> {
+    if let Some(path) = definition_path(os, name) {
+        return path
+            .try_exists()
+            .map_err(|e| format!("{}: {e}", path.display()));
     }
+    let status = std::process::Command::new(super::programs::program_path("sc.exe")?)
+        .args(["query", &service_name(os, name)])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("sc.exe: {e}"))?;
+    sc_registered(status.code())
+}
+
+/// Whether runner `name` is known to be registered as an OS service on this machine; see
+/// [`registered`] for a question that failed.
+pub fn installed(os: Os, name: &str) -> bool {
+    registered(os, name).unwrap_or(false)
 }
 
 /// Whether the OS service of runner `name` runs: `None` when that is not known (not installed,

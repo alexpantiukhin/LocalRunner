@@ -963,11 +963,21 @@ impl Roles for IpcRoles<'_> {
         let name = name.to_string();
         let settled = self.services;
         ask_manager(Some(None), move || {
-            use crate::os_service::runner_service::{installed, running, settled_state};
-            installed(os, &name).then(|| match settled {
-                true => settled_state(os, &name),
-                false => running(os, &name),
-            })
+            use crate::os_service::runner_service::{registered, running, settled_state};
+            match (registered(os, &name), settled) {
+                (Ok(true), true) => Some(settled_state(os, &name)),
+                (Ok(true), false) => Some(running(os, &name)),
+                (Err(_), true) => Some(None),
+                _ => None,
+            }
+        })
+        .await
+    }
+
+    async fn runner_service_doubt(&self, name: &str) -> Option<String> {
+        let name = name.to_string();
+        ask_manager(Some("the service manager did not answer".into()), move || {
+            crate::os_service::runner_service::registered(Os::current(), &name).err()
         })
         .await
     }

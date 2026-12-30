@@ -529,10 +529,13 @@ pub async fn upgrade(
     .await
 }
 
+const NO_STATE: &str = "the service manager does not say whether it runs";
+
 /// Asks the runners of `layout` that run as OS services. Each that answers with its status is in
 /// `running` afterwards, since `upgrade` stops and starts it like any other; the others are not,
 /// and are returned with the reason why they could not be asked, also one whose state the service
-/// manager does not tell, as its stop could not be seen. A stopped service is not asked.
+/// manager does not tell, as its stop could not be seen, and one of which it cannot be told whether
+/// it is a service at all. A stopped service is not asked.
 pub async fn ask_services(
     layout: &Layout,
     running: &mut RunningRoles,
@@ -544,10 +547,13 @@ pub async fn ask_services(
             None | Some(Some(false)) => continue,
             Some(None) => {
                 running.runners.remove(&name);
-                unasked.insert(
-                    name,
-                    "the service manager does not say whether it runs".into(),
-                );
+                let why = match roles.runner_service_doubt(&name).await {
+                    Some(why) => {
+                        format!("it cannot be determined whether it is an OS service ({why})")
+                    }
+                    None => NO_STATE.into(),
+                };
+                unasked.insert(name, why);
                 continue;
             }
             Some(Some(true)) => {}
@@ -803,19 +809,23 @@ impl Job<'_> {
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let (mut services, mut asleep) = (BTreeSet::new(), Vec::new());
+        let mut unsure = BTreeSet::new();
         let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         for name in names {
             match roles.runner_service(&name).await {
-                None => {}
+                None if !self.unasked.contains_key(&name) => {}
                 Some(Some(false)) if !self.running.runners.contains(&name) => asleep.push(name),
-                Some(_) => {
+                state => {
+                    if state == Some(None) {
+                        unsure.insert(name.clone());
+                    }
                     services.insert(name);
                 }
             }
         }
         let os = crate::os_service::Os::current();
-        let mut kept = self.kept_services(&services);
+        let mut kept = self.kept_services(&services, &unsure);
         let running = without(self.running, kept.keys());
         let this = Job {
             running: &running,
@@ -1172,8 +1182,13 @@ impl Job<'_> {
 
     /// The runner services of `services` that this upgrade neither stops nor starts again, with
     /// the reason: one that cannot be asked for its job, one that started after the others were
-    /// asked, and with `--no-elevate` any, since it could not be started again.
-    fn kept_services(&self, services: &BTreeSet<String>) -> BTreeMap<String, String> {
+    /// asked, one of `unsure`, whose state the service manager no longer tells, and with
+    /// `--no-elevate` any, since it could not be started again.
+    fn kept_services(
+        &self,
+        services: &BTreeSet<String>,
+        unsure: &BTreeSet<String>,
+    ) -> BTreeMap<String, String> {
         let mut kept = BTreeMap::new();
         for name in services {
             if let Some(why) = self.unasked.get(name) {
@@ -1190,6 +1205,8 @@ impl Job<'_> {
             } else if !self.running.runners.contains(name) {
                 let why = "it started while the upgrade was being prepared";
                 kept.insert(name.clone(), why.to_string());
+            } else if unsure.contains(name) {
+                kept.insert(name.clone(), NO_STATE.to_string());
             } else if self.no_elevate {
                 let why = "its start needs administrator rights (--no-elevate)";
                 kept.insert(name.clone(), why.to_string());
