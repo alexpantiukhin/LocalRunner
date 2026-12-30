@@ -2042,7 +2042,7 @@ async fn others_at_full_visibility_count_only_the_runs_the_filter_matches() {
 }
 
 #[tokio::test]
-async fn others_count_a_slot_still_held_in_load_but_not_in_stats() {
+async fn others_count_a_held_slot_only_once_it_is_released() {
     let h = Harness::start("");
     let mut bob = h.local_hub("bob").await;
     let mut hook = h.local_slot("alex").await;
@@ -2064,15 +2064,25 @@ async fn others_count_a_slot_still_held_in_load_but_not_in_stats() {
     .await;
     assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
     h.clock.advance(std::time::Duration::from_secs(20));
+    let mut root = h.local_hub("root").await;
+    let owner = load_of(&mut root, LoadFilter::default()).await;
+    assert_eq!((owner.all.runs, owner.all.busy_ms), (0, 0));
     let load = load_of(&mut bob, LoadFilter::default()).await;
-    assert_eq!(
-        load.others,
-        Some(Others {
-            runs: 1,
-            busy_ms: 20_000
-        })
-    );
-    assert_eq!(load.all.busy_ms, 0);
+    assert_eq!(load.others, Some(Others::default()));
     let stats = stats_of(&mut bob, StatsFilter::default()).await;
     assert_eq!(stats.others, Some(Others::default()));
+    hook.send(&HubToBroker::SlotRelease(SlotRelease {
+        name: "ci".into(),
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotReleased(_)));
+    let held = Some(Others {
+        runs: 1,
+        busy_ms: 20_000,
+    });
+    let load = load_of(&mut bob, LoadFilter::default()).await;
+    assert_eq!(load.others, held);
+    let stats = stats_of(&mut bob, StatsFilter::default()).await;
+    assert_eq!(stats.others, held);
 }
