@@ -314,6 +314,7 @@ struct Feed<S, E, F> {
     unavailable: Option<String>,
     profiles: Option<serde_json::Value>,
     projects_asked: Vec<Option<String>>,
+    profile_fits: HashMap<(String, String), Verdicts<F>>,
     edits: Vec<ProfileEdit>,
     forgotten: Vec<String>,
 }
@@ -344,6 +345,7 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 unavailable: None,
                 profiles: None,
                 projects_asked: Vec::new(),
+                profile_fits: HashMap::new(),
                 edits: Vec::new(),
                 forgotten: Vec::new(),
             })),
@@ -359,6 +361,12 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     /// Makes `profiles` answer `page` and accepts edits.
     pub fn set_profiles(&self, page: serde_json::Value) {
         self.feed.lock().unwrap().profiles = Some(page);
+    }
+
+    /// Makes `profile_fits` answer `verdicts` for `profile` of `project`.
+    pub fn set_profile_fits(&self, project: &str, profile: &str, verdicts: Verdicts<F>) {
+        let key = (project.to_string(), profile.to_string());
+        self.feed.lock().unwrap().profile_fits.insert(key, verdicts);
     }
 
     /// The projects asked for through `profiles`, in order.
@@ -489,6 +497,20 @@ where
         feed.profiles
             .clone()
             .ok_or_else(|| DataError::Unavailable("no profiles".into()))
+    }
+
+    async fn profile_fits(
+        &self,
+        project: &str,
+        profile: &str,
+    ) -> Result<Verdicts<F>, DataError> {
+        self.check()?;
+        let key = (project.to_string(), profile.to_string());
+        let feed = self.feed.lock().unwrap();
+        feed.profile_fits
+            .get(&key)
+            .cloned()
+            .ok_or(DataError::NotFound)
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

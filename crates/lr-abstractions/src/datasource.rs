@@ -37,6 +37,8 @@ pub struct Verdicts<V> {
     pub pending: Vec<String>,
     /// The brokers that gave no answer.
     pub unanswered: Vec<String>,
+    /// What the verdicts leave out, when they leave something out.
+    pub note: Option<String>,
 }
 
 impl<V> From<Option<Vec<V>>> for Verdicts<V> {
@@ -45,6 +47,7 @@ impl<V> From<Option<Vec<V>>> for Verdicts<V> {
             fits,
             pending: Vec::new(),
             unanswered: Vec::new(),
+            note: None,
         }
     }
 }
@@ -188,6 +191,20 @@ pub trait DataSource: Send + Sync {
         let _ = query;
         Err(DataError::Unavailable(
             "statistics are not served by this source".into(),
+        ))
+    }
+
+    /// The verdict of every runner, as the runners are now, on an order of `profile` of
+    /// `project`, without the values of its arguments. A source that does not serve profiles
+    /// answers [`DataError::Unavailable`], which this default does.
+    async fn profile_fits(
+        &self,
+        project: &str,
+        profile: &str,
+    ) -> Result<Verdicts<Self::Verdict>, DataError> {
+        let _ = (project, profile);
+        Err(DataError::Unavailable(
+            "profiles are not served by this source".into(),
         ))
     }
 

@@ -298,6 +298,7 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
         fits,
         pending: names(pending),
         unanswered: names(unanswered),
+        note: None,
     }
 }
 

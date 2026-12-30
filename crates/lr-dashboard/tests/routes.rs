@@ -28,6 +28,7 @@ const READ: &[&str] = &[
     "/api/moves/{job}",
     "/api/load",
     "/api/profiles",
+    "/api/profiles/fits",
     "/api/events",
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
@@ -296,6 +297,7 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
             fits: None,
             pending: vec!["office".into()],
             unanswered: vec!["vps".into()],
+            note: None,
         },
     );
     let dash = dashboard(source.clone());
@@ -507,4 +509,57 @@ async fn the_moves_of_an_order_are_a_guarded_read() {
     );
     let (status, _, _) = send(&router, get("/api/moves/j-run", &host())).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_fits_of_a_profile_are_asked_by_project_and_name() {
+    use lr_proto::{RunnerFit, RunnerLiveness};
+    let source = common::source();
+    source.set_profile_fits(
+        "o/r",
+        "unit",
+        lr_abstractions::Verdicts {
+            fits: Some(vec![RunnerFit {
+                runner: "box-1".into(),
+                fits: true,
+                reasons: Vec::new(),
+                state: RunnerLiveness::Online,
+                unmanaged: false,
+            }]),
+            pending: vec!["office".into()],
+            unanswered: vec!["vps".into()],
+            note: Some("each run brings --mem".into()),
+        },
+    );
+    let dash = dashboard(source.clone());
+    let token = dash.launch_token().to_string();
+    let router = dash.router(PORT);
+    let (cookie, _) = login(&router, &token).await;
+    let ask = |uri: &str| {
+        Request::get(uri)
+            .header(header::HOST, host())
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let asked = ask("/api/profiles/fits?project=o%2Fr&profile=unit");
+    let (status, _, body) = send(&router, asked).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "fits": [{"runner": "box-1", "fits": true, "state": "online"}],
+            "pending": ["office"],
+            "unanswered": ["vps"],
+            "note": "each run brings --mem"
+        })
+    );
+    let asked = ask("/api/profiles/fits?project=o%2Fother&profile=unit");
+    assert_eq!(send(&router, asked).await.0, StatusCode::NOT_FOUND);
+    let asked = get("/api/profiles/fits?project=o%2Fr&profile=unit", &host());
+    assert_eq!(
+        send(&router, asked).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the route is guarded"
+    );
 }

@@ -37,14 +37,14 @@ fn with(rest: &str) -> String {
 fn a_variant_takes_its_runners_away_from_the_common_and_the_zone_blocks() {
     let text = with(
         r#"
-steps = [{ name = "ref", command = "a" }, { name = "build", command = "b" }]
+steps = [{ name = "ref", command = "a", timeout_s = 9 }, { name = "build", command = "b", timeout_s = 9 }]
 [profile.t.zone.lan]
-steps = [{ name = "ref", command = "c" }, { name = "build", command = "d" }]
+steps = [{ name = "ref", command = "c", timeout_s = 9 }, { name = "build", command = "d", timeout_s = 9 }]
 [profile.t.zone.remote]
-steps = [{ name = "ref", command = "e" }, { name = "build", command = "f" }]
+steps = [{ name = "ref", command = "e", timeout_s = 9 }, { name = "build", command = "f", timeout_s = 9 }]
 [profile.t.variant.win-lan]
 when = { zone = ["lan"], os = ["windows"] }
-steps = [{ name = "ref", command = "g" }, { name = "build", command = "h" }]
+steps = [{ name = "ref", command = "g", timeout_s = 9 }, { name = "build", command = "h", timeout_s = 9 }]
 "#,
     );
     assert_eq!(

@@ -4142,17 +4142,36 @@ fn the_reset_buttons_are_inside_the_filter_menu_of_a_phone() {
 }
 
 const PROFILES: &str = r#"
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
   var cell = function (value, repo, hub) { return { value: value, repo: repo, hub: hub }; };
   var profiles = function (name) {
     return {
       projects: [{ project: "o/r", root: "/r" }], project: "o/r", root: "/r", file: "r.toml", orphans: [], error: null,
       caption: "Profiles are read from the main folder: /r (worktrees are not shown)",
       forget: "Remove project o/r from the list of the hub?",
-      rows: [{ name: name, runs: "command", timeout_s: cell(600, 600, false), mem_mb: cell(8000, 4000, true),
-        cpu: cell(2, 2, false), disk_mb: cell(null, null, false), zones: ["local"], tags: [], args: [],
-        steps: ["run: cargo build"], error: null, fits: { ok: true, runners: ["home/box-1"], reason: null } }]
+      rows: [{ name: name, runs: "3 steps", timeout_s: cell(600, 600, false), mem_mb: cell(8000, 4000, true),
+        cpu: cell(2, 2, false), disk_mb: cell(null, null, false), zones: ["local", "lan"], tags: ["cargo"], error: null,
+        args: [{ name: "ref", required: true, used: "always", default: null, pattern: "[0-9a-f]+", one_of: null, many: false },
+          { name: "mode", required: false, used: "always", default: "debug", pattern: null, one_of: ["debug", "release"], many: true }],
+        description: [{ label: "Project", value: "o/r", tone: "plain" }],
+        requested: [{ label: "timeout_s", value: "600 (repository)", tone: "plain" }, { label: "mem_mb", value: "8000 (hub; repository: 4000)", tone: "plain" }],
+        commands: [
+          { variant: "common", zones: ["local"], os: [], os_except: [], conditions: [], steps: [{ name: "ref", command: "git fetch" }, { name: "build", command: long }] },
+          { variant: "zone lan", zones: ["lan"], os: [], os_except: ["windows"], conditions: [], steps: [{ name: "build", command: "make" }] },
+          { variant: "variant win", zones: ["lan"], os: ["windows"], os_except: [], conditions: ["tags gpu"], steps: [{ name: "build", command: "nmake" }] },
+          { variant: "variant gone", zones: [], os: [], os_except: [], conditions: [], steps: [{ name: "build", command: "never" }] }
+        ] }]
     };
   };
+  var long = "cargo build " + new Array(60).join("--flag ");
+  routes["/api/profiles/fits"] = { body: { fits: [
+    { broker: "home", runner: "local:box-1", fits: true, state: "online" },
+    { broker: "home", runner: "local:box-2", fits: false, reasons: ["needs 8000 MB, the runner has 4096"], state: "offline" }] } };
+  var fitUrls = function () { return urls.filter(function (u) { return u.indexOf("/api/profiles/fits") === 0; }); };
+  var row = function (name, more) { return Object.assign(profiles(name).rows[0], more); };
+  var names = function () { return $("pf-body").children.map(function (tr) { return tr.children[0].text(); }); };
+  var filter = function (key, value) { $("pf-f-" + key).value = value; $("pf-f-" + key).fire("input"); };
+  var openCard = function () { cells()[0].children[0].fire("click"); };
   var press = function (key) { handlers["doc:keydown"]({ key: key, target: { tagName: "BODY" }, preventDefault: function () {} }); };
   var open = async function (name) {
     routes["/api/profiles"] = { body: profiles(name) };
@@ -4179,19 +4198,320 @@ fn profiles_tab_renders_hub_and_repo_values() {
         "profiles_tab_renders_hub_and_repo_values",
         r#"
   await open("build");
+  out.head = $("pf-head").children.map(function (th) { return th.textContent; });
   out.row = cells().map(function (td) { return td.text(); });
-  cells()[0].children[0].fire("click");
-  out.card = { hidden: $("node-card").hidden, text: $("node-card-fields").text() };
+  out.asked = fitUrls().length;
 "#,
     );
-    assert_eq!(out["row"][0], "build", "{out}");
-    assert_eq!(out["row"][2], "8000 hub (4000) ×");
-    assert_eq!(out["row"][3], "2");
-    assert_eq!(out["row"][5], "-");
-    assert_eq!(out["row"][8], "home/box-1");
-    assert_eq!(out["card"]["hidden"], false);
-    let card = out["card"]["text"].as_str().unwrap();
-    assert!(card.contains("run: cargo build"), "{card}");
+    assert_eq!(
+        out["head"],
+        serde_json::json!(["Profile", "mem_mb", "cpu", "timeout_s", "disk_mb", "Zones", "Tags"])
+    );
+    assert_eq!(
+        out["row"],
+        serde_json::json!([
+            "build",
+            "8000 hub (4000) ×",
+            "2",
+            "600",
+            "-",
+            "local, lan",
+            "cargo"
+        ])
+    );
+    assert_eq!(out["asked"], 0, "the table asks no broker: {out}");
+}
+
+#[test]
+fn a_broken_profile_says_why_in_the_table_and_in_the_card() {
+    let out = profiles(
+        "a_broken_profile_says_why_in_the_table_and_in_the_card",
+        r#"
+  routes["/api/profiles"] = { body: Object.assign(profiles("x"), { rows: [row("bad", { error: "timeout_s: required", zones: [], tags: [], args: [], description: [], requested: [], commands: [] })] }) };
+  sources[0].onopen(); await tick();
+  press("g"); press("p"); await tick();
+  out.row = cells().map(function (td) { return td.text(); });
+  openCard();
+  out.card = $("profile-fields").text();
+  $("profile-tab-runners").fire("click"); await tick();
+  out.runners = $("profile-runners").text();
+  out.asked = fitUrls().length;
+"#,
+    );
+    assert_eq!(out["row"][1], "timeout_s: required", "{out}");
+    let card = out["card"].as_str().unwrap();
+    assert!(card.contains("timeout_s: required"), "{card}");
+    let runners = out["runners"].as_str().unwrap();
+    assert!(runners.contains("timeout_s: required"), "{runners}");
+    assert_eq!(out["asked"], 0, "{out}");
+}
+
+#[test]
+fn the_details_of_a_profile_have_the_sections_of_the_job_card() {
+    let out = profiles(
+        "the_details_of_a_profile_have_the_sections_of_the_job_card",
+        r#"
+  await open("build");
+  openCard();
+  out.hidden = [$("profile-card").hidden, $("node-card").hidden, $("profile-details").hidden, $("profile-commands").hidden];
+  out.title = $("profile-card-title").textContent;
+  out.fields = $("profile-fields").children.map(function (n) { return n.textContent; });
+  press("Escape");
+  out.closed = $("profile-card").hidden;
+"#,
+    );
+    assert_eq!(
+        out["hidden"],
+        serde_json::json!([false, true, false, true]),
+        "{out}"
+    );
+    assert_eq!(out["title"], "build");
+    assert_eq!(
+        out["fields"],
+        serde_json::json!([
+            "Description",
+            "",
+            "Project",
+            "o/r",
+            "Requested",
+            "",
+            "timeout_s",
+            "600 (repository)",
+            "mem_mb",
+            "8000 (hub; repository: 4000)"
+        ])
+    );
+    assert_eq!(out["closed"], true);
+}
+
+#[test]
+fn the_commands_of_a_profile_are_its_arguments_then_a_row_per_block() {
+    let out = profiles(
+        "the_commands_of_a_profile_are_its_arguments_then_a_row_per_block",
+        r#"
+  await open("build");
+  openCard();
+  $("profile-tab-commands").fire("click");
+  out.shown = [$("profile-details").hidden, $("profile-commands").hidden];
+  var tables = find($("profile-commands"), function (n) { return n.tagName === "TABLE"; });
+  var body = function (t) { return find(t, function (n) { return n.tagName === "TBODY"; })[0].children; };
+  out.args = body(tables[0]).map(function (tr) { return tr.children.map(function (td) { return td.text(); }); });
+  out.head = find(tables[1], function (n) { return n.tagName === "TH"; }).map(function (th) { return th.textContent; });
+  out.rows = body(tables[1]).map(function (tr) { return tr.children.slice(0, 4).map(function (td) { return td.text(); }); });
+  var steps = body(tables[1])[0].children[4].children;
+  out.steps = steps.map(function (s) { return [s.tagName, find(s, function (n) { return n.tagName === "PRE"; })[0].textContent === long]; });
+"#,
+    );
+    assert_eq!(out["shown"], serde_json::json!([true, false]), "{out}");
+    assert_eq!(
+        out["args"],
+        serde_json::json!([
+            ["ref", "yes", "-", "pattern [0-9a-f]+"],
+            ["mode", "no", "debug", "one of debug, release; may be repeated"]
+        ])
+    );
+    assert_eq!(
+        out["head"],
+        serde_json::json!(["Variant", "Zones", "OS", "Other conditions", "Steps"])
+    );
+    assert_eq!(
+        out["rows"],
+        serde_json::json!([
+            ["common", "local", "any", "-"],
+            ["zone lan", "lan", "any except windows", "-"],
+            ["variant win", "lan", "windows", "tags gpu"],
+            ["variant gone", "none", "any", "-"]
+        ])
+    );
+    assert_eq!(
+        out["steps"],
+        serde_json::json!([["DIV", false], ["DETAILS", true]]),
+        "a long command is folded: {out}"
+    );
+}
+
+#[test]
+fn the_runners_of_a_profile_are_asked_for_the_open_card_only() {
+    let out = profiles(
+        "the_runners_of_a_profile_are_asked_for_the_open_card_only",
+        r#"
+  await open("build");
+  openCard(); await tick();
+  out.before = fitUrls().length;
+  $("profile-tab-runners").fire("click");
+  out.asking = $("profile-runners").text();
+  await tick();
+  out.urls = fitUrls();
+  out.rows = $("profile-runners").text();
+"#,
+    );
+    assert_eq!(out["before"], 0, "{out}");
+    let asking = out["asking"].as_str().unwrap();
+    assert!(asking.contains("Asking the brokers"), "{asking}");
+    assert_eq!(
+        out["urls"],
+        serde_json::json!(["/api/profiles/fits?project=o%2Fr&profile=build"])
+    );
+    let rows = out["rows"].as_str().unwrap();
+    for want in [
+        "home:box-1",
+        "fits",
+        "does not fit",
+        "needs 8000 MB, the runner has 4096",
+    ] {
+        assert!(rows.contains(want), "{want}: {rows}");
+    }
+}
+
+#[test]
+fn a_late_broker_is_named_on_the_runners_of_a_profile_and_added_when_it_answers() {
+    let out = profiles(
+        "a_late_broker_is_named_on_the_runners_of_a_profile_and_added_when_it_answers",
+        r#"
+  var early = routes["/api/profiles/fits"].body.fits;
+  routes["/api/profiles/fits"].body = { fits: null, pending: ["office"], note: "The run brings --mem." };
+  await open("build");
+  openCard();
+  $("profile-tab-runners").fire("click"); await tick();
+  out.waiting = $("profile-runners").text();
+  routes["/api/profiles/fits"].body = { fits: early, note: "The run brings --mem." };
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "home" }) }); await tick();
+  out.other = fitUrls().length;
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "office" }) }); await tick();
+  out.after = $("profile-runners").text();
+"#,
+    );
+    let waiting = out["waiting"].as_str().unwrap();
+    assert!(waiting.contains("office"), "{waiting}");
+    assert!(!waiting.contains("not checked"), "{waiting}");
+    assert_eq!(out["other"], 1, "{out}");
+    let after = out["after"].as_str().unwrap();
+    assert!(
+        after.contains("home:box-1") && after.contains("The run brings --mem."),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_changed_value_refreshes_the_open_card_of_the_profile() {
+    let out = profiles(
+        "a_changed_value_refreshes_the_open_card_of_the_profile",
+        r#"
+  await open("build");
+  openCard();
+  $("profile-tab-runners").fire("click"); await tick();
+  routes["/api/profiles"].body.rows[0].requested = [{ label: "cpu", value: "4 (hub; repository: 2)", tone: "plain" }];
+  type(2, "4", "Enter"); await tick();
+  out.asked = fitUrls().length;
+  $("profile-tab-details").fire("click");
+  out.fields = $("profile-fields").text();
+  $("pf-project").value = "o/other";
+  $("pf-project").fire("change");
+  out.closed = $("profile-card").hidden;
+"#,
+    );
+    assert_eq!(out["asked"], 2, "{out}");
+    let fields = out["fields"].as_str().unwrap();
+    assert!(fields.contains("4 (hub; repository: 2)"), "{fields}");
+    assert_eq!(out["closed"], true, "{out}");
+}
+
+#[test]
+fn a_runner_opened_from_a_profile_leads_back_to_it() {
+    let out = profiles(
+        "a_runner_opened_from_a_profile_leads_back_to_it",
+        r#"
+  await open("build");
+  openCard();
+  $("profile-tab-runners").fire("click"); await tick();
+  find($("profile-runners"), function (n) { return n.tagName === "BUTTON" && n.textContent === "home:box-1"; })[0].fire("click");
+  out.runner = [$("profile-card").hidden, $("node-card").hidden, $("node-card-back").textContent];
+  $("node-card-back").fire("click");
+  out.back = [$("profile-card").hidden, $("node-card").hidden, $("profile-runners").hidden];
+"#,
+    );
+    assert_eq!(
+        out["runner"],
+        serde_json::json!([true, false, "← Back to profile build"]),
+        "{out}"
+    );
+    assert_eq!(out["back"], serde_json::json!([false, true, false]));
+}
+
+#[test]
+fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
+    let out = profiles(
+        "the_filters_of_the_profiles_combine_and_are_cleared_at_once",
+        r#"
+  var page = profiles("x");
+  page.rows = [
+    row("unit", { mem_mb: cell(4096, 4096, false), zones: ["local"], tags: ["cargo"] }),
+    row("unit-lan", { mem_mb: cell(1024, 1024, false), zones: ["lan"], tags: ["cargo"] }),
+    row("docs", { mem_mb: cell(null, null, false), zones: ["lan"], tags: ["python"] }),
+    row("bad", { error: "broken", zones: [], tags: [] })
+  ];
+  routes["/api/profiles"] = { body: page };
+  sources[0].onopen(); await tick();
+  press("g"); press("p"); await tick();
+  out.shown = [$("pf-filters").hidden, $("filters").hidden, $("menu-toggle").hidden, $("pf-reset").disabled];
+  filter("name", "UNIT"); out.name = names();
+  filter("zones", "lan"); out.zone = names();
+  out.count = $("menu-toggle").textContent;
+  out.hash = location.hash;
+  $("pf-head").children[0].fire("click"); out.sorted = names();
+  $("pf-reset").fire("click"); out.reset = [names().length, $("pf-f-name").value, $("menu-toggle").textContent];
+  filter("mem_mb", "1024..2048"); out.range = names();
+  filter("mem_mb", "2048.."); out.from = names();
+  filter("mem_mb", "..1024"); out.to = names();
+  filter("mem_mb", "4096"); out.exact = names();
+  filter("mem_mb", "-"); out.unset = names();
+  filter("mem_mb", "much"); out.wrong = [names().length, $("pf-note").textContent];
+  filter("mem_mb", "");
+  filter("tags", "pyt"); out.tag = names();
+  filter("cpu", "7"); out.none = [names().length, $("pf-empty").hidden, $("pf-empty").text()];
+  find($("pf-empty"), function (n) { return n.tagName === "BUTTON"; })[0].fire("click");
+  out.cleared = [names().length, $("pf-empty").hidden];
+  location.hash = "#tab=profiles&pf_timeout_s=600&pf_name=docs";
+  handlers.hashchange(); await tick();
+  out.restored = [names(), $("pf-f-timeout_s").value];
+"#,
+    );
+    assert_eq!(
+        out["shown"],
+        serde_json::json!([false, true, false, true]),
+        "{out}"
+    );
+    assert_eq!(out["name"], serde_json::json!(["unit", "unit-lan"]));
+    assert_eq!(out["zone"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["count"], "Filters (2)");
+    assert_eq!(out["hash"], "#tab=profiles&pf_name=UNIT&pf_zones=lan");
+    assert_eq!(out["sorted"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["reset"], serde_json::json!([4, "", "Filters"]));
+    assert_eq!(out["range"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["from"], serde_json::json!(["unit"]));
+    assert_eq!(out["to"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["exact"], serde_json::json!(["unit"]));
+    assert_eq!(out["unset"], serde_json::json!(["docs"]));
+    assert_eq!(out["wrong"][0], 4, "{out}");
+    assert!(
+        out["wrong"][1]
+            .as_str()
+            .unwrap()
+            .contains("mem_mb: much is not"),
+        "{out}"
+    );
+    assert_eq!(out["tag"], serde_json::json!(["docs"]));
+    assert_eq!(out["none"][0], 0);
+    assert_eq!(out["none"][1], false);
+    assert!(
+        out["none"][2]
+            .as_str()
+            .unwrap()
+            .contains("No profile matches the filters"),
+        "{out}"
+    );
+    assert_eq!(out["cleared"], serde_json::json!([4, true]));
+    assert_eq!(out["restored"], serde_json::json!([["docs"], "600"]));
 }
 
 #[test]
@@ -4272,8 +4592,8 @@ fn enter_posts_the_value_and_reset_posts_null() {
         "enter_posts_the_value_and_reset_posts_null",
         r#"
   await open("build");
-  out.tag = type(3, "4", "Enter"); await tick();
-  cells()[2].children[cells()[2].children.length - 1].fire("click"); await tick();
+  out.tag = type(2, "4", "Enter"); await tick();
+  cells()[1].children[cells()[1].children.length - 1].fire("click"); await tick();
   out.posts = posts;
 "#,
     );
@@ -4293,8 +4613,8 @@ fn esc_posts_nothing() {
         "esc_posts_nothing",
         r#"
   await open("build");
-  type(3, "4", "Escape"); await tick();
-  out.after = cells()[3].text();
+  type(2, "4", "Escape"); await tick();
+  out.after = cells()[2].text();
   out.posts = posts.length;
 "#,
     );
@@ -4363,13 +4683,12 @@ fn a_resource_looks_editable() {
         "a_resource_looks_editable",
         r#"
   await open("build");
-  out.marks = [1, 2, 3].map(function (i) { var b = cells()[i].children[0]; return b ? [b.tagName, b.className, b.getAttribute("aria-label")] : null; });
+  out.marks = [1, 2].map(function (i) { var b = cells()[i].children[0]; return b ? [b.tagName, b.className, b.getAttribute("aria-label")] : null; });
 "#,
     );
     assert_eq!(
         out["marks"],
         serde_json::json!([
-            null,
             ["BUTTON", "val", "Change mem_mb of build"],
             ["BUTTON", "val", "Change cpu of build"],
         ])
@@ -4382,12 +4701,12 @@ fn the_cancel_button_leaves_the_value_and_the_cell_can_be_edited_again() {
         "the_cancel_button_leaves_the_value_and_the_cell_can_be_edited_again",
         r#"
   await open("build");
-  cells()[3].fire("click");
-  out.buttons = cells()[3].children.slice(1).map(function (b) { return [b.textContent, b.getAttribute("title")]; });
-  cells()[3].children[2].fire("click"); await tick();
-  out.after = cells()[3].text();
-  cells()[3].fire("click");
-  out.again = cells()[3].children[0].tagName;
+  cells()[2].fire("click");
+  out.buttons = cells()[2].children.slice(1).map(function (b) { return [b.textContent, b.getAttribute("title")]; });
+  cells()[2].children[2].fire("click"); await tick();
+  out.after = cells()[2].text();
+  cells()[2].fire("click");
+  out.again = cells()[2].children[0].tagName;
   out.posts = posts.length;
 "#,
     );
@@ -4406,9 +4725,9 @@ fn the_save_button_posts_the_value() {
         "the_save_button_posts_the_value",
         r#"
   await open("build");
-  cells()[3].fire("click");
-  cells()[3].children[0].value = "4";
-  cells()[3].children[1].fire("click"); await tick();
+  cells()[2].fire("click");
+  cells()[2].children[0].value = "4";
+  cells()[2].children[1].fire("click"); await tick();
   out.posts = posts.map(function (p) { return p.body.value; });
 "#,
     );
@@ -4421,13 +4740,13 @@ fn focus_leaving_the_cell_cancels_the_edit() {
         "focus_leaving_the_cell_cancels_the_edit",
         r#"
   await open("build");
-  cells()[3].fire("click");
-  var td = cells()[3];
+  cells()[2].fire("click");
+  var td = cells()[2];
   td.fire("focusout", { relatedTarget: td.children[1] });
-  out.inside = cells()[3].children[0].tagName;
+  out.inside = cells()[2].children[0].tagName;
   document.activeElement = document.body;
   td.fire("focusout", { relatedTarget: null });
-  out.outside = cells()[3].text();
+  out.outside = cells()[2].text();
   out.posts = posts.length;
 "#,
     );
@@ -4442,13 +4761,13 @@ fn cancelling_keeps_the_other_cells_so_a_click_on_them_is_not_lost() {
         "cancelling_keeps_the_other_cells_so_a_click_on_them_is_not_lost",
         r#"
   await open("build");
-  var row = $("pf-body").children[0], other = cells()[2];
-  cells()[3].fire("click");
+  var row = $("pf-body").children[0], other = cells()[1];
+  cells()[2].fire("click");
   document.activeElement = document.body;
-  cells()[3].fire("focusout", { relatedTarget: null });
+  cells()[2].fire("focusout", { relatedTarget: null });
   out.kept = $("pf-body").children[0] === row;
   other.fire("click");
-  out.next = cells()[2].children[0].tagName;
+  out.next = cells()[1].children[0].tagName;
 "#,
     );
     assert_eq!(out["kept"], true, "{out}");
@@ -4461,12 +4780,12 @@ fn a_click_on_a_focused_value_opens_the_input_and_keeps_it() {
         "a_click_on_a_focused_value_opens_the_input_and_keeps_it",
         r#"
   await open("build");
-  cells()[3].children[0].focus();
-  cells()[3].fire("click");
-  out.tag = cells()[3].children[0].tagName;
+  cells()[2].children[0].focus();
+  cells()[2].fire("click");
+  out.tag = cells()[2].children[0].tagName;
   document.activeElement = document.body;
-  cells()[3].fire("focusout", { relatedTarget: null });
-  out.left = cells()[3].text();
+  cells()[2].fire("focusout", { relatedTarget: null });
+  out.left = cells()[2].text();
 "#,
     );
     assert_eq!(out["tag"], "INPUT", "{out}");

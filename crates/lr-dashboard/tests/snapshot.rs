@@ -316,4 +316,6 @@ fn snapshot_has_no_profiles_tab() {
     assert!(!html.contains("data-tab=\"profiles\""));
     assert!(!html.contains("id=\"tab-profiles\""));
     assert!(!html.contains("id=\"forget-dialog\""));
+    assert!(!html.contains("id=\"profile-card\""));
+    assert!(!html.contains("id=\"pf-filters\""));
 }
