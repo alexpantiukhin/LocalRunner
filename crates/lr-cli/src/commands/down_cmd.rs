@@ -35,7 +35,7 @@ pub const SERVICES_WITHIN: Duration = Duration::from_secs(300);
 
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for the end of a command of another OS user
 /// it told to stop.
-const COPIES_STOPPED_WITHIN: Duration = Duration::from_secs(10);
+pub const COPIES_STOPPED_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long `upgrade` waits, after [`SERVICES_WITHIN`], for an update of the broker service that
 /// has begun: the roles do not start while the service is being replaced.
@@ -144,6 +144,38 @@ pub async fn within_or_stopped<T: Send + 'static>(
     stop();
     let done = tokio::time::timeout(grace, rx).await;
     (done.ok().and_then(Result::ok), true)
+}
+
+/// Updates the binaries of other OS users on `machine`, whose commands `stop` ends, for at most
+/// [`SERVICES_WITHIN`]; what is left after that is only named.
+pub async fn finish_within<M>(
+    machine: M,
+    stop: impl FnOnce(),
+    binaries: &super::upgrade_copies::Binaries,
+    found: &super::upgrade_copies::Found,
+    registrations: super::upgrade_hooks::Registrations,
+) -> super::upgrade_copies::Finished
+where
+    M: super::upgrade_copies::Machine + Clone + 'static,
+{
+    use super::upgrade_copies::{finish, OsMachine};
+    let (b, f, r) = (binaries.clone(), found.clone(), registrations.clone());
+    let work = move || finish(&machine, &b, &f, r, true);
+    let (done, stopped) =
+        within_or_stopped(SERVICES_WITHIN, COPIES_STOPPED_WITHIN, work, stop).await;
+    if stopped {
+        eprintln!(
+            "other localrunner binaries: not finished within {} s and stopped, the rest is left to you",
+            SERVICES_WITHIN.as_secs()
+        );
+    }
+    done.unwrap_or_else(|| {
+        let mut left = finish(&OsMachine::default(), binaries, found, registrations, false);
+        left.left = true;
+        left.lines
+            .insert(0, (crate::render::Level::Warn, STILL_RUNNING.into()));
+        left
+    })
 }
 
 const STILL_RUNNING: &str = "a command that reads or replaces a localrunner binary of another OS user did not stop: a replacement may still finish later, so check the version of each binary named below before you update it by hand";
@@ -624,6 +656,17 @@ pub trait Roles: Send + Sync {
     ) -> super::upgrade_copies::Finished {
         super::upgrade_copies::Finished::untouched(registrations)
     }
+
+    /// Starts the process that will run `steps` with administrator rights, from the binary `exe`,
+    /// after the one prompt of the OS; see [`super::rights_helper::start`]. `None`: each step gets
+    /// its rights itself.
+    async fn start_helper(
+        &self,
+        _exe: &Path,
+        _steps: &super::rights_helper::Steps,
+    ) -> Result<Option<super::rights_helper::Helper>, String> {
+        Ok(None)
+    }
     /// The environment variable `name` of the shell this command runs in.
     fn env(&self, name: &str) -> Option<String>;
     /// What the control channel of runner `name` says of its link to the broker.
@@ -927,35 +970,31 @@ impl Roles for IpcRoles<'_> {
         rights: bool,
     ) -> super::upgrade_copies::Finished {
         use super::upgrade_copies::{finish, OsMachine};
-        if !rights {
-            return finish(&OsMachine::default(), binaries, found, registrations, false);
-        }
         let machine = OsMachine::default();
-        let (m, b, f, r) = (
-            machine.clone(),
-            binaries.clone(),
-            found.clone(),
-            registrations.clone(),
-        );
-        let work = move || finish(&m, &b, &f, r, true);
-        let (done, stopped) =
-            within_or_stopped(SERVICES_WITHIN, COPIES_STOPPED_WITHIN, work, || {
-                machine.stop()
-            })
-            .await;
-        if stopped {
-            eprintln!(
-                "other localrunner binaries: not finished within {} s and stopped, the rest is left to you",
-                SERVICES_WITHIN.as_secs()
-            );
+        if !rights {
+            return finish(&machine, binaries, found, registrations, false);
         }
-        done.unwrap_or_else(|| {
-            let mut left = finish(&OsMachine::default(), binaries, found, registrations, false);
-            left.left = true;
-            left.lines
-                .insert(0, (crate::render::Level::Warn, STILL_RUNNING.into()));
-            left
-        })
+        let stop = machine.clone();
+        finish_within(machine, move || stop.stop(), binaries, found, registrations).await
+    }
+
+    async fn start_helper(
+        &self,
+        exe: &Path,
+        steps: &super::rights_helper::Steps,
+    ) -> Result<Option<super::rights_helper::Helper>, String> {
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        if !super::rights::asks_the_os(&session) {
+            return Ok(None);
+        }
+        super::rights_helper::start(
+            std::sync::Arc::new(crate::config_edit::OsElevator),
+            std::sync::Arc::new(lr_exec::SystemClock),
+            &self.layout.root,
+            exe,
+            steps,
+        )
+        .await
     }
 
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {

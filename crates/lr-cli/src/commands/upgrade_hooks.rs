@@ -37,7 +37,7 @@ fn may_freeze() -> bool {
 }
 
 /// The registrations of the broker of this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Registrations {
     /// All of them.
     Known(Vec<Registration>),

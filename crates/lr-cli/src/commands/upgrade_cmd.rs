@@ -367,7 +367,7 @@ pub fn broker_service_plan(yes: bool, no_elevate: bool) -> Vec<String> {
     }
     let mut out = vec![
         "broker service: updated while the roles are stopped".to_string(),
-        "  needs administrator rights (UAC or sudo)".into(),
+        "  needs administrator rights (UAC or sudo), asked for before anything is stopped".into(),
     ];
     if !yes {
         out.push("  you are asked before it".into());

@@ -1,4 +1,6 @@
-use crate::common::fake_roles::{with_runner, FakeRoles, HeldJob, Update, Watch, LIVE_END};
+use crate::common::fake_roles::{
+    with_runner, FakeRoles, HeldJob, HelperStart, Update, Watch, LIVE_END,
+};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 #[cfg(unix)]
@@ -197,6 +199,7 @@ struct Case {
     runner_needs_limit: bool,
     old_autostart_entries: bool,
     machine: Option<(Arc<dyn Machine>, Registrations)>,
+    helper: Option<Arc<rights_helper::FakeElevator>>,
 }
 
 #[derive(Clone, Copy)]
@@ -329,6 +332,15 @@ async fn run(case: Case) -> Outcome {
         changed_at_replace: case.changed_at_replace.clone(),
     };
     roles.definition = service_definition(case.owner, &layout);
+    roles.helper = case.helper.clone().map(|elevator| {
+        let exe = dir.path().join("new-localrunner");
+        put(&exe, "the new binary");
+        HelperStart {
+            elevator,
+            root: layout.root.clone(),
+            exe,
+        }
+    });
     roles.events = case.events.clone();
     roles.update = Mutex::new(case.update);
     roles.update_fails = case.update_fails;
@@ -551,6 +563,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         runner_needs_limit: false,
         old_autostart_entries: false,
         machine: None,
+        helper: None,
     }
 }
 
@@ -2483,7 +2496,7 @@ fn the_service_plan_is_short_lines_that_follow_the_flags() {
         broker_service_plan(false, false),
         [
             "broker service: updated while the roles are stopped",
-            "  needs administrator rights (UAC or sudo)",
+            "  needs administrator rights (UAC or sudo), asked for before anything is stopped",
             "  you are asked before it",
             "  jobs on other machines go on",
         ]
@@ -2492,7 +2505,7 @@ fn the_service_plan_is_short_lines_that_follow_the_flags() {
         broker_service_plan(true, false),
         [
             "broker service: updated while the roles are stopped",
-            "  needs administrator rights (UAC or sudo)",
+            "  needs administrator rights (UAC or sudo), asked for before anything is stopped",
             "  jobs on other machines go on",
         ]
     );
@@ -3694,6 +3707,7 @@ fn whole_node_case() -> Case {
 }
 
 mod copies;
+mod rights_helper;
 
 fn proot_warnings(o: &Outcome) -> usize {
     o.said_err

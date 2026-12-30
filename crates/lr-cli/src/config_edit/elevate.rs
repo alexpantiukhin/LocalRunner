@@ -18,6 +18,23 @@ pub const NOT_AFTER: &str = "--not-after";
 /// agree whether the step has begun.
 pub const WINDOW: &str = "--window";
 
+/// Where the output of an elevated program goes instead of this terminal.
+pub struct ElevatedOutput {
+    /// Its standard output.
+    pub out: Box<dyn Write + Send>,
+    /// Its standard error.
+    pub err: Box<dyn Write + Send>,
+}
+
+/// Why a program did not run with administrator rights.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotElevated {
+    /// The rights were asked for and not given, or the program could not be started with them.
+    Refused(String),
+    /// This session has no way to ask for the rights for this program.
+    Unavailable(String),
+}
+
 /// Runs a program with administrator rights.
 pub trait Elevator {
     /// Runs `exe` with `args` elevated, marked as the elevated child, and returns the exit
@@ -35,6 +52,20 @@ pub trait Elevator {
     ) -> Result<i32, String> {
         let _ = user;
         self.run_elevated(exe, args)
+    }
+
+    /// [`Elevator::run_elevated`] for a program that works beside this one: what it prints goes to
+    /// `output`, no step is shown while it runs, and a failure names no command to run by hand.
+    fn run_elevated_to(
+        &self,
+        exe: &Path,
+        args: &[String],
+        output: ElevatedOutput,
+    ) -> Result<i32, NotElevated> {
+        let _ = (exe, args, output);
+        Err(NotElevated::Unavailable(
+            "a program beside this one cannot be started here".into(),
+        ))
     }
 }
 
@@ -60,6 +91,22 @@ impl Elevator for OsElevator {
         #[cfg(not(windows))]
         {
             unix::run_elevated(exe, args, user)
+        }
+    }
+
+    fn run_elevated_to(
+        &self,
+        exe: &Path,
+        args: &[String],
+        output: ElevatedOutput,
+    ) -> Result<i32, NotElevated> {
+        #[cfg(windows)]
+        {
+            windows::run_elevated_to(exe, args, output)
+        }
+        #[cfg(not(windows))]
+        {
+            unix::run_elevated_to(exe, args, output)
         }
     }
 }
@@ -328,7 +375,10 @@ pub use windows::OutputChannel;
 
 #[cfg(windows)]
 mod windows {
-    use super::{channel_pipes, child_args, elevated_command_line, new_channel, printable};
+    use super::{
+        channel_pipes, child_args, elevated_command_line, new_channel, printable, ElevatedOutput,
+        NotElevated,
+    };
     use crate::commands::slow;
     use crate::os_service::quote::windows_command_line;
     use crate::os_service::Os;
@@ -915,11 +965,39 @@ mod windows {
             )),
         }
     }
+
+    pub(super) fn run_elevated_to(
+        exe: &Path,
+        args: &[String],
+        output: ElevatedOutput,
+    ) -> Result<i32, NotElevated> {
+        let channel = new_channel().map_err(NotElevated::Unavailable)?;
+        let output = OutputChannel::open(&channel, output.out, output.err)
+            .map_err(NotElevated::Unavailable)?;
+        let parameters = windows_command_line(&child_args(args, Some(&channel)));
+        let waiting = slow::step("waiting for the administrator prompt");
+        let started = run_as_admin(exe, &parameters);
+        drop(waiting);
+        match started {
+            Ok(process) => output
+                .serve(process.0 as RawHandle)
+                .map_err(NotElevated::Refused),
+            Err(Launch::Refused) => Err(NotElevated::Refused(
+                "the administrator prompt was refused".into(),
+            )),
+            Err(Launch::Failed(why)) => Err(NotElevated::Refused(format!(
+                "no program could be started with administrator rights: {why}"
+            ))),
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod unix {
-    use super::{child_args, elevated_command_line_as, sudo_route, SudoProbe, SudoRoute};
+    use super::{
+        child_args, elevated_command_line_as, sudo_route, ElevatedOutput, NotElevated, SudoProbe,
+        SudoRoute,
+    };
     use crate::os_service::Os;
     use std::io::IsTerminal;
     use std::path::Path;
@@ -937,6 +1015,48 @@ mod unix {
             Ok(_) => SudoProbe::NeedsPassword,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SudoProbe::Missing,
             Err(_) => SudoProbe::NeedsPassword,
+        }
+    }
+
+    pub(super) fn run_elevated_to(
+        exe: &Path,
+        args: &[String],
+        output: ElevatedOutput,
+    ) -> Result<i32, NotElevated> {
+        let marked = child_args(args, None);
+        let mut sudo = Command::new("sudo");
+        match sudo_route(std::io::stdin().is_terminal(), exe, &marked, probe) {
+            SudoRoute::Missing => {
+                return Err(NotElevated::Unavailable("sudo is not installed".into()));
+            }
+            SudoRoute::ByHand => {
+                return Err(NotElevated::Unavailable(
+                    "sudo needs a password and there is no terminal to ask for it".into(),
+                ));
+            }
+            SudoRoute::NoPassword => {
+                sudo.arg("-n");
+            }
+            SudoRoute::Prompt => {}
+        }
+        let mut child = sudo
+            .arg(exe)
+            .args(&marked)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| NotElevated::Refused(format!("cannot start sudo: {e}")))?;
+        let (from_out, from_err) = (child.stdout.take(), child.stderr.take());
+        let ElevatedOutput { mut out, mut err } = output;
+        std::thread::scope(|s| {
+            s.spawn(move || from_err.map(|mut from| std::io::copy(&mut from, &mut err)));
+            s.spawn(move || from_out.map(|mut from| std::io::copy(&mut from, &mut out)));
+        });
+        match child.wait().map(|status| status.code()) {
+            Ok(Some(code)) => Ok(code),
+            Ok(None) => Err(NotElevated::Refused("it was stopped by a signal".into())),
+            Err(e) => Err(NotElevated::Refused(e.to_string())),
         }
     }
 

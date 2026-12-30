@@ -164,6 +164,16 @@ pub struct FakeRoles {
     /// The Linux machine whose other localrunner binaries are looked for, with the
     /// registrations known before the upgrade; none is looked for without it.
     pub machine: Option<(Arc<dyn Machine>, Registrations)>,
+    /// What starts the helper with the rights; without it every step asks for itself.
+    pub helper: Option<HelperStart>,
+}
+
+/// The elevation of a helper and the installation it is started for.
+pub struct HelperStart {
+    pub elevator: Arc<dyn lr_cli::config_edit::Elevator + Send + Sync>,
+    pub root: PathBuf,
+    /// A file in place of the new binary.
+    pub exe: PathBuf,
 }
 
 impl FakeRoles {
@@ -227,6 +237,7 @@ impl FakeRoles {
             answering: Mutex::default(),
             steps: Mutex::default(),
             machine: None,
+            helper: None,
         }
     }
 
@@ -383,6 +394,25 @@ impl Roles for FakeRoles {
             Some((m, _)) => finish(m.as_ref(), binaries, found, registrations, rights),
             None => Finished::untouched(registrations),
         }
+    }
+
+    async fn start_helper(
+        &self,
+        _exe: &Path,
+        steps: &lr_cli::commands::rights_helper::Steps,
+    ) -> Result<Option<lr_cli::commands::rights_helper::Helper>, String> {
+        let Some(helper) = &self.helper else {
+            return Ok(None);
+        };
+        let clock = lr_abstractions::fakes::ManualClock::new(lr_core::Timestamp(1));
+        lr_cli::commands::rights_helper::start(
+            helper.elevator.clone(),
+            Arc::new(clock),
+            &helper.root,
+            &helper.exe,
+            steps,
+        )
+        .await
     }
 
     async fn start_dashboard(&self, exe: &Path) -> Result<String, String> {

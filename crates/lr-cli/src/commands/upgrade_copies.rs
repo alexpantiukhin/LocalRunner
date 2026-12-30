@@ -8,9 +8,11 @@ use super::upgrade_cmd::parse_version;
 use super::upgrade_hooks::{refresh_one, Registration, Registrations};
 use crate::config_edit::command_words;
 use crate::doctor::OwnersCopy;
+use crate::os_service::programs::{program_path, UNIX_DIRS};
 use crate::os_service::Os;
 use crate::render::Level;
 use crate::unmanaged_hooks::{hook_binaries, review_hooks, same_binary, HookFlags, HookState};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -104,7 +106,7 @@ pub struct Binaries {
 }
 
 /// Whose a copy is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Keeper {
     /// The OS user whose Actions runner calls it, not this one: `upgrade` replaces it as that user.
     Runner(u32),
@@ -128,7 +130,7 @@ pub enum Age {
 }
 
 /// A localrunner binary of another installation that job hooks call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Copy {
     /// Where the hooks call it.
     pub path: PathBuf,
@@ -147,7 +149,7 @@ pub struct Copy {
 }
 
 /// What `upgrade` found before it changed anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// The OS of the machine.
     pub os: Os,
@@ -162,7 +164,7 @@ pub struct Found {
 }
 
 /// What is left after the copies were updated.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finished {
     /// The registrations whose hooks belong to this installation.
     pub registrations: Registrations,
@@ -906,10 +908,15 @@ impl Machine for OsMachine {
             return Err(why);
         }
         let own = *who == As::Uid(self.me());
-        let mut command = match own {
-            true => Command::new(argv[0]),
-            false => Command::new("sudo"),
+        let root = cfg!(unix) && self.me() == 0;
+        let mut command = match (own, root) {
+            (true, _) => Command::new(argv[0]),
+            (false, false) => Command::new("sudo"),
+            (false, true) => Command::new(program_path("sudo")?),
         };
+        if root {
+            command.env("PATH", UNIX_DIRS.join(":"));
+        }
         if own {
             command.args(&argv[1..]);
         } else {
@@ -968,6 +975,66 @@ impl Machine for OsMachine {
             return Err(why);
         }
         Ok(ran)
+    }
+}
+
+/// This machine as the user `user` sees it, in a process that has the rights already: a file that
+/// user cannot read is refused to it too, and every command runs as the user it is for. Only
+/// `source`, the file to install from, is read by the process itself.
+#[derive(Clone)]
+pub struct ForUser {
+    machine: OsMachine,
+    user: u32,
+    source: PathBuf,
+}
+
+impl ForUser {
+    /// The machine for the user with the uid `user`.
+    pub fn new(user: u32, source: PathBuf) -> ForUser {
+        ForUser {
+            machine: OsMachine::default(),
+            user,
+            source,
+        }
+    }
+
+    /// See [`OsMachine::stop`].
+    pub fn stop(&self) {
+        self.machine.stop();
+    }
+}
+
+impl Machine for ForUser {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == self.source {
+            return self.machine.read(path);
+        }
+        self.machine.owner(path)?;
+        let argv = ["cat", "--", &path.display().to_string()];
+        let ran = self
+            .machine
+            .run_as(&As::Uid(self.user), &argv, Input::Empty)
+            .map_err(io::Error::other)?;
+        match ran.code {
+            0 => Ok(ran.out),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    fn owner(&self, path: &Path) -> io::Result<u32> {
+        self.machine.owner(path)
+    }
+
+    fn me(&self) -> u32 {
+        self.user
+    }
+
+    fn user(&self, uid: u32) -> String {
+        self.machine.user(uid)
+    }
+
+    fn run_as(&self, who: &As, argv: &[&str], input: Input<'_>) -> Result<Ran, String> {
+        self.machine.run_as(who, argv, input)
     }
 }
 
