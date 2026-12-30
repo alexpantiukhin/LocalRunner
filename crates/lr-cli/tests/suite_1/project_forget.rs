@@ -167,15 +167,16 @@ async fn values_that_cannot_be_removed_leave_the_project_whole_and_a_repeat_forg
     let layout = installation(&dir);
     let values = dir.path().join("values");
     std::fs::write(values.join("a.toml"), "project = \"o/r\"\n").unwrap();
-    let stuck = values.join("mine.toml.forgotten");
-    std::fs::create_dir_all(stuck.join("busy")).unwrap();
+    let long = format!("{}.toml", "x".repeat(245));
+    let stuck = values.join(&long);
+    std::fs::write(&stuck, "project = \"o/r\"\n").unwrap();
     let (client, forgotten) = fake_hub(false).await;
     let e = forget(&layout, &client, "o/r").await.unwrap_err();
-    assert!(e.contains("mine.toml") && e.contains("nothing"), "{e}");
+    assert!(e.contains(&long) && e.contains("nothing"), "{e}");
     assert!(forgotten.lock().unwrap().is_empty(), "the hub was asked");
-    assert_eq!(value_files(&layout), 2);
+    assert_eq!(value_files(&layout), 3);
 
-    std::fs::remove_dir_all(&stuck).unwrap();
+    std::fs::rename(&stuck, values.join("x.toml")).unwrap();
     let held = forget(&layout, &client, "o/r").await.unwrap();
     assert_eq!(held.values, ["build (mem_mb 4096)"]);
     assert_eq!(*forgotten.lock().unwrap(), ["o/r"]);
@@ -193,6 +194,7 @@ async fn values_that_cannot_be_deleted_after_the_hub_forgot_are_an_error_and_a_r
     let dir = TempDir::new("forget-undeleted");
     let layout = installation(&dir);
     let values = dir.path().join("values");
+    std::fs::write(values.join("a.toml"), "project = \"o/r\"\n").unwrap();
     let stuck = values.join("mine.toml.forgotten");
     let (client, _) = hub_that(false, move || {
         std::fs::remove_file(&stuck).unwrap();
@@ -201,7 +203,10 @@ async fn values_that_cannot_be_deleted_after_the_hub_forgot_are_an_error_and_a_r
     .await;
     let (done, out) = asked(&layout, &client, "o/r", None, true).await;
     let e = done.unwrap_err();
-    assert!(e.contains("mine.toml") && e.contains("repeat"), "{e}");
+    let (gone, kept) = e.split_once("still in force: ").expect(&e);
+    assert!(gone.contains("deleted: ") && gone.contains("a.toml"), "{e}");
+    assert!(kept.contains("mine.toml") && !kept.contains("a.toml"), "{e}");
+    assert!(e.contains("repeat"), "{e}");
     assert!(!out.contains("is removed"), "{out}");
 
     std::fs::remove_dir(values.join("mine.toml")).unwrap();

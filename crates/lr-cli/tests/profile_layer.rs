@@ -310,11 +310,56 @@ fn a_file_that_cannot_be_deleted_is_an_error_and_gets_its_name_back() {
     std::fs::remove_file(&stuck).unwrap();
     std::fs::create_dir(&stuck).unwrap();
     let e = aside.delete().unwrap_err();
-    assert!(e.contains("a.toml") && !e.contains("b.toml"), "{e}");
+    let (gone, kept) = e.split_once("still in force: ").expect(&e);
+    assert!(gone.contains("deleted: ") && gone.contains("b.toml"), "{e}");
+    assert!(kept.contains("a.toml") && !gone.contains("a.toml"), "{e}");
+    assert!(!kept.contains("b.toml"), "{e}");
     assert!(dir.0.join("a.toml").is_dir(), "the name is given back");
     assert!(!stuck.exists());
     assert!(!dir.0.join("b.toml").exists());
     assert!(!dir.0.join("b.toml.forgotten").exists());
+}
+
+#[test]
+fn a_file_that_cannot_be_deleted_does_not_replace_a_new_one_of_its_name() {
+    let dir = Dir::new();
+    dir.put("a.toml", "project = \"o/r\"\n");
+    let aside = set_aside(&dir.0, "o/r").unwrap();
+    let stuck = dir.0.join("a.toml.forgotten");
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir(&stuck).unwrap();
+    dir.put("a.toml", "project = \"o/new\"\n");
+    let e = aside.delete().unwrap_err();
+    assert!(e.contains("a.toml.forgotten"), "{e}");
+    assert!(!e.contains("in force: "), "{e}");
+    assert!(stuck.is_dir());
+    let kept = std::fs::read_to_string(dir.0.join("a.toml")).unwrap();
+    assert_eq!(kept, "project = \"o/new\"\n");
+}
+
+#[test]
+fn a_leftover_of_an_interrupted_removal_survives_the_next_one_and_is_reported() {
+    let dir = Dir::new();
+    let old = "project = \"o/r\"\n[profile.build]\nmem_mb = 1\n";
+    for name in ["a.toml.forgotten", "a.toml.forgotten-2"] {
+        dir.put(name, old);
+    }
+    dir.put("a.toml", "project = \"o/r\"\n");
+    drop(set_aside(&dir.0, "o/r").unwrap());
+    assert!(dir.0.join("a.toml").is_file(), "the name is given back");
+    set_aside(&dir.0, "o/r").unwrap().delete().unwrap();
+    assert!(!dir.0.join("a.toml").exists());
+    for name in ["a.toml.forgotten", "a.toml.forgotten-2"] {
+        assert_eq!(std::fs::read_to_string(dir.0.join(name)).unwrap(), old);
+    }
+    let lines = findings(&dir.0, None);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, name) in lines.iter().zip(["a.toml.forgotten", "a.toml.forgotten-2"]) {
+        let file = dir.0.join(name).display().to_string();
+        assert!(line.starts_with(&format!("{file}: ")), "{line}");
+        let back = dir.0.join("a.toml").display().to_string();
+        assert!(line.contains(&format!("rename it to {back}")), "{line}");
+    }
 }
 
 #[test]

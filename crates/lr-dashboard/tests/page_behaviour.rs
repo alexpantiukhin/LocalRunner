@@ -4612,6 +4612,36 @@ fn the_history_of_a_profile_lists_no_rows_of_another_page_while_loading_or_after
 }
 
 #[test]
+fn an_older_answer_does_not_hide_the_failure_of_a_newer_request_for_the_runs() {
+    let out = profile_runs(
+        "an_older_answer_does_not_hide_the_failure_of_a_newer_request_for_the_runs",
+        r#"
+  runs([run("j-1")], { offset: 0, limit: 20, total: 1 });
+  await openRuns();
+  var held = [], plainRuns = globalThis.fetch;
+  globalThis.fetch = function (u) {
+    if (String(u).indexOf("/api/profiles/runs") !== 0) return plainRuns(u);
+    return new Promise(function (resolve) { held.push(resolve); });
+  };
+  var update = async function () { sources[0].listeners.update({ data: JSON.stringify({ broker: "home" }) }); await run_later(); };
+  await update();
+  await update();
+  out.held = held.length;
+  held[1]({ ok: false, status: 502, text: function () { return Promise.resolve("the hub is gone"); } }); await tick();
+  out.failed = $("pr-text").textContent;
+  held[0]({ ok: true, json: function () { return Promise.resolve({ jobs: [run("j-old")], brokers: [], history_page: { offset: 0, limit: 20, total: 1 }, history_silent: [] }); } }); await tick();
+  out.text = $("pr-text").textContent;
+  out.rows = listed();
+"#,
+    );
+    assert_eq!(out["held"], 2, "{out}");
+    let failed = out["failed"].as_str().unwrap();
+    assert!(failed.contains("the hub is gone"), "{failed}");
+    assert_eq!(out["text"], out["failed"], "{out}");
+    assert_eq!(out["rows"], serde_json::json!(["j-1"]), "{out}");
+}
+
+#[test]
 fn an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard() {
     let out = profile_runs(
         "an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard",
