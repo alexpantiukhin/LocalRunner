@@ -405,21 +405,21 @@
     if (!c.runs) c.runs = { offset: 0, limit: Number($("pr-size").value) || 20, sort: { col: "", dir: 1 }, data: null, shown: "", failed: "", n: 0, shownN: 0, at: -1 };
     return c.runs;
   }
-  function runsUrl(c) {
-    return "/api/profiles/runs?project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name) + "&offset=" + c.runs.offset + "&limit=" + c.runs.limit;
+  function runsQuery(c) {
+    return "project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name) + "&offset=" + c.runs.offset + "&limit=" + c.runs.limit;
   }
   function runsShown() { return !!S.cur && S.cur.type === "profile" && S.cur.tab === "history"; }
   function askRuns(c) {
-    var r = runsOf(c), n = ++r.n, url = runsUrl(c);
+    var r = runsOf(c), n = ++r.n, query = runsQuery(c);
     var draw = function () { if (S.cur === c && runsShown()) renderRuns(c); };
     r.at = S.snapN;
-    fetch(url, { credentials: "same-origin" }).then(function (a) {
+    fetch("/api/profiles/runs?" + query, { credentials: "same-origin" }).then(function (a) {
       return a.ok ? a.json() : a.text().then(function (t) { throw new Error(a.status + " " + t); });
     }).then(function (d) {
-      if (n <= r.shownN || url !== runsUrl(c)) return;
+      if (n <= r.shownN || query !== runsQuery(c)) return;
       r.shownN = n;
       r.data = d;
-      r.shown = url;
+      r.shown = query;
       r.failed = "";
       var hp = d.history_page;
       if (hp && !hp.partial && r.offset > 0 && r.offset >= hp.total) { pageRuns(c, lastPage(hp.total, r.limit), r.limit); return; }
@@ -445,7 +445,7 @@
       + (folder ? " The project has no origin: its runs are found by the name of its folder " + folder + ", which other projects may share." : "");
   }
   function renderRuns(c) {
-    var r = runsOf(c), d = r.data, silent = d && d.history_silent || [], asking = r.shown !== runsUrl(c), hp = d && d.history_page;
+    var r = runsOf(c), d = r.data, silent = d && d.history_silent || [], asking = r.shown !== runsQuery(c), hp = d && d.history_page;
     var rows = d && !asking ? d.jobs.map(row).sort(r.sort.col ? bySort(r.sort) : newestFirst) : [];
     var sort = r.sort.col ? r.sort : { col: "finished", dir: -1 };
     $("pr-size").value = String(r.limit);
@@ -874,9 +874,9 @@
       renderFits(c);
     }
   }
-  function fitsUrl(c) {
-    if (c.type !== "profile") return "/api/explain/" + encodeURIComponent(c.id);
-    return "/api/profiles/fits?project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name);
+  function fitsPath(c) {
+    if (c.type !== "profile") return "explain/" + encodeURIComponent(c.id);
+    return "profiles/fits?project=" + encodeURIComponent(c.project) + "&profile=" + encodeURIComponent(c.name);
   }
   function askFits(c) {
     var gen = c.gen;
@@ -884,7 +884,7 @@
     c.asking = true;
     c.late = [];
     if (S.awaiting.indexOf(c) < 0) S.awaiting.push(c);
-    fetch(fitsUrl(c), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { return { failed: r.status + " " + t }; }); })
+    fetch("/api/" + fitsPath(c), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { return { failed: r.status + " " + t }; }); })
       .catch(function (e) { return { failed: String(e) }; })
       .then(function (d) {
         if (gen !== c.gen) return;
