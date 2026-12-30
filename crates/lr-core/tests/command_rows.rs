@@ -201,10 +201,7 @@ mem_mb = 64
 timeout_s = 30
 "#,
     );
-    assert_eq!(
-        shown(&text),
-        ["common | local,shared | ios,linux |  | run"]
-    );
+    assert_eq!(shown(&text), ["common | local,shared | ios,linux |  | run"]);
 }
 
 #[test]

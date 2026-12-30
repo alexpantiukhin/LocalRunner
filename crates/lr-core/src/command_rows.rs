@@ -223,9 +223,8 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
                 os.retain(|x| listed.contains(x));
             }
         }
-        let wanted = |zone: &Zone| {
-            !unlisted && (v.when.zones.is_empty() || v.when.zones.contains(zone))
-        };
+        let wanted =
+            |zone: &Zone| !unlisted && (v.when.zones.is_empty() || v.when.zones.contains(zone));
         blocks.push(Block {
             variant: format!("variant {}", v.name),
             zones: zones.iter().copied().filter(wanted).collect(),

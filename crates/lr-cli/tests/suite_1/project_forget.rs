@@ -19,10 +19,7 @@ async fn fake_hub(old: bool) -> (IpcClient, Forgotten) {
 }
 
 /// [`fake_hub`] that calls `forgets` before it answers `ForgetProject`.
-async fn hub_that(
-    old: bool,
-    forgets: impl Fn() + Send + Sync + 'static,
-) -> (IpcClient, Forgotten) {
+async fn hub_that(old: bool, forgets: impl Fn() + Send + Sync + 'static) -> (IpcClient, Forgotten) {
     let peer = || Peer {
         endpoint: Endpoint::Ipc {
             os_user: "alex".into(),
