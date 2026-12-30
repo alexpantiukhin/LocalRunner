@@ -1,5 +1,8 @@
+use crate::common::hub_events::HANG;
 use crate::common::TempDir;
 use lr_abstractions::{Frame, Listener, Transport};
+use lr_cli::commands::profile_cmd::{awaiting_text, list_to};
+use lr_cli::commands::slow::{Steps, Ticker, Ticks};
 use lr_cli::paths::Layout;
 use lr_core::Zone;
 use lr_net::{IpcAccess, IpcListener};
@@ -7,14 +10,13 @@ use lr_proto::{
     BrokerStatus, CliRead, CliReply, CliRequest, DryRunVerdict, IpcOpenReply, ReadReply,
     ReadRequest, ReasonCode, RejectReason, RunnerFit, RunnerLiveness, PROTOCOL_VERSION,
 };
+use std::io::Write;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
-
-const HANG: Duration = Duration::from_secs(60);
 
 const PROFILES: &str = "[profile.unit]\nzones = [\"local\"]\ncommand = \"cargo test\"\ntimeout_s = 60\nmem_mb = 512\ncpu = 1\n";
 
@@ -113,58 +115,116 @@ fn localrunner(dir: &TempDir, layout: &Layout, args: &[&str]) -> Command {
     command
 }
 
-/// Runs `profile list` against a hub that answers only after the command has said a second time
-/// that it waits, which is later than the 5 s the dashboard gives the check.
-async fn list_with_a_late_broker(name: &str, args: &[&str]) -> (String, String) {
+/// A clock that stands still until the thread of the steps looks once; the look comes a second
+/// after the step began.
+struct OneLook(AtomicUsize);
+
+impl Ticks for OneLook {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.load(Ordering::SeqCst) as u64)
+    }
+
+    fn wait(&self) -> bool {
+        self.0.fetch_add(1, Ordering::SeqCst) == 0
+    }
+}
+
+/// Keeps what the steps print and lets the hub answer once they have named the awaited broker.
+struct Named {
+    shown: Arc<Mutex<String>>,
+    release: watch::Sender<bool>,
+}
+
+impl Write for Named {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut shown = self.shown.lock().unwrap();
+        shown.push_str(&String::from_utf8_lossy(buf));
+        if shown.contains(WAITING) {
+            let _ = self.release.send(true);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn project(name: &str) -> (TempDir, Layout) {
     let dir = TempDir::new(name);
     std::fs::create_dir_all(dir.path().join(".localrunner")).unwrap();
     std::fs::write(dir.path().join(".localrunner/profiles.toml"), PROFILES).unwrap();
     let layout = installation(&dir);
-    let (release, held) = watch::channel(false);
-    let verdict = DryRunVerdict::Accepted {
+    (dir, layout)
+}
+
+fn accepted() -> DryRunVerdict {
+    DryRunVerdict::Accepted {
         broker: "home".into(),
-    };
-    fake_hub(&layout, verdict, held).await;
-    let mut child = localrunner(&dir, &layout, args)
-        .spawn()
-        .expect("the binary runs");
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let mut stderr = String::new();
-    let mut named = 0;
-    while let Some(line) = lines.next_line().await.unwrap() {
-        named += usize::from(line.contains(WAITING));
-        if named == 2 {
-            let _ = release.send(true);
-        }
-        stderr.push_str(&line);
-        stderr.push('\n');
     }
-    let out = child.wait_with_output().await.unwrap();
-    assert!(out.status.success(), "{stderr}");
-    (String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
+}
+
+/// `profile list` against a hub that answers only after the command has named the broker it
+/// waits for: what it prints, and the lines of its steps.
+async fn list_with_a_late_broker(name: &str, json: bool) -> (String, String) {
+    let (dir, layout) = project(name);
+    let (release, held) = watch::channel(false);
+    fake_hub(&layout, accepted(), held).await;
+    let shown = Arc::new(Mutex::new(String::new()));
+    let named = Named {
+        shown: shown.clone(),
+        release,
+    };
+    let steps = Steps::new(false, Box::new(named), Box::new(OneLook(AtomicUsize::new(0))));
+    let folder = dir.path().display().to_string();
+    let mut out = Vec::new();
+    let done = list_to(
+        &layout,
+        Some(&folder),
+        false,
+        json,
+        &|broker| steps.step(Ticker::new(awaiting_text(broker))),
+        &mut out,
+    );
+    let code = tokio::time::timeout(HANG, done)
+        .await
+        .expect("the command ends");
+    assert_eq!(code, Ok(0));
+    let shown = shown.lock().unwrap().clone();
+    (String::from_utf8(out).unwrap(), shown)
+}
+
+fn assert_judged(json: &str) {
+    let document: serde_json::Value =
+        serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    let fits = &document["profiles"][0]["fits"];
+    assert_eq!(fits["ok"], true, "{document}");
+    assert_eq!(fits["runners"][0], "home/r1", "{document}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_list_waits_for_a_late_broker_names_it_and_keeps_json_clean() {
+    let (text, shown) = list_with_a_late_broker("list-text", false).await;
+    assert!(shown.contains(WAITING), "{shown}");
+    assert!(text.contains("home/r1"), "{text}");
+    let (json, shown) = list_with_a_late_broker("list-json", true).await;
+    assert!(shown.contains(WAITING), "{shown}");
+    assert_judged(&json);
 }
 
 #[tokio::test]
-async fn profile_list_waits_for_a_late_broker_names_it_and_keeps_json_clean() {
-    let both = async {
-        tokio::join!(
-            list_with_a_late_broker("list-text", &["profile", "list"]),
-            list_with_a_late_broker("list-json", &["profile", "list", "--json"]),
-        )
-    };
-    let ((text, text_err), (json, json_err)) = tokio::time::timeout(HANG, both)
+async fn the_binary_prints_the_list_as_one_json_document() {
+    let (dir, layout) = project("list-binary");
+    let (_release, held) = watch::channel(true);
+    fake_hub(&layout, accepted(), held).await;
+    let run = localrunner(&dir, &layout, &["profile", "list", "--json"]).output();
+    let out = tokio::time::timeout(HANG, run)
         .await
-        .expect("both commands end");
-    assert!(text_err.contains(WAITING), "{text_err}");
-    assert!(json_err.contains(WAITING), "{json_err}");
-    assert!(text.contains("home/r1"), "{text}");
-    let document: serde_json::Value =
-        serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
-    assert_eq!(document["profiles"][0]["fits"]["ok"], true, "{document}");
-    assert_eq!(
-        document["profiles"][0]["fits"]["runners"][0], "home/r1",
-        "{document}"
-    );
+        .expect("the command ends")
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_judged(&String::from_utf8_lossy(&out.stdout));
 }
 
 async fn dry_run(verdict: DryRunVerdict) -> (Option<i32>, String) {

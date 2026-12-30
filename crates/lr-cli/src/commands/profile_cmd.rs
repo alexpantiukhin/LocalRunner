@@ -288,8 +288,13 @@ fn args_of(
 /// Opens the step that names the broker whose answer is awaited.
 pub type Awaiting<'a> = &'a (dyn Fn(&str) -> Step + Sync);
 
+/// What the step around the wait for `broker` is called.
+pub fn awaiting_text(broker: &str) -> String {
+    format!("waiting for broker {broker} to check the profiles")
+}
+
 fn awaiting_broker(broker: &str) -> Step {
-    slow::step(format!("waiting for broker {broker} to check the profiles"))
+    slow::step(awaiting_text(broker))
 }
 
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
@@ -504,7 +509,12 @@ struct Listed {
     orphans: Vec<String>,
 }
 
-async fn listed(layout: &Layout, project: Option<&str>, repo_only: bool) -> Result<Listed, String> {
+async fn listed(
+    layout: &Layout,
+    project: Option<&str>,
+    repo_only: bool,
+    awaiting: Awaiting<'_>,
+) -> Result<Listed, String> {
     let table = table_of(layout, None, project, repo_only)?;
     let layer = table.layer.as_ref().map(|(_, l)| l);
     let mut rows = profiles_view::rows(&table.parsed, layer);
@@ -518,10 +528,10 @@ async fn listed(layout: &Layout, project: Option<&str>, repo_only: bool) -> Resu
     }
     match super::jobs::hub(layout).await {
         Ok(client) => {
-            judge(Ok(&client), &profiles, &mut rows, None, &awaiting_broker).await;
+            judge(Ok(&client), &profiles, &mut rows, None, awaiting).await;
             client.close().await;
         }
-        Err(_) => judge(Err(NO_HUB), &profiles, &mut rows, None, &awaiting_broker).await,
+        Err(_) => judge(Err(NO_HUB), &profiles, &mut rows, None, awaiting).await,
     }
     Ok(Listed {
         project: table.project,
@@ -548,31 +558,33 @@ pub async fn listing(
     project: Option<&str>,
     repo_only: bool,
 ) -> Result<serde_json::Value, String> {
-    Ok(document(&listed(layout, project, repo_only).await?))
+    let listed = listed(layout, project, repo_only, &awaiting_broker).await?;
+    Ok(document(&listed))
 }
 
-/// `profile list`.
-async fn list(
+/// `profile list` printed to `out`, with the caller's step around the wait for each broker.
+pub async fn list_to(
     layout: &Layout,
     project: Option<&str>,
     repo_only: bool,
     json: bool,
+    awaiting: Awaiting<'_>,
+    out: &mut (dyn std::io::Write + Send),
 ) -> Result<i32, String> {
-    let listed = listed(layout, project, repo_only).await?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(&document(&listed)).map_err(|e| e.to_string())?
-        );
-        return Ok(0);
+    let listed = listed(layout, project, repo_only, awaiting).await?;
+    let mut text = match json {
+        true => vec![serde_json::to_string(&document(&listed)).map_err(|e| e.to_string())?],
+        false => vec![profiles_view::text(&listed.rows)],
+    };
+    if !json {
+        if let Some(file) = &listed.hub_file {
+            text.push(format!("hub values of {}: {file}", listed.project));
+        }
+        text.extend(listed.orphans.iter().map(|name| {
+            format!("warning: hub values for profile {name}, which the repository does not have")
+        }));
     }
-    println!("{}", profiles_view::text(&listed.rows));
-    if let Some(file) = listed.hub_file {
-        println!("hub values of {}: {file}", listed.project);
-    }
-    for name in listed.orphans {
-        println!("warning: hub values for profile {name}, which the repository does not have");
-    }
+    writeln!(out, "{}", text.join("\n")).map_err(|e| e.to_string())?;
     Ok(0)
 }
 
@@ -790,7 +802,11 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             project,
             repo_only,
             json,
-        } => list(layout, project.as_deref(), repo_only, json).await,
+        } => {
+            let mut out = slow::stdout();
+            let project = project.as_deref();
+            list_to(layout, project, repo_only, json, &awaiting_broker, &mut out).await
+        }
         ProfileAction::Set {
             profile,
             mem,

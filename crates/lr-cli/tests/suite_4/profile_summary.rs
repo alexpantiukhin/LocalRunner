@@ -17,15 +17,17 @@ use lr_proto::{
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 
 type Judge = Box<dyn Fn(&str, &lr_core::Requirements) -> Vec<RunnerFit> + Send>;
 
 async fn fake_hub(brokers: &[&str], judge: Judge) -> (IpcClient, Arc<Mutex<Vec<CliRequest>>>) {
-    fake_hub_after(Duration::ZERO, brokers, judge).await
+    fake_hub_held(watch::channel(true).1, brokers, judge).await
 }
 
-async fn fake_hub_after(
-    delay: Duration,
+/// A hub that holds back every answer about the runners until `release` says so.
+async fn fake_hub_held(
+    mut release: watch::Receiver<bool>,
     brokers: &[&str],
     judge: Judge,
 ) -> (IpcClient, Arc<Mutex<Vec<CliRequest>>>) {
@@ -75,7 +77,7 @@ async fn fake_hub_after(
                 other => panic!("profile check asked {other:?}"),
             };
             if matches!(req, CliRequest::Read(_)) {
-                tokio::time::sleep(delay).await;
+                let _ = release.wait_for(|r| *r).await;
             }
             log.lock().unwrap().push(req);
             hub.send(Frame::json(&reply).unwrap()).await.unwrap();
@@ -952,15 +954,17 @@ fn an_exclusive_directory_is_shown_in_the_text_and_in_the_json() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn profile_list_without_a_limit_waits_for_a_slow_broker_and_names_it() {
-    let (client, _) = fake_hub_after(Duration::from_secs(8), &["home"], two_brokers()).await;
+    let (release, held) = watch::channel(false);
+    let (client, _) = fake_hub_held(held, &["home"], two_brokers()).await;
     let file = parse_profile_file(UNIT).unwrap();
     let mut listed = rows(&file, None);
     let awaited = Arc::new(Mutex::new(Vec::new()));
     let log = awaited.clone();
     let naming = move |broker: &str| {
         log.lock().unwrap().push(broker.to_string());
+        let _ = release.send(true);
         Step::default()
     };
     judge(Ok(&client), &file.profiles, &mut listed, None, &naming).await;
@@ -971,7 +975,8 @@ async fn profile_list_without_a_limit_waits_for_a_slow_broker_and_names_it() {
 
 #[tokio::test(start_paused = true)]
 async fn a_check_with_a_limit_says_the_brokers_did_not_answer_in_time() {
-    let (client, _) = fake_hub_after(Duration::from_secs(8), &["home"], two_brokers()).await;
+    let (_release, held) = watch::channel(false);
+    let (client, _) = fake_hub_held(held, &["home"], two_brokers()).await;
     let file = parse_profile_file(UNIT).unwrap();
     let mut listed = rows(&file, None);
     let limit = Some(Duration::from_secs(5));
