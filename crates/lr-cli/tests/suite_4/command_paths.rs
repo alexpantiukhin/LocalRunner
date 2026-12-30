@@ -340,10 +340,7 @@ async fn profile_show_lists_the_commands_of_every_block() {
             .unwrap_or_else(|| panic!("no {start}: {text}"))
     };
     assert_eq!(line("VARIANT"), "VARIANT ZONES OS CONDITIONS STEPS");
-    assert_eq!(
-        line("common"),
-        "common local, shared any - ref, test"
-    );
+    assert_eq!(line("common"), "common local, shared any - ref, test");
     assert_eq!(
         line("variant win "),
         "variant win lan windows tags cargo ref, test"
