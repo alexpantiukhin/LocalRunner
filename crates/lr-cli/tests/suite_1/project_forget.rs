@@ -156,6 +156,32 @@ async fn an_older_hub_is_named_and_nothing_is_deleted() {
 }
 
 #[tokio::test]
+async fn values_that_cannot_be_removed_leave_the_project_whole_and_a_repeat_forgets_it() {
+    let dir = TempDir::new("forget-stuck");
+    let layout = installation(&dir);
+    let values = dir.path().join("values");
+    std::fs::write(values.join("a.toml"), "project = \"o/r\"\n").unwrap();
+    let stuck = values.join("mine.toml.forgotten");
+    std::fs::create_dir_all(stuck.join("busy")).unwrap();
+    let (client, forgotten) = fake_hub(false).await;
+    let e = forget(&layout, &client, "o/r").await.unwrap_err();
+    assert!(e.contains("mine.toml") && e.contains("nothing"), "{e}");
+    assert!(forgotten.lock().unwrap().is_empty(), "the hub was asked");
+    assert_eq!(value_files(&layout), 2);
+
+    std::fs::remove_dir_all(&stuck).unwrap();
+    let held = forget(&layout, &client, "o/r").await.unwrap();
+    assert_eq!(held.values, ["build (mem_mb 4096)"]);
+    assert_eq!(*forgotten.lock().unwrap(), ["o/r"]);
+    assert_eq!(value_files(&layout), 0);
+    let left: Vec<_> = std::fs::read_dir(&values)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".lock"]);
+}
+
+#[tokio::test]
 async fn an_unknown_project_is_an_error() {
     let dir = TempDir::new("forget-unknown");
     let layout = installation(&dir);
