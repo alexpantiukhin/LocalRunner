@@ -1984,3 +1984,95 @@ async fn others_are_not_marked_for_the_owner() {
     let load = load_of(&mut root, LoadFilter::default()).await;
     assert_eq!((load.own_only, load.others), (Some(false), None));
 }
+
+async fn finished_as(
+    h: &Harness,
+    r: &mut Conn,
+    hub: &mut Conn,
+    job: &str,
+    profile: &str,
+    project: &str,
+    secs: u64,
+) {
+    let mut msg = order(job, req(512, 1, 60));
+    if let HubToBroker::Order(o) = &mut msg {
+        o.spec.profile = profile.into();
+        o.spec.identity.project = project.into();
+    }
+    hub.send(&msg).await;
+    hub.accepted().await;
+    r.assign().await;
+    r.send(&started(job, 1)).await;
+    while !matches!(hub.hub().await, BrokerToHub::Started(_)) {}
+    h.clock.advance(std::time::Duration::from_secs(secs));
+    r.send(&result(job, 2, JobState::Passed, 0)).await;
+    r.acked(2).await;
+    hub.sync().await;
+}
+
+#[tokio::test]
+async fn others_at_full_visibility_count_only_the_runs_the_filter_matches() {
+    let h = Harness::start("[visibility]\nothers_orders = \"full\"\n");
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut alex = h.local_hub("alex").await;
+    let mut bob = h.local_hub("bob").await;
+    finished_as(&h, &mut r, &mut bob, "b1", "lint", "other/repo", 3).await;
+    finished_as(&h, &mut r, &mut alex, "a1", "lint", "owner/repo", 5).await;
+    finished_as(&h, &mut r, &mut alex, "a2", "unit", "other/repo", 7).await;
+    finished_as(&h, &mut r, &mut alex, "a3", "unit", "owner/repo", 11).await;
+    let by = |profile: Option<&str>, project: Option<&str>| StatsFilter {
+        profile: profile.map(str::to_string),
+        project: project.map(str::to_string),
+        ..StatsFilter::default()
+    };
+    for (filter, runs, busy_ms) in [
+        (by(None, None), 3, 23_000),
+        (by(Some("lint"), None), 1, 5_000),
+        (by(Some("unit"), None), 2, 18_000),
+        (by(None, Some("other/repo")), 1, 7_000),
+        (by(Some("lint"), Some("owner/repo")), 1, 5_000),
+    ] {
+        let stats = stats_of(&mut bob, filter.clone()).await;
+        assert_eq!(
+            stats.others,
+            Some(Others { runs, busy_ms }),
+            "{filter:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn others_count_a_slot_still_held_in_load_but_not_in_stats() {
+    let h = Harness::start("");
+    let mut bob = h.local_hub("bob").await;
+    let mut hook = h.local_slot("alex").await;
+    hook.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: Some("/opt/actions-runner".into()),
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::UnmanagedDone(_)));
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    h.clock.advance(std::time::Duration::from_secs(20));
+    let load = load_of(&mut bob, LoadFilter::default()).await;
+    assert_eq!(
+        load.others,
+        Some(Others {
+            runs: 1,
+            busy_ms: 20_000
+        })
+    );
+    assert_eq!(load.all.busy_ms, 0);
+    let stats = stats_of(&mut bob, StatsFilter::default()).await;
+    assert_eq!(stats.others, Some(Others::default()));
+}

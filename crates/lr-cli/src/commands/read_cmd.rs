@@ -466,6 +466,15 @@ pub fn stats_lines_for(per: &[(String, StatsView)], out: &Out) -> Vec<String> {
     lines
 }
 
+/// The `stats --json` answer: the statistics per broker and the brokers that did not answer.
+pub fn stats_document(per: &[(String, StatsView)], problems: &[String]) -> serde_json::Value {
+    let brokers: Vec<_> = per
+        .iter()
+        .map(|(b, v)| json!({ "broker": b, "stats": v }))
+        .collect();
+    json!({ "brokers": brokers, "problems": problems })
+}
+
 /// `stats`.
 pub async fn stats(layout: &Layout, a: StatsArgs) -> Result<i32, String> {
     let client = hub(layout).await?;
@@ -486,11 +495,7 @@ pub async fn stats(layout: &Layout, a: StatsArgs) -> Result<i32, String> {
     }
     client.close().await;
     if a.json {
-        let brokers: Vec<_> = per
-            .iter()
-            .map(|(b, v)| json!({ "broker": b, "stats": v }))
-            .collect();
-        print_json(&json!({ "brokers": brokers, "problems": problems }))?;
+        print_json(&stats_document(&per, &problems))?;
     } else {
         for line in stats_lines_for(&per, &Out::detect()) {
             println!("{line}");

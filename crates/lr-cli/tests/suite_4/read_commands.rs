@@ -8,7 +8,7 @@ use lr_cli::commands::jobs::{ended_json, Ended};
 use lr_cli::commands::log_cmd::{log_header, log_on, LogPrinter};
 use lr_cli::commands::read_cmd::{
     hidden_long_offline_text, pool_runner_lines, runner_card, runner_lines, runners_document,
-    stats_lines, without_long_offline,
+    stats_document, stats_lines, without_long_offline,
 };
 use lr_cli::commands::timefmt::{format_ms, format_time, parse_since, parse_time, Since};
 use lr_cli::commands::view::{
@@ -2934,4 +2934,34 @@ fn stats_say_that_others_are_left_out_and_add_them_up() {
         assert!(!unmarked.contains("your own"), "{unmarked}");
         assert!(!unmarked.contains("others:"), "{unmarked}");
     }
+}
+
+#[test]
+fn stats_json_carries_the_own_only_mark_and_the_others() {
+    let view = |own_only, others| StatsView {
+        own_only,
+        others,
+        profiles: Vec::new(),
+        clients: Vec::new(),
+    };
+    let others = Some(lr_proto::Others {
+        runs: 162,
+        busy_ms: 62_000,
+    });
+    let doc = stats_document(
+        &[
+            ("vps".into(), view(Some(true), others)),
+            ("old".into(), view(None, None)),
+        ],
+        &[],
+    );
+    let vps = &doc["brokers"][0]["stats"];
+    assert_eq!(vps["own_only"], true, "{doc}");
+    assert_eq!(
+        vps["others"],
+        serde_json::json!({"runs": 162, "busy_ms": 62_000}),
+        "{doc}"
+    );
+    let old = &doc["brokers"][1]["stats"];
+    assert!(old.get("own_only").is_none() && old.get("others").is_none(), "{doc}");
 }
