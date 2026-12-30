@@ -2033,11 +2033,7 @@ async fn others_at_full_visibility_count_only_the_runs_the_filter_matches() {
         (by(Some("lint"), Some("owner/repo")), 1, 5_000),
     ] {
         let stats = stats_of(&mut bob, filter.clone()).await;
-        assert_eq!(
-            stats.others,
-            Some(Others { runs, busy_ms }),
-            "{filter:?}"
-        );
+        assert_eq!(stats.others, Some(Others { runs, busy_ms }), "{filter:?}");
     }
 }
 

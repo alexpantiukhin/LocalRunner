@@ -2963,5 +2963,8 @@ fn stats_json_carries_the_own_only_mark_and_the_others() {
         "{doc}"
     );
     let old = &doc["brokers"][1]["stats"];
-    assert!(old.get("own_only").is_none() && old.get("others").is_none(), "{doc}");
+    assert!(
+        old.get("own_only").is_none() && old.get("others").is_none(),
+        "{doc}"
+    );
 }
