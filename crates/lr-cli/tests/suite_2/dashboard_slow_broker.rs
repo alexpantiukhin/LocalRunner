@@ -8,7 +8,7 @@ use lr_abstractions::{
 use lr_cli::dashboard::{detail_of, FitRow, HubDial, HubSource, ANSWER_WITHIN};
 use lr_cli::ipc_client::IpcClient;
 use lr_cli::paths::Layout;
-use lr_core::{Endpoint, JobId, JobState, Timestamp, Zone};
+use lr_core::{Endpoint, JobId, JobState, SeenProject, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliReply, CliRequest, DashboardEvent, DashboardList, DashboardSnapshot,
     HistoryFilter, HubOrder, IpcChannel, IpcOpenReply, JobSummary, LoadReport, LoadView, PoolLoad,
@@ -31,6 +31,7 @@ struct FakeHub {
     asked: Mutex<Vec<(String, ReadRequest)>>,
     runs: Mutex<BTreeMap<String, u64>>,
     orders: Mutex<Vec<HubOrder>>,
+    projects: Mutex<Vec<SeenProject>>,
     open: watch::Sender<usize>,
     events: broadcast::Sender<DashboardEvent>,
 }
@@ -46,6 +47,7 @@ impl FakeHub {
             asked: Mutex::default(),
             runs: Mutex::default(),
             orders: Mutex::default(),
+            projects: Mutex::default(),
             open: watch::channel(0).0,
             events: broadcast::channel(16).0,
         })
@@ -83,6 +85,11 @@ impl FakeHub {
                 }
             }
             CliRequest::Events => return CliReply::Watching,
+            CliRequest::Projects => {
+                return CliReply::Projects {
+                    projects: self.projects.lock().unwrap().clone(),
+                }
+            }
             CliRequest::Read(read) => read,
             other => panic!("unexpected request {other:?}"),
         };
@@ -835,6 +842,143 @@ async fn the_verdicts_name_a_broker_that_gave_no_answer() {
     assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
     assert_eq!(told.unanswered, ["office"]);
     assert!(told.pending.is_empty());
+}
+
+const PROFILES: &str = r#"
+[profile.unit]
+zones = ["local", "lan"]
+command = "cargo test {ref}"
+timeout_s = 60
+
+[profile.unit.args.ref]
+
+[profile.multi]
+zones = ["local"]
+platforms = ["linux", "macos"]
+command = "make"
+timeout_s = 60
+mem_mb = 64
+cpu = 1
+"#;
+
+/// The project `o/r` with [`PROFILES`], which the hub has seen.
+fn seen_project(hub: &FakeHub, dir: &TempDir) {
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(root.join(".localrunner")).unwrap();
+    std::fs::write(root.join(".localrunner").join("profiles.toml"), PROFILES).unwrap();
+    hub.projects.lock().unwrap().push(SeenProject {
+        project: "o/r".into(),
+        root: root.display().to_string(),
+        seen_at: Timestamp(1),
+    });
+}
+
+async fn of_profile(source: &HubSource, profile: &str) -> (Verdicts<FitRow>, Duration) {
+    let start = Instant::now();
+    let told = within("the verdicts", source.profile_fits("o/r", profile))
+        .await
+        .expect("the profile is known");
+    (told, start.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_page_of_the_profiles_asks_no_broker() {
+    let dir = TempDir::new("slow-broker-profiles");
+    let hub = FakeHub::new(&["office"]);
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    let _office = hub.hold("office");
+    let page = within("the page", source.profiles(None))
+        .await
+        .expect("a page");
+    let unit = &page["rows"][1];
+    assert_eq!(unit["name"], "unit", "{page}");
+    assert_eq!(unit["commands"][0]["variant"], "common", "{page}");
+    assert_eq!(
+        unit["commands"][0]["steps"][0]["command"], "cargo test {ref}",
+        "{page}"
+    );
+    assert_eq!(unit["args"][0]["name"], "ref", "{page}");
+    let asked: Vec<&str> = unit["requested"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no requested: {page}"))
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(asked, ["timeout_s", "mem_mb", "cpu", "zones"], "{page}");
+    assert_eq!(unit["requested"][0]["value"], "60 (repository)");
+    assert_eq!(unit["requested"][1]["value"], "given by the run (--mem)");
+    assert!(unit.get("fits").is_none(), "{page}");
+    assert_eq!(hub.asked_of("office"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_verdicts_on_a_profile_need_no_argument_and_take_a_late_answer() {
+    let dir = TempDir::new("slow-broker-profile-fits");
+    let hub = FakeHub::new(&["office", "vps", "home", "gone"]);
+    hub.down.lock().unwrap().insert("gone".into());
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    let mut events = source.subscribe().await.expect("the event stream");
+    let (office, vps) = (hub.hold("office"), hub.hold("vps"));
+    let (first, took) = of_profile(&source, "unit").await;
+    assert_eq!(took, ANSWER_WITHIN, "the brokers are asked at once");
+    assert_eq!(judges(&first), Some(vec![("home", "r-home")]));
+    assert_eq!(first.pending, ["office", "vps"]);
+    assert_eq!(first.unanswered, ["gone"]);
+    let note = first.note.expect("the run brings values");
+    assert!(note.contains("--mem") && note.contains("--cpu"), "{note}");
+    assert!(!note.contains("--timeout"), "{note}");
+
+    office.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "office");
+    vps.send(true).unwrap();
+    assert_eq!(late(&mut events).await, "vps");
+    let (last, took) = of_profile(&source, "unit").await;
+    assert_eq!(took, Duration::ZERO);
+    assert_eq!(
+        judges(&last),
+        Some(vec![
+            ("office", "r-office"),
+            ("vps", "r-vps"),
+            ("home", "r-home")
+        ])
+    );
+    assert!(last.pending.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_profile_of_several_platforms_is_judged_for_each_of_them() {
+    let dir = TempDir::new("slow-broker-profile-platforms");
+    let hub = FakeHub::new(&["home"]);
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    let (told, _) = of_profile(&source, "multi").await;
+    assert_eq!(judges(&told), Some(vec![("home", "r-home")]));
+    assert_eq!(told.note, None);
+    let asked = hub.asked.lock().unwrap();
+    let mut platforms: Vec<_> = asked
+        .iter()
+        .filter_map(|(_, r)| match r {
+            ReadRequest::Fits { needs } => needs.requirements.platform.clone(),
+            _ => None,
+        })
+        .collect();
+    platforms.sort();
+    assert_eq!(platforms, ["linux", "macos"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_profile_has_no_verdicts() {
+    let dir = TempDir::new("slow-broker-profile-unknown");
+    let hub = FakeHub::new(&["home"]);
+    seen_project(&hub, &dir);
+    let source = source(&hub, &dir);
+    let told = source.profile_fits("o/r", "nothing").await;
+    assert_eq!(told, Err(DataError::NotFound));
+    let told = source.profile_fits("o/other", "unit").await;
+    assert_eq!(told, Err(DataError::NotFound));
+    assert_eq!(hub.asked_of("home"), 0);
 }
 
 #[tokio::test(start_paused = true)]

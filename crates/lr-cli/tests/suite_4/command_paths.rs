@@ -228,6 +228,135 @@ async fn the_binary_prints_the_list_as_one_json_document() {
     assert_judged(&String::from_utf8_lossy(&out.stdout));
 }
 
+const TABLE: &str = r#"
+[profile.unit]
+zones = ["local", "shared", "lan"]
+steps = [{ name = "ref", command = "git fetch", timeout_s = 5 }, { name = "test", command = "cargo test {ref}", timeout_s = 55 }]
+mem_mb = 4096
+cpu = 2
+tags = ["cargo"]
+
+[profile.unit.args.ref]
+default = "main"
+
+[profile.unit.variant.win]
+when = { zone = ["lan"], os = ["windows"], tags = ["cargo"] }
+command = "test.cmd"
+timeout_s = 60
+
+[profile.docs]
+zones = ["local"]
+command = "python docs.py"
+timeout_s = 600
+mem_mb = 512
+cpu = 1
+disk_mb = 2048
+tags = ["python"]
+
+[profile.bare]
+zones = ["remote"]
+command = "true"
+
+[profile.broken]
+command = "true"
+"#;
+
+fn table(name: &str) -> (TempDir, Layout) {
+    let (dir, layout) = project(name);
+    std::fs::write(dir.path().join(".localrunner/profiles.toml"), TABLE).unwrap();
+    (dir, layout)
+}
+
+async fn printed(dir: &TempDir, layout: &Layout, args: &[&str]) -> (bool, String) {
+    let run = localrunner(dir, layout, args).output();
+    let out = tokio::time::timeout(HANG, run)
+        .await
+        .expect("the command ends")
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    match out.status.success() {
+        true => (true, stdout.into_owned()),
+        false => (false, format!("{stdout}{stderr}")),
+    }
+}
+
+#[tokio::test]
+async fn profile_list_narrows_by_the_columns_of_the_table() {
+    let (dir, layout) = table("list-filters");
+    for (filter, want) in [
+        (vec!["--profile", "O"], vec!["broken", "docs"]),
+        (vec!["--mem", "4g"], vec!["unit"]),
+        (vec!["--mem", "512..1g"], vec!["docs"]),
+        (vec!["--mem", "-"], vec!["bare"]),
+        (vec!["--cpu", "2.."], vec!["unit"]),
+        (vec!["--timeout", "..60"], vec!["unit"]),
+        (vec!["--disk", "2g"], vec!["docs"]),
+        (vec!["--zone", "local"], vec!["docs", "unit"]),
+        (vec!["--tag", "PY"], vec!["docs"]),
+        (vec!["--zone", "local", "--cpu", "..1"], vec!["docs"]),
+        (vec!["--zone", "remote", "--tag", "cargo"], vec![]),
+    ] {
+        let args = [&["profile", "list", "--json"], filter.as_slice()].concat();
+        let (ok, text) = printed(&dir, &layout, &args).await;
+        assert!(ok, "{filter:?}: {text}");
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let names: Vec<&str> = json["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, want, "{filter:?}");
+    }
+    let none = ["profile", "list", "--tag", "nothing"];
+    let (ok, text) = printed(&dir, &layout, &none).await;
+    assert!(ok && text.contains("no profile matches the filters"), "{text}");
+    for wrong in ["much", "..", "4..x", "8..4"] {
+        let args = ["profile", "list", "--mem", wrong];
+        let (ok, text) = printed(&dir, &layout, &args).await;
+        assert!(!ok && text.contains("A..B"), "{wrong}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn profile_show_lists_the_commands_of_every_block() {
+    let (dir, layout) = table("show-commands");
+    let (ok, text) = printed(&dir, &layout, &["profile", "show", "unit"]).await;
+    assert!(ok, "{text}");
+    let line = |start: &str| {
+        text.lines()
+            .find(|l| l.starts_with(start))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_else(|| panic!("no {start}: {text}"))
+    };
+    assert_eq!(line("VARIANT"), "VARIANT ZONES OS CONDITIONS STEPS");
+    assert_eq!(
+        line("common"),
+        "common local, shared, lan any not taken by variant win ref, test"
+    );
+    assert_eq!(line("variant win "), "variant win lan windows tags cargo run");
+    assert!(text.contains("\n  test: cargo test {ref}\n"), "{text}");
+    assert!(text.contains("\nvariant win:\n  run: test.cmd"), "{text}");
+
+    for args in [
+        vec!["profile", "show", "unit", "--json"],
+        vec!["profile", "show", "unit", "--json", "--origin"],
+    ] {
+        let (ok, text) = printed(&dir, &layout, &args).await;
+        assert!(ok, "{text}");
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let commands = json["commands"].as_array().unwrap_or_else(|| {
+            panic!("no commands: {json}");
+        });
+        assert_eq!(commands.len(), 2, "{json}");
+        assert_eq!(commands[1]["variant"], "variant win");
+        assert_eq!(commands[1]["zones"], serde_json::json!(["lan"]));
+        assert_eq!(commands[1]["os"], serde_json::json!(["windows"]));
+        assert_eq!(commands[1]["steps"][0]["command"], "test.cmd");
+    }
+}
+
 async fn dry_run(verdict: DryRunVerdict) -> (Option<i32>, String) {
     let dir = TempDir::new("dry-run-exit");
     let layout = installation(&dir);

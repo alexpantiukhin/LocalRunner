@@ -973,21 +973,25 @@ async fn profile_list_without_a_limit_waits_for_a_slow_broker_and_names_it() {
     assert_eq!(*awaited.lock().unwrap(), ["home"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_check_with_a_limit_says_the_brokers_did_not_answer_in_time() {
-    let (_release, held) = watch::channel(false);
-    let (client, _) = fake_hub_held(held, &["home"], two_brokers()).await;
-    let file = parse_profile_file(UNIT).unwrap();
+#[tokio::test]
+async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() {
+    let text = "[profile.ship]\nzones = [\"local\"]\ncommand = \"make {what}\"\ntimeout_s = 60\nmem_mb = 1\ncpu = 1\n[profile.ship.args.what]\n";
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let file = parse_profile_file(text).unwrap();
     let mut listed = rows(&file, None);
-    let limit = Some(Duration::from_secs(5));
-    judge(Ok(&client), &file.profiles, &mut listed, limit, &|_| {
+    judge(Ok(&client), &file.profiles, &mut listed, None, &|_| {
         Step::default()
     })
     .await;
     let fits = listed[0].fits.as_ref().expect("judged");
-    assert_eq!(fits.ok, None);
-    assert_eq!(
-        fits.reason.as_deref(),
-        Some("the brokers did not answer in time")
-    );
+    assert_eq!(fits.ok, Some(true), "{:?}", fits.reason);
+    assert_eq!(fits.runners, ["home/r1"]);
+    let commands = seen.lock().unwrap().iter().find_map(|r| match r {
+        CliRequest::Read(CliRead {
+            request: ReadRequest::Fits { needs },
+            ..
+        }) => Some(needs.requirements.commands.len()),
+        _ => None,
+    });
+    assert_eq!(commands, Some(0), "a command without its argument is not known");
 }

@@ -61,12 +61,19 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
     let source = HubSource::new(main.clone());
     let page = source.profiles(None).await.expect("profiles");
     assert_eq!(page["projects"].as_array().unwrap().len(), 1, "{page}");
-    assert_eq!(row(&page, "quick")["fits"]["ok"], true, "{page}");
-    let stranded = &row(&page, "stranded")["fits"];
-    assert_eq!(stranded["ok"], false, "{page}");
+    let project = page["project"].as_str().unwrap();
+    let quick = source.profile_fits(project, "quick").await.expect("fits");
+    let quick = quick.fits.expect("the broker answers");
+    assert!(quick[0].fit.fits, "{quick:?}");
+    let stranded = source
+        .profile_fits(project, "stranded")
+        .await
+        .expect("fits");
+    let stranded = stranded.fits.expect("the broker answers");
+    assert!(!stranded[0].fit.fits, "{stranded:?}");
     assert!(
-        stranded["reason"].as_str().unwrap().contains("nowhere"),
-        "{page}"
+        stranded[0].fit.reasons[0].contains("nowhere"),
+        "{stranded:?}"
     );
 
     let folder = repo.display().to_string();
@@ -100,8 +107,8 @@ async fn the_profiles_of_a_seen_project_are_listed_with_their_fit_and_changed() 
     let page = source.profiles(None).await.expect("profiles");
     assert_eq!(row(&page, "quick")["mem_mb"]["value"], 64, "{page}");
     assert_eq!(
-        row(&page, "quick")["steps"],
-        serde_json::json!(["run: echo hi"]),
+        row(&page, "quick")["commands"][0]["steps"][0]["command"],
+        "echo hi",
         "{page}"
     );
 
