@@ -16,7 +16,6 @@ use lr_proto::{
     RunnerFit, RunnerLiveness, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio::sync::watch;
 
 type Judge = Box<dyn Fn(&str, &lr_core::Requirements) -> Vec<RunnerFit> + Send>;
@@ -955,7 +954,7 @@ fn an_exclusive_directory_is_shown_in_the_text_and_in_the_json() {
 }
 
 #[tokio::test]
-async fn profile_list_without_a_limit_waits_for_a_slow_broker_and_names_it() {
+async fn profile_list_waits_for_a_slow_broker_and_names_it() {
     let (release, held) = watch::channel(false);
     let (client, _) = fake_hub_held(held, &["home"], two_brokers()).await;
     let file = parse_profile_file(UNIT).unwrap();
@@ -967,7 +966,7 @@ async fn profile_list_without_a_limit_waits_for_a_slow_broker_and_names_it() {
         let _ = release.send(true);
         Step::default()
     };
-    judge(Ok(&client), &file.profiles, &mut listed, None, &naming).await;
+    judge(Ok(&client), &file.profiles, &mut listed, &naming).await;
     let fits = listed[0].fits.as_ref().expect("judged");
     assert_eq!(fits.ok, Some(true), "{:?}", fits.reason);
     assert_eq!(*awaited.lock().unwrap(), ["home"]);
@@ -979,7 +978,7 @@ async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() 
     let (client, seen) = fake_hub(&["home"], two_brokers()).await;
     let file = parse_profile_file(text).unwrap();
     let mut listed = rows(&file, None);
-    judge(Ok(&client), &file.profiles, &mut listed, None, &|_| {
+    judge(Ok(&client), &file.profiles, &mut listed, &|_| {
         Step::default()
     })
     .await;

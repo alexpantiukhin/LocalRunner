@@ -132,6 +132,7 @@ async fn called_from(layout: &Layout, folder: &Path) {
         project: Some(folder.display().to_string()),
         repo_only: false,
         json: true,
+        filter: Default::default(),
     };
     assert_eq!(profile_cmd::run(layout, action).await, Ok(0));
 }

@@ -35,6 +35,7 @@ pub mod needs_rows;
 pub mod net;
 pub mod os_service;
 pub mod paths;
+pub mod profile_card;
 pub mod profiles_page;
 pub mod profiles_view;
 pub mod project_forget;

@@ -1,22 +1,21 @@
 //! What the profiles tab of the dashboard shows and changes: the projects the hub has seen or
-//! holds values for, their profiles with the values in force and the runners that suit each.
+//! holds values for, their profiles with the values in force and the blocks of their commands.
 
 use crate::commands::profile_cmd::{hub_fits_awaiting, Awaiting, Shape};
 use crate::commands::profile_summary::ProfileFits;
-use crate::commands::slow::Step;
 use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;
+use crate::profile_card::{described, requested};
 use crate::profiles_view::{layer_rows, rows, Fits, ProfileRow};
 use lr_abstractions::{DataError, ProfileEdit};
-use lr_core::{parse_layer_file, same_project, Profile, ResourceLayer, SeenProject, StepSpec};
-use lr_proto::{CliReply, CliRequest};
+use lr_core::{
+    command_rows, parse_layer_file, same_project, CommandRow, LayerFile, Profile, ProfileFile,
+    ResourceLayer, SeenProject,
+};
+use lr_proto::{CardRow, CliReply, CliRequest};
 use serde::Serialize;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-const FITS_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Serialize)]
 struct Project {
@@ -29,7 +28,9 @@ struct Project {
 struct Row {
     #[serde(flatten)]
     profile: ProfileRow,
-    steps: Vec<String>,
+    description: Vec<CardRow>,
+    requested: Vec<CardRow>,
+    commands: Vec<CommandRow>,
 }
 
 #[derive(Serialize, Default)]
@@ -145,23 +146,6 @@ fn chosen(
     Ok(first)
 }
 
-/// The steps of a profile, one line each: the common ones, then the ones of zones and variants.
-fn step_lines(p: &Profile) -> Vec<String> {
-    let line = |s: &StepSpec| format!("{}: {}", s.name, s.command);
-    let common = p.steps.iter().filter(|_| p.common).map(line);
-    let zones = p.zone_steps.iter().flat_map(|(zone, set)| {
-        set.steps
-            .iter()
-            .map(move |s| format!("zone {zone} · {}", line(s)))
-    });
-    let variants = p.variants.iter().flat_map(|v| {
-        v.steps
-            .iter()
-            .map(move |s| format!("variant {} · {}", v.name, line(s)))
-    });
-    common.chain(zones).chain(variants).collect()
-}
-
 fn unknown(reason: impl Into<String>) -> Fits {
     Fits {
         ok: None,
@@ -210,23 +194,13 @@ fn verdict(found: Option<&ProfileFits>) -> Fits {
 async fn fits(
     client: &IpcClient,
     profiles: &[Profile],
-    limit: Option<Duration>,
     awaiting: Awaiting<'_>,
 ) -> Result<Vec<ProfileFits>, String> {
     let shape = Shape {
-        platform: None,
-        args: Vec::new(),
-        zones: None,
-        run: Default::default(),
-        declared: BTreeSet::new(),
+        any_args: true,
+        ..Shape::default()
     };
-    let asked = hub_fits_awaiting(client, profiles, &shape, awaiting);
-    let Some(limit) = limit else {
-        return asked.await;
-    };
-    tokio::time::timeout(limit, asked)
-        .await
-        .map_err(|_| "the brokers did not answer in time".to_string())?
+    hub_fits_awaiting(client, profiles, &shape, awaiting).await
 }
 
 fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
@@ -240,17 +214,16 @@ fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
     (projects, errors)
 }
 
-/// Fills in the runners that suit each row; `profiles` carry the values of the hub already.
-/// Without a `limit` it waits for every broker the hub waits for.
+/// Fills in the runners that suit each row; `profiles` carry the values of the hub already. It
+/// waits for every broker the hub waits for.
 pub async fn judge(
     client: Result<&IpcClient, &str>,
     profiles: &[Profile],
     listed: &mut [ProfileRow],
-    limit: Option<Duration>,
     awaiting: Awaiting<'_>,
 ) {
     let found = match client {
-        Ok(client) => fits(client, profiles, limit, awaiting).await,
+        Ok(client) => fits(client, profiles, awaiting).await,
         Err(e) => Err(e.to_string()),
     };
     for row in listed {
@@ -261,18 +234,27 @@ pub async fn judge(
     }
 }
 
-/// The page of `wanted`, or of the first project with profiles when none is asked for. The
-/// profiles are those of the main folder of the repository, never of a worktree.
-pub async fn page(
+fn unavailable(e: impl ToString) -> DataError {
+    DataError::Unavailable(e.to_string())
+}
+
+/// The projects of the hub and the one asked for.
+struct Found {
+    dir: PathBuf,
+    listed: Vec<Project>,
+    picked: Option<(usize, Option<Source>)>,
+    errors: Vec<String>,
+}
+
+async fn find(
     layout: &Layout,
     client: &IpcClient,
     wanted: Option<String>,
-) -> Result<serde_json::Value, DataError> {
-    let unavailable = |e: String| DataError::Unavailable(e);
+) -> Result<Found, DataError> {
     let seen = match client
         .call::<_, CliReply>(&CliRequest::Projects)
         .await
-        .map_err(|e| unavailable(e.to_string()))?
+        .map_err(unavailable)?
     {
         CliReply::Projects { projects } => projects,
         CliReply::Error(e) => return Err(unavailable(e.message)),
@@ -280,16 +262,73 @@ pub async fn page(
     };
     let dir = layer_store::profiles_dir(layout).map_err(unavailable)?;
     let files = layer_store::files(&dir).map_err(unavailable)?;
-    let (layered, mut errors) = layered_projects(&files);
+    let (layered, errors) = layered_projects(&files);
     let listed = projects(seen, layered);
     let (listed, picked) = tokio::task::spawn_blocking(move || {
         let picked = chosen(&listed, wanted.as_deref());
         (listed, picked)
     })
     .await
-    .map_err(|e| unavailable(e.to_string()))?;
+    .map_err(unavailable)?;
+    Ok(Found {
+        dir,
+        listed,
+        picked: picked?,
+        errors,
+    })
+}
+
+fn parsed_in(root: &Path) -> Result<ProfileFile, String> {
+    let file = root.join(".localrunner").join("profiles.toml");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    lr_core::parse_profile_file(&text).map_err(|e| e.to_string())
+}
+
+fn with_values(mut profile: Profile, layer: Option<&LayerFile>) -> Profile {
+    if let Some(values) = layer.and_then(|l| l.profiles.get(&profile.name)) {
+        lr_core::apply_layer(&mut profile, values);
+    }
+    profile
+}
+
+/// The profile `name` of `project` as the page shows it: of the main folder, with the values of
+/// the hub.
+pub async fn profile_of(
+    layout: &Layout,
+    client: &IpcClient,
+    project: &str,
+    name: &str,
+) -> Result<Profile, DataError> {
+    let found = find(layout, client, Some(project.to_string())).await?;
+    let source = found.picked.and_then(|(_, source)| source);
+    let source = source.filter(|s| s.profiles).ok_or_else(|| {
+        DataError::Refused("the profiles file of the project is not there".into())
+    })?;
+    let file = parsed_in(&source.folder).map_err(DataError::Refused)?;
+    if let Some(broken) = file.broken.iter().find(|b| b.name == name) {
+        return Err(DataError::Refused(broken.error.to_string()));
+    }
+    let profile = file.profiles.into_iter().find(|p| p.name == name);
+    let profile = profile.ok_or(DataError::NotFound)?;
+    let layer = layer_store::layer_of(&found.dir, project).map_err(DataError::Refused)?;
+    Ok(with_values(profile, layer.as_ref().map(|(_, l)| l)))
+}
+
+/// The page of `wanted`, or of the first project with profiles when none is asked for. The
+/// profiles are those of the main folder of the repository, never of a worktree.
+pub async fn page(
+    layout: &Layout,
+    client: &IpcClient,
+    wanted: Option<String>,
+) -> Result<serde_json::Value, DataError> {
+    let Found {
+        dir,
+        listed,
+        picked,
+        mut errors,
+    } = find(layout, client, wanted).await?;
     let mut out = Page::default();
-    if let Some((at, source)) = picked? {
+    if let Some((at, source)) = picked {
         out.project = Some(listed[at].project.clone());
         out.caption = Some(Source::caption(source.as_ref()));
         out.root = source
@@ -314,61 +353,44 @@ pub async fn page(
         out.file = layer.as_ref().map(|(file, _)| file.clone());
         let layer = layer.map(|(_, layer)| layer);
         let parsed = out.root.as_ref().and_then(|root| {
-            let file = Path::new(root).join(".localrunner").join("profiles.toml");
-            std::fs::read_to_string(&file)
-                .map_err(|e| format!("{}: {e}", file.display()))
-                .and_then(|text| lr_core::parse_profile_file(&text).map_err(|e| e.to_string()))
+            parsed_in(Path::new(root))
                 .map_err(|e| errors.push(e))
                 .ok()
         });
+        let shown = |profile: ProfileRow, of: Option<&Profile>| Row {
+            description: described(&project, of),
+            requested: requested(&profile, of),
+            commands: of.map_or_else(Vec::new, command_rows),
+            profile,
+        };
         match parsed {
             Some(parsed) => {
-                let mut listed = rows(&parsed, layer.as_ref());
+                let listed = rows(&parsed, layer.as_ref());
                 let known: Vec<String> = listed.iter().map(|r| r.name.clone()).collect();
                 out.orphans = layer
                     .as_ref()
                     .map_or_else(Vec::new, |l| layer_store::orphans(l, &known));
-                let mut profiles = parsed.profiles;
-                for p in &mut profiles {
-                    if let Some(values) = layer.as_ref().and_then(|l| l.profiles.get(&p.name)) {
-                        lr_core::apply_layer(p, values);
-                    }
-                }
-                let limit = Some(FITS_WITHIN);
-                judge(Ok(client), &profiles, &mut listed, limit, &|_| {
-                    Step::default()
-                })
-                .await;
+                let profiles: Vec<Profile> = parsed
+                    .profiles
+                    .into_iter()
+                    .map(|p| with_values(p, layer.as_ref()))
+                    .collect();
                 out.rows = listed
                     .into_iter()
-                    .map(|profile| {
-                        let steps = profiles
-                            .iter()
-                            .find(|p| p.name == profile.name)
-                            .map_or_else(Vec::new, step_lines);
-                        Row { profile, steps }
+                    .map(|row| {
+                        let of = profiles.iter().find(|p| p.name == row.name);
+                        shown(row, of)
                     })
                     .collect();
             }
             None => {
-                out.rows = layer
-                    .as_ref()
-                    .map_or_else(Vec::new, layer_rows)
-                    .into_iter()
-                    .map(|mut profile| {
-                        profile.fits =
-                            Some(unknown("the profiles file of the project is not there"));
-                        Row {
-                            profile,
-                            steps: Vec::new(),
-                        }
-                    })
-                    .collect();
+                let listed = layer.as_ref().map_or_else(Vec::new, layer_rows);
+                out.rows = listed.into_iter().map(|row| shown(row, None)).collect();
             }
         }
     }
     out.error = (!errors.is_empty()).then(|| errors.join("\n"));
-    serde_json::to_value(out).map_err(|e| unavailable(e.to_string()))
+    serde_json::to_value(out).map_err(unavailable)
 }
 
 /// Writes one value into the layer file of the project, or removes it.

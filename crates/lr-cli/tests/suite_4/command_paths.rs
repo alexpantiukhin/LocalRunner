@@ -4,6 +4,7 @@ use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::commands::profile_cmd::{awaiting_text, list_to};
 use lr_cli::commands::slow::{Steps, Ticker, Ticks};
 use lr_cli::paths::Layout;
+use lr_cli::profiles_view::RowFilter;
 use lr_core::Zone;
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{
@@ -184,6 +185,7 @@ async fn list_with_a_late_broker(name: &str, json: bool) -> (String, String) {
         Some(&folder),
         false,
         json,
+        &RowFilter::default(),
         &awaiting,
         &mut out,
     );
@@ -241,8 +243,7 @@ default = "main"
 
 [profile.unit.variant.win]
 when = { zone = ["lan"], os = ["windows"], tags = ["cargo"] }
-command = "test.cmd"
-timeout_s = 60
+steps = [{ name = "run", command = "test.cmd", timeout_s = 60 }]
 
 [profile.docs]
 zones = ["local"]

@@ -53,6 +53,96 @@ pub struct ProfileRow {
     pub error: Option<String>,
 }
 
+/// The values of one numeric column a filter lets through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Span {
+    /// The profile has no value.
+    Unset,
+    /// A value from the first to the second, both included.
+    Within(u64, u64),
+}
+
+impl Span {
+    /// Parses `N`, `A..B`, `A..`, `..B` or `-`; `number` reads one value.
+    pub fn parse(text: &str, number: fn(&str) -> Result<u64, String>) -> Result<Span, String> {
+        let bad = || format!("`{text}` is not a value, a range A..B, A.. or ..B, or - for none");
+        let one = |t: &str| number(t).map_err(|e| format!("{}: {e}", bad()));
+        if text == "-" {
+            return Ok(Span::Unset);
+        }
+        let Some((low, high)) = text.split_once("..") else {
+            return one(text).map(|n| Span::Within(n, n));
+        };
+        if low.is_empty() && high.is_empty() {
+            return Err(bad());
+        }
+        let or = |t: &str, open: u64| match t.is_empty() {
+            true => Ok(open),
+            false => one(t),
+        };
+        match (or(low, 0)?, or(high, u64::MAX)?) {
+            (low, high) if low <= high => Ok(Span::Within(low, high)),
+            _ => Err(bad()),
+        }
+    }
+
+    fn has(self, cell: &Cell) -> bool {
+        match (self, cell.value) {
+            (Span::Unset, value) => value.is_none(),
+            (Span::Within(low, high), Some(value)) => (low..=high).contains(&value),
+            (Span::Within(..), None) => false,
+        }
+    }
+}
+
+/// Which rows of the table are shown; an unset field does not narrow it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowFilter {
+    /// Part of the profile name, in any case.
+    pub name: Option<String>,
+    /// Memory in MB.
+    pub mem_mb: Option<Span>,
+    /// CPU count.
+    pub cpu: Option<Span>,
+    /// Job timeout in seconds.
+    pub timeout_s: Option<Span>,
+    /// Disk in MB.
+    pub disk_mb: Option<Span>,
+    /// A zone the profile may run in.
+    pub zone: Option<lr_core::Zone>,
+    /// Part of a tag, in any case.
+    pub tag: Option<String>,
+}
+
+impl RowFilter {
+    /// Whether `row` passes every field. A profile that cannot be used has only its name.
+    pub fn shows(&self, row: &ProfileRow) -> bool {
+        let part = |text: &str, wanted: &String| text.to_lowercase().contains(&wanted.to_lowercase());
+        let columns = [
+            (self.mem_mb, &row.mem_mb),
+            (self.cpu, &row.cpu),
+            (self.timeout_s, &row.timeout_s),
+            (self.disk_mb, &row.disk_mb),
+        ];
+        let by_name_only = RowFilter {
+            name: self.name.clone(),
+            ..RowFilter::default()
+        };
+        self.name.as_ref().is_none_or(|n| part(&row.name, n))
+            && (row.error.is_none() || *self == by_name_only)
+            && columns
+                .iter()
+                .all(|(span, cell)| span.is_none_or(|s| s.has(cell)))
+            && self
+                .zone
+                .is_none_or(|z| row.zones.iter().any(|own| own == z.as_str()))
+            && self
+                .tag
+                .as_ref()
+                .is_none_or(|t| row.tags.iter().any(|own| part(own, t)))
+    }
+}
+
 /// The rows of `file` under `layer`, by name.
 pub fn rows(file: &ProfileFile, layer: Option<&LayerFile>) -> Vec<ProfileRow> {
     let mut out: Vec<ProfileRow> = file

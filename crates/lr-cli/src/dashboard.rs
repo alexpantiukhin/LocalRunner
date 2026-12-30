@@ -20,7 +20,10 @@ use crate::dashboard_reads::{with_late_answers, Desk};
 use crate::ipc_client::IpcClient;
 use crate::load_model::build_load;
 use crate::paths::Layout;
+use crate::profile_card::needs_of;
+use crate::profiles_page::profile_of;
 use async_trait::async_trait;
+use futures::future::join_all;
 use lr_abstractions::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
     ProfileEdit, Verdicts,
@@ -302,6 +305,39 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
     }
 }
 
+/// The verdicts of one broker on a profile for each of its platforms as one list: a runner that
+/// takes the profile on some platform fits, the others say why on each.
+fn on_any_platform(verdicts: Vec<(Option<String>, Vec<RunnerFit>)>) -> Vec<RunnerFit> {
+    let mut out: Vec<(RunnerFit, Vec<(Option<String>, Vec<String>)>)> = Vec::new();
+    for (platform, fits) in verdicts {
+        for fit in fits {
+            let reasons = (platform.clone(), fit.reasons.clone());
+            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
+                Some((known, all)) => {
+                    known.fits |= fit.fits;
+                    all.push(reasons);
+                }
+                None => out.push((fit, vec![reasons])),
+            }
+        }
+    }
+    let merged = |(fit, all): (RunnerFit, Vec<(Option<String>, Vec<String>)>)| {
+        let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
+        let mut reasons = Vec::new();
+        if !fit.fits {
+            let first = all.first().into_iter().flat_map(|(_, reasons)| reasons);
+            reasons.extend(first.filter(|r| everywhere(r)).cloned());
+            for (platform, own) in &all {
+                let on = platform.as_deref().unwrap_or("any platform");
+                let only = own.iter().filter(|r| !everywhere(r));
+                reasons.extend(only.map(|r| format!("on {on}: {r}")));
+            }
+        }
+        RunnerFit { reasons, ..fit }
+    };
+    out.into_iter().map(merged).collect()
+}
+
 fn clean_absolute(path: &std::path::Path) -> bool {
     path.is_absolute()
         && path.components().all(|c| {
@@ -434,6 +470,50 @@ impl DataSource for HubSource {
         let page = crate::profiles_page::page(&self.layout, &client, project).await;
         client.close().await;
         page
+    }
+
+    async fn profile_fits(
+        &self,
+        project: &str,
+        profile: &str,
+    ) -> Result<Verdicts<FitRow>, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let profile = profile_of(&self.layout, &client, project, profile).await;
+        let brokers = known_brokers(&client).await;
+        client.close().await;
+        let needs = lr_hub::profile_needs(&profile?).map_err(DataError::Refused)?;
+        let brokers = brokers.map_err(unavailable)?;
+        let names = available(&brokers);
+        let by = Instant::now() + ANSWER_WITHIN;
+        let judged = join_all(needs.platforms.into_iter().map(|r| {
+            let (platform, needs, names) = (r.platform.clone(), needs_of(r), &names);
+            async move { (platform, self.desk.fits(names, &needs, by).await) }
+        }))
+        .await;
+        let mut rows = Vec::new();
+        let mut silent = Vec::new();
+        let mut answered = brokers.is_empty();
+        for (at, name) in names.iter().enumerate() {
+            let of_broker = || judged.iter().map(|(p, all)| (p, &all[at].1));
+            silent.extend(of_broker().find_map(|(_, got)| Some(got.missing.as_ref()?.of(name))));
+            let fits: Option<Vec<_>> = of_broker()
+                .map(|(p, got)| Some((p.clone(), got.value.as_ref()?.to_vec())))
+                .collect();
+            if let Some(fits) = fits {
+                answered = true;
+                rows.extend(rows_of(name, on_any_platform(fits)));
+            }
+        }
+        let mut told = verdicts(answered.then_some(rows), silent);
+        let away = brokers.iter().filter(|b| !b.available);
+        told.unanswered.extend(away.map(|b| b.name.clone()));
+        told.note = (!needs.left_to_run.is_empty()).then(|| {
+            format!(
+                "The run brings {}: the runners are judged without it.",
+                needs.left_to_run.join(", ")
+            )
+        });
+        Ok(told)
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

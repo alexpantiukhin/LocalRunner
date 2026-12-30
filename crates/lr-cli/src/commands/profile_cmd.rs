@@ -11,7 +11,7 @@ use crate::ipc_client::IpcClient;
 use crate::layer_store;
 use crate::paths::Layout;
 use crate::profiles_page::judge;
-use crate::profiles_view;
+use crate::profiles_view::{self, RowFilter};
 use crate::runner_config::SecretFrom;
 use lr_broker::policy::PolicyFile;
 use lr_core::{Profile, ResourceLayer, Zone};
@@ -217,6 +217,9 @@ pub struct Shape {
     pub zones: Option<BTreeSet<Zone>>,
     /// `--timeout`, `--mem` and `--cpu`.
     pub run: lr_hub::RunResources,
+    /// Whether the arguments are not asked for: a required one without a value does not stop the
+    /// check, and the commands that need it are left out.
+    pub any_args: bool,
     /// The argument names the whole file declares, when every profile of it is checked: such an
     /// argument goes only to the profiles that declare it.
     pub declared: BTreeSet<String>,
@@ -297,6 +300,24 @@ fn awaiting_broker(broker: &str) -> Step {
     slow::step(awaiting_text(broker))
 }
 
+/// The requirements of `profile` when its arguments are not given; `refused` when they are not
+/// what stops an order of it.
+fn without_args(
+    profile: &Profile,
+    refused: NotDerived,
+) -> Result<lr_core::Requirements, NotDerived> {
+    let Ok(mut needs) = lr_hub::profile_needs(profile) else {
+        return Err(refused);
+    };
+    if !needs.left_to_run.is_empty() {
+        return Err(NotDerived::LeftToRun(needs.left_to_run));
+    }
+    match needs.platforms.len() {
+        1 => Ok(needs.platforms.remove(0)),
+        _ => Err(refused),
+    }
+}
+
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
@@ -333,7 +354,11 @@ pub async fn hub_fits_awaiting(
             shape.zones.as_ref(),
             &args,
             shape.run,
-        );
+        )
+        .or_else(|e| match shape.any_args {
+            true => without_args(p, e),
+            false => Err(e),
+        });
         let mut found = ProfileFits {
             profile: p.name.clone(),
             error: None,
@@ -513,6 +538,7 @@ async fn listed(
     layout: &Layout,
     project: Option<&str>,
     repo_only: bool,
+    filter: &RowFilter,
     awaiting: Awaiting<'_>,
 ) -> Result<Listed, String> {
     let table = table_of(layout, None, project, repo_only)?;
@@ -526,12 +552,14 @@ async fn listed(
             lr_core::apply_layer(p, values);
         }
     }
+    rows.retain(|r| filter.shows(r));
+    profiles.retain(|p| rows.iter().any(|r| r.name == p.name));
     match super::jobs::hub(layout).await {
         Ok(client) => {
-            judge(Ok(&client), &profiles, &mut rows, None, awaiting).await;
+            judge(Ok(&client), &profiles, &mut rows, awaiting).await;
             client.close().await;
         }
-        Err(_) => judge(Err(NO_HUB), &profiles, &mut rows, None, awaiting).await,
+        Err(_) => judge(Err(NO_HUB), &profiles, &mut rows, awaiting).await,
     }
     Ok(Listed {
         project: table.project,
@@ -558,7 +586,14 @@ pub async fn listing(
     project: Option<&str>,
     repo_only: bool,
 ) -> Result<serde_json::Value, String> {
-    let listed = listed(layout, project, repo_only, &awaiting_broker).await?;
+    let listed = listed(
+        layout,
+        project,
+        repo_only,
+        &RowFilter::default(),
+        &awaiting_broker,
+    )
+    .await?;
     Ok(document(&listed))
 }
 
@@ -568,14 +603,18 @@ pub async fn list_to(
     project: Option<&str>,
     repo_only: bool,
     json: bool,
+    filter: &RowFilter,
     awaiting: Awaiting<'_>,
     out: &mut (dyn std::io::Write + Send),
 ) -> Result<i32, String> {
-    let listed = listed(layout, project, repo_only, awaiting).await?;
+    let listed = listed(layout, project, repo_only, filter, awaiting).await?;
     let mut text = match json {
         true => vec![serde_json::to_string(&document(&listed)).map_err(|e| e.to_string())?],
         false => vec![profiles_view::text(&listed.rows)],
     };
+    if !json && listed.rows.is_empty() && *filter != RowFilter::default() {
+        text = vec!["no profile matches the filters".to_string()];
+    }
     if !json {
         if let Some(file) = &listed.hub_file {
             text.push(format!("hub values of {}: {file}", listed.project));
@@ -607,7 +646,22 @@ fn show_origin(
         return Err(error.clone());
     }
     if json {
-        let doc = serde_json::json!({ "project": table.project, "profile": row });
+        let commands = table
+            .parsed
+            .profiles
+            .into_iter()
+            .find(|p| p.name == profile)
+            .map(|mut p| {
+                if let Some(values) = layer.and_then(|l| l.profiles.get(profile)) {
+                    lr_core::apply_layer(&mut p, values);
+                }
+                lr_core::command_rows(&p)
+            });
+        let doc = serde_json::json!({
+            "project": table.project,
+            "profile": row,
+            "commands": commands,
+        });
         println!(
             "{}",
             serde_json::to_string(&doc).map_err(|e| e.to_string())?
@@ -690,7 +744,7 @@ async fn forget(layout: &Layout, project: &str, yes: bool) -> Result<i32, String
     done
 }
 
-/// `profile show <name>`: the arguments the profile takes.
+/// `profile show <name>`: the arguments the profile takes and its commands.
 pub fn show(profile: &str, file: Option<&Path>, json: bool) -> Result<i32, String> {
     let default = Path::new(".localrunner").join("profiles.toml");
     let path = file.unwrap_or(&default);
@@ -709,15 +763,26 @@ pub fn show(profile: &str, file: Option<&Path>, json: bool) -> Result<i32, Strin
         .iter()
         .map(|a| super::profile_summary::ArgSummary::of(found, a))
         .collect();
+    let commands = lr_core::command_rows(found);
     if json {
         println!(
             "{}",
-            serde_json::json!({ "profile": profile, "platforms": platforms_of(found), "args": specs })
+            serde_json::json!({
+                "profile": profile,
+                "platforms": platforms_of(found),
+                "args": specs,
+                "commands": commands,
+            })
         );
         return Ok(0);
     }
     println!("{}", platforms_line(found));
-    for line in super::profile_summary::arg_lines(profile, &specs, &crate::render::Out::detect()) {
+    let out = crate::render::Out::detect();
+    let args = super::profile_summary::arg_lines(profile, &specs, &out);
+    for line in args
+        .into_iter()
+        .chain(super::profile_summary::command_lines(&commands, &out))
+    {
         println!("{line}");
     }
     Ok(0)
@@ -802,10 +867,20 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
             project,
             repo_only,
             json,
+            filter,
         } => {
             let mut out = slow::stdout();
-            let project = project.as_deref();
-            list_to(layout, project, repo_only, json, &awaiting_broker, &mut out).await
+            let (project, filter) = (project.as_deref(), filter.rows());
+            list_to(
+                layout,
+                project,
+                repo_only,
+                json,
+                &filter,
+                &awaiting_broker,
+                &mut out,
+            )
+            .await
         }
         ProfileAction::Set {
             profile,
@@ -847,6 +922,7 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
         } => {
             let hub = HubValues { project, repo_only };
             let shape = Shape {
+                any_args: false,
                 declared: BTreeSet::new(),
                 platform,
                 args,
