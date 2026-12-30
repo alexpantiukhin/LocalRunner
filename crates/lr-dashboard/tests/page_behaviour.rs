@@ -4442,7 +4442,7 @@ fn a_runner_opened_from_a_profile_leads_back_to_it() {
 fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
     let out = profiles(
         "the_filters_of_the_profiles_combine_and_are_cleared_at_once",
-        r#"
+        r##"
   var page = profiles("x");
   page.rows = [
     row("unit", { mem_mb: cell(4096, 4096, false), zones: ["local"], tags: ["cargo"] }),
@@ -4474,7 +4474,7 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
   location.hash = "#tab=profiles&pf_timeout_s=600&pf_name=docs";
   handlers.hashchange(); await tick();
   out.restored = [names(), $("pf-f-timeout_s").value];
-"#,
+"##,
     );
     assert_eq!(
         out["shown"],
