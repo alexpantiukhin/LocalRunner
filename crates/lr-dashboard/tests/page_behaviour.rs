@@ -4147,6 +4147,7 @@ const PROFILES: &str = r#"
     return {
       projects: [{ project: "o/r", root: "/r" }], project: "o/r", root: "/r", file: "r.toml", orphans: [], error: null,
       caption: "Profiles are read from the main folder: /r (worktrees are not shown)",
+      forget: "Remove project o/r from the list of the hub?",
       rows: [{ name: name, runs: "command", timeout_s: cell(600, 600, false), mem_mb: cell(8000, 4000, true),
         cpu: cell(2, 2, false), disk_mb: cell(null, null, false), zones: ["local"], tags: [], args: [],
         steps: ["run: cargo build"], error: null, fits: { ok: true, runners: ["home/box-1"], reason: null } }]
@@ -4206,6 +4207,63 @@ fn the_profiles_tab_says_which_folder_the_profiles_are_read_from() {
         out["caption"],
         "Profiles are read from the main folder: /r (worktrees are not shown)"
     );
+}
+
+#[test]
+fn a_project_is_removed_only_after_the_confirmation_that_names_it() {
+    let out = profiles(
+        "a_project_is_removed_only_after_the_confirmation_that_names_it",
+        r#"
+  $("forget-dialog").showModal = function () { this.open = true; };
+  $("forget-dialog").close = function () { this.open = false; };
+  await open("build");
+  out.offered = !$("pf-forget").hidden;
+  $("pf-forget").fire("click");
+  out.asked = { open: $("forget-dialog").open, text: $("forget-text").textContent };
+  $("forget-no").fire("click"); await tick();
+  out.kept = { open: $("forget-dialog").open, posts: posts.length };
+  $("pf-forget").fire("click");
+  routes["/api/profiles"] = { body: { projects: [], project: null, forget: null, rows: [], orphans: [] } };
+  $("forget-yes").fire("click"); await tick();
+  out.posts = posts;
+  out.after = { open: $("forget-dialog").open, hidden: $("pf-forget").hidden, rows: $("pf-body").children.length };
+"#,
+    );
+    assert_eq!(out["offered"], true, "{out}");
+    assert_eq!(
+        out["asked"],
+        serde_json::json!({"open": true, "text": "Remove project o/r from the list of the hub?"})
+    );
+    assert_eq!(out["kept"], serde_json::json!({"open": false, "posts": 0}));
+    assert_eq!(
+        out["posts"],
+        serde_json::json!([{"url": "/api/forget-project", "body": {"project": "o/r"}}])
+    );
+    assert_eq!(
+        out["after"],
+        serde_json::json!({"open": false, "hidden": true, "rows": 0})
+    );
+}
+
+#[test]
+fn a_refused_removal_says_why_in_the_dialog_and_keeps_the_table() {
+    let out = profiles(
+        "a_refused_removal_says_why_in_the_dialog_and_keeps_the_table",
+        r#"
+  $("forget-dialog").showModal = function () { this.open = true; };
+  $("forget-dialog").close = function () { this.open = false; };
+  await open("build");
+  $("pf-forget").fire("click");
+  routes["/api/forget-project"] = { ok: false, body: "restart the hub" };
+  $("forget-yes").fire("click"); await tick();
+  out.dialog = { open: $("forget-dialog").open, error: $("forget-error").textContent };
+  out.rows = $("pf-body").children.length;
+"#,
+    );
+    assert_eq!(out["dialog"]["open"], true, "{out}");
+    let error = out["dialog"]["error"].as_str().unwrap();
+    assert!(error.contains("restart the hub"), "{error}");
+    assert_eq!(out["rows"], 1);
 }
 
 #[test]

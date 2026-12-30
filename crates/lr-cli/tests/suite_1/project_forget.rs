@@ -1,0 +1,169 @@
+use crate::common::TempDir;
+use lr_abstractions::fakes::{channel_pair, ManualClock};
+use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
+use lr_cli::commands::confirm::Console;
+use lr_cli::ipc_client::IpcClient;
+use lr_cli::layer_store;
+use lr_cli::paths::Layout;
+use lr_cli::project_forget::{forget, forget_asked};
+use lr_core::{Endpoint, SeenProject, Timestamp};
+use lr_proto::{CliReply, CliRequest, IpcChannel, IpcOpenReply, PROTOCOL_VERSION};
+use std::sync::{Arc, Mutex};
+
+type Forgotten = Arc<Mutex<Vec<String>>>;
+
+/// A hub that has seen `o/r`; an `old` one skips `ForgetProject` without an answer, as a
+/// released hub does with a request it does not know.
+async fn fake_hub(old: bool) -> (IpcClient, Forgotten) {
+    let peer = || Peer {
+        endpoint: Endpoint::Ipc {
+            os_user: "alex".into(),
+        },
+        key: None,
+        access: PeerAccess::Local,
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp(0)));
+    let (cli, hub) = channel_pair(clock, peer(), peer());
+    let forgotten = Forgotten::default();
+    let log = forgotten.clone();
+    tokio::spawn(async move {
+        let _hello = hub.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = hub.recv().await {
+            let reply = match lr_proto::decode(frame.as_bytes()).unwrap() {
+                CliRequest::Projects => CliReply::Projects {
+                    projects: vec![SeenProject {
+                        project: "o/r".into(),
+                        root: "/r".into(),
+                        seen_at: Timestamp(1),
+                    }],
+                },
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: Vec::new(),
+                },
+                CliRequest::ForgetProject { .. } if old => continue,
+                CliRequest::ForgetProject { project } => {
+                    log.lock().unwrap().push(project);
+                    CliReply::Forgotten
+                }
+                other => panic!("asked {other:?}"),
+            };
+            if hub.send(Frame::json(&reply).unwrap()).await.is_err() {
+                return;
+            }
+        }
+    });
+    let client = IpcClient::open(Box::new(cli), IpcChannel::Cli)
+        .await
+        .expect("the fake hub opens the channel");
+    (client, forgotten)
+}
+
+/// An installation whose hub policy moves the values of the hub to another folder, with values
+/// for `o/r`.
+fn installation(dir: &TempDir) -> Layout {
+    let layout = Layout::new(dir.path().join("state"), dir.path().join("config"));
+    let values = dir.path().join("values");
+    std::fs::create_dir_all(&layout.config).unwrap();
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        layout.config_file("hub-policy.toml"),
+        format!("profiles_dir = '{}'\n", values.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        values.join("mine.toml"),
+        "project = \"o/r\"\n[profile.build]\nmem_mb = 4096\n",
+    )
+    .unwrap();
+    layout
+}
+
+fn value_files(layout: &Layout) -> usize {
+    let dir = layer_store::profiles_dir(layout).unwrap();
+    layer_store::files(&dir).unwrap().len()
+}
+
+async fn asked(
+    layout: &Layout,
+    client: &IpcClient,
+    project: &str,
+    typed: Option<&str>,
+    yes: bool,
+) -> (Result<i32, String>, String) {
+    let mut input = typed.unwrap_or_default().as_bytes();
+    let mut out = Vec::new();
+    let mut console = Console {
+        terminal: typed.is_some(),
+        input: &mut input,
+        out: &mut out,
+    };
+    let names = [project.to_string()];
+    let done = forget_asked(layout, client, &names, yes, &mut console).await;
+    (done, String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn the_confirmation_names_the_project_the_values_and_the_file_and_a_no_changes_nothing() {
+    let dir = TempDir::new("forget-no");
+    let layout = installation(&dir);
+    let (client, forgotten) = fake_hub(false).await;
+    let (done, out) = asked(&layout, &client, "o/r", Some("y\n"), false).await;
+    assert_eq!(done, Ok(1), "{out}");
+    for part in [
+        "project o/r",
+        "build (mem_mb 4096)",
+        "mine.toml",
+        "type yes",
+        "aborted",
+    ] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    let (done, _) = asked(&layout, &client, "o/r", None, false).await;
+    let refusal = done.unwrap_err();
+    for part in ["o/r", "build (mem_mb 4096)", "mine.toml", "--yes"] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+    assert!(forgotten.lock().unwrap().is_empty());
+    assert_eq!(value_files(&layout), 1);
+}
+
+#[tokio::test]
+async fn a_yes_forgets_the_project_and_deletes_its_values() {
+    let dir = TempDir::new("forget-yes");
+    let layout = installation(&dir);
+    let (client, forgotten) = fake_hub(false).await;
+    let (done, out) = asked(&layout, &client, "o/r", Some("yes\n"), false).await;
+    assert_eq!(done, Ok(0), "{out}");
+    assert_eq!(*forgotten.lock().unwrap(), ["o/r"]);
+    assert_eq!(value_files(&layout), 0);
+}
+
+#[tokio::test]
+async fn an_older_hub_is_named_and_nothing_is_deleted() {
+    let dir = TempDir::new("forget-old");
+    let layout = installation(&dir);
+    let (client, _) = fake_hub(true).await;
+    let (done, _) = asked(&layout, &client, "o/r", None, true).await;
+    let e = done.unwrap_err();
+    assert!(e.contains("restart the hub"), "{e}");
+    let e = forget(&layout, &client, "o/r").await.unwrap_err();
+    assert!(e.contains("restart the hub"), "{e}");
+    assert_eq!(value_files(&layout), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_project_is_an_error() {
+    let dir = TempDir::new("forget-unknown");
+    let layout = installation(&dir);
+    let (client, forgotten) = fake_hub(false).await;
+    let (done, _) = asked(&layout, &client, "o/typo", None, true).await;
+    assert_eq!(
+        done,
+        Err("the hub does not know project o/typo".to_string())
+    );
+    assert!(forgotten.lock().unwrap().is_empty());
+}

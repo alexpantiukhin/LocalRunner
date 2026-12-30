@@ -223,3 +223,73 @@ async fn without_git_the_page_names_the_folder_of_the_profiles_file() {
     hub.stopped().await;
     broker.stopped().await;
 }
+
+async fn cli(layout: &Layout, cwd: &Path, args: &[&str]) -> (bool, String) {
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(&layout.root)
+        .arg("--config-dir")
+        .arg(&layout.config)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .expect("the binary runs");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forgotten_project_is_gone_with_its_values_until_the_next_call_from_it() {
+    let dir = TempDir::new("e2e-profiles-forget");
+    let main = layout(&dir, "main", "");
+    let repo = repo(&dir, PROFILES);
+    common::git(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    let broker = start_broker(&main, false).await.expect("broker starts");
+    let hub = start_hub(&main, false).await.expect("hub starts");
+    until_hub(&main, "the broker is available", || broker_available(&main)).await;
+    let source = HubSource::new(main.clone());
+
+    let (ok, text) = cli(&main, &repo, &["profile", "set", "quick", "--mem", "32"]).await;
+    assert!(ok, "{text}");
+    let page = source.profiles(None).await.expect("profiles");
+    assert_eq!(page["project"], "o/r", "{page}");
+    let question = page["forget"].as_str().unwrap_or_default();
+    assert!(
+        question.contains("o/r") && question.contains("quick (mem_mb 32)"),
+        "{page}"
+    );
+
+    let forget = ["profile", "forget", "--project", "o/r"];
+    let (ok, text) = cli(&main, &repo, &forget).await;
+    assert!(!ok && text.contains("confirm with --yes"), "{text}");
+    let page = source.profiles(None).await.expect("profiles");
+    assert_eq!(row(&page, "quick")["mem_mb"]["value"], 32, "{page}");
+
+    let folder = repo.display().to_string();
+    let by_folder = ["profile", "forget", "--project", &folder, "--yes"];
+    let (ok, text) = cli(&main, &repo, &by_folder).await;
+    assert!(ok, "{text}");
+    let page = source.profiles(None).await.expect("profiles");
+    assert_eq!(page["projects"].as_array().unwrap().len(), 0, "{page}");
+
+    called_from(&main, &repo).await;
+    let page = source.profiles(None).await.expect("profiles");
+    assert_eq!(row(&page, "quick")["mem_mb"]["value"], 64, "{page}");
+
+    source.forget_project("o/r").await.expect("forgotten");
+    let page = source.profiles(None).await.expect("profiles");
+    assert_eq!(page["projects"].as_array().unwrap().len(), 0, "{page}");
+    assert!(repo.join(".localrunner").join("profiles.toml").is_file());
+
+    hub.stopped().await;
+    broker.stopped().await;
+}

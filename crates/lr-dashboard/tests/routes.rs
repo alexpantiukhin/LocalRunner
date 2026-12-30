@@ -32,6 +32,7 @@ const READ: &[&str] = &[
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
 const EDIT: &[&str] = &["/api/profiles"];
+const FORGET: &[&str] = &["/api/forget-project"];
 const METHODS: &[&str] = &[
     "get", "post", "put", "delete", "patch", "head", "options", "trace", "connect", "any", "on",
 ];
@@ -83,7 +84,7 @@ fn declared_routes(text: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn the_router_declares_exactly_the_read_routes_cancel_and_the_profile_edit() {
+fn the_router_declares_exactly_the_read_routes_cancel_and_the_profile_changes() {
     let mut texts = Vec::new();
     sources(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -99,6 +100,7 @@ fn the_router_declares_exactly_the_read_routes_cancel_and_the_profile_edit() {
             CANCEL
                 .iter()
                 .chain(EDIT)
+                .chain(FORGET)
                 .map(|p| ("post".to_string(), p.to_string())),
         )
         .collect();
@@ -164,7 +166,7 @@ async fn router_answers_only_get_on_read_routes_and_post_on_cancel() {
             assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
         }
     }
-    for uri in CANCEL {
+    for uri in CANCEL.iter().chain(FORGET) {
         for method in all.iter().skip(1).chain([&Method::GET]) {
             let (status, _, _) =
                 send(&router, authorized(method.clone(), uri, &cookie, &csrf)).await;
