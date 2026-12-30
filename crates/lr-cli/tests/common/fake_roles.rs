@@ -273,7 +273,7 @@ impl Roles for FakeRoles {
     async fn runner_service(&self, name: &str) -> Option<Option<bool>> {
         let state = self.service_runners.get(name).copied()?;
         let told = self.told.lock().unwrap().iter().any(|(n, _)| n == name);
-        if !told || state.is_none() {
+        if !told || self.service_unreachable || state.is_none() {
             return Some(state);
         }
         Some(Some(match &self.held_job {
