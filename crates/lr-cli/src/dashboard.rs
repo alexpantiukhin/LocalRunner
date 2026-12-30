@@ -23,7 +23,7 @@ use crate::paths::Layout;
 use crate::profile_card::needs_of;
 use crate::profiles_page::profile_of;
 use async_trait::async_trait;
-use futures::future::join_all;
+use futures_util::future::join_all;
 use lr_abstractions::{
     CancelRequest, DataError, DataSource, EventStream, HistoryWindow, LoadQuery, OrderMoves,
     ProfileEdit, Verdicts,
