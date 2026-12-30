@@ -342,14 +342,17 @@ async fn profile_show_lists_the_commands_of_every_block() {
     assert_eq!(line("VARIANT"), "VARIANT ZONES OS CONDITIONS STEPS");
     assert_eq!(
         line("common"),
-        "common local, shared, lan any not taken by variant win ref, test"
+        "common local, shared any - ref, test"
     );
     assert_eq!(
         line("variant win "),
         "variant win lan windows tags cargo ref, test"
     );
     assert!(text.contains("\n  test: cargo test {ref}\n"), "{text}");
-    assert!(text.contains("\nvariant win:\n  ref: fetch.cmd\n  test: test.cmd"), "{text}");
+    assert!(
+        text.contains("\nvariant win:\n  ref: fetch.cmd\n  test: test.cmd"),
+        "{text}"
+    );
 
     for args in [
         vec!["profile", "show", "unit", "--json"],
