@@ -4605,7 +4605,7 @@ fn an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard() {
         partial.contains("office") && partial.contains("vps (no connection)"),
         "{partial}"
     );
-    assert!(!partial.contains("No finished runs"), "{partial}");
+    assert!(!partial.contains("of this profile"), "{partial}");
     assert_eq!(out["mark"], "waiting: office · no answer: vps");
     let failed = out["failed"].as_str().unwrap();
     assert!(failed.contains("the hub is gone"), "{failed}");
@@ -4645,7 +4645,7 @@ fn the_history_of_a_project_without_origin_names_the_folder_its_runs_are_found_b
         r#"
   runs([], { offset: 0, limit: 20, total: 0 });
   var page = profiles("build");
-  page.project = "D:\work\tool";
+  page.project = "D:\\work\\tool";
   routes["/api/profiles"] = { body: page };
   sources[0].onopen(); await tick();
   press("g"); press("p"); await tick();

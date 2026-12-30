@@ -40,8 +40,8 @@ pub use cpu_held::CpuHeld;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
 pub use hub_layer::{
-    apply_layer, parse_layer_file, pick_layer, project_key, recorded_project, same_project, LayerError, LayerFile,
-    ResourceLayer, SeenProject,
+    apply_layer, parse_layer_file, pick_layer, project_key, recorded_project, same_project,
+    LayerError, LayerFile, ResourceLayer, SeenProject,
 };
 pub use identity::{
     identity_from_session, may_cancel, normalize_origin, project_name, validate_label,
