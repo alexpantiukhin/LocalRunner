@@ -5,7 +5,7 @@ description: >-
   profiles file and the `temp/` ignore line after you confirm each diff, and check the result, so that
   each order can go to as many runners as possible.
   Triggers: "set up localrunner in this repo", "configure profiles", "override profile resources", "переопредели ресурсы профиля", "which runner or broker gets the jobs", "balance the brokers", "на какой раннер отправлять задачи", "балансировка брокеров", "a program version", "нужна версия программы", "exclusive_dir", "one run at a time per directory", "по одному запуску на каталог", "настрой localrunner в
-  репозитории", "добавь профили раннера", "что тяжёлое запускать через раннер", "review the profiles", "make profiles fit more runners", "проверь профили раннера", "чтобы профили подходили большему числу раннеров".
+  репозитории", "добавь профили раннера", "что тяжёлое запускать через раннер", "review the profiles", "make profiles fit more runners", "проверь профили раннера", "чтобы профили подходили большему числу раннеров", "remove a project from the profiles list", "убери проект из списка профилей".
 ---
 
 # repo-setup
