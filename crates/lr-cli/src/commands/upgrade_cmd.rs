@@ -529,11 +529,10 @@ pub async fn upgrade(
     .await
 }
 
-/// Asks the runners of `layout` that run as OS services and are not in `running`: each that
-/// answers with its status is added there, since `upgrade` stops and starts it like any other;
-/// the others are returned with the reason why they could not be asked. A service whose state the
-/// service manager does not tell is taken out of `running` and returned too, as its stop could
-/// not be seen. A stopped service is not asked.
+/// Asks the runners of `layout` that run as OS services. Each that answers with its status is in
+/// `running` afterwards, since `upgrade` stops and starts it like any other; the others are not,
+/// and are returned with the reason why they could not be asked, also one whose state the service
+/// manager does not tell, as its stop could not be seen. A stopped service is not asked.
 pub async fn ask_services(
     layout: &Layout,
     running: &mut RunningRoles,
@@ -551,7 +550,6 @@ pub async fn ask_services(
                 );
                 continue;
             }
-            Some(Some(true)) if running.runners.contains(&name) => continue,
             Some(Some(true)) => {}
         }
         match roles.runner_channel(&name).await {
@@ -559,6 +557,7 @@ pub async fn ask_services(
                 running.runners.insert(name);
             }
             Err(why) => {
+                running.runners.remove(&name);
                 unasked.insert(name, why);
             }
         }
