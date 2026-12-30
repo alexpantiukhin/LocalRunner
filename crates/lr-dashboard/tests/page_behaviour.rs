@@ -4577,6 +4577,41 @@ fn the_history_of_a_profile_is_paged_by_the_server() {
 }
 
 #[test]
+fn the_history_of_a_profile_lists_no_rows_of_another_page_while_loading_or_after_a_failure() {
+    let out = profile_runs(
+        "the_history_of_a_profile_lists_no_rows_of_another_page",
+        r#"
+  var shown = function () { return [listed(), $("pr-table").hidden, $("pr-empty").hidden]; };
+  runs([run("j-1")], { offset: 0, limit: 20, total: 41 });
+  await openRuns();
+  runs([run("j-2")], { offset: 20, limit: 20, total: 41 });
+  $("pr-next").fire("click");
+  out.loading = shown();
+  await tick();
+  out.loaded = shown();
+  routes["/api/profiles/runs"] = { ok: false, body: "the hub is gone" };
+  $("pr-next").fire("click"); await tick();
+  out.failed = shown();
+  out.text = $("pr-text").textContent;
+  runs([run("j-2")], { offset: 20, limit: 20, total: 41 });
+  $("pr-prev").fire("click"); await tick();
+  routes["/api/profiles/runs"] = { ok: false, body: "the hub is gone" };
+  sources[0].listeners.update({ data: JSON.stringify({ broker: "home" }) });
+  await run_later();
+  out.same = shown();
+"#,
+    );
+    let none = serde_json::json!([[], true, true]);
+    let second = serde_json::json!([["j-2"], false, true]);
+    assert_eq!(out["loading"], none, "{out}");
+    assert_eq!(out["loaded"], second, "{out}");
+    assert_eq!(out["failed"], none, "{out}");
+    let text = out["text"].as_str().unwrap();
+    assert!(text.contains("the hub is gone"), "{text}");
+    assert_eq!(out["same"], second, "a failed update keeps the page: {out}");
+}
+
+#[test]
 fn an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard() {
     let out = profile_runs(
         "an_empty_history_of_a_profile_says_so_and_names_the_brokers_not_heard",
