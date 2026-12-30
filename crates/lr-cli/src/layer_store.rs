@@ -120,8 +120,38 @@ pub fn project_values(dir: &Path, project: &str) -> Result<ProjectValues, String
     Ok(out)
 }
 
+const ASIDE: &str = ".forgotten";
+
+fn is_free(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+/// A name to set `file` aside under that no other file has.
+fn aside_name(file: &str) -> PathBuf {
+    let mut path = PathBuf::from(format!("{file}{ASIDE}"));
+    let mut n = 1;
+    while std::fs::symlink_metadata(&path).is_ok() {
+        n += 1;
+        path = PathBuf::from(format!("{file}{ASIDE}-{n}"));
+    }
+    path
+}
+
+/// The name `aside` had before it was set aside, when it is such a name.
+fn name_before(aside: &str) -> Option<&str> {
+    let (file, rest) = aside.rsplit_once(ASIDE)?;
+    let numbered = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let ours = rest.is_empty() || rest.strip_prefix('-').is_some_and(numbered);
+    (ours && file.ends_with(".toml")).then_some(file)
+}
+
+fn give_back(file: &Path, aside: &Path) -> bool {
+    is_free(file) && std::fs::rename(aside, file).is_ok()
+}
+
 /// The files of a project renamed so that nothing reads them, under the lock of the folder. They
-/// return to their names when it is dropped before [`SetAside::delete`].
+/// return to their names when it is dropped before [`SetAside::delete`]; those of a process that
+/// was killed in between stay aside, and [`findings`] names them.
 pub struct SetAside {
     held: ProjectValues,
     moved: Vec<(PathBuf, PathBuf)>,
@@ -129,29 +159,40 @@ pub struct SetAside {
 }
 
 impl SetAside {
-    /// Deletes the files and returns what they held. A file that cannot be deleted is an error
-    /// and gets its name back, so its values stay in force and can be deleted again.
+    /// Deletes the files and returns what they held. A file that cannot be deleted gets its name
+    /// back, so its values stay in force and can be deleted again, unless another file has the
+    /// name by now. The error says which files are deleted and what became of each other one.
     pub fn delete(mut self) -> Result<ProjectValues, String> {
-        let mut failed = Vec::new();
-        self.moved
-            .retain(|(file, aside)| match std::fs::remove_file(aside) {
-                Ok(()) => false,
-                Err(e) => {
-                    failed.push(format!("{}: {e}", file.display()));
-                    true
+        let (mut deleted, mut stuck, mut in_force) = (Vec::new(), Vec::new(), Vec::new());
+        for (file, aside) in std::mem::take(&mut self.moved) {
+            match std::fs::remove_file(&aside) {
+                Ok(()) => deleted.push(file.display().to_string()),
+                Err(e) if give_back(&file, &aside) => {
+                    in_force.push(format!("{} ({e})", file.display()));
                 }
-            });
-        match failed.is_empty() {
-            true => Ok(std::mem::take(&mut self.held)),
-            false => Err(failed.join("; ")),
+                Err(e) => stuck.push(format!("{} ({e})", aside.display())),
+            }
         }
+        if stuck.is_empty() && in_force.is_empty() {
+            return Ok(std::mem::take(&mut self.held));
+        }
+        let said: Vec<String> = [
+            ("deleted", deleted),
+            ("not deleted but read by nothing, delete by hand", stuck),
+            ("repeat the removal for the files still in force", in_force),
+        ]
+        .into_iter()
+        .filter(|(_, files)| !files.is_empty())
+        .map(|(what, files)| format!("{what}: {}", files.join(", ")))
+        .collect();
+        Err(said.join("; "))
     }
 }
 
 impl Drop for SetAside {
     fn drop(&mut self) {
         for (file, aside) in &self.moved {
-            let _ = std::fs::rename(aside, file);
+            give_back(file, aside);
         }
     }
 }
@@ -169,7 +210,7 @@ pub fn set_aside(dir: &Path, project: &str) -> Result<SetAside, String> {
     out._lock = Some(lock(dir)?);
     out.held = project_values(dir, project)?;
     for name in &out.held.files {
-        let aside = PathBuf::from(format!("{name}.forgotten"));
+        let aside = aside_name(name);
         std::fs::rename(name, &aside).map_err(|e| format!("{name}: {e}"))?;
         out.moved.push((PathBuf::from(name), aside));
     }
@@ -290,8 +331,22 @@ pub fn unset_values(
     })
 }
 
+/// The files of `dir` that a removal set aside and did not finish.
+fn leftovers(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().display().to_string())
+        .filter(|path| name_before(path).is_some())
+        .collect();
+    out.sort();
+    out
+}
+
 /// What `doctor` reports about the folder: files that cannot be read, projects declared twice,
-/// folders that are gone and, for `current` (project, profile names), entries without a profile.
+/// folders that are gone, files left by an unfinished removal and, for `current` (project,
+/// profile names), entries without a profile.
 pub fn findings(dir: &Path, current: Option<(&str, &[String])>) -> Vec<String> {
     let all = match files(dir) {
         Ok(all) => all,
@@ -328,6 +383,12 @@ pub fn findings(dir: &Path, current: Option<(&str, &[String])>) -> Vec<String> {
             }
         }
         seen.push((layer.project, file));
+    }
+    for aside in leftovers(dir) {
+        let back = name_before(&aside).unwrap_or_default();
+        out.push(format!(
+            "{aside}: hub values set aside by a removal that did not finish, nothing reads them; to restore them, rename it to {back} (if that file exists, copy the values into it), else delete it"
+        ));
     }
     out
 }

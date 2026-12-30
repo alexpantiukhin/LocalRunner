@@ -48,8 +48,8 @@ pub fn question(project: &str, held: &ProjectValues) -> String {
 
 /// Makes the hub forget `project` and deletes the files with its hub values. The files are set
 /// aside before the hub is asked, so a file that cannot be removed or read, or a hub that cannot
-/// do it, leaves everything as it was and the command can be repeated; so can it when the files
-/// cannot be deleted after the hub did it, which is an error too.
+/// do it, leaves everything as it was and the command can be repeated. A file that cannot be
+/// deleted after the hub did it is an error that says which files are deleted and which are not.
 pub async fn forget(
     layout: &Layout,
     client: &IpcClient,
@@ -67,7 +67,7 @@ pub async fn forget(
         other => return Err(format!("unexpected answer from the hub: {other:?}")),
     }
     aside.delete().map_err(|e| {
-        format!("the hub dropped {project} from its list, but its hub values could not be deleted and stay in force; repeat the removal: {e}")
+        format!("the hub dropped {project} from its list, but not every file with its hub values could be deleted; {e}")
     })
 }
 
