@@ -309,7 +309,9 @@ async fn the_helper_updates_what_was_shown_and_a_copy_registered_later_is_only_n
     assert!(said.contains("copies updated by the helper"), "{said}");
     assert!(
         said.contains(&format!("{dev_bin} (OS user dev): 0.1.0, not updated"))
-            || said.contains(&format!("{dev_bin} (OS user dev): version unknown, not updated")),
+            || said.contains(&format!(
+                "{dev_bin} (OS user dev): version unknown, not updated"
+            )),
         "{said}"
     );
     assert!(

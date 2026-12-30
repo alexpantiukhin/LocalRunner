@@ -257,12 +257,7 @@ async fn a_session_that_cannot_start_the_helper_asks_at_each_step() {
     assert_eq!(o.result, Ok(0), "{:?} {:?}", o.said, o.said_err);
     assert_eq!(
         steps_of(&o)[2..],
-        [
-            "drain r1",
-            "replace",
-            "update service",
-            "start services r1"
-        ]
+        ["drain r1", "replace", "update service", "start services r1"]
     );
 }
 
@@ -380,7 +375,6 @@ async fn the_helper_runs_each_step_once_when_it_is_told_to_and_then_ends() {
             t.look_again().await;
             t.signals.go(Phase::Copies).unwrap();
             t.signals.go(Phase::Broker).unwrap();
-            t.look_again().await;
         })
         .await;
     assert_eq!(code, 0);
@@ -473,13 +467,7 @@ async fn a_prompt_nobody_answers_ends_the_question_and_a_late_answer_changes_not
     let clock = ManualClock::new(Timestamp(1));
     let steps = all_steps();
     let events = elevator.events.clone();
-    let started = start(
-        elevator,
-        Arc::new(clock.clone()),
-        dir.path(),
-        &exe,
-        &steps,
-    );
+    let started = start(elevator, Arc::new(clock.clone()), dir.path(), &exe, &steps);
     let (started, ()) = tokio::join!(started, async {
         clock.wait_for_sleepers(1).await;
         clock.advance(Duration::from_secs(300));

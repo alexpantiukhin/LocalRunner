@@ -1015,9 +1015,10 @@ impl Roles for IpcRoles<'_> {
 
     async fn runner_service_doubt(&self, name: &str) -> Option<String> {
         let name = name.to_string();
-        ask_manager(Some("the service manager did not answer".into()), move || {
-            crate::os_service::runner_service::registered(Os::current(), &name).err()
-        })
+        ask_manager(
+            Some("the service manager did not answer".into()),
+            move || crate::os_service::runner_service::registered(Os::current(), &name).err(),
+        )
         .await
     }
 

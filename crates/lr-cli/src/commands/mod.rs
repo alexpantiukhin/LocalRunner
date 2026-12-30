@@ -1379,9 +1379,7 @@ pub async fn run(cli: Cli) -> i32 {
             allow_elevated,
             dry_run,
         } => setup::install(&layout, dir, role, allow_elevated, dry_run),
-        Command::UpgradeHelper(args) => {
-            rights_helper::run(&args, crate::host::is_elevated()).await
-        }
+        Command::UpgradeHelper(args) => rights_helper::run(&args, crate::host::is_elevated()).await,
         Command::Upgrade(a) => {
             let (dry_run, relay, yes) = (a.dry_run, upgrade_cmd::is_relay(&a), a.yes);
             let bin_dir = a.dir.clone();

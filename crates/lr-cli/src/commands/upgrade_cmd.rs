@@ -974,7 +974,9 @@ impl Job<'_> {
         let update_agreed = update_due && rights;
         if !rights {
             let why = match &refused {
-                Some(why) => format!("the administrator rights its start needs are not given: {why}"),
+                Some(why) => {
+                    format!("the administrator rights its start needs are not given: {why}")
+                }
                 None => "nobody agreed to the administrator rights its start needs".into(),
             };
             for name in &services {

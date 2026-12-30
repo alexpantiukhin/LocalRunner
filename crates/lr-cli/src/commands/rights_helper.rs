@@ -7,7 +7,9 @@
 //! no longer runs, and when the new binary is not the one it was started for. It answers over its
 //! standard output.
 
-use super::down_cmd::{finish_within, COPIES_STOPPED_WITHIN, SERVICES_WITHIN, SERVICE_UPDATE_WITHIN};
+use super::down_cmd::{
+    finish_within, COPIES_STOPPED_WITHIN, SERVICES_WITHIN, SERVICE_UPDATE_WITHIN,
+};
 use super::upgrade_copies::{Binaries, Finished, ForUser, Found};
 use super::upgrade_hooks::Registrations;
 use crate::config_edit::{ElevatedOutput, Elevator, NotElevated};
@@ -131,7 +133,8 @@ impl HelperArgs {
 
     /// The steps, refused when they name a runner by something that is no runner name.
     pub fn steps(&self) -> Result<Steps, String> {
-        let steps: Steps = serde_json::from_str(&self.steps).map_err(|e| format!("--steps: {e}"))?;
+        let steps: Steps =
+            serde_json::from_str(&self.steps).map_err(|e| format!("--steps: {e}"))?;
         for name in &steps.runners {
             crate::runner_config::check_runner_name(name)?;
         }
@@ -426,7 +429,8 @@ impl Work for OsWork {
         let say = |line: &str| {
             let _ = writeln!(std::io::stdout(), "{line}");
         };
-        match super::service_cmd::restart_runner_services_on(&OsSystem, Os::current(), names, &say) {
+        match super::service_cmd::restart_runner_services_on(&OsSystem, Os::current(), names, &say)
+        {
             0 => Ok(()),
             _ => Err("not every service was started".into()),
         }
@@ -450,7 +454,9 @@ impl Work for OsWork {
 /// `upgrade-helper`: the helper on this machine. A process without administrator rights is refused.
 pub async fn run(args: &HelperArgs, elevated: bool) -> Result<i32, String> {
     if !elevated {
-        return Err("upgrade-helper is started by `localrunner upgrade` with administrator rights".into());
+        return Err(
+            "upgrade-helper is started by `localrunner upgrade` with administrator rights".into(),
+        );
     }
     let steps = args.steps()?;
     if !args.signals.is_absolute() {
