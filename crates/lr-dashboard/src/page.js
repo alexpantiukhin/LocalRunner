@@ -402,7 +402,7 @@
     renderFits(c);
   }
   function runsOf(c) {
-    if (!c.runs) c.runs = { offset: 0, limit: Number($("pr-size").value) || 20, sort: { col: "", dir: 1 }, data: null, shown: "", failed: "", n: 0, at: -1 };
+    if (!c.runs) c.runs = { offset: 0, limit: Number($("pr-size").value) || 20, sort: { col: "", dir: 1 }, data: null, shown: "", failed: "", n: 0, handledN: 0, at: -1 };
     return c.runs;
   }
   function runsQuery(c) {
@@ -416,7 +416,8 @@
     fetch("/api/profiles/runs?" + query, { credentials: "same-origin" }).then(function (a) {
       return a.ok ? a.json() : a.text().then(function (t) { throw new Error(a.status + " " + t); });
     }).then(function (d) {
-      if (n !== r.n) return;
+      if (n <= r.handledN || query !== runsQuery(c)) return;
+      r.handledN = n;
       r.data = d;
       r.shown = query;
       r.failed = "";
@@ -424,7 +425,8 @@
       if (hp && !hp.partial && r.offset > 0 && r.offset >= hp.total) { pageRuns(c, lastPage(hp.total, r.limit), r.limit); return; }
       draw();
     }).catch(function (e) {
-      if (n !== r.n) return;
+      if (n < r.handledN || query !== runsQuery(c)) return;
+      r.handledN = n;
       r.failed = e && e.message ? e.message : String(e);
       r.at = -1;
       draw();
