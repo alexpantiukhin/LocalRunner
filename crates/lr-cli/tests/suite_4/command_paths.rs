@@ -248,7 +248,7 @@ default = "main"
 
 [profile.unit.variant.win]
 when = { zone = ["lan"], os = ["windows"], tags = ["cargo"] }
-steps = [{ name = "run", command = "test.cmd", timeout_s = 60 }]
+steps = [{ name = "ref", command = "fetch.cmd", timeout_s = 5 }, { name = "test", command = "test.cmd", timeout_s = 55 }]
 
 [profile.docs]
 zones = ["local"]
@@ -346,10 +346,10 @@ async fn profile_show_lists_the_commands_of_every_block() {
     );
     assert_eq!(
         line("variant win "),
-        "variant win lan windows tags cargo run"
+        "variant win lan windows tags cargo ref, test"
     );
     assert!(text.contains("\n  test: cargo test {ref}\n"), "{text}");
-    assert!(text.contains("\nvariant win:\n  run: test.cmd"), "{text}");
+    assert!(text.contains("\nvariant win:\n  ref: fetch.cmd\n  test: test.cmd"), "{text}");
 
     for args in [
         vec!["profile", "show", "unit", "--json"],
@@ -365,7 +365,7 @@ async fn profile_show_lists_the_commands_of_every_block() {
         assert_eq!(commands[1]["variant"], "variant win");
         assert_eq!(commands[1]["zones"], serde_json::json!(["lan"]));
         assert_eq!(commands[1]["os"], serde_json::json!(["windows"]));
-        assert_eq!(commands[1]["steps"][0]["command"], "test.cmd");
+        assert_eq!(commands[1]["steps"][1]["command"], "test.cmd");
     }
 }
 

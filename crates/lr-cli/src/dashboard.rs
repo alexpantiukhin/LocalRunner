@@ -512,7 +512,7 @@ impl DataSource for HubSource {
         told.unanswered.extend(away.map(|b| b.name.clone()));
         told.note = (!needs.left_to_run.is_empty()).then(|| {
             format!(
-                "The run brings {}: the runners are judged without it.",
+                "Every run gives its own values of {}: the runners are judged without them.",
                 needs.left_to_run.join(", ")
             )
         });
