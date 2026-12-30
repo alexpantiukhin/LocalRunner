@@ -1,7 +1,7 @@
 use lr_cli::commands::profile_cmd::profiles_file;
 use lr_cli::commands::{args::ProfileAction, Cli, Command};
 use lr_cli::layer_store::{
-    files, findings, layer_of, orphans, project_values, remove_project, set_values, unset_values,
+    files, findings, layer_of, orphans, project_values, set_aside, set_values, unset_values,
 };
 use lr_cli::needs_rows::needs_rows;
 use lr_cli::profiles_view::{rows, text, Cell, Fits};
@@ -282,7 +282,7 @@ timeout_s = 60
 fn removing_a_project_deletes_every_file_of_it_and_no_other() {
     let dir = Dir::new();
     assert_eq!(
-        remove_project(&dir.0, "o/r").unwrap(),
+        set_aside(&dir.0, "o/r").unwrap().delete(),
         Default::default(),
         "no folder yet"
     );
@@ -292,7 +292,7 @@ fn removing_a_project_deletes_every_file_of_it_and_no_other() {
     );
     dir.put("b.toml", "project = \"o/r\"\n");
     dir.put("c.toml", "project = \"o/other\"\n");
-    let held = remove_project(&dir.0, "o/r").unwrap();
+    let held = set_aside(&dir.0, "o/r").unwrap().delete();
     assert_eq!(held.values, ["build (mem_mb 4096, cpu 2)"]);
     assert_eq!(held.files.len(), 2, "{held:?}");
     let left = files(&dir.0).unwrap();
@@ -305,7 +305,7 @@ fn a_file_that_cannot_be_read_stops_the_removal() {
     let dir = Dir::new();
     dir.put("a.toml", "project = \"o/r\"\n");
     dir.put("b.toml", "nonsense");
-    let e = remove_project(&dir.0, "o/r").unwrap_err();
+    let e = set_aside(&dir.0, "o/r").err().expect("refused");
     assert!(e.contains("b.toml"), "{e}");
     assert!(project_values(&dir.0, "o/r").is_err());
     assert_eq!(files(&dir.0).unwrap().len(), 2);

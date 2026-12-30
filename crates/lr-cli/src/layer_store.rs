@@ -120,17 +120,51 @@ pub fn project_values(dir: &Path, project: &str) -> Result<ProjectValues, String
     Ok(out)
 }
 
-/// Deletes every file of `project`, under the lock of the folder; returns what they held.
-pub fn remove_project(dir: &Path, project: &str) -> Result<ProjectValues, String> {
+/// The files of a project renamed so that nothing reads them, under the lock of the folder. They
+/// return to their names when it is dropped before [`SetAside::delete`].
+pub struct SetAside {
+    held: ProjectValues,
+    moved: Vec<(PathBuf, PathBuf)>,
+    _lock: Option<File>,
+}
+
+impl SetAside {
+    /// Deletes the files and returns what they held. A file that cannot be deleted keeps its new
+    /// name, under which it sets nothing.
+    pub fn delete(mut self) -> ProjectValues {
+        for (_, aside) in std::mem::take(&mut self.moved) {
+            let _ = std::fs::remove_file(aside);
+        }
+        std::mem::take(&mut self.held)
+    }
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        for (file, aside) in &self.moved {
+            let _ = std::fs::rename(aside, file);
+        }
+    }
+}
+
+/// Sets every file of `project` aside; when one cannot be, all of them stay.
+pub fn set_aside(dir: &Path, project: &str) -> Result<SetAside, String> {
+    let mut out = SetAside {
+        held: ProjectValues::default(),
+        moved: Vec::new(),
+        _lock: None,
+    };
     if !dir.is_dir() {
-        return Ok(ProjectValues::default());
+        return Ok(out);
     }
-    let _lock = lock(dir)?;
-    let held = project_values(dir, project)?;
-    for file in &held.files {
-        std::fs::remove_file(file).map_err(|e| format!("{file}: {e}"))?;
+    out._lock = Some(lock(dir)?);
+    out.held = project_values(dir, project)?;
+    for name in &out.held.files {
+        let aside = PathBuf::from(format!("{name}.forgotten"));
+        std::fs::rename(name, &aside).map_err(|e| format!("{name}: {e}"))?;
+        out.moved.push((PathBuf::from(name), aside));
     }
-    Ok(held)
+    Ok(out)
 }
 
 fn pairs(values: &ResourceLayer) -> [(&'static str, Option<u64>); 4] {

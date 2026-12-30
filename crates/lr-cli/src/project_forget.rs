@@ -46,15 +46,18 @@ pub fn question(project: &str, held: &ProjectValues) -> String {
     )
 }
 
-/// Makes the hub forget `project`, then deletes the files with its hub values. A hub that cannot
-/// do it, or a values file that cannot be read, leaves everything as it was.
+/// Makes the hub forget `project` and deletes the files with its hub values. The files are set
+/// aside before the hub is asked, so a file that cannot be removed or read, or a hub that cannot
+/// do it, leaves everything as it was and the command can be repeated.
 pub async fn forget(
     layout: &Layout,
     client: &IpcClient,
     project: &str,
 ) -> Result<ProjectValues, String> {
     let dir = layer_store::profiles_dir(layout)?;
-    layer_store::project_values(&dir, project)?;
+    let aside = layer_store::set_aside(&dir, project).map_err(|e| {
+        format!("the hub values of {project} cannot be removed, nothing was changed: {e}")
+    })?;
     let req = CliRequest::ForgetProject {
         project: project.to_string(),
     };
@@ -62,11 +65,7 @@ pub async fn forget(
         CliReply::Forgotten => {}
         other => return Err(format!("unexpected answer from the hub: {other:?}")),
     }
-    layer_store::remove_project(&dir, project).map_err(|e| {
-        format!(
-            "the hub forgot {project}, but its hub values are still there, so it stays listed: {e}"
-        )
-    })
+    Ok(aside.delete())
 }
 
 /// `profile forget`: asks, naming the project, its hub values and their file, then forgets it.
