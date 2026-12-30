@@ -765,8 +765,7 @@ impl Job<'_> {
         let service = roles.broker_is_service();
         let dashboard_was_running = self.running.hub && roles.dashboard_running().await;
         let mut services = BTreeMap::new();
-        let mut names: BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         for name in names {
             if let Some(runs) = roles.runner_service(&name).await {
@@ -1140,9 +1139,7 @@ impl Job<'_> {
                     name.clone(),
                     format!("it cannot be asked whether it runs a job: {why}{jobs}"),
                 );
-            } else if self.no_elevate
-                && *runs != Some(false)
-                && self.running.runners.contains(name)
+            } else if self.no_elevate && *runs != Some(false) && self.running.runners.contains(name)
             {
                 let why = "its start needs administrator rights (--no-elevate)";
                 kept.insert(name.clone(), why.to_string());
@@ -1182,8 +1179,7 @@ impl Job<'_> {
     }
 
     fn runner_services_below_limit(&self, roles: &dyn Roles) -> Vec<String> {
-        let mut names: BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let mut names: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         names.extend(self.running.runners.iter().cloned());
         names
             .into_iter()
@@ -1251,8 +1247,7 @@ impl Job<'_> {
             }
             false => BrokerSettings::None,
         };
-        let mut runners: BTreeSet<String> =
-            self.layout.runner_names().into_iter().collect();
+        let mut runners: BTreeSet<String> = self.layout.runner_names().into_iter().collect();
         runners.extend(self.running.runners.iter().cloned());
         let checked = CheckedRoles {
             hub: self.running.hub || recorded.contains(&NodeRole::Hub),

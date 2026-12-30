@@ -52,9 +52,8 @@ pub async fn connect(
         IpcChannel::RunnerControl,
     )
     .await;
-    let nobody_there = |e: &str| {
-        !protocol_refusal(e) && !access_denied(e) && !e.contains("untrusted_server")
-    };
+    let nobody_there =
+        |e: &str| !protocol_refusal(e) && !access_denied(e) && !e.contains("untrusted_server");
     match own {
         Err(e) if nobody_there(&e) => match service.await {
             Some(account) if account != principal => {
