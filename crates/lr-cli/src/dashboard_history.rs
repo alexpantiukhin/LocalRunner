@@ -110,7 +110,7 @@ pub(crate) enum Asked {
     /// All of them.
     Runs,
     /// Those a search selects at a time.
-    Search(HistorySearch, Timestamp),
+    Search(Box<HistorySearch>, Timestamp),
     /// The records of these orders.
     Orders(Vec<JobId>),
 }
@@ -602,7 +602,7 @@ pub(crate) async fn history_slice(
     };
     let runs = match plain {
         true => Asked::Runs,
-        false => Asked::Search(search.clone(), now),
+        false => Asked::Search(Box::new(search.clone()), now),
     };
     let mut read: Vec<Held> = brokers
         .iter()
