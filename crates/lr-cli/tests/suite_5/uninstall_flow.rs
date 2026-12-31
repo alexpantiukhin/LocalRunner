@@ -212,7 +212,7 @@ async fn the_refusal_names_the_slots_that_are_already_released() {
         "{refused}"
     );
     assert!(
-        refused.contains("already released: first, second"),
+        refused.contains("slots already released: first, second"),
         "{refused}"
     );
 }

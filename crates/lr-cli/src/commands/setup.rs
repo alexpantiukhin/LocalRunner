@@ -517,13 +517,24 @@ pub fn service_stays_hint() -> &'static str {
 /// Releases the held slot of each of the runners `names`, in order; the first release the broker
 /// does not confirm ends it with the refusal of `uninstall`.
 pub async fn release_held_slots(layout: &Layout, names: &[&str]) -> Result<(), String> {
-    for name in names {
+    let mut released = Vec::new();
+    for &name in names {
         match super::slot_cmd::release_held(layout, name).await {
-            Ok(true) => println!("unmanaged runner {name}: its held slot is released"),
+            Ok(true) => {
+                println!("unmanaged runner {name}: its held slot is released");
+                released.push(name);
+            }
             Ok(false) => {}
             Err(why) => {
+                let gone = match released.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        "; slots already released: {}, so their jobs are no longer counted",
+                        released.join(", ")
+                    ),
+                };
                 return Err(format!(
-                    "nothing was removed: the slot of unmanaged runner {name} could not be released ({why}), and without its job hooks nothing would release it; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed"
+                    "nothing was removed: the slot of unmanaged runner {name} could not be released ({why}), and without its job hooks nothing would release it{gone}; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed"
                 ));
             }
         }
