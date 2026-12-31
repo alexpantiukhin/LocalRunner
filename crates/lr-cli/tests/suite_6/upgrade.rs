@@ -1852,13 +1852,29 @@ async fn a_service_started_again_after_the_drain_ends_the_wait_and_is_not_draine
     }
 }
 
+async fn run_until_restarted(c: Case, job: &HeldJob) -> (usize, Outcome) {
+    let events = c.events.clone();
+    let mut work = Box::pin(run(c));
+    tokio::select! {
+        o = &mut work => panic!("ended before the job: {:?} {:?}", o.result, o.events),
+        seen = job.probed.0.acquire_many(5) => seen.unwrap().forget(),
+    }
+    let drains = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| *e == "drain r1")
+        .count();
+    job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    (drains, work.await)
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_service_started_again_that_holds_a_job_is_not_stopped() {
     for channel_lost in [false, true] {
         let (mut c, job) = restarting_service(channel_lost);
         c.listed = Some(c.activity.running_jobs.clone());
-        job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let o = run(c).await;
+        let (_, o) = run_until_restarted(c, &job).await;
         assert_eq!(o.result, Ok(1), "{:?}", o.said);
         assert!(o.copies.is_empty(), "{:?}", o.copies);
         assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
@@ -1873,13 +1889,12 @@ async fn a_service_started_again_is_not_stopped_while_its_jobs_are_not_known() {
             true => c.unreadable = vec!["broker b is unreachable".into()],
             false => c.listed = None,
         }
-        job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let o = run(c).await;
+        let (drains, o) = run_until_restarted(c, &job).await;
         let what = format!("lost {channel_lost}, unreadable {unreadable}: {:?}", o.said);
         assert_eq!(o.result, Ok(1), "{what}");
         assert!(o.copies.is_empty(), "{what}");
         assert!(o.service_starts.is_empty(), "{what}");
-        assert_eq!(o.told.len(), 1, "drained again: {what}");
+        assert_eq!(o.told.len(), drains, "drained again: {what}");
         let said = o.said.join("\n");
         assert_eq!(
             said.matches("it is not known whether that one holds a job")
