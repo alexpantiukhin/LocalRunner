@@ -3,7 +3,7 @@
 use super::args::ProfileAction;
 use super::profile_summary::{
     command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
-    platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
+    on_any_platform, platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
     zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
 use super::slow::{self, Step};
@@ -335,10 +335,19 @@ fn awaiting_broker(broker: &str) -> Step {
     slow::step(awaiting_text(broker))
 }
 
+fn judged_platforms(p: &Profile, named: Option<&str>) -> Vec<Option<String>> {
+    let listed = lr_core::listed_platforms(p);
+    match named {
+        None if listed.len() > 1 => listed.into_iter().map(Some).collect(),
+        _ => vec![named.map(str::to_string)],
+    }
+}
+
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
-/// not checked, and nothing is asked for it. No order is created; an error means the hub did not
+/// not checked, and nothing is asked for it. A profile that lists several platforms and gets no
+/// `--platform` is judged for each: a runner that takes it on one of them fits. No order is created; an error means the hub did not
 /// list its brokers.
 pub async fn hub_fits(
     client: &IpcClient,
@@ -365,13 +374,6 @@ pub async fn hub_fits_awaiting(
             continue;
         }
         let args = args_of(p, profiles, &shape.declared, &shape.args);
-        let derived = lr_hub::checked_needs(
-            p.clone(),
-            shape.platform.as_deref(),
-            shape.zones.as_ref(),
-            &args,
-            shape.run,
-        );
         let mut found = ProfileFits {
             profile: p.name.clone(),
             error: None,
@@ -380,43 +382,83 @@ pub async fn hub_fits_awaiting(
             problems: Vec::new(),
             zones: zone_names(p),
         };
-        let requirements = match derived {
-            Ok(r) => r,
-            Err(NotDerived::Refused(e)) => {
-                found.error = Some(e);
-                out.push(found);
-                continue;
+        let mut needs = Vec::new();
+        let mut left = Vec::new();
+        for platform in judged_platforms(p, shape.platform.as_deref()) {
+            let derived = lr_hub::checked_needs(
+                p.clone(),
+                platform.as_deref(),
+                shape.zones.as_ref(),
+                &args,
+                shape.run,
+            );
+            match derived {
+                Ok(requirements) => needs.push((platform, requirements)),
+                Err(NotDerived::Refused(e)) => {
+                    found.error = Some(e);
+                    break;
+                }
+                Err(NotDerived::LeftToRun(flags)) => {
+                    for flag in flags {
+                        if !left.contains(&flag) {
+                            left.push(flag);
+                        }
+                    }
+                }
             }
-            Err(NotDerived::LeftToRun(flags)) => {
-                found.error = Some(format!(
-                    "the run brings {}; pass them to profile check as to submit",
-                    flags.join("/")
-                ));
-                found.left_to_run = flags.into_iter().map(str::to_string).collect();
-                out.push(found);
-                continue;
-            }
-        };
+        }
+        if found.error.is_none() && !left.is_empty() {
+            found.error = Some(format!(
+                "the run brings {}; pass them to profile check as to submit",
+                left.join("/")
+            ));
+            found.left_to_run = left.into_iter().map(str::to_string).collect();
+        }
+        if found.error.is_some() {
+            out.push(found);
+            continue;
+        }
         found.problems = unreachable.clone();
         let mut brokers = Vec::new();
         for broker in &names {
-            let request = ReadRequest::Fits {
-                needs: JobNeeds {
-                    requirements: requirements.clone(),
-                    args: args.iter().cloned().collect(),
-                    bound_args: Vec::new(),
-                    zones_default: false,
-                },
-            };
-            let _step = awaiting(broker);
-            match super::view::read(client, broker, request).await {
-                Ok(ReadReply::Fits { fits }) => brokers.push(BrokerFits {
-                    broker: broker.clone(),
-                    fits,
-                }),
-                Ok(other) => found.problems.push(super::view::problem(broker, &other)),
-                Err(e) => found.problems.push(e),
+            let (mut told, mut untold) = (Vec::new(), Vec::new());
+            for (platform, requirements) in &needs {
+                let request = ReadRequest::Fits {
+                    needs: JobNeeds {
+                        requirements: requirements.clone(),
+                        args: args.iter().cloned().collect(),
+                        bound_args: Vec::new(),
+                        zones_default: false,
+                    },
+                };
+                let _step = awaiting(broker);
+                let problem = match super::view::read(client, broker, request).await {
+                    Ok(ReadReply::Fits { fits }) => {
+                        told.push((platform.clone(), fits));
+                        continue;
+                    }
+                    Ok(other) => super::view::problem(broker, &other),
+                    Err(e) => e,
+                };
+                untold.push((
+                    platform.clone(),
+                    vec!["the broker did not answer".to_string()],
+                ));
+                if !found.problems.contains(&problem) {
+                    found.problems.push(problem);
+                }
             }
+            if told.is_empty() {
+                continue;
+            }
+            let fits = match needs.len() {
+                1 => told.into_iter().flat_map(|(_, fits)| fits).collect(),
+                _ => on_any_platform(told, &untold),
+            };
+            brokers.push(BrokerFits {
+                broker: broker.clone(),
+                fits,
+            });
         }
         found.brokers = Some(brokers);
         out.push(found);

@@ -7,6 +7,7 @@
 use crate::commands::history_cmd::moves_of;
 use crate::commands::jobs::hub;
 use crate::commands::log_cmd::cli_redactor;
+use crate::commands::profile_summary::on_any_platform;
 use crate::commands::view::{known_brokers, read, read_all};
 use crate::dashboard_history::{history_slice, retain_history};
 pub use crate::dashboard_model::{
@@ -303,47 +304,6 @@ fn verdicts(fits: Option<Vec<FitRow>>, silent: Vec<SilentBroker>) -> Verdicts<Fi
         unanswered: names(unanswered),
         note: None,
     }
-}
-
-/// A platform and why a runner does not take the profile on it.
-type OnPlatform = (Option<String>, Vec<String>);
-
-/// The verdicts of one broker on a profile for each of its platforms as one list: a runner that
-/// takes the profile on some platform fits, the others say why on each. `silent` are the
-/// platforms the broker gave no verdicts for, with what is known of them.
-fn on_any_platform(
-    verdicts: Vec<(Option<String>, Vec<RunnerFit>)>,
-    silent: &[OnPlatform],
-) -> Vec<RunnerFit> {
-    let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
-    for (platform, fits) in verdicts {
-        for fit in fits {
-            let reasons = (platform.clone(), fit.reasons.clone());
-            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
-                Some((known, all)) => {
-                    known.fits |= fit.fits;
-                    all.push(reasons);
-                }
-                None => out.push((fit, vec![reasons])),
-            }
-        }
-    }
-    let merged = |(fit, mut all): (RunnerFit, Vec<OnPlatform>)| {
-        all.extend_from_slice(silent);
-        let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
-        let mut reasons = Vec::new();
-        if !fit.fits {
-            let first = all.first().into_iter().flat_map(|(_, reasons)| reasons);
-            reasons.extend(first.filter(|r| everywhere(r)).cloned());
-            for (platform, own) in &all {
-                let on = platform.as_deref().unwrap_or("any platform");
-                let only = own.iter().filter(|r| !everywhere(r));
-                reasons.extend(only.map(|r| format!("on {on}: {r}")));
-            }
-        }
-        RunnerFit { reasons, ..fit }
-    };
-    out.into_iter().map(merged).collect()
 }
 
 fn clean_absolute(path: &std::path::Path) -> bool {

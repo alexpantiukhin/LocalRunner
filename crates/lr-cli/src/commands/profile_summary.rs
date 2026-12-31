@@ -659,6 +659,43 @@ fn without_slot_marks<S: serde::Serializer>(
     }))
 }
 
+pub(crate) type OnPlatform = (Option<String>, Vec<String>);
+
+pub(crate) fn on_any_platform(
+    verdicts: Vec<(Option<String>, Vec<RunnerFit>)>,
+    silent: &[OnPlatform],
+) -> Vec<RunnerFit> {
+    let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
+    for (platform, fits) in verdicts {
+        for fit in fits {
+            let reasons = (platform.clone(), fit.reasons.clone());
+            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
+                Some((known, all)) => {
+                    known.fits |= fit.fits;
+                    all.push(reasons);
+                }
+                None => out.push((fit, vec![reasons])),
+            }
+        }
+    }
+    let merged = |(fit, mut all): (RunnerFit, Vec<OnPlatform>)| {
+        all.extend_from_slice(silent);
+        let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
+        let mut reasons = Vec::new();
+        if !fit.fits {
+            let first = all.first().into_iter().flat_map(|(_, reasons)| reasons);
+            reasons.extend(first.filter(|r| everywhere(r)).cloned());
+            for (platform, own) in &all {
+                let on = platform.as_deref().unwrap_or("any platform");
+                let only = own.iter().filter(|r| !everywhere(r));
+                reasons.extend(only.map(|r| format!("on {on}: {r}")));
+            }
+        }
+        RunnerFit { reasons, ..fit }
+    };
+    out.into_iter().map(merged).collect()
+}
+
 /// What the runners of the hub say about one profile.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileFits {
