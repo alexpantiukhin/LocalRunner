@@ -331,6 +331,13 @@ pub fn is_live() -> bool {
     PROCESS.0.terminal
 }
 
+fn unread<T>(written: std::io::Result<T>, taken: T) -> std::io::Result<T> {
+    match written {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(taken),
+        other => other,
+    }
+}
+
 /// A standard stream of this process that takes the line of a step away before it writes.
 pub struct Aside<W: Write>(W);
 
@@ -346,10 +353,10 @@ pub fn stderr() -> Aside<std::io::Stderr> {
 
 impl<W: Write> Write for Aside<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        between(buf, || self.0.write(buf))
+        unread(between(buf, || self.0.write(buf)), buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        unread(self.0.flush(), ())
     }
 }
