@@ -407,3 +407,13 @@ fn a_refusal_leaves_out_unmanaged_runners_when_ordinary_ones_are_listed() {
     assert!(text.contains("r1: "), "{text}");
     assert!(!text.contains("ci: "), "{text}");
 }
+
+#[test]
+fn a_refusal_names_no_unmanaged_runner_also_when_there_are_no_others() {
+    let mut e = entry("x", "agent", 0);
+    e.order.requirements.mem_mb = u64::MAX;
+    let err = check_runners(&e, &[slots_only_runner("ci")], &site()).unwrap_err();
+    let text = err.to_string();
+    assert!(!text.contains("ci"), "{text}");
+    assert!(text.contains("unmanaged"), "{text}");
+}
