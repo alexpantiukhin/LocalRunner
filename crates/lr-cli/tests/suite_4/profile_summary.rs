@@ -328,7 +328,7 @@ command = \"sh run.sh\"
 ";
     let l = lines(text);
     assert!(
-        l.contains(&"  variant linux-remote (zone lan, remote; os linux): sh run.sh".to_string()),
+        l.contains(&"  variant linux-remote (zone lan, remote; platforms linux): sh run.sh".to_string()),
         "{l:?}"
     );
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
@@ -351,7 +351,7 @@ when = { platforms = [\"windows\"] }
 command = \"py x.py\"
 ";
     let l = lines(text);
-    let line = "  variant mac (os macos), programs instead of the profile's: python3@3.12";
+    let line = "  variant mac (platforms macos), programs instead of the profile's: python3@3.12";
     assert!(l.contains(&line.to_string()), "{l:?}");
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
     assert_eq!(
