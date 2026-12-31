@@ -83,8 +83,13 @@ pub fn parse_settled(os: Os, output: &str) -> Option<bool> {
 
 /// Whether `systemctl show -p Restart` output says `Restart=always`.
 pub fn parse_restart_always(output: &str) -> bool {
-    let _ = output;
-    false
+    output.lines().any(|l| l.trim() == "Restart=always")
+}
+
+/// Whether the system unit `unit` has `Restart=always`; `false` when the manager does not say.
+pub fn restarts_always(unit: &str) -> bool {
+    output_of("systemctl", &["show", "-p", "Restart", unit])
+        .is_some_and(|out| parse_restart_always(&out))
 }
 
 fn output_of(program: &str, args: &[&str]) -> Option<String> {

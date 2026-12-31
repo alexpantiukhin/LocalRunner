@@ -607,11 +607,19 @@ pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
     Some(check(label, detail.0, detail.1))
 }
 
-/// The `restart` check of runner `name` whose systemd unit `unit` has `Restart=always`
-/// (`always`): `warn`, `None` otherwise.
+/// The `restart` check of runner `name`: `warn` when its systemd unit `unit` has
+/// `Restart=always` (`always`), `None` otherwise.
 pub fn restart_always_check(name: &str, unit: &str, always: bool) -> Option<Check> {
-    let _ = (name, unit, always);
-    None
+    always.then(|| {
+        check(
+            format!("runner {name} restart"),
+            Status::Warn,
+            format!(
+                "{unit} has Restart=always, so systemd starts the runner again after `down` \
+                 drained it and it takes new jobs: set Restart=on-failure in the unit"
+            ),
+        )
+    })
 }
 
 /// The `limit` check of runner `name` installed as a Linux system service whose unit reads
@@ -696,6 +704,14 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
             linger: if login { linger(layout, os) } else { None },
         };
         out.extend(autostart_check(&name, &found));
+        if os == Os::Linux && (found.service.is_some() || found.unit.is_some()) {
+            let unit = match &found.unit {
+                Some(unit) => unit.name.clone(),
+                None => format!("{}.service", runner_service::service_name(os, &name)),
+            };
+            let always = crate::os_service::state::restarts_always(&unit);
+            out.extend(restart_always_check(&name, &unit, always));
+        }
         if os == Os::Linux && found.service.is_some() {
             let unit = runner_service::definition_path(os, &name)
                 .and_then(|p| std::fs::read_to_string(p).ok());

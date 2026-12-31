@@ -1072,6 +1072,24 @@ pub fn draining_line(os: Os, name: &str) -> String {
     )
 }
 
+/// What `down` says of runner `name` whose systemd unit has `Restart=always`.
+pub fn restart_always_line(os: Os, name: &str) -> String {
+    let service = service_name(os, name);
+    format!(
+        "runner {name}: its unit {service} has Restart=always, so systemd starts it again after it left and it takes new jobs: set Restart=on-failure in the unit, or stop it as administrator once its job has ended: {}",
+        super::state::named_stop_command(os, &service)
+    )
+}
+
+/// What `down --wait` says of runner `name` whose service runs a new process.
+pub fn started_again_line(os: Os, name: &str) -> String {
+    let service = service_name(os, name);
+    format!(
+        "runner {name}: its OS service {service} started it again after the drain: it runs and takes new jobs; stop it as administrator: {}",
+        super::state::named_stop_command(os, &service)
+    )
+}
+
 /// The runner's key file, which the Windows service account must own.
 pub fn key_path(i: &RunnerServiceInputs) -> PathBuf {
     i.state_dir
