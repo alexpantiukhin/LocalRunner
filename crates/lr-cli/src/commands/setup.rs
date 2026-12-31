@@ -533,6 +533,11 @@ pub async fn uninstall_with(
     };
     let mut code = 0;
     if !dry_run {
+        for hook in &hooks {
+            if super::slot_cmd::release_held(layout, &hook.name).await {
+                println!("unmanaged runner {}: its held slot is released", hook.name);
+            }
+        }
         let stopped = stop.await;
         if let Err(why) = uninstall_may_go_on(stopped) {
             eprintln!("{why}");

@@ -605,6 +605,34 @@ async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str, job: Opti
     link.close().await;
 }
 
+/// Releases the slot of runner `name` at the broker of this machine, when one answers within
+/// [`REPLY_WAIT`]; whether a held slot was released.
+pub async fn release_held(layout: &Layout, name: &str) -> bool {
+    let release = async {
+        let mut link = broker_local::open(layout).await.ok()?;
+        link.send(&HubToBroker::SlotRelease(SlotRelease {
+            name: name.into(),
+            job: None,
+        }))
+        .await
+        .ok()?;
+        let held = loop {
+            match link.recv().await.ok()? {
+                BrokerToHub::SlotReleased(r) if r.name == name => break r.held,
+                BrokerToHub::SlotDenied(d) if d.name == name => break false,
+                _ => continue,
+            }
+        };
+        link.close().await;
+        Some(held)
+    };
+    tokio::time::timeout(REPLY_WAIT, release)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// `slot release` on `clock`: sends `SlotRelease` and waits up to [`REPLY_WAIT`] for the
 /// answer; prints nothing and exits 0 whatever happens, a failure is written to the log (an
 /// unreleased slot is taken back when its TTL ends).
