@@ -93,7 +93,7 @@ async fn uninstall_releases_the_held_slot_of_a_registration_before_it_stops_the_
     assert_eq!(code, Ok(0));
 }
 
-fn hold_slot(layout: &lr_cli::paths::Layout, name: &str) {
+async fn hold_slot(layout: &lr_cli::paths::Layout, name: &str) {
     let store = lr_store::SqliteBrokerStore::open(&layout.root.join("broker.db")).unwrap();
     let row = ReserveRow {
         name: name.into(),
@@ -105,13 +105,7 @@ fn hold_slot(layout: &lr_cli::paths::Layout, name: &str) {
         expires_at: Timestamp(u64::MAX / 2),
         slot: true,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| runtime.block_on(store.put_reserve(row)).unwrap())
-            .join()
-            .unwrap();
-    });
+    store.put_reserve(row).await.unwrap();
 }
 
 async fn refusing_broker(listener: IpcListener) {
@@ -140,7 +134,7 @@ async fn uninstall_removes_nothing_when_a_held_slot_cannot_be_released() {
         let bin = exe.parent().unwrap().to_path_buf();
         let (mine, files) = runner(dir.path(), "gh", &exe);
         let before = text(&files.started);
-        hold_slot(&layout, "gh");
+        hold_slot(&layout, "gh").await;
         layout.prepare_ipc().unwrap();
         let listener = match broker {
             true => Some(
