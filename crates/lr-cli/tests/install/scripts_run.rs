@@ -85,7 +85,7 @@ mod sh {
         executable(&root.join("stub/id"), &format!("#!/bin/sh\necho {uid}\n"));
         executable(
             &root.join("pkg/localrunner"),
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LR_MARKER\"\nif [ \"$1\" = doctor ]; then echo \"$0\" >> \"$LR_DOCTOR\"; exit 1; fi\nls -ld \"$(dirname \"$(dirname \"$0\")\")\" >> \"$LR_WORK_MODE\"\nif [ \"$1\" = install ]; then\n  dir=$HOME/.local/bin\n  for a; do case $a in --dir=*) dir=${a#--dir=} ;; esac; done\n  case \" $* \" in *' --dry-run '*) exit 0 ;; esac\n  mkdir -p \"$dir\" && cp \"$0\" \"$dir/localrunner\"\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LR_MARKER\"\nif [ \"$1\" = doctor ]; then echo \"$0\" >> \"$LR_DOCTOR\"; exit 1; fi\nif [ \"$1\" = upgrade ] && [ -n \"$LR_UPGRADE_DIR\" ]; then printf '%s\\n' \"$LR_UPGRADE_DIR\" > \"$LOCALRUNNER_DIR_FILE\"; fi\nls -ld \"$(dirname \"$(dirname \"$0\")\")\" >> \"$LR_WORK_MODE\"\nif [ \"$1\" = install ]; then\n  dir=$HOME/.local/bin\n  for a; do case $a in --dir=*) dir=${a#--dir=} ;; esac; done\n  case \" $* \" in *' --dry-run '*) exit 0 ;; esac\n  mkdir -p \"$dir\" && cp \"$0\" \"$dir/localrunner\"\nfi\n",
         );
         let release = root.join("release");
         std::fs::create_dir_all(&release).unwrap();
@@ -292,6 +292,31 @@ mod sh {
         let installed = f.root.join("stub/localrunner");
         std::fs::copy(f.root.join("pkg/localrunner"), &installed).unwrap();
         let out = f.run_with_key(&["--offline", &f.offline(), "--upgrade", "--yes"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(f.doctored(), Some(format!("{}\n", installed.display())));
+    }
+
+    #[test]
+    fn upgrade_runs_doctor_from_the_directory_the_binary_says_it_upgraded() {
+        let f = fixture("1000", false);
+        if !f.signed("upgrade_runs_doctor_from_the_directory_the_binary_says_it_upgraded") {
+            return;
+        }
+        let elsewhere = f.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let installed = elsewhere.join("localrunner");
+        std::fs::copy(f.root.join("pkg/localrunner"), &installed).unwrap();
+        let out = f
+            .command()
+            .env("LOCALRUNNER_INSTALL_SOURCED", "1")
+            .env("LR_KEY", f.key.as_deref().unwrap())
+            .env("LR_UPGRADE_DIR", &elsewhere)
+            .arg("-c")
+            .arg(". \"$0\"; RELEASE_KEY=$LR_KEY; main \"$@\"")
+            .arg(script("install.sh"))
+            .args(["--offline", &f.offline(), "--upgrade", "--yes"])
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", text(&out));
         assert_eq!(f.doctored(), Some(format!("{}\n", installed.display())));
     }

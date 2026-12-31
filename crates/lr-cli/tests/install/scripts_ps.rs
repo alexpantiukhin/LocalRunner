@@ -219,6 +219,40 @@ fn powershell_installer_runs_doctor_after_install_and_keeps_the_installation() {
 }
 
 #[test]
+fn powershell_installer_runs_doctor_from_the_directory_the_upgrade_used() {
+    let Some(exe) = first_powershell(
+        "powershell_installer_runs_doctor_from_the_directory_the_upgrade_used",
+    ) else {
+        return;
+    };
+    let tmp = TempDir::new("install-ps-upgrade-dir");
+    let marker = tmp.path().join("marker");
+    let used = tmp.path().join("used");
+    std::fs::create_dir_all(&used).unwrap();
+    fake_program(
+        &used,
+        "localrunner",
+        "@echo used %*>>\"%LR_MARKER%\"\n@exit /b 0\n",
+        "#!/bin/sh\necho \"used $*\" >> \"$LR_MARKER\"\n",
+    );
+    let fetched = fake_program(
+        tmp.path(),
+        "fetched",
+        "@>\"%LOCALRUNNER_DIR_FILE%\" echo %LR_USED%\n@exit /b 0\n",
+        "#!/bin/sh\nprintf '%s' \"$LR_USED\" > \"$LOCALRUNNER_DIR_FILE\"\n",
+    );
+    let body = format!(
+        "$env:LR_MARKER = {}; $env:LR_USED = {}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--upgrade'))",
+        ps_quote(&marker),
+        ps_quote(&used),
+        ps_quote(&fetched)
+    );
+    assert_eq!(powershell(exe, &body), "ok");
+    let lines = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(lines.trim(), "used doctor");
+}
+
+#[test]
 fn powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one() {
     let Some(exe) = first_powershell(
         "powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one",
