@@ -102,7 +102,7 @@ pub fn turn_on_daemon(
     inputs: &AutostartInputs,
     system: &dyn System,
     definition: Option<&str>,
-    _agent: Option<&AutostartInputs>,
+    agent: Option<&AutostartInputs>,
     version: &str,
     elevated: bool,
     (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
@@ -118,15 +118,19 @@ pub fn turn_on_daemon(
         if !points_at(definition, inputs) {
             return Err(ANOTHER.into());
         }
-        if starts(definition, inputs) && is_current(files, version) {
+        if agent.is_none() && starts(definition, inputs) && is_current(files, version) {
             return Ok(false);
         }
     }
     let plan = daemon_on(inputs);
+    let agent_off = agent.map(autostart_off).unwrap_or_default();
+    let (unload, remove) = agent_off.split_at(agent_off.len().min(1));
     apply_all(system, &plan[..1])?;
-    end_running(files, WITHIN)?;
-    let left = let_go(files, table, clock).err();
-    let started = apply_all(system, &plan[1..]).and_then(|()| {
+    apply_all(system, unload)?;
+    let mut left = None;
+    let started = end_running(files, WITHIN).and_then(|()| {
+        left = let_go(files, table, clock).err();
+        apply_all(system, &plan[1..])?;
         match until(within, || is_current(files, version)) {
             true => Ok(()),
             false => Err(format!(
@@ -137,9 +141,15 @@ pub fn turn_on_daemon(
             )),
         }
     });
-    started.map(|()| true).map_err(|e| {
+    let started = started.and_then(|()| apply_all(system, remove).map(|()| true));
+    started.map_err(|e| {
         for undo in daemon_off(inputs) {
             let _ = system.apply(&undo);
+        }
+        for again in agent.map(autostart_on).unwrap_or_default() {
+            if matches!(again, Action::Run { .. }) {
+                let _ = system.apply(&again);
+            }
         }
         match left {
             Some(left) => format!("{e}; {left}"),
@@ -418,16 +428,13 @@ impl HelperHost for OsHelper {
         let agent = [&inputs, &plain]
             .into_iter()
             .find(|a| read_definition(a).is_some_and(|d| points_at(&d, a)));
-        if let Some(agent) = agent.filter(|_| elevated) {
-            apply_all(&OsSystem, &autostart_off(agent))?;
-        }
         let definition = std::fs::read_to_string(daemon_path(user)).ok();
         let started = turn_on_daemon(
             &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
             &inputs,
             &OsSystem,
             definition.as_deref(),
-            None,
+            agent,
             env!("CARGO_PKG_VERSION"),
             elevated,
             (Arc::new(OsProcessTable), Arc::new(SystemClock)),
