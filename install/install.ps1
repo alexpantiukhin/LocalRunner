@@ -242,9 +242,21 @@ function Invoke-LocalRunnerInstall {
         $installArgs += '--dry-run'
     }
     Write-Step "running localrunner $verb"
-    & $Exe @installArgs
-    if ($LASTEXITCODE -ne 0) {
-        Stop-Install "localrunner $verb failed"
+    $dirFile = Join-Path ([IO.Path]::GetTempPath()) ('al-localrunner-dir-' + [guid]::NewGuid().ToString('N'))
+    try {
+        if ($Opts.Upgrade) {
+            $env:LOCALRUNNER_DIR_FILE = $dirFile
+        }
+        & $Exe @installArgs
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Install "localrunner $verb failed"
+        }
+        if (Test-Path -LiteralPath $dirFile -PathType Leaf) {
+            $Opts.Dir = [IO.File]::ReadAllText($dirFile).Trim()
+        }
+    } finally {
+        Remove-Item Env:LOCALRUNNER_DIR_FILE -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $dirFile -Force -ErrorAction SilentlyContinue
     }
     Invoke-LocalRunnerDoctor $Opts
 }

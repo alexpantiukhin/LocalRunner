@@ -208,6 +208,8 @@ run_install() {
     if [ "$UPGRADE" = 1 ]; then
         step "running localrunner upgrade"
         set -- upgrade
+        LOCALRUNNER_DIR_FILE="$WORK/upgrade-dir"
+        export LOCALRUNNER_DIR_FILE
     else
         step "running localrunner install"
         set -- install --role "$ROLE"
@@ -228,6 +230,9 @@ run_install() {
         set -- "$@" --dry-run
     fi
     "$WORK/bin/localrunner" "$@" || die "localrunner $1 failed"
+    if [ -s "$WORK/upgrade-dir" ]; then
+        DIR=$(cat "$WORK/upgrade-dir")
+    fi
 }
 
 installed_binary() {
