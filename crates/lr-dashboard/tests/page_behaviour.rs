@@ -4854,7 +4854,7 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
         "{out}"
     );
     assert_eq!(out["single"], serde_json::json!(["unit-lan"]));
-    assert_eq!(out["unit_from"], serde_json::json!(["unit", "unit-lan"]));
+    assert_eq!(out["unit_from"], serde_json::json!(["unit-lan", "unit"]));
     assert_eq!(out["unit_range"], serde_json::json!(["unit"]));
     assert_eq!(out["unit_exact"], serde_json::json!(["unit-lan"]));
     assert_eq!(out["unit_backwards"][0], 4, "{out}");

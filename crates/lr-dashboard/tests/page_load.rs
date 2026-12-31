@@ -345,6 +345,7 @@ const MARKS: &str = r##"
   press("g"); press("s"); await tick();
   var rowText = function (name) { return find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-broker"] === name; })[0].text(); };
   var hints = function () { return find($("ld-blocks"), function (n) { return n.className === "hint" && n.text().indexOf("only your own") >= 0; }).map(function (n) { return n.text(); }); };
+  var marks = function () { return find($("ld-blocks"), function (n) { return n.tagName === "TEXT" && n.textContent.indexOf("own runs only") === 0; }).length; };
   var notes = function () { return find($("ld-blocks"), function (n) { return n.className.indexOf("note") === 0; }).map(function (n) { return n.text(); }); };
 "##;
 
@@ -360,7 +361,7 @@ fn a_broker_that_counts_only_your_runs_is_marked_in_its_row_with_one_hint_under_
   set("ld-metric", "runs"); await tick();
   out.runs = rowText("vps");
   set("ld-metric", "fill"); await tick();
-  out.fill = block("group");
+  out.fill = marks();
 "##
         ),
         "a_broker_that_counts_only_your_runs",
@@ -381,8 +382,7 @@ fn a_broker_that_counts_only_your_runs_is_marked_in_its_row_with_one_hint_under_
     );
     let runs = text(&out, "runs");
     assert!(runs.contains("own runs only · others 162 runs"), "{runs}");
-    let fill = text(&out, "fill");
-    assert_eq!(fill.matches("own runs only").count(), 1, "{fill}");
+    assert_eq!(out["fill"], 1, "{out}");
 }
 
 #[test]
@@ -410,13 +410,13 @@ fn grouped_by_runner_the_runners_of_a_broker_that_counts_only_your_runs_are_mark
         &format!(
             r##"{MARKS}
   set("ld-group", "runner"); await tick();
-  out.group = block("group"); out.hints = hints();
+  out.group = block("group"); out.hints = hints(); out.marks = marks();
 "##
         ),
         "runners_of_a_broker_that_counts_only_your_runs",
     );
     let group = text(&out, "group");
-    assert_eq!(group.matches("own runs only").count(), 1, "{group}");
+    assert_eq!(out["marks"], 1, "{out}");
     assert!(
         group.find("vps-1").unwrap() < group.find("own runs only").unwrap(),
         "{group}"
