@@ -6,7 +6,8 @@ use super::{OsProcessTable, ProcessTable};
 use crate::commands::service_cmd::autostart_inputs;
 use crate::commands::upgrade_hooks::Registrations;
 use crate::os_service::autostart::{
-    daemon_off, daemon_on, daemon_path, daemon_program, daemon_state_dir, read_definition, starts, WINDOWS_LAUNCHER,
+    daemon_off, daemon_on, daemon_path, daemon_program, daemon_state_dir, read_definition, starts,
+    WINDOWS_LAUNCHER,
 };
 use crate::os_service::plans::{
     autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,

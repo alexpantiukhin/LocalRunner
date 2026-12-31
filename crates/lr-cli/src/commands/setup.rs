@@ -5,8 +5,8 @@ use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::upgrade_hooks::Registrations;
 use super::RoleArg;
 use crate::actions_runner::helper_control::{
-    daemons_refusal, helper_daemons, remove_daemon, serves, uninstall_daemons, HelperDaemons, HelperHost,
-    OsHelper,
+    daemons_refusal, helper_daemons, remove_daemon, serves, uninstall_daemons, HelperDaemons,
+    HelperHost, OsHelper,
 };
 use crate::init::{self, NodeRole};
 use crate::os_service::autostart::WINDOWS_LAUNCHER;

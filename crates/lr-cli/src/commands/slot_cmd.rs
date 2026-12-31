@@ -630,7 +630,10 @@ pub async fn release_held(layout: &Layout, name: &str) -> Result<bool, String> {
     let why = match tokio::time::timeout(REPLY_WAIT, release).await {
         Ok(Ok(held)) => return Ok(held),
         Ok(Err(why)) => why,
-        Err(_) => format!("the broker did not answer within {} s", REPLY_WAIT.as_secs()),
+        Err(_) => format!(
+            "the broker did not answer within {} s",
+            REPLY_WAIT.as_secs()
+        ),
     };
     match super::upgrade_hooks::slot_is_stored(
         layout,

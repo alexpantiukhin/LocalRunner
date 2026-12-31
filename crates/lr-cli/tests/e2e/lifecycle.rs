@@ -1,8 +1,8 @@
 use crate::common::TempDir;
 use crate::kit::*;
 use crate::support::*;
-use lr_cli::commands::down_cmd::down;
 use lr_cli::actions_runner::helper_control::HelperDaemons;
+use lr_cli::commands::down_cmd::down;
 use lr_cli::commands::setup::{uninstall_with, ServiceRights, UninstallFlags};
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::os_service::{Action, System};

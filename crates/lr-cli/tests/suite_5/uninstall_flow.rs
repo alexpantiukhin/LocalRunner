@@ -15,7 +15,8 @@ use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
 use lr_core::Timestamp;
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{
-    BrokerToHub, HubToBroker, SlotDenied, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
+    BrokerToHub, HubToBroker, SlotDenied, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S,
+    PROTOCOL_VERSION,
 };
 use std::future::pending;
 use std::path::{Path, PathBuf};
@@ -252,7 +253,16 @@ async fn uninstall_takes_back_the_env_lines_and_leaves_hook_stubs_that_do_nothin
         ..flags(bin.clone())
     };
     let stop = async { Ok(0) };
-    let code = uninstall_with(&layout, dry, NO_SERVICE, found.clone(), HelperDaemons::default(), stop, &system).await;
+    let code = uninstall_with(
+        &layout,
+        dry,
+        NO_SERVICE,
+        found.clone(),
+        HelperDaemons::default(),
+        stop,
+        &system,
+    )
+    .await;
     assert_eq!(code, Ok(0));
     assert_eq!(
         (text(&env), text(&files.started), text(&theirs.started)),
@@ -261,7 +271,16 @@ async fn uninstall_takes_back_the_env_lines_and_leaves_hook_stubs_that_do_nothin
     );
 
     let stop = async { Ok(0) };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        found,
+        HelperDaemons::default(),
+        stop,
+        &system,
+    )
+    .await;
     assert_eq!(code, Ok(0));
     assert_eq!(text(&env), "LANG=C\n");
     assert_eq!(text(&files.started), stub("gh"));
@@ -292,7 +311,16 @@ async fn uninstall_removes_nothing_when_a_registration_cannot_be_written() {
         *stopped.lock().unwrap() = true;
         Ok(0)
     };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        found,
+        HelperDaemons::default(),
+        stop,
+        &system,
+    )
+    .await;
     assert_eq!(code, Ok(1));
     assert!(!*stopped.lock().unwrap(), "no role is stopped");
     assert!(system.0.lock().unwrap().is_empty());
@@ -316,7 +344,16 @@ async fn uninstall_removes_nothing_when_the_registrations_cannot_be_listed() {
             ..flags(bin.clone())
         };
         let found = Registrations::Unknown("broker.db: access denied".into());
-        let code = uninstall_with(&layout, flags, NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
+        let code = uninstall_with(
+            &layout,
+            flags,
+            NO_SERVICE,
+            found,
+            HelperDaemons::default(),
+            stop,
+            &system,
+        )
+        .await;
         assert_eq!(code, Ok(1), "dry run: {dry_run}");
         assert!(!*stopped.lock().unwrap(), "no role is stopped");
         assert!(system.0.lock().unwrap().is_empty());
@@ -358,7 +395,16 @@ async fn uninstall_removes_nothing_when_a_hook_script_can_be_opened_but_not_repl
         Ok(0)
     };
     let found = Registrations::Known(vec![locked]);
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        found,
+        HelperDaemons::default(),
+        stop,
+        &system,
+    )
+    .await;
     let left = std::fs::read_dir(hooks).unwrap().count();
     for (path, _) in denied {
         icacls(path, &["/remove:d", "*S-1-1-0"]);
@@ -380,7 +426,16 @@ async fn uninstall_removes_nothing_when_a_runner_outlives_the_30_second_wait() {
         let roles = FakeRoles::new(service, usize::MAX);
         let start = tokio::time::Instant::now();
         let stop = down_with(&layout, Vec::new(), true, &roles, pending::<()>());
-        let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), HelperDaemons::default(), stop, &system).await;
+        let code = uninstall_with(
+            &layout,
+            flags(bin),
+            NO_SERVICE,
+            none(),
+            HelperDaemons::default(),
+            stop,
+            &system,
+        )
+        .await;
         assert_eq!(code, Ok(1), "service broker: {service}");
         let took = start.elapsed();
         assert!(
@@ -433,7 +488,16 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
 
     let refused = Recorder::default();
     let failed = async { Err("no principal".to_string()) };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), HelperDaemons::default(), failed, &refused).await;
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        none(),
+        HelperDaemons::default(),
+        failed,
+        &refused,
+    )
+    .await;
     assert_eq!(code, Ok(1));
     assert!(refused.0.lock().unwrap().is_empty());
 }
@@ -548,8 +612,7 @@ async fn uninstall_without_root_refuses_for_a_daemon_of_another_state_directory(
             elevated: false,
         };
         let stop = async { panic!("no role is stopped") };
-        let code =
-            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        let code = uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
         assert_eq!(code, Ok(1), "dry run: {dry_run}");
         assert!(system.0.lock().unwrap().is_empty());
     }
@@ -574,8 +637,7 @@ async fn uninstall_as_root_names_and_removes_a_daemon_of_another_state_directory
             elevated: true,
         };
         let stop = async { Ok(0) };
-        let code =
-            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        let code = uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
         assert_eq!(code, Ok(0), "dry run: {dry_run}");
         let applied = system.0.lock().unwrap().clone();
         assert!(
@@ -607,8 +669,7 @@ async fn uninstall_as_root_removes_every_daemon_of_its_state_directory() {
             elevated: true,
         };
         let stop = async { Ok(0) };
-        let code =
-            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        let code = uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
         assert_eq!(code, Ok(0), "dry run: {dry_run}");
         let applied = system.0.lock().unwrap().clone();
         for user in ["ci", "build"] {
