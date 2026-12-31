@@ -285,6 +285,15 @@ impl Redactor {
         self.scan(&out)
     }
 
+    /// A command line of a step as it may be shown: registered secret values and the
+    /// credentials recognised by their shape (private keys, join codes, credentials in URLs,
+    /// `Bearer` and `Basic`) are masked; a sensitive name followed by `=` or `:` hides
+    /// nothing, so that an assignment of an environment variable stays readable.
+    pub fn redact_command(&self, text: &str) -> String {
+        let out = self.matcher().mask(text);
+        self.scan_shapes(&out)
+    }
+
     /// The output of a job with the registered secret values masked and nothing else: neither a
     /// sensitive name nor the shape of a value masks anything here.
     pub fn redact_job_text(&self, text: &str) -> String {
@@ -299,11 +308,15 @@ impl Redactor {
         truncate(out, max, cut.is_some())
     }
 
-    fn scan(&self, text: &str) -> String {
+    fn scan_shapes(&self, text: &str) -> String {
         let out = scan::private_keys(text);
         let out = scan::join_codes(&out);
         let out = scan::url_credentials(&out);
-        let out = scan::auth_schemes(&out);
+        scan::auth_schemes(&out)
+    }
+
+    fn scan(&self, text: &str) -> String {
+        let out = self.scan_shapes(text);
         scan::key_values(&out, |w| self.is_sensitive_field(w))
     }
 

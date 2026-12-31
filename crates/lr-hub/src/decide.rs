@@ -95,7 +95,7 @@ impl Engine {
         choice.patient = true;
         let older = self.older_brokers();
         tokio::spawn(async move {
-            let runners = choice.survey().await;
+            let runners = choice.survey(&spec).await;
             let verdict = match choice.run().await {
                 Decision::Chosen {
                     broker,

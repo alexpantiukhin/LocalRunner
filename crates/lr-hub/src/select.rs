@@ -9,7 +9,7 @@ use crate::rank::BrokerCandidate;
 use crate::stage::{describe, load_windows};
 use crate::LOCAL_BROKER;
 use lr_abstractions::Frame;
-use lr_core::{satisfies, JobId, Leftover, QueueEntry, Requirements, Zone};
+use lr_core::{satisfies, Capabilities, JobId, Leftover, QueueEntry, Requirements, Zone};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode,
     RejectReason, RunnerCaps,
@@ -534,7 +534,7 @@ impl Choice {
     /// What each broker of the allowed zones says about the order and each of its runners: the
     /// dry run of `submit` lists it. A broker that does not answer, or would refuse the order,
     /// is one line about the broker.
-    pub(crate) async fn survey(&self) -> Vec<DryRunRunner> {
+    pub(crate) async fn survey(&self, spec: &OrderSpec) -> Vec<DryRunRunner> {
         let groups = self.groups();
         let all: Vec<Candidate> = groups.iter().flatten().cloned().collect();
         let answers = self.query(&all).await;
@@ -551,11 +551,13 @@ impl Choice {
                             (true, Ok(())) => (true, "fits".to_string()),
                             (true, Err(m)) => (false, m.to_string()),
                         };
+                        let variant = fits.then(|| block_of(spec, r.clone().into_capabilities(), &r.name));
                         out.push(DryRunRunner {
                             broker: c.name.clone(),
                             runner: Some(r.name.clone()),
                             fits,
                             note,
+                            variant,
                         });
                     }
                 }
@@ -564,18 +566,21 @@ impl Choice {
                     runner: None,
                     fits: false,
                     note: "the broker has no runners".into(),
+                    variant: None,
                 }),
                 Some(Answer::Refused(_, detail)) => out.push(DryRunRunner {
                     broker: c.name.clone(),
                     runner: None,
                     fits: false,
                     note: format!("the broker would refuse the order: {detail}"),
+                    variant: None,
                 }),
                 _ => out.push(DryRunRunner {
                     broker: c.name.clone(),
                     runner: None,
                     fits: false,
                     note: "no answer".into(),
+                    variant: None,
                 }),
             }
         }
@@ -686,5 +691,24 @@ impl Choice {
             }
             attempt += 1;
         }
+    }
+}
+
+/// The steps a runner named `name` with `caps` would get, as the broker picks them.
+fn block_of(spec: &OrderSpec, caps: Capabilities, name: &str) -> String {
+    let taken = spec.variants.iter().find(|v| {
+        v.when.matches(
+            caps.zone,
+            &caps.platforms,
+            &caps.tags,
+            &caps.programs,
+            &caps.program_versions,
+            name,
+        )
+    });
+    match (taken, spec.zone_steps.get(&caps.zone)) {
+        (Some(v), _) => format!("variant {}", v.name),
+        (None, Some(steps)) if *steps != spec.steps => format!("zone {}", caps.zone),
+        _ => "common".to_string(),
     }
 }
