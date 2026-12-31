@@ -154,8 +154,10 @@ fn powershell_installer_has_the_flags_checks_and_order_of_the_spec() {
     assert!(text.contains("if ($env:LOCALRUNNER_INSTALL_SOURCED -ne '1')"));
     assert!(text.contains("OpenSSH 8.1"));
     let run = body_of(&text, "function Invoke-LocalRunnerInstall {");
-    assert_in_order(&run, &["'install'", "'doctor'"]);
-    assert!(run.contains("Write-Warning"), "a failed doctor only warns");
+    assert_in_order(&run, &["'install'", "Invoke-LocalRunnerDoctor"]);
+    let doctor = body_of(&text, "function Invoke-LocalRunnerDoctor {");
+    assert!(doctor.contains("'doctor'"));
+    assert!(doctor.contains("Write-Warning"), "a failed doctor only warns");
 }
 
 #[test]

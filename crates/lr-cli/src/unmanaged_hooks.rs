@@ -137,6 +137,10 @@ impl HookFlags {
 
 fn script(os: Os, exe: &Path, flags: &HookFlags, verb: &str, name: &str, log: &Path) -> String {
     let text = script_as_given(os, exe, &with_wait(flags), verb, name, log);
+    guarded(os, exe, name, log, text)
+}
+
+fn guarded(os: Os, exe: &Path, name: &str, log: &Path, text: String) -> String {
     let marker = format!("{MARKER}{name}{}", eol(os));
     text.replacen(&marker, &format!("{marker}{}", guard(os, exe, log)), 1)
 }
@@ -472,7 +476,9 @@ pub fn review_hooks(
             let current = script(os, &exe, &flags, verb, name, &files.log);
             let earlier = [flags.clone(), with_wait(&flags)]
                 .map(|f| script_as_given(os, &exe, &f, verb, name, &files.log));
-            (text == current || earlier.contains(&text)).then_some((exe, current))
+            let unbounded = guarded(os, &exe, name, &files.log, earlier[0].clone());
+            (text == current || text == unbounded || earlier.contains(&text))
+                .then_some((exe, current))
         });
         let Some((called, current)) = known else {
             foreign.get_or_insert(format!(
