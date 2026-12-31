@@ -13,6 +13,9 @@ use crate::os_service::{
 };
 use crate::paths::Layout;
 use crate::purge::{purge_target, Protected};
+use crate::unmanaged_hooks::{
+    other_owner, plan_take_back, quote, take_back, Account, HookFlags, TakeBack,
+};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -356,8 +359,9 @@ pub fn uninstall_may_go_on(stopped: Result<i32, String>) -> Result<(), String> {
     }
 }
 
-/// `uninstall [--purge] [--yes] [--dir] [--dry-run]` (spec 10.5): stops the roles (`down`), removes
-/// autostart, the broker service (as administrator) and the binary; keys and history stay
+/// `uninstall [--purge] [--yes] [--dir] [--dry-run]` (spec 10.5): stops the roles (`down`), takes
+/// back the job hooks of unmanaged runners (refusing before anything when one cannot be written),
+/// removes autostart, the broker service (as administrator) and the binary; keys and history stay
 /// unless `--purge` is confirmed. Keys stay registered at brokers until `runner remove`.
 pub async fn uninstall(
     layout: &Layout,
@@ -390,6 +394,73 @@ pub async fn uninstall(
     uninstall_with(layout, flags, rights, registrations, stop, system(dry_run)).await
 }
 
+fn hooks_to_take_back(
+    layout: &Layout,
+    dir: &Path,
+    registrations: &Registrations,
+) -> Result<Vec<TakeBack>, String> {
+    let found = match registrations {
+        Registrations::Known(found) => found,
+        Registrations::Unknown(why) => {
+            eprintln!("warning: the job hooks of unmanaged runners were not taken back ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, delete the two ACTIONS_RUNNER_HOOK_ lines from its .env and restart it");
+            return Ok(Vec::new());
+        }
+    };
+    let os = Os::current();
+    let exe = dir.join(binary_name());
+    let mut hooks = Vec::new();
+    let mut refused = Vec::new();
+    for r in found {
+        let at = Path::new(&r.dir);
+        match plan_take_back(os, at, &r.name, &exe) {
+            Ok(plan) => hooks.extend(plan),
+            Err(why) => {
+                let owner = other_owner(at, &exe, None);
+                let program = owner.as_ref().and_then(|o| o.copy.clone());
+                let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+                let who = match owner.map(|o| o.account) {
+                    Some(Account::Name(name)) => name,
+                    Some(Account::Uid(uid)) => format!("uid {uid}"),
+                    None => format!("the OS user that owns {}", r.dir),
+                };
+                refused.push(format!(
+                    "the job hooks of unmanaged runner {} cannot be taken back ({why}): run `{}{} unmanaged remove {}` as {who} and restart that Actions runner",
+                    r.name,
+                    quote(os, &program.unwrap_or_else(|| exe.clone()).display().to_string()),
+                    flags.quoted(os),
+                    r.name
+                ));
+            }
+        }
+    }
+    match refused.is_empty() {
+        true => Ok(hooks),
+        false => Err(format!(
+            "nothing was removed: {}; then run `localrunner uninstall` again",
+            refused.join("; ")
+        )),
+    }
+}
+
+fn take_back_hooks(hooks: &[TakeBack], dry_run: bool) -> bool {
+    let mut done = true;
+    for hook in hooks {
+        let (name, dir) = (&hook.name, hook.dir.display());
+        if dry_run {
+            println!("unmanaged runner {name}: remove the job hook lines from the .env in {dir} and make its hook scripts do nothing");
+            continue;
+        }
+        match take_back(Os::current(), hook) {
+            Ok(()) => println!("unmanaged runner {name}: the job hook lines are removed from the .env in {dir} and its hook scripts do nothing now; restart that Actions runner"),
+            Err(e) => {
+                eprintln!("unmanaged runner {name}: its job hooks were not taken back: {e}");
+                done = false;
+            }
+        }
+    }
+    done
+}
+
 /// The flags of `uninstall`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UninstallFlags {
@@ -419,8 +490,9 @@ pub fn service_stays_hint() -> &'static str {
 }
 
 /// `uninstall` whose roles are stopped by `stop` (the `down --cancel` of every role) and whose
-/// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. An
-/// installed broker service goes only when `rights` say administrator, else it stays with
+/// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. The
+/// job hooks of `registrations` that call the binary are replaced with stubs before the plan is
+/// applied. An installed broker service goes only when `rights` say administrator, else it stays with
 /// [`service_stays_hint`] and exit code 1.
 pub async fn uninstall_with(
     layout: &Layout,
@@ -430,7 +502,6 @@ pub async fn uninstall_with(
     stop: impl std::future::Future<Output = Result<i32, String>>,
     apply: &dyn System,
 ) -> Result<i32, String> {
-    let _ = registrations;
     let UninstallFlags {
         purge,
         yes,
@@ -444,6 +515,13 @@ pub async fn uninstall_with(
         Some(purge_target(&layout.root, &protected)?)
     } else {
         None
+    };
+    let hooks = match hooks_to_take_back(layout, &dir, &registrations) {
+        Ok(hooks) => hooks,
+        Err(refused) => {
+            eprintln!("{refused}");
+            return Ok(1);
+        }
     };
     let mut code = 0;
     if !dry_run {
@@ -464,6 +542,10 @@ pub async fn uninstall_with(
     };
     if let Some(t) = target.as_ref().filter(|_| !dry_run) {
         println!("deleting the state directory {}", t.display());
+    }
+    if !take_back_hooks(&hooks, dry_run) {
+        eprintln!("the binary stays, since the job hooks still call it");
+        return Ok(1);
     }
     let plan = uninstall_plan(layout, dir, with_service, target.clone())?;
     let (failed, purged) = apply_uninstall(&plan, apply, &protected);

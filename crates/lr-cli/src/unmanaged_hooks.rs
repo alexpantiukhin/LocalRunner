@@ -136,11 +136,47 @@ impl HookFlags {
 }
 
 fn script(os: Os, exe: &Path, flags: &HookFlags, verb: &str, name: &str, log: &Path) -> String {
-    let flags = HookFlags {
+    let text = script_as_given(os, exe, &with_wait(flags), verb, name, log);
+    let marker = format!("{MARKER}{name}{}", eol(os));
+    text.replacen(&marker, &format!("{marker}{}", guard(os, exe, log)), 1)
+}
+
+fn with_wait(flags: &HookFlags) -> HookFlags {
+    HookFlags {
         max_wait: flags.max_wait.or(Some(DEFAULT_MAX_WAIT)),
         ..flags.clone()
+    }
+}
+
+fn eol(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "\r\n",
+        _ => "\n",
+    }
+}
+
+fn guard(os: Os, exe: &Path, log: &Path) -> String {
+    let (exe, log) = (exe.display().to_string(), log.display().to_string());
+    let said = quote(
+        os,
+        &format!("localrunner: {exe} is not there; the job goes on without a slot"),
+    );
+    let (exe, log) = (quote(os, &exe), quote(os, &log));
+    match os {
+        Os::Windows => format!(
+            "if (-not (Test-Path -LiteralPath {exe})) {{ Write-Output {said}; Add-Content -LiteralPath {log} -Value {said} -ErrorAction SilentlyContinue; exit 0 }}\r\n"
+        ),
+        _ => format!("[ -e {exe} ] || {{ echo {said} | tee -a {log}; exit 0; }}\n"),
+    }
+}
+
+fn stub(os: Os, name: &str) -> String {
+    let eol = eol(os);
+    let first = match os {
+        Os::Windows => "",
+        _ => "#!/bin/sh\n",
     };
-    script_as_given(os, exe, &flags, verb, name, log)
+    format!("{first}{MARKER}{name}{eol}exit 0{eol}")
 }
 
 fn script_as_given(
@@ -312,7 +348,14 @@ fn generated(os: Os, verb: &str, name: &str, text: &str) -> Option<Generated> {
     if lines.next()?.strip_prefix(MARKER)? != name {
         return None;
     }
-    let call = lines.next()?;
+    let mut call = lines.next()?;
+    let guarded = match os == Os::Windows {
+        true => "if (-not (Test-Path ",
+        false => "[ -e ",
+    };
+    if call.starts_with(guarded) {
+        call = lines.next()?;
+    }
     let (call, end) = match os == Os::Windows {
         true => (call.strip_prefix("& ")?, "exit $LASTEXITCODE"),
         false => (call, "exit $?"),
@@ -417,14 +460,19 @@ pub fn review_hooks(
             }
         };
         let text = String::from_utf8(bytes).unwrap_or_default();
+        if text == stub(os, name) {
+            missing.push(path);
+            continue;
+        }
         let found = generated(os, verb, name, &text);
         if let Some(found) = &found {
             settings.get_or_insert(found.flags.clone());
         }
         let known = found.and_then(|Generated { exe, flags }| {
             let current = script(os, &exe, &flags, verb, name, &files.log);
-            let earlier = script_as_given(os, &exe, &flags, verb, name, &files.log);
-            (text == current || text == earlier).then_some((exe, current))
+            let earlier = [flags.clone(), with_wait(&flags)]
+                .map(|f| script_as_given(os, &exe, &f, verb, name, &files.log));
+            (text == current || earlier.contains(&text)).then_some((exe, current))
         });
         let Some((called, current)) = known else {
             foreign.get_or_insert(format!(
@@ -910,4 +958,118 @@ pub fn remove_hooks(
 
 fn with_path(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// The hooks of one registration that `uninstall` takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBack {
+    /// The name of the registration.
+    pub name: String,
+    /// The directory of the Actions runner.
+    pub dir: PathBuf,
+    scripts: Vec<PathBuf>,
+}
+
+/// What `uninstall` of the binary `exe` has to do with the hooks of runner `name` in `dir`, having
+/// changed nothing: `None` when the directory is gone, the hooks call another binary that stays,
+/// or neither the `.env` lines nor a script of this registration are there. An error is why the
+/// hooks cannot be taken back: they cannot be read or written.
+pub fn plan_take_back(
+    os: Os,
+    dir: &Path,
+    name: &str,
+    exe: &Path,
+) -> io::Result<Option<TakeBack>> {
+    match std::fs::metadata(dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(with_path(dir, e)),
+    }
+    let read = |path: &Path| std::fs::read(path);
+    let called = hook_binaries(os, dir, name, &read).map_err(io::Error::other)?;
+    let stays = |other: &PathBuf| {
+        !same_binary(os, other, exe)
+            && !matches!(std::fs::metadata(other), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    };
+    if !called.is_empty() && called.iter().all(stays) {
+        return Ok(None);
+    }
+    let env = dir.join(".env");
+    let text = read_env(&env).map_err(|e| with_path(&env, e))?.unwrap_or_default();
+    let files = HookFiles::of(os, dir);
+    let mut scripts = Vec::new();
+    let mut in_env = false;
+    for (at, path) in [files.started, files.completed].into_iter().enumerate() {
+        let wanted = path.display().to_string();
+        let set = text.split_inclusive(|b| *b == b'\n').any(|segment| {
+            let line = body(segment).0;
+            our_var(line) == Some(at)
+                && line
+                    .split(|b| *b == b'=')
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(&b'=')
+                    .trim_ascii()
+                    == wanted.as_bytes()
+        });
+        in_env |= set;
+        match owner_of(&path).map_err(|e| with_path(&path, e))? {
+            Owner::Runner(owner) if owner == name => scripts.push(path),
+            Owner::Absent if set => scripts.push(path),
+            _ => {}
+        }
+    }
+    if scripts.is_empty() && !in_env {
+        return Ok(None);
+    }
+    for path in scripts.iter().chain(in_env.then_some(&env)) {
+        writable(path).map_err(|e| with_path(path, e))?;
+    }
+    Ok(Some(TakeBack {
+        name: name.to_string(),
+        dir: dir.to_path_buf(),
+        scripts,
+    }))
+}
+
+fn writable(path: &Path) -> io::Result<()> {
+    match std::fs::OpenOptions::new().append(true).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    match path.ancestors().skip(1).find(|a| a.exists()) {
+        Some(parent) => writable_directory(parent),
+        None => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn writable_directory(dir: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    match unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(unix))]
+fn writable_directory(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Replaces the scripts of `plan` with stubs that do nothing and succeed, then removes the `.env`
+/// lines that point at them: a running Actions runner read `.env` when it started and goes on
+/// calling the scripts until it is restarted.
+pub fn take_back(os: Os, plan: &TakeBack) -> io::Result<()> {
+    for path in &plan.scripts {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| with_path(parent, e))?;
+        }
+        put(path, &stub(os, &plan.name), os != Os::Windows).map_err(|e| with_path(path, e))?;
+    }
+    remove_env(&plan.dir, &HookFiles::of(os, &plan.dir))
+        .map_err(|e| with_path(&plan.dir.join(".env"), e))?;
+    Ok(())
 }
