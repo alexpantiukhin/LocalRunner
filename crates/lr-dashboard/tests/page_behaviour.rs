@@ -4779,7 +4779,7 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
         r##"
   var page = profiles("x");
   page.rows = [
-    row("unit", { mem_mb: cell(4096, 4096, false), zones: ["local"], tags: ["cargo"] }),
+    row("unit", { mem_mb: cell(4096, 4096, false), disk_mb: cell(2048, 2048, false), zones: ["local"], tags: ["cargo"] }),
     row("unit-lan", { mem_mb: cell(1024, 1024, false), zones: ["lan"], tags: ["cargo"] }),
     row("docs", { mem_mb: cell(null, null, false), zones: ["lan"], tags: ["python"] }),
     row("bad", { error: "broken", zones: [], tags: [] })
@@ -4802,7 +4802,16 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
   filter("mem_mb", "much"); out.wrong = [names().length, $("pf-note").textContent];
   filter("mem_mb", "4096..1024"); out.backwards = [names().length, $("pf-note").textContent];
   filter("mem_mb", "1024..1024"); out.single = names();
+  filter("mem_mb", "1g.."); out.unit_from = names();
+  filter("mem_mb", "2G..4g"); out.unit_range = names();
+  filter("mem_mb", "1024m"); out.unit_exact = names();
+  filter("mem_mb", "4g..1g"); out.unit_backwards = [names().length, $("pf-note").textContent];
+  filter("mem_mb", "1t"); out.unit_wrong = [names().length, $("pf-note").textContent];
   filter("mem_mb", "");
+  filter("disk_mb", "1g.."); out.disk = names();
+  filter("disk_mb", "");
+  filter("cpu", "1g"); out.cpu_unit = $("pf-note").textContent;
+  filter("cpu", "");
   filter("tags", "pyt"); out.tag = names();
   filter("cpu", "7"); out.none = [names().length, $("pf-empty").hidden, $("pf-empty").text()];
   find($("pf-empty"), function (n) { return n.tagName === "BUTTON"; })[0].fire("click");
@@ -4845,6 +4854,30 @@ fn the_filters_of_the_profiles_combine_and_are_cleared_at_once() {
         "{out}"
     );
     assert_eq!(out["single"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["unit_from"], serde_json::json!(["unit", "unit-lan"]));
+    assert_eq!(out["unit_range"], serde_json::json!(["unit"]));
+    assert_eq!(out["unit_exact"], serde_json::json!(["unit-lan"]));
+    assert_eq!(out["unit_backwards"][0], 4, "{out}");
+    assert!(
+        out["unit_backwards"][1]
+            .as_str()
+            .unwrap()
+            .contains("mem_mb: 4g..1g is not"),
+        "{out}"
+    );
+    assert_eq!(out["unit_wrong"][0], 4, "{out}");
+    assert!(
+        out["unit_wrong"][1]
+            .as_str()
+            .unwrap()
+            .contains("mem_mb: 1t is not"),
+        "{out}"
+    );
+    assert_eq!(out["disk"], serde_json::json!(["unit"]));
+    assert!(
+        out["cpu_unit"].as_str().unwrap().contains("cpu: 1g is not"),
+        "{out}"
+    );
     assert_eq!(out["tag"], serde_json::json!(["docs"]));
     assert_eq!(out["none"][0], 0);
     assert_eq!(out["none"][1], false);
