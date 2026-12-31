@@ -1,6 +1,6 @@
 use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
-use lr_abstractions::{Frame, Listener, Transport};
+use lr_abstractions::{BrokerStore, Frame, Listener, ReserveRow, Transport};
 use lr_cli::actions_runner::helper_control::{
     daemons_refusal, uninstall_daemons, HelperDaemon, HelperDaemons,
 };
@@ -12,9 +12,10 @@ use lr_cli::os_service::autostart::{daemon_on, daemon_path};
 use lr_cli::os_service::plans::{AutostartInputs, Entry};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
+use lr_core::Timestamp;
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{
-    BrokerToHub, HubToBroker, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
+    BrokerToHub, HubToBroker, SlotDenied, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
 };
 use std::future::pending;
 use std::path::{Path, PathBuf};
@@ -35,23 +36,23 @@ async fn say(t: &dyn Transport, msg: BrokerToHub) {
     t.send(Frame::json(&msg).unwrap()).await.unwrap();
 }
 
+fn welcome() -> BrokerToHub {
+    BrokerToHub::Welcome(Welcome {
+        version: PROTOCOL_VERSION,
+        zone: None,
+        heartbeat_s: HEARTBEAT_INTERVAL_S,
+        broker_lost_kill_s: None,
+        broker_version: None,
+        exclusive_dir: false,
+        variant_programs: false,
+    })
+}
+
 async fn holding_broker(listener: IpcListener, released: &Mutex<Vec<String>>) {
     loop {
         let t = listener.accept().await.expect("a connection");
         assert!(matches!(frame(t.as_ref()).await, HubToBroker::Hello(_)));
-        say(
-            t.as_ref(),
-            BrokerToHub::Welcome(Welcome {
-                version: PROTOCOL_VERSION,
-                zone: None,
-                heartbeat_s: HEARTBEAT_INTERVAL_S,
-                broker_lost_kill_s: None,
-                broker_version: None,
-                exclusive_dir: false,
-                variant_programs: false,
-            }),
-        )
-        .await;
+        say(t.as_ref(), welcome()).await;
         let HubToBroker::SlotRelease(release) = frame(t.as_ref()).await else {
             panic!("a release is expected");
         };
@@ -90,6 +91,88 @@ async fn uninstall_releases_the_held_slot_of_a_registration_before_it_stops_the_
         _ = holding_broker(listener, &released) => unreachable!(),
     };
     assert_eq!(code, Ok(0));
+}
+
+fn hold_slot(layout: &lr_cli::paths::Layout, name: &str) {
+    let store = lr_store::SqliteBrokerStore::open(&layout.root.join("broker.db")).unwrap();
+    let row = ReserveRow {
+        name: name.into(),
+        mem_mb: 1,
+        cpu: 1,
+        tags: Vec::new(),
+        exclusive: Vec::new(),
+        taken_at: Timestamp(1),
+        expires_at: Timestamp(u64::MAX / 2),
+        slot: true,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| runtime.block_on(store.put_reserve(row)).unwrap())
+            .join()
+            .unwrap();
+    });
+}
+
+async fn refusing_broker(listener: IpcListener) {
+    loop {
+        let t = listener.accept().await.expect("a connection");
+        assert!(matches!(frame(t.as_ref()).await, HubToBroker::Hello(_)));
+        say(t.as_ref(), welcome()).await;
+        let HubToBroker::SlotRelease(release) = frame(t.as_ref()).await else {
+            panic!("a release is expected");
+        };
+        let denied = BrokerToHub::SlotDenied(SlotDenied {
+            name: release.name,
+            message: "storage failed: disk full; the slot stays held".into(),
+            released: false,
+        });
+        say(t.as_ref(), denied).await;
+    }
+}
+
+#[tokio::test]
+async fn uninstall_removes_nothing_when_a_held_slot_cannot_be_released() {
+    for broker in [false, true] {
+        let dir = TempDir::new("uninstall-slot-kept");
+        let layout = with_runner(&dir);
+        let exe = installed(dir.path());
+        let bin = exe.parent().unwrap().to_path_buf();
+        let (mine, files) = runner(dir.path(), "gh", &exe);
+        let before = text(&files.started);
+        hold_slot(&layout, "gh");
+        layout.prepare_ipc().unwrap();
+        let listener = match broker {
+            true => Some(
+                IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+                    .await
+                    .expect("broker IPC"),
+            ),
+            false => None,
+        };
+        let system = Recorder::default();
+        let stop = async { panic!("no role is stopped") };
+        let found = Registrations::Known(vec![mine]);
+        let uninstall = uninstall_with(
+            &layout,
+            flags(bin),
+            NO_SERVICE,
+            found,
+            HelperDaemons::default(),
+            stop,
+            &system,
+        );
+        let code = match listener {
+            Some(listener) => tokio::select! {
+                code = uninstall => code,
+                _ = refusing_broker(listener) => unreachable!(),
+            },
+            None => uninstall.await,
+        };
+        assert_eq!(code, Ok(1), "broker: {broker}");
+        assert!(system.0.lock().unwrap().is_empty(), "broker: {broker}");
+        assert_eq!(text(&files.started), before, "broker: {broker}");
+    }
 }
 
 #[derive(Default)]
@@ -356,7 +439,7 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
 
     let refused = Recorder::default();
     let failed = async { Err("no principal".to_string()) };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), failed, &refused).await;
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), HelperDaemons::default(), failed, &refused).await;
     assert_eq!(code, Ok(1));
     assert!(refused.0.lock().unwrap().is_empty());
 }
@@ -505,5 +588,40 @@ async fn uninstall_as_root_names_and_removes_a_daemon_of_another_state_directory
             applied.contains(&Action::RemoveFile(daemon_path("ci"))),
             "dry run: {dry_run}: {applied:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn uninstall_as_root_removes_every_daemon_of_its_state_directory() {
+    let dir = TempDir::new("uninstall-daemons-shared");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let found = vec![
+        daemon("ci", &exe, &layout.root),
+        daemon("build", &exe, &layout.root),
+    ];
+
+    for dry_run in [true, false] {
+        let system = Recorder::default();
+        let flags = UninstallFlags {
+            dry_run,
+            ..flags(bin.clone())
+        };
+        let daemons = HelperDaemons {
+            found: found.clone(),
+            elevated: true,
+        };
+        let stop = async { Ok(0) };
+        let code =
+            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        assert_eq!(code, Ok(0), "dry run: {dry_run}");
+        let applied = system.0.lock().unwrap().clone();
+        for user in ["ci", "build"] {
+            assert!(
+                applied.contains(&Action::RemoveFile(daemon_path(user))),
+                "dry run: {dry_run}: {applied:?}"
+            );
+        }
     }
 }
