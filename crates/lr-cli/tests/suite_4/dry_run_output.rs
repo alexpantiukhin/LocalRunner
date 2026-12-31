@@ -277,6 +277,32 @@ fn the_steps_of_every_zone_and_variant_are_printed_with_secret_values_masked() {
 }
 
 #[test]
+fn step_and_variant_names_are_masked_like_commands() {
+    let mut given = spec();
+    given.steps[0].name = "use-declared-value-9".into();
+    given.variants = vec![lr_proto::OrderVariant {
+        name: "win-declared-value-9".into(),
+        when: Default::default(),
+        programs: Some(Vec::new()),
+        steps: given.steps.clone(),
+    }];
+    let redactor = Redactor::new(&[]);
+    redactor.protect("declared-value-9");
+    let found = [DryRunRunner {
+        broker: "local".into(),
+        runner: Some("r1".into()),
+        fits: true,
+        note: "fits".into(),
+        variant: Some("variant win-declared-value-9".into()),
+    }];
+    let text = lines(&given, &accepted(), &found, &[], &redactor).join("\n");
+    let doc = document(&given, &accepted(), &found, &[], &redactor).to_string();
+    assert!(!text.contains("declared-value-9"), "{text}");
+    assert!(!doc.contains("declared-value-9"), "{doc}");
+    assert!(text.contains("steps (variant win-***):"), "{text}");
+}
+
+#[test]
 fn a_value_that_is_not_a_declared_secret_is_not_masked_by_its_shape() {
     let command = "curl -H 'Authorization: Bearer abcdef123456' https://user:pass@example.com/x";
     let mut given = spec();
