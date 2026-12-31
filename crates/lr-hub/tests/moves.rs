@@ -773,9 +773,7 @@ async fn status_reason(rig: &Rig, broker: &common::broker::FakeBroker, job: &Job
         b.received()
             .into_iter()
             .filter_map(|m| match m {
-                HubToBroker::Read(c)
-                    if matches!(c.request, ReadRequest::HistoryShow { .. }) =>
-                {
+                HubToBroker::Read(c) if matches!(c.request, ReadRequest::HistoryShow { .. }) => {
                     Some(c.req)
                 }
                 _ => None,
