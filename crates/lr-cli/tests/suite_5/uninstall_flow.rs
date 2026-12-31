@@ -174,9 +174,16 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
     let system = Recorder::default();
     let roles = FakeRoles::new(false, 0);
     let stopped = down_with(&layout, Vec::new(), true, &roles, pending::<()>());
-    uninstall_with(&layout, flags(bin.clone()), NO_SERVICE, none(), stopped, &system)
-        .await
-        .unwrap();
+    uninstall_with(
+        &layout,
+        flags(bin.clone()),
+        NO_SERVICE,
+        none(),
+        stopped,
+        &system,
+    )
+    .await
+    .unwrap();
     assert_eq!(roles.broker_stops(), 1);
     let applied = system.0.lock().unwrap().clone();
     assert!(

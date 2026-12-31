@@ -212,7 +212,10 @@ fn powershell_installer_runs_doctor_after_install_and_keeps_the_installation() {
     assert_eq!(powershell(exe, &body), "ok");
     let lines = std::fs::read_to_string(&marker).unwrap();
     let lines: Vec<&str> = lines.lines().map(str::trim).collect();
-    assert_eq!(lines, ["install --role runner --dir=-odd", "installed doctor"]);
+    assert_eq!(
+        lines,
+        ["install --role runner --dir=-odd", "installed doctor"]
+    );
 }
 
 #[test]

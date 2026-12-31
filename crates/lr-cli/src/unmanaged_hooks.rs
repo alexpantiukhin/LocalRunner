@@ -980,12 +980,7 @@ pub struct TakeBack {
 /// changed nothing: `None` when the directory is gone, the hooks call another binary that stays,
 /// or neither the `.env` lines nor a script of this registration are there. An error is why the
 /// hooks cannot be taken back: they cannot be read or written.
-pub fn plan_take_back(
-    os: Os,
-    dir: &Path,
-    name: &str,
-    exe: &Path,
-) -> io::Result<Option<TakeBack>> {
+pub fn plan_take_back(os: Os, dir: &Path, name: &str, exe: &Path) -> io::Result<Option<TakeBack>> {
     match std::fs::metadata(dir) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1001,7 +996,9 @@ pub fn plan_take_back(
         return Ok(None);
     }
     let env = dir.join(".env");
-    let text = read_env(&env).map_err(|e| with_path(&env, e))?.unwrap_or_default();
+    let text = read_env(&env)
+        .map_err(|e| with_path(&env, e))?
+        .unwrap_or_default();
     let files = HookFiles::of(os, dir);
     let mut scripts = Vec::new();
     let mut in_env = false;
