@@ -1055,8 +1055,11 @@ pub fn plan_take_back(os: Os, dir: &Path, name: &str, exe: &Path) -> io::Result<
     if scripts.is_empty() && !in_env {
         return Ok(None);
     }
-    for path in scripts.iter().chain(in_env.then_some(&env)) {
-        writable(path).map_err(|e| with_path(path, e))?;
+    for path in &scripts {
+        replaceable(path).map_err(|e| with_path(path, e))?;
+    }
+    if in_env {
+        writable(&env).map_err(|e| with_path(&env, e))?;
     }
     Ok(Some(TakeBack {
         name: name.to_string(),
@@ -1071,10 +1074,16 @@ fn writable(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    match path.ancestors().skip(1).find(|a| a.exists()) {
-        Some(parent) => writable_directory(parent),
-        None => Ok(()),
+    #[cfg(unix)]
+    if let Some(parent) = existing_parent(path) {
+        writable_directory(parent)?;
     }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+fn existing_parent(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|a| a.exists())
 }
 
 #[cfg(unix)]
@@ -1087,8 +1096,32 @@ fn writable_directory(dir: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
-fn writable_directory(_: &Path) -> io::Result<()> {
+#[cfg(not(windows))]
+fn replaceable(path: &Path) -> io::Result<()> {
+    writable(path)
+}
+
+#[cfg(windows)]
+fn replaceable(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    writable(path)?;
+    match std::fs::OpenOptions::new().access_mode(DELETE).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if let Some(parent) = existing_parent(path) {
+        let probe = parent.join(format!(".localrunner-probe-{}", std::process::id()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_WRITE | DELETE)
+            .custom_flags(DELETE_ON_CLOSE)
+            .open(probe)?;
+    }
     Ok(())
 }
 

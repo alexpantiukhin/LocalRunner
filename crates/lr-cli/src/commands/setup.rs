@@ -403,8 +403,12 @@ fn hooks_to_take_back(
     let found = match registrations {
         Registrations::Known(found) => found,
         Registrations::Unknown(why) => {
-            eprintln!("warning: the job hooks of unmanaged runners were not taken back ({why}): if a GitHub Actions runner of this machine is registered with `unmanaged add`, delete the two ACTIONS_RUNNER_HOOK_ lines from its .env and restart it");
-            return Ok(Vec::new());
+            let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+            let bin = quote(Os::current(), &dir.join(binary_name()).display().to_string());
+            return Err(format!(
+                "nothing was removed: the unmanaged runners of this machine cannot be listed ({why}), and the job hooks of one would go on calling the removed binary; start the hub with `{bin}{} up`, or make that broker database readable, then run `localrunner uninstall` again",
+                flags.quoted(Os::current())
+            ));
         }
     };
     let os = Os::current();
