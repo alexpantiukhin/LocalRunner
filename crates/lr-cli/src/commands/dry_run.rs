@@ -100,7 +100,7 @@ fn step_line(s: &StepSpec, redactor: &Redactor) -> String {
     format!(
         "  {}: {} (timeout {} s{})",
         s.name,
-        redactor.redact_command(&s.command),
+        redactor.redact_job_text(&s.command),
         s.timeout_s,
         if s.continue_on_failure {
             ", continues on failure"
@@ -179,7 +179,7 @@ fn step_documents(steps: &[StepSpec], redactor: &Redactor) -> Vec<serde_json::Va
         .map(|s| {
             json!({
                 "name": s.name,
-                "command": redactor.redact_command(&s.command),
+                "command": redactor.redact_job_text(&s.command),
                 "timeout_s": s.timeout_s,
                 "continue_on_failure": s.continue_on_failure,
             })

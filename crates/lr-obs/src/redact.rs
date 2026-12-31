@@ -285,15 +285,6 @@ impl Redactor {
         self.scan(&out)
     }
 
-    /// A command line of a step as it may be shown: registered secret values and the
-    /// credentials recognised by their shape (private keys, join codes, credentials in URLs,
-    /// `Bearer` and `Basic`) are masked; a sensitive name followed by `=` or `:` hides
-    /// nothing, so that an assignment of an environment variable stays readable.
-    pub fn redact_command(&self, text: &str) -> String {
-        let out = self.matcher().mask(text);
-        self.scan_shapes(&out)
-    }
-
     /// The output of a job with the registered secret values masked and nothing else: neither a
     /// sensitive name nor the shape of a value masks anything here.
     pub fn redact_job_text(&self, text: &str) -> String {
