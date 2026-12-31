@@ -141,6 +141,77 @@ async fn uninstall_removes_nothing_when_a_registration_cannot_be_written() {
     assert_eq!(text(&files.started), before);
 }
 
+#[tokio::test]
+async fn uninstall_removes_nothing_when_the_registrations_cannot_be_listed() {
+    let dir = TempDir::new("uninstall-unlisted");
+    let layout = with_runner(&dir);
+    let bin = installed(dir.path()).parent().unwrap().to_path_buf();
+    for dry_run in [false, true] {
+        let system = Recorder::default();
+        let stopped = Mutex::new(false);
+        let stop = async {
+            *stopped.lock().unwrap() = true;
+            Ok(0)
+        };
+        let flags = UninstallFlags {
+            dry_run,
+            ..flags(bin.clone())
+        };
+        let found = Registrations::Unknown("broker.db: access denied".into());
+        let code = uninstall_with(&layout, flags, NO_SERVICE, found, stop, &system).await;
+        assert_eq!(code, Ok(1), "dry run: {dry_run}");
+        assert!(!*stopped.lock().unwrap(), "no role is stopped");
+        assert!(system.0.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(windows)]
+fn icacls(path: &Path, args: &[&str]) {
+    let out = std::process::Command::new("icacls")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn uninstall_removes_nothing_when_a_hook_script_can_be_opened_but_not_replaced() {
+    let dir = TempDir::new("uninstall-no-replace");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let (locked, files) = runner(dir.path(), "locked", &exe);
+    let env = Path::new(&locked.dir).join(".env");
+    let before = (text(&env), text(&files.started));
+    let hooks = files.started.parent().unwrap();
+    let denied = [
+        (hooks, "*S-1-1-0:(DC)"),
+        (files.started.as_path(), "*S-1-1-0:(DE)"),
+    ];
+    for (path, ace) in denied {
+        icacls(path, &["/deny", ace]);
+    }
+    let system = Recorder::default();
+    let stopped = Mutex::new(false);
+    let stop = async {
+        *stopped.lock().unwrap() = true;
+        Ok(0)
+    };
+    let found = Registrations::Known(vec![locked]);
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    let left = std::fs::read_dir(hooks).unwrap().count();
+    for (path, _) in denied {
+        icacls(path, &["/remove:d", "*S-1-1-0"]);
+    }
+    assert_eq!(code, Ok(1));
+    assert!(!*stopped.lock().unwrap(), "no role is stopped");
+    assert!(system.0.lock().unwrap().is_empty());
+    assert_eq!((text(&env), text(&files.started)), before);
+    assert_eq!(left, 2, "the check leaves no file behind");
+}
+
 #[tokio::test(start_paused = true)]
 async fn uninstall_removes_nothing_when_a_runner_outlives_the_30_second_wait() {
     for service in [false, true] {
