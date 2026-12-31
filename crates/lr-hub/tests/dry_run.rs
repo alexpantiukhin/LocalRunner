@@ -125,3 +125,23 @@ async fn a_dry_run_with_a_silent_broker_and_no_fit_elsewhere_waits() {
     }
     assert!(b.orders().is_empty());
 }
+
+#[tokio::test]
+async fn a_dry_run_names_the_steps_each_fitting_runner_would_run() {
+    let mut rig = Rig::new();
+    let _local = rig.local_broker(Script::local_runner());
+    rig.start();
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Submit(dry("unit"))).await;
+    match cli.reply().await {
+        CliReply::DryRun { runners, .. } => {
+            let fitting: Vec<_> = runners.iter().filter(|r| r.fits).collect();
+            assert!(!fitting.is_empty(), "{runners:?}");
+            assert!(
+                fitting.iter().all(|r| r.variant.as_deref() == Some("common")),
+                "{runners:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}

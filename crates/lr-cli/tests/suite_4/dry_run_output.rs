@@ -76,12 +76,14 @@ fn runners() -> Vec<DryRunRunner> {
             runner: Some("r1".into()),
             fits: true,
             note: "fits".into(),
+            variant: None,
         },
         DryRunRunner {
             broker: "vps".into(),
             runner: Some("r2".into()),
             fits: false,
             note: "tag gpu is not declared".into(),
+            variant: None,
         },
     ]
 }
@@ -131,7 +133,7 @@ fn the_json_document_says_whether_the_order_would_be_accepted() {
     let verdict = DryRunVerdict::Accepted {
         broker: "local".into(),
     };
-    let doc = document(&spec(), &verdict, &runners(), &[]);
+    let doc = document(&spec(), &verdict, &runners(), &[], &Redactor::new(&[]));
     assert_eq!(doc["dry_run"], true);
     assert_eq!(doc["accepted"], true);
     assert_eq!(doc["profile"], "unit");
@@ -181,7 +183,7 @@ fn a_dry_run_names_the_own_programs_of_a_variant() {
         text.contains(&"  variant mac: programs python3".to_string()),
         "{text:?}"
     );
-    let v = document(&spec, &verdict, &[], &[]);
+    let v = document(&spec, &verdict, &[], &[], &Redactor::new(&[]));
     assert_eq!(
         v["claims"]["variant_programs"],
         serde_json::json!({ "mac": ["python3"] })
@@ -195,6 +197,7 @@ fn a_silent_broker_reads_no_answer_and_not_as_an_unfit_runner() {
         runner: None,
         fits: false,
         note: "no answer".into(),
+        variant: None,
     }];
     let verdict = DryRunVerdict::Waits {
         reason: "the brokers did not answer in 3 attempts: lan-a".into(),
@@ -204,4 +207,68 @@ fn a_silent_broker_reads_no_answer_and_not_as_an_unfit_runner() {
         text.contains(&"  broker lan-a: no answer".to_string()),
         "{text:?}"
     );
+}
+
+const SETS_ENV: &str = "pwsh -NoProfile -Command \"$env:CARGO_TARGET_DIR='x'; cargo fmt --check\"";
+
+fn accepted() -> DryRunVerdict {
+    DryRunVerdict::Accepted {
+        broker: "local".into(),
+    }
+}
+
+#[test]
+fn a_step_that_assigns_environment_variables_is_printed_in_full() {
+    let mut given = spec();
+    given.steps[0].command = SETS_ENV.into();
+    let redactor = Redactor::new(&[]);
+    let text = lines(&given, &accepted(), &[], &[], &redactor).join("\n");
+    assert!(text.contains(SETS_ENV), "{text}");
+    let doc = document(&given, &accepted(), &[], &[], &redactor);
+    assert_eq!(doc["steps"][0]["command"], SETS_ENV, "{doc}");
+}
+
+#[test]
+fn the_steps_of_every_zone_and_variant_are_printed_with_secret_values_masked() {
+    let mut given = spec();
+    given.args = vec![("token".into(), "very-secret-123".into())];
+    let with = |command: &str| {
+        let mut step = spec().steps[0].clone();
+        step.command = command.into();
+        vec![step]
+    };
+    given.zone_steps = [(lr_core::Zone::Lan, with("deploy-lan very-secret-123"))].into();
+    given.variants = vec![lr_proto::OrderVariant {
+        name: "win".into(),
+        when: Default::default(),
+        programs: None,
+        steps: with("$env:X='very-secret-123'; run"),
+    }];
+    let redactor = Redactor::new(&[]);
+    redactor.protect("declared-value-9");
+    given.steps = with("echo declared-value-9 https://u:p4ssword@host/x");
+    let shown = masked(&given, &redactor);
+    let found = [DryRunRunner {
+        broker: "local".into(),
+        runner: Some("r1".into()),
+        fits: true,
+        note: "fits".into(),
+        variant: Some("variant win".into()),
+    }];
+    let text = lines(&shown, &accepted(), &found, &[], &redactor).join("\n");
+    for needle in [
+        "steps (zone lan):",
+        "deploy-lan ***",
+        "steps (variant win):",
+        "$env:X='***'; run",
+        "local:r1: fits: fits; runs the steps of variant win",
+    ] {
+        assert!(text.contains(needle), "{needle}\n{text}");
+    }
+    let doc = document(&shown, &accepted(), &found, &[], &redactor).to_string();
+    for hidden in ["very-secret-123", "declared-value-9", "p4ssword"] {
+        assert!(!text.contains(hidden), "{hidden}\n{text}");
+        assert!(!doc.contains(hidden), "{hidden}\n{doc}");
+    }
+    assert!(doc.contains("variant win") && doc.contains("zone_steps"), "{doc}");
 }
