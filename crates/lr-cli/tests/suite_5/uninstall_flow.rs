@@ -3,8 +3,11 @@ use crate::common::TempDir;
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
 use lr_cli::commands::setup::{service_stays_hint, uninstall_with, ServiceRights, UninstallFlags};
-use lr_cli::os_service::{Action, System};
+use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
+use lr_cli::os_service::{Action, Os, System};
+use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
 use std::future::pending;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -30,6 +33,114 @@ fn flags(bin: std::path::PathBuf) -> UninstallFlags {
     }
 }
 
+fn none() -> Registrations {
+    Registrations::Known(Vec::new())
+}
+
+fn runner(dir: &Path, name: &str, exe: &Path) -> (Registration, HookFiles) {
+    let root = dir.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".env"), "LANG=C\n").unwrap();
+    let files = write_hooks(Os::current(), &root, exe, name).unwrap();
+    write_env(&root, &files).unwrap();
+    let registration = Registration {
+        name: name.into(),
+        dir: root.display().to_string(),
+        ttl_s: 60,
+        freeze: false,
+    };
+    (registration, files)
+}
+
+fn installed(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let name = match cfg!(windows) {
+        true => "localrunner.exe",
+        false => "localrunner",
+    };
+    std::fs::write(bin.join(name), "binary").unwrap();
+    bin.join(name)
+}
+
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn stub(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!("# localrunner unmanaged hook {name}\r\nexit 0\r\n"),
+        false => format!("#!/bin/sh\n# localrunner unmanaged hook {name}\nexit 0\n"),
+    }
+}
+
+#[tokio::test]
+async fn uninstall_takes_back_the_env_lines_and_leaves_hook_stubs_that_do_nothing() {
+    let dir = TempDir::new("uninstall-hooks");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let other = dir.path().join("other-binary");
+    std::fs::write(&other, "binary").unwrap();
+    let (mine, files) = runner(dir.path(), "gh", &exe);
+    let (foreign, theirs) = runner(dir.path(), "elsewhere", &other);
+    let env = Path::new(&mine.dir).join(".env");
+    let before = (text(&env), text(&files.started), text(&theirs.started));
+    let found = Registrations::Known(vec![mine, foreign]);
+
+    let system = Recorder::default();
+    let dry = UninstallFlags {
+        dry_run: true,
+        ..flags(bin.clone())
+    };
+    let stop = async { Ok(0) };
+    let code = uninstall_with(&layout, dry, NO_SERVICE, found.clone(), stop, &system).await;
+    assert_eq!(code, Ok(0));
+    assert_eq!(
+        (text(&env), text(&files.started), text(&theirs.started)),
+        before,
+        "--dry-run changes nothing"
+    );
+
+    let stop = async { Ok(0) };
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    assert_eq!(code, Ok(0));
+    assert_eq!(text(&env), "LANG=C\n");
+    assert_eq!(text(&files.started), stub("gh"));
+    assert_eq!(text(&files.completed), stub("gh"));
+    assert_eq!(
+        text(&theirs.started),
+        before.2,
+        "hooks that call another binary are not touched"
+    );
+}
+
+#[tokio::test]
+async fn uninstall_removes_nothing_when_a_registration_cannot_be_written() {
+    let dir = TempDir::new("uninstall-unwritable");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let (first, files) = runner(dir.path(), "gh", &exe);
+    let (broken, _) = runner(dir.path(), "locked", &exe);
+    let env = Path::new(&broken.dir).join(".env");
+    std::fs::remove_file(&env).unwrap();
+    std::fs::create_dir(&env).unwrap();
+    let before = text(&files.started);
+    let found = Registrations::Known(vec![first, broken]);
+    let system = Recorder::default();
+    let stopped = Mutex::new(false);
+    let stop = async {
+        *stopped.lock().unwrap() = true;
+        Ok(0)
+    };
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    assert_eq!(code, Ok(1));
+    assert!(!*stopped.lock().unwrap(), "no role is stopped");
+    assert!(system.0.lock().unwrap().is_empty());
+    assert_eq!(text(&files.started), before);
+}
+
 #[tokio::test(start_paused = true)]
 async fn uninstall_removes_nothing_when_a_runner_outlives_the_30_second_wait() {
     for service in [false, true] {
@@ -40,7 +151,7 @@ async fn uninstall_removes_nothing_when_a_runner_outlives_the_30_second_wait() {
         let roles = FakeRoles::new(service, usize::MAX);
         let start = tokio::time::Instant::now();
         let stop = down_with(&layout, Vec::new(), true, &roles, pending::<()>());
-        let code = uninstall_with(&layout, flags(bin), NO_SERVICE, stop, &system).await;
+        let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), stop, &system).await;
         assert_eq!(code, Ok(1), "service broker: {service}");
         let took = start.elapsed();
         assert!(
@@ -63,7 +174,7 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
     let system = Recorder::default();
     let roles = FakeRoles::new(false, 0);
     let stopped = down_with(&layout, Vec::new(), true, &roles, pending::<()>());
-    uninstall_with(&layout, flags(bin.clone()), NO_SERVICE, stopped, &system)
+    uninstall_with(&layout, flags(bin.clone()), NO_SERVICE, none(), stopped, &system)
         .await
         .unwrap();
     assert_eq!(roles.broker_stops(), 1);
@@ -85,7 +196,7 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
 
     let refused = Recorder::default();
     let failed = async { Err("no principal".to_string()) };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, failed, &refused).await;
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), failed, &refused).await;
     assert_eq!(code, Ok(1));
     assert!(refused.0.lock().unwrap().is_empty());
 }
@@ -107,6 +218,7 @@ async fn an_installed_service_without_administrator_rights_stays_with_a_hint_and
             &layout,
             flags(bin.clone()),
             rights,
+            none(),
             async { Ok(0) },
             &system,
         )

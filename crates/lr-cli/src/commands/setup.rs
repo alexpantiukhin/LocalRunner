@@ -2,6 +2,7 @@
 
 use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
+use super::upgrade_hooks::Registrations;
 use super::RoleArg;
 use crate::actions_runner::helper_control::{HelperHost, OsHelper};
 use crate::init::{self, NodeRole};
@@ -385,7 +386,8 @@ pub async fn uninstall(
         dir,
         dry_run,
     };
-    uninstall_with(layout, flags, rights, stop, system(dry_run)).await
+    let registrations = super::upgrade_hooks::registrations(layout, true).await;
+    uninstall_with(layout, flags, rights, registrations, stop, system(dry_run)).await
 }
 
 /// The flags of `uninstall`.
@@ -424,9 +426,11 @@ pub async fn uninstall_with(
     layout: &Layout,
     flags: UninstallFlags,
     rights: ServiceRights,
+    registrations: Registrations,
     stop: impl std::future::Future<Output = Result<i32, String>>,
     apply: &dyn System,
 ) -> Result<i32, String> {
+    let _ = registrations;
     let UninstallFlags {
         purge,
         yes,

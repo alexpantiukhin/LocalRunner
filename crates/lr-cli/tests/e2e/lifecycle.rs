@@ -3,6 +3,7 @@ use crate::kit::*;
 use crate::support::*;
 use lr_cli::commands::down_cmd::down;
 use lr_cli::commands::setup::{uninstall_with, ServiceRights, UninstallFlags};
+use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::os_service::{Action, System};
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners, Running};
@@ -252,6 +253,7 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
         &main,
         keep,
         no_service,
+        Registrations::Known(Vec::new()),
         down(&main, Vec::new(), true),
         &kept,
     )
@@ -285,7 +287,15 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
         dir: Some(bin),
         dry_run: false,
     };
-    let code = uninstall_with(&main, flags, no_service, async { Ok(0) }, &purge).await;
+    let code = uninstall_with(
+        &main,
+        flags,
+        no_service,
+        Registrations::Known(Vec::new()),
+        async { Ok(0) },
+        &purge,
+    )
+    .await;
     assert_eq!(code, Ok(0));
     assert!(!main.root.exists(), "--purge --yes deletes the state");
 

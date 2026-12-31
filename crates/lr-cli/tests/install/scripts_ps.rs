@@ -197,15 +197,41 @@ fn powershell_installer_runs_doctor_after_install_and_keeps_the_installation() {
         "@echo %*>>\"%LR_MARKER%\"\n@if \"%1\"==\"doctor\" exit /b 1\n@exit /b 0\n",
         "#!/bin/sh\necho \"$@\" >> \"$LR_MARKER\"\nif [ \"$1\" = doctor ]; then exit 1; fi\n",
     );
+    let installed = fake_program(
+        tmp.path(),
+        "installed",
+        "@echo installed %*>>\"%LR_MARKER%\"\n@exit /b 1\n",
+        "#!/bin/sh\necho \"installed $*\" >> \"$LR_MARKER\"\nexit 1\n",
+    );
     let body = format!(
-        "$env:LR_MARKER = {}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--role', 'runner', '--dir', '-odd'))",
+        "$env:LR_MARKER = {}; function Get-InstalledBinary {{ param($Opts) {} }}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--role', 'runner', '--dir', '-odd'))",
         ps_quote(&marker),
+        ps_quote(&installed),
         ps_quote(&fake)
     );
     assert_eq!(powershell(exe, &body), "ok");
     let lines = std::fs::read_to_string(&marker).unwrap();
     let lines: Vec<&str> = lines.lines().map(str::trim).collect();
-    assert_eq!(lines, ["install --role runner --dir=-odd", "doctor"]);
+    assert_eq!(lines, ["install --role runner --dir=-odd", "installed doctor"]);
+}
+
+#[test]
+fn powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one() {
+    let Some(exe) = first_powershell(
+        "powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        powershell(
+            exe,
+            "$env:LOCALAPPDATA = 'base'; \
+             $a = Get-InstalledBinary (Read-InstallArgs @('--dir', 'there')); \
+             $b = Get-InstalledBinary (Read-InstallArgs @()); \
+             if ($a -eq (Join-Path 'there' 'localrunner.exe') -and $b -eq (Join-Path (Join-Path (Join-Path 'base' 'Programs') 'Al.LocalRunner') 'localrunner.exe')) { 'ok' } else { throw \"$a $b\" }"
+        ),
+        "ok"
+    );
 }
 
 #[test]

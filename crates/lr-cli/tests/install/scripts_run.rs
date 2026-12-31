@@ -85,7 +85,7 @@ mod sh {
         executable(&root.join("stub/id"), &format!("#!/bin/sh\necho {uid}\n"));
         executable(
             &root.join("pkg/localrunner"),
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LR_MARKER\"\nls -ld \"$(dirname \"$(dirname \"$0\")\")\" >> \"$LR_WORK_MODE\"\nif [ \"$1\" = doctor ]; then exit 1; fi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LR_MARKER\"\nif [ \"$1\" = doctor ]; then echo \"$0\" >> \"$LR_DOCTOR\"; exit 1; fi\nls -ld \"$(dirname \"$(dirname \"$0\")\")\" >> \"$LR_WORK_MODE\"\nif [ \"$1\" = install ]; then\n  dir=$HOME/.local/bin\n  for a; do case $a in --dir=*) dir=${a#--dir=} ;; esac; done\n  case \" $* \" in *' --dry-run '*) exit 0 ;; esac\n  mkdir -p \"$dir\" && cp \"$0\" \"$dir/localrunner\"\nfi\n",
         );
         let release = root.join("release");
         std::fs::create_dir_all(&release).unwrap();
@@ -140,7 +140,8 @@ mod sh {
             )
             .env("HOME", self.root.join("home"))
             .env("LR_MARKER", self.marker())
-            .env("LR_WORK_MODE", self.root.join("work-mode"));
+            .env("LR_WORK_MODE", self.root.join("work-mode"))
+            .env("LR_DOCTOR", self.root.join("doctor"));
             cmd
         }
 
@@ -166,6 +167,10 @@ mod sh {
 
         fn offline(&self) -> String {
             self.archive.display().to_string()
+        }
+
+        fn doctored(&self) -> Option<String> {
+            std::fs::read_to_string(self.root.join("doctor")).ok()
         }
 
         fn installed(&self) -> Option<String> {
@@ -265,9 +270,30 @@ mod sh {
         let once = format!("install\n--role\nrunner\n--dir={dir}\ndoctor\n");
         assert_eq!(f.installed().as_deref(), Some(once.as_str()));
         assert!(text(&first).contains("doctor"), "{}", text(&first));
+        assert_eq!(
+            f.doctored(),
+            Some(format!("{dir}/localrunner\n")),
+            "doctor runs from the installed binary"
+        );
         let again = f.run_with_key(&args);
         assert!(again.status.success(), "{}", text(&again));
         assert_eq!(f.installed(), Some(format!("{once}{once}")));
+    }
+
+    #[test]
+    fn upgrade_without_dir_runs_doctor_from_the_binary_on_path_and_a_dry_run_runs_none() {
+        let f = fixture("1000", false);
+        if !f.signed("upgrade_without_dir_runs_doctor_from_the_binary_on_path") {
+            return;
+        }
+        let out = f.run_with_key(&["--offline", &f.offline(), "--upgrade", "--dry-run"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(f.doctored(), None, "{}", text(&out));
+        let installed = f.root.join("stub/localrunner");
+        std::fs::copy(f.root.join("pkg/localrunner"), &installed).unwrap();
+        let out = f.run_with_key(&["--offline", &f.offline(), "--upgrade", "--yes"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(f.doctored(), Some(format!("{}\n", installed.display())));
     }
 
     #[test]
@@ -322,7 +348,7 @@ mod sh {
         let modes: Vec<&str> = modes.lines().map(|l| &l[..10]).collect();
         assert_eq!(
             modes,
-            ["drwx------", "drwx------"],
+            ["drwx------"],
             "the copies live in a directory of the owner only"
         );
     }
