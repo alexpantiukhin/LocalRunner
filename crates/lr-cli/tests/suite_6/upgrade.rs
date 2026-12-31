@@ -1909,9 +1909,7 @@ async fn a_service_started_again_is_not_stopped_while_its_jobs_are_not_known() {
     }
 }
 
-async fn until_the_late_job_is_seen(
-    interrupt: bool,
-) -> (Vec<String>, Outcome) {
+async fn until_the_late_job_is_seen(interrupt: bool) -> (Vec<String>, Outcome) {
     let (mut c, job) = restarting_service(false);
     let late = Arc::new(HeldJob::default());
     c.late_job = Some(late.clone());

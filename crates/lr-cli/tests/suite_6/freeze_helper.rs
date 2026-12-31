@@ -538,8 +538,18 @@ fn the_root_command_keeps_the_configuration_directory() {
     let system = Starts::new(&files, true);
     let mut i = mac_daemon(dir.path());
     i.config_dir = Some(PathBuf::from("/etc/lr"));
-    let e =
-        turn_on_daemon(&files, &i, &system, None, None, VERSION, false, os_freeze(), HANG).unwrap_err();
+    let e = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        false,
+        os_freeze(),
+        HANG,
+    )
+    .unwrap_err();
     assert!(e.contains("--config-dir /etc/lr"), "{e}");
 }
 
@@ -559,8 +569,18 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
     let files = HelperFiles::in_dir(dir.path());
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
-    let e =
-        turn_on_daemon(&files, &i, &system, None, None, VERSION, false, os_freeze(), HANG).unwrap_err();
+    let e = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        false,
+        os_freeze(),
+        HANG,
+    )
+    .unwrap_err();
     assert!(
         e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
         "{e}"
@@ -590,7 +610,17 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     let files = HelperFiles::in_dir(dir.path());
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
-    let started = turn_on_daemon(&files, &i, &system, None, None, VERSION, true, os_freeze(), HANG);
+    let started = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
     assert_eq!(started, Ok(true));
     assert!(written(&system.done.lock().unwrap()));
     let plist = daemon_text(&i);

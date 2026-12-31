@@ -1,12 +1,12 @@
 use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
+use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
 use lr_cli::commands::setup::{service_stays_hint, uninstall_with, ServiceRights, UninstallFlags};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
-use lr_abstractions::{Frame, Listener, Transport};
 use lr_net::{IpcAccess, IpcListener};
 use lr_proto::{
     BrokerToHub, HubToBroker, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,

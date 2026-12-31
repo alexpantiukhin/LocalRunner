@@ -220,9 +220,9 @@ fn powershell_installer_runs_doctor_after_install_and_keeps_the_installation() {
 
 #[test]
 fn powershell_installer_runs_doctor_from_the_directory_the_upgrade_used() {
-    let Some(exe) = first_powershell(
-        "powershell_installer_runs_doctor_from_the_directory_the_upgrade_used",
-    ) else {
+    let Some(exe) =
+        first_powershell("powershell_installer_runs_doctor_from_the_directory_the_upgrade_used")
+    else {
         return;
     };
     let tmp = TempDir::new("install-ps-upgrade-dir");
@@ -242,9 +242,14 @@ fn powershell_installer_runs_doctor_from_the_directory_the_upgrade_used() {
         "#!/bin/sh\nprintf '%s' \"$LR_USED\" > \"$LOCALRUNNER_DIR_FILE\"\n",
     );
     let body = format!(
-        "$env:LR_MARKER = {}; $env:LR_USED = {}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--upgrade'))",
+        "$env:LR_MARKER = {}; $env:LR_USED = {}; function Get-InstalledBinary {{ param($Opts) Join-Path $Opts.Dir '{}' }}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--upgrade'))",
         ps_quote(&marker),
         ps_quote(&used),
+        if cfg!(windows) {
+            "localrunner.cmd"
+        } else {
+            "localrunner"
+        },
         ps_quote(&fetched)
     );
     assert_eq!(powershell(exe, &body), "ok");
