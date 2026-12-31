@@ -323,7 +323,7 @@ zones = [\"local\", \"shared\", \"lan\", \"remote\"]
 timeout_s = 60
 command = \"echo common\"
 [profile.t.variant.linux-remote]
-when = { zone = [\"lan\", \"remote\"], os = [\"linux\"] }
+when = { zone = [\"lan\", \"remote\"], platforms = [\"linux\"] }
 command = \"sh run.sh\"
 ";
     let l = lines(text);
@@ -343,11 +343,11 @@ timeout_s = 60
 programs = [\"python\"]
 command = \"python x.py\"
 [profile.t.variant.mac]
-when = { os = [\"macos\"] }
+when = { platforms = [\"macos\"] }
 programs = [\"python3@3.12\"]
 command = \"python3 x.py\"
 [profile.t.variant.win]
-when = { os = [\"windows\"] }
+when = { platforms = [\"windows\"] }
 command = \"py x.py\"
 ";
     let l = lines(text);
@@ -997,4 +997,51 @@ async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() 
         Some(0),
         "a command without its argument is not known"
     );
+}
+
+const NEEDS_REF: &str = "[profile.fetch]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"git fetch {ref}\"\ntimeout_s = 60\nmem_mb = 512\ncpu = 1\n[profile.fetch.args.ref]\npattern = \"[a-z]+\"\n";
+
+#[tokio::test]
+async fn profile_check_judges_the_runners_without_the_value_of_a_required_argument() {
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let list = hub_fits(
+        &client,
+        &parse_profiles(NEEDS_REF).unwrap(),
+        &Shape {
+            zones: Some([Zone::Local].into()),
+            ..Shape::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(list[0].error, None, "{list:?}");
+    assert!(list[0].brokers.is_some(), "{list:?}");
+    let asked = seen.lock().unwrap().iter().find_map(|r| match r {
+        CliRequest::Read(CliRead {
+            request: ReadRequest::Fits { needs },
+            ..
+        }) => Some(needs.requirements.clone()),
+        _ => None,
+    });
+    let asked = asked.expect("the hub was asked");
+    assert_eq!(asked.zones, Some([Zone::Local].into()));
+    assert!(asked.commands.is_empty(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn profile_check_still_validates_a_given_value_and_an_unknown_argument() {
+    let profiles = parse_profiles(NEEDS_REF).unwrap();
+    for (name, value, said) in [
+        ("ref", "NOT-ALLOWED", "does not match"),
+        ("reff", "main", "unknown argument"),
+    ] {
+        let (client, _) = fake_hub(&["home"], two_brokers()).await;
+        let shape = Shape {
+            args: vec![(name.into(), value.into())],
+            ..Shape::default()
+        };
+        let list = hub_fits(&client, &profiles, &shape).await.unwrap();
+        let error = list[0].error.clone().unwrap_or_default();
+        assert!(error.contains(said), "{list:?}");
+    }
 }
