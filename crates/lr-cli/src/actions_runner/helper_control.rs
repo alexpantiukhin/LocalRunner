@@ -74,11 +74,17 @@ pub fn root_command(exe: &Path, on: bool, user: &str) -> String {
 fn root_command_for(inputs: &AutostartInputs, on: bool) -> String {
     let mut command = root_command(&inputs.exe, on, &inputs.user);
     let default = inputs.home.join(UNIX_DEFAULT);
-    if on && inputs.state_dir != default {
+    let mut flag = |name: &str, dir: &Path| {
         command.push_str(&format!(
-            " --state-dir {}",
-            word(Os::MacOs, &inputs.state_dir.display().to_string())
+            " {name} {}",
+            word(Os::MacOs, &dir.display().to_string())
         ));
+    };
+    if on && inputs.state_dir != default {
+        flag("--state-dir", &inputs.state_dir);
+    }
+    if let Some(config) = inputs.config_dir.as_deref().filter(|_| on) {
+        flag("--config-dir", config);
     }
     command
 }
@@ -406,10 +412,13 @@ impl HelperHost for OsHelper {
     ) -> Result<Vec<String>, String> {
         let inputs = daemon_inputs(user, exe, state, config)?;
         let elevated = crate::host::is_elevated();
-        let mut agent = inputs.clone();
-        agent.config_dir = None;
-        if elevated && read_definition(&agent).is_some_and(|d| points_at(&d, &agent)) {
-            apply_all(&OsSystem, &autostart_off(&agent))?;
+        let mut plain = inputs.clone();
+        plain.config_dir = None;
+        let agent = [&inputs, &plain]
+            .into_iter()
+            .find(|a| read_definition(a).is_some_and(|d| points_at(&d, a)));
+        if let Some(agent) = agent.filter(|_| elevated) {
+            apply_all(&OsSystem, &autostart_off(agent))?;
         }
         let definition = std::fs::read_to_string(daemon_path(user)).ok();
         let started = turn_on_daemon(
@@ -546,9 +555,6 @@ pub fn turn_on(
             .apply(&Action::run("launchctl", &["print", &domain]))
             .is_err()
     {
-        if definition.is_some() {
-            apply_all(system, &autostart_off(inputs))?;
-        }
         return Err(format!(
             "the OS user {} has no GUI session, so launchd takes no LaunchAgent of it; set the helper up once as a LaunchDaemon of that user: {}",
             inputs.user,
