@@ -328,7 +328,9 @@ command = \"sh run.sh\"
 ";
     let l = lines(text);
     assert!(
-        l.contains(&"  variant linux-remote (zone lan, remote; platforms linux): sh run.sh".to_string()),
+        l.contains(
+            &"  variant linux-remote (zone lan, remote; platforms linux): sh run.sh".to_string()
+        ),
         "{l:?}"
     );
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
@@ -1069,9 +1071,13 @@ async fn profile_check_judges_every_platform_of_a_profile_as_the_runners_tab_doe
         ]
     });
     let (client, _) = fake_hub(&["home"], judge).await;
-    let list = hub_fits(&client, &parse_profiles(SEVERAL).unwrap(), &Shape::default())
-        .await
-        .unwrap();
+    let list = hub_fits(
+        &client,
+        &parse_profiles(SEVERAL).unwrap(),
+        &Shape::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         fit_lines(&list),
         vec![

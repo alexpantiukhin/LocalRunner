@@ -2,8 +2,8 @@
 
 use super::args::ProfileAction;
 use super::profile_summary::{
-    command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
-    on_any_platform, platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
+    command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines, on_any_platform,
+    platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
     zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
 use super::slow::{self, Step};
@@ -347,8 +347,8 @@ fn judged_platforms(p: &Profile, named: Option<&str>) -> Vec<Option<String>> {
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
 /// not checked, and nothing is asked for it. A profile that lists several platforms and gets no
-/// `--platform` is judged for each: a runner that takes it on one of them fits. No order is created; an error means the hub did not
-/// list its brokers.
+/// `--platform` is judged for each: a runner that takes it on one of them fits. No order is
+/// created; an error means the hub did not list its brokers.
 pub async fn hub_fits(
     client: &IpcClient,
     profiles: &[Profile],
