@@ -140,6 +140,40 @@ pub fn definition_user(os: Os, text: &str) -> Option<String> {
     Some(user.trim().to_string()).filter(|u| !u.is_empty())
 }
 
+/// The program a runner service starts, read from its definition (the unit, the property list or
+/// the Windows command line) when it serves the state directory `state`.
+pub fn service_program(os: Os, definition: &str, state: &Path) -> Option<PathBuf> {
+    let (program, args) = match os {
+        Os::Windows => {
+            let mut words = split_command_line(definition);
+            if words.is_empty() {
+                return None;
+            }
+            let args = words.split_off(1);
+            (words.pop()?, args)
+        }
+        _ => super::autostart::definition_command(definition, os)?,
+    };
+    let at = args.iter().position(|a| a == "--state-dir")?;
+    same_dir(args.get(at + 1)?, &s(state)).then(|| PathBuf::from(program))
+}
+
+/// The programs the runner services of the installation of `layout` start.
+pub fn programs_of(os: Os, layout: &crate::paths::Layout) -> Vec<PathBuf> {
+    let state = std::path::absolute(&layout.root).unwrap_or_else(|_| layout.root.clone());
+    layout
+        .runner_names()
+        .iter()
+        .filter_map(|name| {
+            let definition = match os {
+                Os::Windows => service_config(os, name)??.command,
+                _ => std::fs::read_to_string(definition_path(os, name)?).ok()?,
+            };
+            service_program(os, &definition, &state)
+        })
+        .collect()
+}
+
 /// The principal the service of runner `name` runs as, which names its control channel; `None`
 /// when its definition or account cannot be read.
 pub fn service_principal(os: Os, name: &str) -> Option<String> {

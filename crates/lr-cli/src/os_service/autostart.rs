@@ -441,7 +441,7 @@ fn is_localrunner(program: &str, os: Os) -> bool {
     }
 }
 
-fn definition_command(definition: &str, os: Os) -> Option<(String, Vec<String>)> {
+pub(super) fn definition_command(definition: &str, os: Os) -> Option<(String, Vec<String>)> {
     let mut words = match os {
         Os::Windows => {
             let program = unxml(between(definition, "<Command>", "</Command>")?);

@@ -46,6 +46,75 @@ pub fn default_bin_dir() -> Result<PathBuf, String> {
     }
 }
 
+/// The directory of the installed binary for `upgrade` and `uninstall`: `flag` (`--dir`), else
+/// the one the OS services of this state directory start (`services`: their programs), else
+/// `default`. Services in several directories, or in another one than the installation this
+/// binary runs from (`running`), are refused.
+pub fn bin_dir(
+    flag: Option<PathBuf>,
+    services: &[PathBuf],
+    running: Option<&Path>,
+    default: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = flag {
+        return Ok(dir);
+    }
+    let mut dirs: Vec<&Path> = Vec::new();
+    for dir in services.iter().filter_map(|p| p.parent()) {
+        if !dirs.iter().any(|d| same_dir(d, dir)) {
+            dirs.push(dir);
+        }
+    }
+    const FROM: &str =
+        "the OS services of the runners of this state directory start localrunner from";
+    match dirs.as_slice() {
+        [] => default(),
+        [dir] => match running.filter(|r| !same_dir(r, dir)) {
+            None => Ok(dir.to_path_buf()),
+            Some(running) => Err(format!(
+                "{FROM} {}, while this binary is installed in {}: name the installation with --dir",
+                dir.display(),
+                running.display()
+            )),
+        },
+        several => Err(format!(
+            "{FROM} several directories: {}; name the installation with --dir",
+            several
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The directory this binary runs from, when it is an installation: the default one or one on
+/// `PATH`. A downloaded binary runs from neither.
+fn running_install() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| same_dir(&d, &dir)));
+    (on_path || default_bin_dir().is_ok_and(|d| same_dir(&d, &dir))).then_some(dir)
+}
+
+/// [`bin_dir`] for the installation of `layout` on this machine.
+pub fn installation_dir(layout: &Layout, flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = flag {
+        return Ok(dir);
+    }
+    let services = crate::os_service::runner_service::programs_of(Os::current(), layout);
+    bin_dir(
+        None,
+        &services,
+        running_install().as_deref(),
+        default_bin_dir,
+    )
+}
+
 pub(crate) fn binary_name() -> &'static str {
     if cfg!(windows) {
         "localrunner.exe"
@@ -366,10 +435,8 @@ pub async fn uninstall_with(
         dir,
         dry_run,
     } = flags;
-    let dir = match dir {
-        Some(d) => d,
-        None => default_bin_dir()?,
-    };
+    let dir = installation_dir(layout, dir)?;
+    println!("directory: {}", dir.display());
     let protected = Protected::of_process(&dir);
     let target = if purge {
         Some(purge_target(&layout.root, &protected)?)

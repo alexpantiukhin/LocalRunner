@@ -1053,7 +1053,8 @@ pub enum Switch {
 /// `upgrade [--dir] [--yes] [--allow-elevated] [--dry-run]`.
 #[derive(clap::Args, Debug, Clone)]
 pub struct UpgradeArgs {
-    /// Directory the binary was installed to (default: the user's program directory).
+    /// Directory the binary was installed to (default: the one the runner OS services of this
+    /// state directory start, else the user's program directory).
     #[arg(long)]
     pub dir: Option<PathBuf>,
     /// Confirm without asking; with running jobs it waits for them.

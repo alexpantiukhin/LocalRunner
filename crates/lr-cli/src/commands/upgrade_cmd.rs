@@ -10,7 +10,7 @@ use super::down_cmd::{down_for, down_mode, wait_for_runners, IpcRoles, Roles, Wa
 use super::down_cmd::{RESTART_SERVICES, UPDATE_SERVICE};
 use super::rights::Need;
 use super::rights_helper::{CopiesStep, Helper, Phase, Steps};
-use super::setup::{binary_name, default_bin_dir, upgrade_plan};
+use super::setup::{binary_name, installation_dir, upgrade_plan};
 use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
@@ -349,8 +349,8 @@ fn with_owner_env<T>(
 /// Whether this process only fetches the release and hands over to the downloaded binary (it
 /// is the installed one). The downloaded binary does the replacing and asks for the service
 /// update itself, so the installed one says nothing of the service.
-pub fn is_relay(args: &UpgradeArgs) -> bool {
-    let Ok(dir) = args.dir.clone().map_or_else(default_bin_dir, Ok) else {
+pub fn is_relay(layout: &Layout, args: &UpgradeArgs) -> bool {
+    let Ok(dir) = installation_dir(layout, args.dir.clone()) else {
         return false;
     };
     std::env::current_exe()
@@ -447,15 +447,12 @@ pub async fn upgrade(
     if refuses_elevated(elevated, allow_elevated, dry_run) {
         return Err("upgrade refuses to run as root or administrator; add --allow-elevated".into());
     }
-    let dir = match dir {
-        Some(d) => d,
-        None => default_bin_dir()?,
-    };
+    let dir = installation_dir(layout, dir)?;
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
     let installed = dir.join(binary_name());
     if !installed.is_file() {
         return Err(format!(
-            "no installation in {}: use `install` for the first installation",
+            "no installation in {}: use `install` for the first installation, or name its directory with --dir",
             dir.display()
         ));
     }
