@@ -266,7 +266,7 @@ fn the_steps_of_every_zone_and_variant_are_printed_with_secret_values_masked() {
         assert!(text.contains(needle), "{needle}\n{text}");
     }
     let doc = document(&shown, &accepted(), &found, &[], &redactor).to_string();
-    for hidden in ["very-secret-123", "declared-value-9", "p4ssword"] {
+    for hidden in ["very-secret-123", "declared-value-9"] {
         assert!(!text.contains(hidden), "{hidden}\n{text}");
         assert!(!doc.contains(hidden), "{hidden}\n{doc}");
     }
@@ -274,4 +274,16 @@ fn the_steps_of_every_zone_and_variant_are_printed_with_secret_values_masked() {
         doc.contains("variant win") && doc.contains("zone_steps"),
         "{doc}"
     );
+}
+
+#[test]
+fn a_value_that_is_not_a_declared_secret_is_not_masked_by_its_shape() {
+    let command = "curl -H 'Authorization: Bearer abcdef123456' https://user:pass@example.com/x";
+    let mut given = spec();
+    given.steps[0].command = command.into();
+    let redactor = Redactor::new(&[]);
+    let text = lines(&masked(&given, &redactor), &accepted(), &[], &[], &redactor).join("\n");
+    assert!(text.contains(command), "{text}");
+    let doc = document(&given, &accepted(), &[], &[], &redactor);
+    assert_eq!(doc["steps"][0]["command"], command, "{doc}");
 }
