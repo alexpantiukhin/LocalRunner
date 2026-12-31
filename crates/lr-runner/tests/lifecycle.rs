@@ -590,6 +590,27 @@ async fn a_runner_started_under_a_live_upgrade_lock_waits_for_it_and_takes_work_
 }
 
 #[tokio::test]
+async fn a_runner_drained_before_it_runs_refuses_work_while_the_upgrade_lives() {
+    let mut rig = Rig::new();
+    rig.upgrade_live = Some(upgrade_flag(true));
+    rig.files.mkdir(Path::new("/w/tree"));
+    let spec = worktree_spec("/w/tree", vec![step("b", "make", 60)], 60);
+    let agent = lr_runner::RunnerAgent::new(rig.deps());
+    let c = agent.control();
+    c.drain(lr_proto::DrainReason::Lock).await;
+    let h = tokio::spawn(agent.run());
+    let b = Broker::accept(&rig).await;
+    b.assign("job-1", 1, spec.clone()).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::RunnerDraining), "{r:?}");
+    rig.advance(20 * SEC).await;
+    b.assign("job-2", 1, spec).await;
+    let r = result_of(&b.until_result().await);
+    assert_eq!(r.reason, Some(ReasonCode::RunnerDraining), "{r:?}");
+    assert!(!h.is_finished());
+}
+
+#[tokio::test]
 async fn a_plain_down_leaves_even_when_no_upgrade_runs() {
     let mut rig = Rig::new();
     rig.upgrade_live = Some(upgrade_flag(false));

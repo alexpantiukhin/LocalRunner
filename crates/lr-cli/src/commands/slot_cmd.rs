@@ -6,6 +6,7 @@
 use crate::broker_local::{self, BrokerLink};
 use crate::commands::args::SlotAction;
 use crate::commands::timefmt::format_time;
+use crate::commands::upgrade_hooks::HostServices;
 use crate::paths::Layout;
 use lr_abstractions::Clock;
 use lr_core::Timestamp;
@@ -603,6 +604,47 @@ async fn withdraw(clock: &dyn Clock, mut link: BrokerLink, name: &str, job: Opti
         }
     }
     link.close().await;
+}
+
+/// Releases the slot of runner `name` at the broker of this machine; whether a held slot was
+/// released. A broker that does not confirm the release within [`REPLY_WAIT`] is an error when
+/// `broker.db` holds the slot or cannot be read.
+pub async fn release_held(layout: &Layout, name: &str) -> Result<bool, String> {
+    let release = async {
+        let mut link = broker_local::open(layout).await?;
+        link.send(&HubToBroker::SlotRelease(SlotRelease {
+            name: name.into(),
+            job: None,
+        }))
+        .await?;
+        let held = loop {
+            match link.recv().await? {
+                BrokerToHub::SlotReleased(r) if r.name == name => break r.held,
+                BrokerToHub::SlotDenied(d) if d.name == name => return Err(d.message),
+                _ => continue,
+            }
+        };
+        link.close().await;
+        Ok(held)
+    };
+    let why = match tokio::time::timeout(REPLY_WAIT, release).await {
+        Ok(Ok(held)) => return Ok(held),
+        Ok(Err(why)) => why,
+        Err(_) => format!(
+            "the broker did not answer within {} s",
+            REPLY_WAIT.as_secs()
+        ),
+    };
+    match super::upgrade_hooks::slot_is_stored(
+        layout,
+        &HostServices,
+        name,
+        lr_exec::SystemClock.now(),
+    ) {
+        Ok(false) => Ok(false),
+        Ok(true) => Err(why),
+        Err(unread) => Err(format!("{why}; {unread}")),
+    }
 }
 
 /// `slot release` on `clock`: sends `SlotRelease` and waits up to [`REPLY_WAIT`] for the

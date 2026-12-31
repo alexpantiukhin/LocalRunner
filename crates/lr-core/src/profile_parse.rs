@@ -135,7 +135,7 @@ struct RawVariant {
 #[serde(deny_unknown_fields)]
 struct RawWhen {
     zone: Option<Vec<String>>,
-    os: Option<Vec<String>>,
+    platforms: Option<Vec<String>>,
     tags: Option<Vec<String>>,
     programs: Option<Vec<String>>,
     runner: Option<Vec<String>>,
@@ -440,7 +440,7 @@ fn check_zone_variant_keys(name: &str, profile: &toml::Value) -> Result<(), Prof
     Ok(())
 }
 
-/// A variant takes `when`, `programs`, `command` or `steps`, and `when` takes `zone`, `os`, `tags`,
+/// A variant takes `when`, `programs`, `command` or `steps`, and `when` takes `zone`, `platforms`, `tags`,
 /// `programs` and `runner`: names the other key.
 fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileError> {
     let Some(variants) = profile.get("variant").and_then(toml::Value::as_table) else {
@@ -464,15 +464,24 @@ fn check_variant_keys(name: &str, profile: &toml::Value) -> Result<(), ProfileEr
         let Some(when) = table.get("when").and_then(toml::Value::as_table) else {
             continue;
         };
-        if let Some(key) = when
-            .keys()
-            .find(|k| !matches!(k.as_str(), "zone" | "os" | "tags" | "programs" | "runner"))
-        {
+        if when.contains_key("os") {
+            return Err(ProfileError::invalid(
+                name,
+                &format!("{field}.when"),
+                "`os` is not a key of `when`: use `platforms`",
+            ));
+        }
+        if let Some(key) = when.keys().find(|k| {
+            !matches!(
+                k.as_str(),
+                "zone" | "platforms" | "tags" | "programs" | "runner"
+            )
+        }) {
             return Err(ProfileError::invalid(
                 name,
                 &format!("{field}.when"),
                 format!(
-                    "unknown key `{key}` (`when` takes `zone`, `os`, `tags`, `programs` and `runner`, each a list)"
+                    "unknown key `{key}` (`when` takes `zone`, `platforms`, `tags`, `programs` and `runner`, each a list)"
                 ),
             ));
         }
@@ -498,7 +507,7 @@ fn build_profile_variants(
             .map_err(|r| ProfileError::invalid(profile, &format!("{field}.when.zone"), r))?;
         let when = VariantWhen {
             zones,
-            os: w.os.unwrap_or_default(),
+            platforms: w.platforms.unwrap_or_default(),
             tags: w.tags.unwrap_or_default(),
             programs: program_names(
                 profile,

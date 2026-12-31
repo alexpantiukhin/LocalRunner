@@ -197,15 +197,83 @@ fn powershell_installer_runs_doctor_after_install_and_keeps_the_installation() {
         "@echo %*>>\"%LR_MARKER%\"\n@if \"%1\"==\"doctor\" exit /b 1\n@exit /b 0\n",
         "#!/bin/sh\necho \"$@\" >> \"$LR_MARKER\"\nif [ \"$1\" = doctor ]; then exit 1; fi\n",
     );
+    let installed = fake_program(
+        tmp.path(),
+        "installed",
+        "@echo installed %*>>\"%LR_MARKER%\"\n@exit /b 1\n",
+        "#!/bin/sh\necho \"installed $*\" >> \"$LR_MARKER\"\nexit 1\n",
+    );
     let body = format!(
-        "$env:LR_MARKER = {}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--role', 'runner', '--dir', '-odd'))",
+        "$env:LR_MARKER = {}; function Get-InstalledBinary {{ param($Opts) {} }}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--role', 'runner', '--dir', '-odd'))",
         ps_quote(&marker),
+        ps_quote(&installed),
         ps_quote(&fake)
     );
     assert_eq!(powershell(exe, &body), "ok");
     let lines = std::fs::read_to_string(&marker).unwrap();
     let lines: Vec<&str> = lines.lines().map(str::trim).collect();
-    assert_eq!(lines, ["install --role runner --dir=-odd", "doctor"]);
+    assert_eq!(
+        lines,
+        ["install --role runner --dir=-odd", "installed doctor"]
+    );
+}
+
+#[test]
+fn powershell_installer_runs_doctor_from_the_directory_the_upgrade_used() {
+    let Some(exe) =
+        first_powershell("powershell_installer_runs_doctor_from_the_directory_the_upgrade_used")
+    else {
+        return;
+    };
+    let tmp = TempDir::new("install-ps-upgrade-dir");
+    let marker = tmp.path().join("marker");
+    let used = tmp.path().join("used");
+    std::fs::create_dir_all(&used).unwrap();
+    fake_program(
+        &used,
+        "localrunner",
+        "@echo used %*>>\"%LR_MARKER%\"\n@exit /b 0\n",
+        "#!/bin/sh\necho \"used $*\" >> \"$LR_MARKER\"\n",
+    );
+    let fetched = fake_program(
+        tmp.path(),
+        "fetched",
+        "@>\"%LOCALRUNNER_DIR_FILE%\" echo %LR_USED%\n@exit /b 0\n",
+        "#!/bin/sh\nprintf '%s' \"$LR_USED\" > \"$LOCALRUNNER_DIR_FILE\"\n",
+    );
+    let body = format!(
+        "$env:LR_MARKER = {}; $env:LR_USED = {}; function Get-InstalledBinary {{ param($Opts) Join-Path $Opts.Dir '{}' }}; Invoke-LocalRunnerInstall -Exe {} -Opts (Read-InstallArgs @('--upgrade'))",
+        ps_quote(&marker),
+        ps_quote(&used),
+        if cfg!(windows) {
+            "localrunner.cmd"
+        } else {
+            "localrunner"
+        },
+        ps_quote(&fetched)
+    );
+    assert_eq!(powershell(exe, &body), "ok");
+    let lines = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(lines.trim(), "used doctor");
+}
+
+#[test]
+fn powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one() {
+    let Some(exe) = first_powershell(
+        "powershell_installer_finds_the_installed_binary_in_the_dir_or_the_default_one",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        powershell(
+            exe,
+            "$env:LOCALAPPDATA = 'base'; \
+             $a = Get-InstalledBinary (Read-InstallArgs @('--dir', 'there')); \
+             $b = Get-InstalledBinary (Read-InstallArgs @()); \
+             if ($a -eq (Join-Path 'there' 'localrunner.exe') -and $b -eq (Join-Path (Join-Path (Join-Path 'base' 'Programs') 'Al.LocalRunner') 'localrunner.exe')) { 'ok' } else { throw \"$a $b\" }"
+        ),
+        "ok"
+    );
 }
 
 #[test]

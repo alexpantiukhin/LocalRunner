@@ -658,7 +658,7 @@ fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_
     let ledger = s.ledger();
     let annotate = |job: &JobId, reason: &mut Option<String>| {
         if let (Some(reason), Some(why)) = (reason, ledger.why_not_moved(job, broker)) {
-            reason.push_str(&format!(" (not moved: {why})"));
+            reason.push_str(&format!(" (not moved: {})", why.short));
         }
     };
     match &mut reply {
@@ -667,8 +667,8 @@ fn with_routing(s: &Shared, broker: &str, mut reply: lr_proto::ReadReply) -> lr_
         } => {
             if let Some(why) = ledger.why_not_moved(job, broker) {
                 if let Some(parts) = wait {
-                    parts.not_moved = Some(why.to_string());
-                    text.push_str(&format!("\nnot moved: {why}"));
+                    parts.not_moved = Some(why.full.clone());
+                    text.push_str(&format!("\nnot moved: {}", why.full));
                 }
             }
             if let Some(routing) = ledger.routing(job, broker) {

@@ -178,8 +178,12 @@ pub fn history_lines(rows: &[(String, JobSummary)]) -> Vec<String> {
     history_lines_for(rows, &Out::plain())
 }
 
-/// A table of the runs: a header and one line per run, the state in its color.
+/// A table of the runs: a header and one line per run, the state in its color; one line that
+/// says so when there is no run.
 pub fn history_lines_for(rows: &[(String, JobSummary)], out: &Out) -> Vec<String> {
+    if rows.is_empty() {
+        return vec!["no runs match".into()];
+    }
     let mut table = Table::new(&[
         "JOB",
         "STATE",

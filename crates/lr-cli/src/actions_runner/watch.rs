@@ -5,16 +5,17 @@ use super::freezer::{Event, Freezer, Round};
 use crate::broker_local::BrokerLink;
 use lr_abstractions::Clock;
 use lr_proto::{
-    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S,
-    MISSED_HEARTBEATS_OFFLINE,
+    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, UnmanagedKind,
+    HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE,
 };
 use std::future::Future;
 use std::time::Duration;
 
-/// How often the processes are looked at again while a runner is paused: a listener that restarted
-/// or updated itself is a new process.
+/// How often the processes are looked at again while a runner is paused or while the listener of
+/// one that may be frozen is not found: a listener that started, restarted or updated itself is a
+/// new process.
 pub const RESCAN: Duration = Duration::from_secs(5);
-/// The same while no runner is paused.
+/// The same while no runner is paused and every listener is found.
 pub const IDLE_RESCAN: Duration = Duration::from_secs(60);
 /// How long the broker may take to answer the request for its set.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(10);
@@ -63,6 +64,17 @@ struct Told {
 }
 
 impl Told {
+    fn uncovered(&self) -> bool {
+        let looked_for = self
+            .freezable
+            .iter()
+            .filter(|r| r.kind == UnmanagedKind::Actions)
+            .count();
+        self.last
+            .as_ref()
+            .is_some_and(|told| told.len() < looked_for)
+    }
+
     async fn tell(&mut self, link: &mut BrokerLink, freezer: &Freezer) -> Result<(), String> {
         let runners = freezer.coverage(&self.freezable);
         if self.last.as_ref() == Some(&runners) {
@@ -133,7 +145,7 @@ async fn follow(
                             return Ended::Lost(e);
                         }
                         let idle = set.is_empty() && freezer.held().is_empty();
-                        let pause = if idle { IDLE_RESCAN } else { RESCAN };
+                        let pause = if idle && !told.uncovered() { IDLE_RESCAN } else { RESCAN };
                         rescan = clock.now().plus_secs(pause.as_secs());
                     }
                 }

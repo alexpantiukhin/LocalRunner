@@ -36,27 +36,44 @@ var LRLoad = (function () {
     if (group === "broker") return r.name + " (" + r.runners + (r.runners === 1 ? " runner)" : " runners)");
     return group === "runner" && r.broker ? r.name + " · " + r.broker : r.name;
   }
+  function ownMark(broker, metric, withOthers) {
+    if (!broker || !broker.own_only) return null;
+    var others = withOthers && broker.others;
+    if (!others || !others.runs) return "own runs only";
+    return "own runs only · others " + (metric === "runs" ? others.runs + (others.runs === 1 ? " run" : " runs") : dur(others.busy_ms));
+  }
+  function ownHint(brokers) {
+    var names = brokers.filter(function (b) { return b.own_only; }).map(function (b) { return b.name; });
+    if (!names.length) return null;
+    return hint(names.join(", ") + ": only your own runs are counted (you do not own " + (names.length === 1 ? "this broker)." : "these brokers)."));
+  }
   function loadBlock(report, rows, view) {
     var metric = view.group === "broker" || view.metric !== "fill" ? view.metric : "busy";
     var head = TITLES[metric] + " by " + view.group + " — " + view.span;
     var kids = [], merged = view.group === "client" && anyOld(report);
     var old = function (r) { return !merged && rowOld(report, r, view.group); };
+    var mark = function (r) {
+      if (view.group === "client") return null;
+      var name = view.group === "broker" ? r.name : r.broker;
+      var broker = (report.brokers || []).filter(function (b) { return b.name === name; })[0];
+      return ownMark(broker, metric, view.group === "broker");
+    };
     if (!rows.length) {
       kids.push(el("p", { text: "Nothing for this filter." }));
     } else if (metric === "fill") {
       var items = [];
       rows.forEach(function (r) {
         items.push({ stale: old(r), k: r.name + " · memory", v: r.mem_fill_bp || 0, cls: "m", t: r.mem_fill_bp == null ? "—" : Math.round(r.mem_fill_bp / 100) + "% of " + gb(r.mem_mb) + " on average" });
-        items.push({ stale: old(r), k: r.name + " · CPU", v: r.cpu_fill_bp || 0, cls: "m", t: r.cpu_fill_bp == null ? "—" : Math.round(r.cpu_fill_bp / 100) + "% of " + r.cpu + " cores on average" });
+        items.push({ stale: old(r), k: r.name + " · CPU", v: r.cpu_fill_bp || 0, cls: "m", t: r.cpu_fill_bp == null ? "—" : Math.round(r.cpu_fill_bp / 100) + "% of " + r.cpu + " cores on average", note: mark(r) });
       });
       kids.push(el("div", { cls: "scroll" }, [LRCharts.bars(head, items, 10000, true)]));
     } else {
       var key = metric === "runs" ? "runs" : "busy_ms";
       var all = rows.reduce(function (a, r) { return a + (r[key] || 0); }, 0);
       var top = Math.max.apply(null, rows.map(function (r) { return r[key] || 0; }).concat([1]));
-      var item = function (r, k) {
+      var item = function (r, k, sub) {
         var v = r[key] || 0;
-        return { stale: old(r), k: k, v: v, cls: "m", t: metric === "runs" ? v + " runs · " + share(v, all) + "%" : dur(v) + " · " + share(v, all) + "% of all busy time" };
+        return { stale: old(r), note: sub ? null : mark(r), k: k, v: v, cls: "m", t: metric === "runs" ? v + " runs · " + share(v, all) + "%" : dur(v) + " · " + share(v, all) + "% of all busy time" };
       };
       if (view.group !== "broker") {
         kids.push(el("div", { cls: "scroll" }, [LRCharts.bars(head, rows.map(function (r) { return item(r, title(r, view.group)); }), top, true)]));
@@ -71,11 +88,13 @@ var LRLoad = (function () {
           if (!open) return;
           var subs = (report.runners || []).filter(function (x) { return x.broker === r.name; });
           kids.push(el("div", { cls: "scroll ld-sub", "data-runners-of": r.name }, [subs.length
-            ? LRCharts.bars(head, subs.map(function (x) { return item(x, "  " + x.name); }), top, true)
+            ? LRCharts.bars(head, subs.map(function (x) { return item(x, "  " + x.name, true); }), top, true)
             : el("p", { cls: "hint", text: "No runner of this broker in the report." })]));
         });
       }
     }
+    var own = ownHint(report.brokers || []);
+    if (own) kids.push(own);
     if (view.group === "broker") kids.push(hint((metric === "fill" ? "" : "Click a broker to see its runners. ") + "Resource fill (memory, CPU) is shown for brokers only: a runner takes one order at a time, so its fill says nothing; the broker pool does."));
     return block("group", head, kids, merged);
   }
@@ -161,12 +180,6 @@ var LRLoad = (function () {
     var rows = report[ask.group + "s"] || [], kids = [];
     var none = (report.without_load || []).filter(function (b) { return !isOld(report, b); });
     if (none.length) kids.push(el("p", { cls: "note", text: "No statistics from: " + none.join(", ") + "." }));
-    (report.brokers || []).forEach(function (b) {
-      if (!b.own_only) return;
-      var cls = isOld(report, b.name) ? "note stale" : "note";
-      kids.push(el("p", { cls: cls, text: b.name + ": only your own runs are counted (you do not own this broker)." }));
-      if (b.others) kids.push(el("p", { cls: cls, text: b.name + ": others: " + b.others.runs + " runs, busy " + dur(b.others.busy_ms) }));
-    });
     if (report.truncated) kids.push(el("p", { cls: "note", text: "The broker holds more runs than were counted; the oldest are left out." }));
     kids.push(loadBlock(report, rows, ask));
     if (ask.show.hub) kids.push(hubBlock(report));

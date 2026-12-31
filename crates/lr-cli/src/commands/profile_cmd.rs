@@ -2,7 +2,7 @@
 
 use super::args::ProfileAction;
 use super::profile_summary::{
-    command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines,
+    command_line_warnings, compact_fit_lines, compact_secret_lines, fit_lines, on_any_platform,
     platform_narrowing_warnings, run_warnings, summarize, summary_lines_for, totals, totals_line,
     zones_suffix, BrokerFits, Problem, ProfileFits, ProfileSummary,
 };
@@ -31,6 +31,17 @@ pub struct Machine {
     pub runners: Vec<(String, BTreeMap<String, SecretFrom>)>,
     /// Whether an environment variable is set to a non-empty value in this shell.
     pub env_set: fn(&str) -> bool,
+    /// What the broker of this machine says when the policy cannot be read here.
+    pub answered: Option<SecretAnswer>,
+}
+
+/// The answer of a broker about the secrets of the profiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretAnswer {
+    /// The label of this client at the broker.
+    pub label: String,
+    /// The names that label may use.
+    pub allowed: BTreeSet<String>,
 }
 
 fn wanted(profile: &Profile) -> BTreeSet<String> {
@@ -74,15 +85,25 @@ pub fn report_checked(profiles: &[Profile], machine: &Machine) -> (Vec<String>, 
                     message,
                 });
             };
-            match &machine.policy {
-                None => out.push(
-                    "    policy: not checked, policy.toml is not readable here (ask the machine owner)"
+            let allowed = match (&machine.policy, &machine.answered) {
+                (Some(file), _) => Some(file.secrets_allowed(&machine.label).contains(&name)),
+                (None, Some(a)) if a.label == machine.label => Some(a.allowed.contains(&name)),
+                _ => None,
+            };
+            match allowed {
+                None => out.push(match &machine.answered {
+                    Some(a) => format!(
+                        "    policy: not checked for the label \"{}\": policy.toml is not readable here and the broker answers only for your own label \"{}\"",
+                        machine.label, a.label
+                    ),
+                    None => "    policy: not checked, policy.toml is not readable here (ask the machine owner)"
                         .into(),
-                ),
-                Some(file) if file.secrets_allowed(&machine.label).contains(&name) => out.push(
-                    format!("    policy: allowed for the label \"{}\"", machine.label),
-                ),
-                Some(_) => {
+                }),
+                Some(true) => out.push(format!(
+                    "    policy: allowed for the label \"{}\"",
+                    machine.label
+                )),
+                Some(false) => {
                     let text = format!(
                         "policy: NOT allowed for the label \"{}\": add it to a [[secrets.allow]] entry with this label (the label of the [[local_user]] entry, not the --as of a run)",
                         machine.label
@@ -206,6 +227,23 @@ fn runner_sources(layout: &Layout) -> Vec<(String, BTreeMap<String, SecretFrom>)
         .collect()
 }
 
+/// Asks the broker of this machine, through the hub, which of the secrets of `profiles` this
+/// client may use; `None` without a secret, a hub or a broker that answers it.
+async fn broker_answer(layout: &Layout, profiles: &[Profile]) -> Option<SecretAnswer> {
+    let names: BTreeSet<String> = profiles.iter().flat_map(wanted).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let client = super::jobs::hub(layout).await.ok()?;
+    let request = ReadRequest::SecretAccess { names };
+    let reply = super::view::read(&client, lr_hub::LOCAL_BROKER, request).await;
+    client.close().await;
+    match reply {
+        Ok(ReadReply::SecretAccess { label, allowed }) => Some(SecretAnswer { label, allowed }),
+        _ => None,
+    }
+}
+
 /// The options of `submit` that change what an order needs, as `profile check` takes them.
 #[derive(Debug, Clone, Default)]
 pub struct Shape {
@@ -217,9 +255,6 @@ pub struct Shape {
     pub zones: Option<BTreeSet<Zone>>,
     /// `--timeout`, `--mem` and `--cpu`.
     pub run: lr_hub::RunResources,
-    /// Whether the arguments are not asked for: a required one without a value does not stop the
-    /// check, and the commands that need it are left out.
-    pub any_args: bool,
     /// The argument names the whole file declares, when every profile of it is checked: such an
     /// argument goes only to the profiles that declare it.
     pub declared: BTreeSet<String>,
@@ -300,29 +335,20 @@ fn awaiting_broker(broker: &str) -> Step {
     slow::step(awaiting_text(broker))
 }
 
-/// The requirements of `profile` when its arguments are not given; `refused` when they are not
-/// what stops an order of it.
-fn without_args(
-    profile: &Profile,
-    refused: NotDerived,
-) -> Result<lr_core::Requirements, NotDerived> {
-    let Ok(mut needs) = lr_hub::profile_needs(profile) else {
-        return Err(refused);
-    };
-    if !needs.left_to_run.is_empty() {
-        return Err(NotDerived::LeftToRun(needs.left_to_run));
-    }
-    match needs.platforms.len() {
-        1 => Ok(needs.platforms.remove(0)),
-        _ => Err(refused),
+fn judged_platforms(p: &Profile, named: Option<&str>) -> Vec<Option<String>> {
+    let listed = lr_core::listed_platforms(p);
+    match named {
+        None if listed.len() > 1 => listed.into_iter().map(Some).collect(),
+        _ => vec![named.map(str::to_string)],
     }
 }
 
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
-/// not checked, and nothing is asked for it. No order is created; an error means the hub did not
-/// list its brokers.
+/// not checked, and nothing is asked for it. A profile that lists several platforms and gets no
+/// `--platform` is judged for each: a runner that takes it on one of them fits. No order is
+/// created; an error means the hub did not list its brokers.
 pub async fn hub_fits(
     client: &IpcClient,
     profiles: &[Profile],
@@ -348,17 +374,6 @@ pub async fn hub_fits_awaiting(
             continue;
         }
         let args = args_of(p, profiles, &shape.declared, &shape.args);
-        let derived = lr_hub::order_needs(
-            p.clone(),
-            shape.platform.as_deref(),
-            shape.zones.as_ref(),
-            &args,
-            shape.run,
-        )
-        .or_else(|e| match shape.any_args {
-            true => without_args(p, e),
-            false => Err(e),
-        });
         let mut found = ProfileFits {
             profile: p.name.clone(),
             error: None,
@@ -367,43 +382,83 @@ pub async fn hub_fits_awaiting(
             problems: Vec::new(),
             zones: zone_names(p),
         };
-        let requirements = match derived {
-            Ok(r) => r,
-            Err(NotDerived::Refused(e)) => {
-                found.error = Some(e);
-                out.push(found);
-                continue;
+        let mut needs = Vec::new();
+        let mut left = Vec::new();
+        for platform in judged_platforms(p, shape.platform.as_deref()) {
+            let derived = lr_hub::checked_needs(
+                p.clone(),
+                platform.as_deref(),
+                shape.zones.as_ref(),
+                &args,
+                shape.run,
+            );
+            match derived {
+                Ok(requirements) => needs.push((platform, requirements)),
+                Err(NotDerived::Refused(e)) => {
+                    found.error = Some(e);
+                    break;
+                }
+                Err(NotDerived::LeftToRun(flags)) => {
+                    for flag in flags {
+                        if !left.contains(&flag) {
+                            left.push(flag);
+                        }
+                    }
+                }
             }
-            Err(NotDerived::LeftToRun(flags)) => {
-                found.error = Some(format!(
-                    "the run brings {}; pass them to profile check as to submit",
-                    flags.join("/")
-                ));
-                found.left_to_run = flags.into_iter().map(str::to_string).collect();
-                out.push(found);
-                continue;
-            }
-        };
+        }
+        if found.error.is_none() && !left.is_empty() {
+            found.error = Some(format!(
+                "the run brings {}; pass them to profile check as to submit",
+                left.join("/")
+            ));
+            found.left_to_run = left.into_iter().map(str::to_string).collect();
+        }
+        if found.error.is_some() {
+            out.push(found);
+            continue;
+        }
         found.problems = unreachable.clone();
         let mut brokers = Vec::new();
         for broker in &names {
-            let request = ReadRequest::Fits {
-                needs: JobNeeds {
-                    requirements: requirements.clone(),
-                    args: args.iter().cloned().collect(),
-                    bound_args: Vec::new(),
-                    zones_default: false,
-                },
-            };
-            let _step = awaiting(broker);
-            match super::view::read(client, broker, request).await {
-                Ok(ReadReply::Fits { fits }) => brokers.push(BrokerFits {
-                    broker: broker.clone(),
-                    fits,
-                }),
-                Ok(other) => found.problems.push(super::view::problem(broker, &other)),
-                Err(e) => found.problems.push(e),
+            let (mut told, mut untold) = (Vec::new(), Vec::new());
+            for (platform, requirements) in &needs {
+                let request = ReadRequest::Fits {
+                    needs: JobNeeds {
+                        requirements: requirements.clone(),
+                        args: args.iter().cloned().collect(),
+                        bound_args: Vec::new(),
+                        zones_default: false,
+                    },
+                };
+                let _step = awaiting(broker);
+                let problem = match super::view::read(client, broker, request).await {
+                    Ok(ReadReply::Fits { fits }) => {
+                        told.push((platform.clone(), fits));
+                        continue;
+                    }
+                    Ok(other) => super::view::problem(broker, &other),
+                    Err(e) => e,
+                };
+                untold.push((
+                    platform.clone(),
+                    vec!["the broker did not answer".to_string()],
+                ));
+                if !found.problems.contains(&problem) {
+                    found.problems.push(problem);
+                }
             }
+            if told.is_empty() {
+                continue;
+            }
+            let fits = match needs.len() {
+                1 => told.into_iter().flat_map(|(_, fits)| fits).collect(),
+                _ => on_any_platform(told, &untold),
+            };
+            brokers.push(BrokerFits {
+                broker: broker.clone(),
+                fits,
+            });
         }
         found.brokers = Some(brokers);
         out.push(found);
@@ -827,8 +882,37 @@ async fn remember(layout: &Layout, project: Option<&str>) {
     client.close().await;
 }
 
+/// Replaces a `--project` that names a project by its folder with the path of that project.
+async fn resolve_folder_name(layout: &Layout, project: &mut Option<String>) -> Result<(), String> {
+    let Some(name) = project.as_deref() else {
+        return Ok(());
+    };
+    if name.contains(['/', '\\']) {
+        return Ok(());
+    }
+    let (current, _) = target(None);
+    let client = super::jobs::hub(layout).await.ok();
+    let found =
+        crate::project_forget::named_by_folder(layout, client.as_ref(), &current, name).await;
+    if let Some(client) = client {
+        client.close().await;
+    }
+    if let Some(found) = found? {
+        *project = Some(found);
+    }
+    Ok(())
+}
+
 /// `profile check ...`: dispatches the action.
-pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> {
+pub async fn run(layout: &Layout, mut action: ProfileAction) -> Result<i32, String> {
+    match &mut action {
+        ProfileAction::Forget { .. } => {}
+        ProfileAction::Show { project, .. }
+        | ProfileAction::Check { project, .. }
+        | ProfileAction::List { project, .. }
+        | ProfileAction::Set { project, .. }
+        | ProfileAction::Unset { project, .. } => resolve_folder_name(layout, project).await?,
+    }
     let seen = match &action {
         ProfileAction::Forget { .. } => None,
         ProfileAction::Show { project, .. }
@@ -922,7 +1006,6 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
         } => {
             let hub = HubValues { project, repo_only };
             let shape = Shape {
-                any_args: false,
                 declared: BTreeSet::new(),
                 platform,
                 args,
@@ -1012,15 +1095,21 @@ pub async fn check(
         )?,
     };
     let policy = read_policy(layout);
+    let answered = match &policy {
+        Some(_) => None,
+        None => broker_answer(layout, &profiles).await,
+    };
     let label = label
         .map(str::to_string)
         .or_else(|| policy.as_ref().and_then(local_label))
+        .or_else(|| answered.as_ref().map(|a| a.label.clone()))
         .unwrap_or_default();
     let machine = Machine {
         policy,
         label,
         runners: runner_sources(layout),
         env_set: var_set,
+        answered,
     };
     let (secret_lines, secret_problems) = report_checked(&profiles, &machine);
     let runners = runners_of_hub(layout, &profiles, shape).await;

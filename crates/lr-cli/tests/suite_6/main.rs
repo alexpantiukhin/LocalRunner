@@ -3,6 +3,7 @@ mod common;
 mod slow_command;
 
 mod actions_freeze;
+mod bin_dir;
 mod freeze_helper;
 mod job_card_zones;
 mod runner_add_delete;

@@ -10,6 +10,7 @@ use crate::render::Level;
 use crate::unmanaged_hooks::{
     add_advice, other_owner, review_hooks, rewrite_hooks, HookFlags, HookState,
 };
+use lr_core::Timestamp;
 use lr_proto::{FreezeState, RunnerInfo};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -64,12 +65,9 @@ pub fn from_pool(per: &[(String, Vec<RunnerInfo>)]) -> Option<Vec<Registration>>
 /// The registrations in the `broker.db` of the state directory `root`, opened for reading only;
 /// none when there is no such file, the cause when it cannot be read.
 pub fn from_db(root: &Path) -> Result<Vec<Registration>, String> {
-    let db = root.join("broker.db");
-    match broker_db_presence(std::fs::metadata(&db).map(|_| ()), &db) {
-        None => {}
-        Some(LocalUnmanaged::Unreadable(why)) => return Err(why),
-        Some(_) => return Ok(Vec::new()),
-    }
+    let Some(db) = broker_db(root)? else {
+        return Ok(Vec::new());
+    };
     let rows = lr_store::SqliteBrokerStore::unmanaged_read_only(&db)
         .map_err(|e| format!("{}: {e}", db.display()))?;
     let found = rows.into_iter().filter_map(|r| {
@@ -81,6 +79,36 @@ pub fn from_db(root: &Path) -> Result<Vec<Registration>, String> {
         })
     });
     Ok(found.collect())
+}
+
+fn broker_db(root: &Path) -> Result<Option<PathBuf>, String> {
+    let db = root.join("broker.db");
+    match broker_db_presence(std::fs::metadata(&db).map(|_| ()), &db) {
+        None => Ok(Some(db)),
+        Some(LocalUnmanaged::Unreadable(why)) => Err(why),
+        Some(_) => Ok(None),
+    }
+}
+
+/// Whether the `broker.db` that [`hooks_root`] finds for `layout` holds a slot of the runner
+/// `name` that has not lapsed at `now`.
+pub fn slot_is_stored(
+    layout: &Layout,
+    services: &dyn NodeServices,
+    name: &str,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let Some(root) = hooks_root(layout, services) else {
+        return Ok(false);
+    };
+    let Some(db) = broker_db(&root)? else {
+        return Ok(false);
+    };
+    let rows = lr_store::SqliteBrokerStore::reserves_read_only(&db)
+        .map_err(|e| format!("{}: {e}", db.display()))?;
+    Ok(rows
+        .iter()
+        .any(|r| r.slot && r.name == name && r.expires_at > now))
 }
 
 /// The first answer of `hub` or `db`, the hub first; while neither knows, both are asked again

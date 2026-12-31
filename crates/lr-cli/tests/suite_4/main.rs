@@ -1,3 +1,4 @@
+mod closed_stdout;
 mod command_paths;
 #[path = "../common/mod.rs"]
 mod common;

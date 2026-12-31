@@ -42,7 +42,7 @@ steps = [{{ name = "run", command = "{{@fetch}} step", timeout_s = 30 }}]
 command = "{{@fetch}} zone"
 
 [profile.unit.variant.mac]
-when = {{ os = ["macos"] }}
+when = {{ platforms = ["macos"] }}
 command = "{{@fetch}} variant"
 
 [profile.unit.platform.windows]

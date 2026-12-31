@@ -247,7 +247,7 @@ tags = ["cargo"]
 default = "main"
 
 [profile.unit.variant.win]
-when = { zone = ["lan"], os = ["windows"], tags = ["cargo"] }
+when = { zone = ["lan"], platforms = ["windows"], tags = ["cargo"] }
 steps = [{ name = "ref", command = "fetch.cmd", timeout_s = 5 }, { name = "test", command = "test.cmd", timeout_s = 55 }]
 
 [profile.docs]
@@ -339,7 +339,7 @@ async fn profile_show_lists_the_commands_of_every_block() {
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_else(|| panic!("no {start}: {text}"))
     };
-    assert_eq!(line("VARIANT"), "VARIANT ZONES OS CONDITIONS STEPS");
+    assert_eq!(line("VARIANT"), "VARIANT ZONES PLATFORMS CONDITIONS STEPS");
     assert_eq!(line("common"), "common local, shared any - ref, test");
     assert_eq!(
         line("variant win "),
@@ -364,7 +364,7 @@ async fn profile_show_lists_the_commands_of_every_block() {
         assert_eq!(commands.len(), 2, "{json}");
         assert_eq!(commands[1]["variant"], "variant win");
         assert_eq!(commands[1]["zones"], serde_json::json!(["lan"]));
-        assert_eq!(commands[1]["os"], serde_json::json!(["windows"]));
+        assert_eq!(commands[1]["platforms"], serde_json::json!(["windows"]));
         assert_eq!(commands[1]["steps"][1]["command"], "test.cmd");
     }
 }

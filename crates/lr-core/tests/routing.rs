@@ -326,9 +326,9 @@ fn an_ordinary_order_only_a_slots_only_runner_suits_is_refused_at_intake() {
     assert_eq!(runners.len(), 1);
     assert_eq!(runners[0].0, "ci");
     assert_eq!(runners[0].1.reasons, [MismatchReason::SlotsOnly]);
-    assert!(err
-        .to_string()
-        .contains("ci: the runner takes only the slot of its unmanaged registration"));
+    let text = err.to_string();
+    assert!(!text.contains("ci"), "{text}");
+    assert!(text.contains("unmanaged"), "{text}");
 }
 
 #[test]
@@ -396,4 +396,14 @@ fn an_online_runner_that_reported_and_suits_keeps_the_order_off_the_offline_wait
     let out = plan(&policy(8192, 8), &[e], &[reported, runner("old")], &[]);
     assert!(out.waiting.is_empty(), "{:?}", out.waiting);
     assert_eq!(runner_of(&out, "x").as_deref(), Some("reported"));
+}
+
+#[test]
+fn a_refusal_leaves_out_unmanaged_runners_when_ordinary_ones_are_listed() {
+    let mut e = entry("x", "agent", 0);
+    e.order.requirements.mem_mb = u64::MAX;
+    let err = check_runners(&e, &[slots_only_runner("ci"), runner("r1")], &site()).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("r1: "), "{text}");
+    assert!(!text.contains("ci: "), "{text}");
 }

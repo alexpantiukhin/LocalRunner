@@ -1,9 +1,9 @@
 use crate::handles::checked_dir;
 use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
-    apply_layer, bind_args, dropped_zones_warning, listed_platforms, parse_profile_file,
-    pick_layer, project_key, resolve_for_platform, validate_label, BrokenProfile, Identity, JobId,
-    Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
+    apply_layer, bind_args, bound_values, dropped_zones_warning, listed_platforms,
+    parse_profile_file, pick_layer, project_key, resolve_for_platform, validate_label,
+    BrokenProfile, Identity, JobId, Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
 };
 use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
@@ -231,6 +231,12 @@ fn directory_key(root: &Path) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unbound {
+    Refuse,
+    LeaveOut,
+}
+
 struct Shaped {
     profile: Profile,
     requirements: Requirements,
@@ -244,6 +250,7 @@ fn shape(
     platform: Option<&str>,
     zones: Option<&BTreeSet<Zone>>,
     args: &[(String, String)],
+    unbound: Unbound,
 ) -> Result<Shaped, Refusal> {
     let platform = platform_of(&profile, platform)?;
     if let Some(asked) = zones {
@@ -271,13 +278,27 @@ fn shape(
         None => profile.clone(),
     };
     let mut zone_steps = resolved.zone_steps_effective();
-    bind_args(&mut resolved.steps, &profile.args, args).map_err(|e| invalid(e.to_string()))?;
+    if unbound == Unbound::LeaveOut {
+        bound_values(&profile.args, args).map_err(|e| invalid(e.to_string()))?;
+    }
+    let bind = |steps: &mut [StepSpec]| match unbound {
+        Unbound::Refuse => bind_args(steps, &profile.args, args),
+        Unbound::LeaveOut => {
+            for step in steps {
+                if bind_args(std::slice::from_mut(step), &profile.args, args).is_err() {
+                    step.command.clear();
+                }
+            }
+            Ok(())
+        }
+    };
+    bind(&mut resolved.steps).map_err(|e| invalid(e.to_string()))?;
     if let Some(allowed) = &requirements.zones {
         zone_steps.retain(|z, _| allowed.contains(z));
     }
     let restricted = zones.is_some();
     for (zone, steps) in &mut zone_steps {
-        bind_args(steps, &profile.args, args).map_err(|e| {
+        bind(steps).map_err(|e| {
             let hint = if restricted {
                 String::new()
             } else {
@@ -299,7 +320,7 @@ fn shape(
         })
         .collect();
     for v in &mut variants {
-        bind_args(&mut v.steps, &profile.args, args).map_err(|e| invalid(e.to_string()))?;
+        bind(&mut v.steps).map_err(|e| invalid(e.to_string()))?;
     }
     Ok(Shaped {
         profile,
@@ -323,6 +344,30 @@ pub fn order_needs(
     args: &[(String, String)],
     run: RunResources,
 ) -> Result<Requirements, NotDerived> {
+    needs_of(profile, platform, zones, args, run, Unbound::Refuse)
+}
+
+/// [`order_needs`] for a check before any run: a required argument without a value does not
+/// stop it, and the commands that need one are left out of `commands`. A given value is still
+/// validated and an unknown argument is still refused.
+pub fn checked_needs(
+    profile: Profile,
+    platform: Option<&str>,
+    zones: Option<&BTreeSet<Zone>>,
+    args: &[(String, String)],
+    run: RunResources,
+) -> Result<Requirements, NotDerived> {
+    needs_of(profile, platform, zones, args, run, Unbound::LeaveOut)
+}
+
+fn needs_of(
+    profile: Profile,
+    platform: Option<&str>,
+    zones: Option<&BTreeSet<Zone>>,
+    args: &[(String, String)],
+    run: RunResources,
+    unbound: Unbound,
+) -> Result<Requirements, NotDerived> {
     let refused = |Refusal::Invalid(text)| NotDerived::Refused(text);
     let Shaped {
         mut requirements,
@@ -330,7 +375,7 @@ pub fn order_needs(
         zone_steps,
         variants,
         ..
-    } = shape(profile, platform, zones, args).map_err(refused)?;
+    } = shape(profile, platform, zones, args, unbound).map_err(refused)?;
     let left = missing_flags(&resolved, run);
     if !left.is_empty() {
         return Err(NotDerived::LeftToRun(left));
@@ -345,6 +390,7 @@ pub fn order_needs(
         .chain(zone_steps.values().flatten())
         .chain(variants.iter().flat_map(|v| &v.steps))
         .map(|s| s.command.clone())
+        .filter(|c| !c.is_empty())
         .collect();
     Ok(requirements)
 }
@@ -489,6 +535,7 @@ pub(crate) async fn build(
         req.platform.as_deref(),
         req.zones.as_ref(),
         &req.args,
+        Unbound::Refuse,
     )?;
     requirements.exclusive_dir = profile.exclusive_dir.then(|| directory_key(&root));
     let run = RunResources::of(req);

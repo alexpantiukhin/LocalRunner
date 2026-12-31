@@ -1,7 +1,7 @@
 //! `submit --dry-run`: what the hub found out about an order it did not place.
 
 use crate::needs_rows::masked_value;
-use lr_core::{Program, Requirements};
+use lr_core::{Program, Requirements, StepSpec};
 use lr_obs::Redactor;
 use lr_proto::{DryRunRunner, DryRunVerdict, OrderSpec};
 use serde_json::json;
@@ -68,7 +68,12 @@ pub fn masked(spec: &OrderSpec, redactor: &Redactor) -> OrderSpec {
     for (name, value) in &mut shown.args {
         let masked = masked_value(redactor, name, value);
         if masked != *value && !value.is_empty() {
-            for step in &mut shown.steps {
+            let steps = shown
+                .steps
+                .iter_mut()
+                .chain(shown.zone_steps.values_mut().flatten())
+                .chain(shown.variants.iter_mut().flat_map(|v| v.steps.iter_mut()));
+            for step in steps {
                 step.command = step.command.replace(value.as_str(), &masked);
             }
             *value = masked;
@@ -77,7 +82,35 @@ pub fn masked(spec: &OrderSpec, redactor: &Redactor) -> OrderSpec {
     shown
 }
 
-/// The lines of a dry run, with the values the redactor masks hidden.
+/// The blocks of steps besides the common one that a runner may get, as `(name, steps)`.
+fn other_blocks(spec: &OrderSpec) -> Vec<(String, &[StepSpec])> {
+    spec.zone_steps
+        .iter()
+        .filter(|(_, steps)| **steps != spec.steps)
+        .map(|(zone, steps)| (format!("zone {zone}"), steps.as_slice()))
+        .chain(
+            spec.variants
+                .iter()
+                .map(|v| (format!("variant {}", v.name), v.steps.as_slice())),
+        )
+        .collect()
+}
+
+fn step_line(s: &StepSpec, redactor: &Redactor) -> String {
+    format!(
+        "  {}: {} (timeout {} s{})",
+        redactor.redact_job_text(&s.name),
+        redactor.redact_job_text(&s.command),
+        s.timeout_s,
+        if s.continue_on_failure {
+            ", continues on failure"
+        } else {
+            ""
+        }
+    )
+}
+
+/// The lines of a dry run, with secret values masked.
 pub fn lines(
     spec: &OrderSpec,
     verdict: &DryRunVerdict,
@@ -85,27 +118,21 @@ pub fn lines(
     warnings: &[String],
     redactor: &Redactor,
 ) -> Vec<String> {
+    let shown = |text: String| redactor.redact_text(&text);
     let mut out = vec!["dry run: nothing was queued and no job id was taken".to_string()];
-    out.push(format!("profile: {}", spec.profile));
+    out.push(shown(format!("profile: {}", spec.profile)));
     let args = list(spec.args.iter().map(|(n, v)| format!("{n}={v}")));
-    out.push(format!("arguments: {args}"));
+    out.push(shown(format!("arguments: {args}")));
     out.push("steps:".to_string());
-    for s in &spec.steps {
-        out.push(format!(
-            "  {}: {} (timeout {} s{})",
-            s.name,
-            s.command,
-            s.timeout_s,
-            if s.continue_on_failure {
-                ", continues on failure"
-            } else {
-                ""
-            }
-        ));
+    out.extend(spec.steps.iter().map(|s| step_line(s, redactor)));
+    let blocks = other_blocks(spec);
+    for (name, steps) in &blocks {
+        out.push(format!("steps ({}):", redactor.redact_job_text(name)));
+        out.extend(steps.iter().map(|s| step_line(s, redactor)));
     }
-    out.push(claims_line(&spec.requirements));
+    out.push(shown(claims_line(&spec.requirements)));
     for (name, own) in own_programs(spec) {
-        out.push(format!("  variant {name}: programs {}", list(own)));
+        out.push(shown(format!("  variant {name}: programs {}", list(own))));
     }
     out.push("runners:".to_string());
     if runners.is_empty() {
@@ -116,48 +143,101 @@ pub fn lines(
             Some(name) => format!("{}:{name}", r.broker),
             None => format!("broker {}", r.broker),
         };
-        out.push(match (r.fits, &r.runner, r.note.as_str()) {
+        let runs = match r.variant.as_deref() {
+            Some("common") if !blocks.is_empty() => "; runs the common steps".to_string(),
+            Some("common") | None => String::new(),
+            Some(block) => format!("; runs the steps of {block}"),
+        };
+        out.push(shown(match (r.fits, &r.runner, r.note.as_str()) {
             (false, None, "no answer") => format!("  {who}: no answer"),
-            (true, ..) => format!("  {who}: fits: {}", r.note),
+            (true, ..) => format!("  {who}: fits: {}{runs}", r.note),
             (false, ..) => format!("  {who}: does not fit: {}", r.note),
-        });
+        }));
     }
-    out.extend(warnings.iter().map(|w| format!("  {w}")));
-    out.push(verdict_line(verdict));
-    out.into_iter().map(|l| redactor.redact_text(&l)).collect()
+    out.extend(warnings.iter().map(|w| shown(format!("  {w}"))));
+    out.push(shown(verdict_line(verdict)));
+    out
 }
 
-/// The document of `submit --dry-run --json`.
+fn scrubbed(value: serde_json::Value, redactor: &Redactor) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(redactor.redact_text(&s)),
+        Value::Array(a) => a.into_iter().map(|v| scrubbed(v, redactor)).collect(),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, v)| (k, scrubbed(v, redactor)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn step_documents(steps: &[StepSpec], redactor: &Redactor) -> Vec<serde_json::Value> {
+    steps
+        .iter()
+        .map(|s| {
+            json!({
+                "name": redactor.redact_job_text(&s.name),
+                "command": redactor.redact_job_text(&s.command),
+                "timeout_s": s.timeout_s,
+                "continue_on_failure": s.continue_on_failure,
+            })
+        })
+        .collect()
+}
+
+/// The document of `submit --dry-run --json`, with secret values masked.
 pub fn document(
     spec: &OrderSpec,
     verdict: &DryRunVerdict,
     runners: &[DryRunRunner],
     warnings: &[String],
+    redactor: &Redactor,
 ) -> serde_json::Value {
-    json!({
-        "dry_run": true,
-        "profile": spec.profile,
-        "args": spec.args.iter().map(|(n, v)| json!({ "name": n, "value": v })).collect::<Vec<_>>(),
-        "steps": spec.steps.iter().map(|s| json!({
-            "name": s.name,
-            "command": s.command,
-            "timeout_s": s.timeout_s,
-            "continue_on_failure": s.continue_on_failure,
-        })).collect::<Vec<_>>(),
-        "claims": {
-            "mem_mb": spec.requirements.mem_mb,
-            "cpu": spec.requirements.cpu,
-            "disk_mb": spec.requirements.disk_mb,
-            "timeout_s": spec.requirements.timeout_s,
-            "platform": spec.requirements.platform,
-            "programs": spec.requirements.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),
-            "variant_programs": own_programs(spec),
-            "tags": spec.requirements.tags,
-            "secrets": spec.requirements.secrets,
-        },
-        "runners": runners,
-        "warnings": warnings,
-        "verdict": verdict,
-        "accepted": exit_code(verdict) == 0,
-    })
+    let mut out = scrubbed(
+        json!({
+            "dry_run": true,
+            "profile": spec.profile,
+            "args": spec.args.iter().map(|(n, v)| json!({ "name": n, "value": v })).collect::<Vec<_>>(),
+            "claims": {
+                "mem_mb": spec.requirements.mem_mb,
+                "cpu": spec.requirements.cpu,
+                "disk_mb": spec.requirements.disk_mb,
+                "timeout_s": spec.requirements.timeout_s,
+                "platform": spec.requirements.platform,
+                "programs": spec.requirements.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),
+                "variant_programs": own_programs(spec)
+                    .into_iter()
+                    .map(|(name, programs)| (redactor.redact_job_text(&name), programs))
+                    .collect::<BTreeMap<_, _>>(),
+                "tags": spec.requirements.tags,
+                "secrets": spec.requirements.secrets,
+            },
+            "runners": runners,
+            "warnings": warnings,
+            "verdict": verdict,
+            "accepted": exit_code(verdict) == 0,
+        }),
+        redactor,
+    );
+    out["steps"] = step_documents(&spec.steps, redactor).into();
+    out["zone_steps"] = spec
+        .zone_steps
+        .iter()
+        .map(|(zone, steps)| (zone.to_string(), step_documents(steps, redactor).into()))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    out["variants"] = spec
+        .variants
+        .iter()
+        .map(|v| {
+            json!({
+                "name": redactor.redact_job_text(&v.name),
+                "steps": step_documents(&v.steps, redactor),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
+    out
 }

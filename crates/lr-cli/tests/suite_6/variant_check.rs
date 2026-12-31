@@ -24,8 +24,8 @@ fn profile(variants: &str) -> lr_core::Profile {
 #[test]
 fn a_variant_hidden_behind_an_earlier_wider_one_is_reported() {
     let p = profile(
-        "[profile.p.variant.any]\ncommand = \"a\"\nwhen = { os = [\"linux\", \"macos\"] }\n\
-         [profile.p.variant.linux]\ncommand = \"b\"\nwhen = { os = [\"linux\"] }\n",
+        "[profile.p.variant.any]\ncommand = \"a\"\nwhen = { platforms = [\"linux\", \"macos\"] }\n\
+         [profile.p.variant.linux]\ncommand = \"b\"\nwhen = { platforms = [\"linux\"] }\n",
     );
     let found = variant_warnings(&p, &[linux_runner()]);
     assert!(
@@ -39,7 +39,7 @@ fn a_variant_hidden_behind_an_earlier_wider_one_is_reported() {
 #[test]
 fn variants_that_can_match_the_same_runner_are_reported_as_overlapping() {
     let p = profile(
-        "[profile.p.variant.a-linux]\ncommand = \"a\"\nwhen = { os = [\"linux\"] }\n\
+        "[profile.p.variant.a-linux]\ncommand = \"a\"\nwhen = { platforms = [\"linux\"] }\n\
          [profile.p.variant.b-cargo]\ncommand = \"b\"\nwhen = { tags = [\"cargo\"] }\n",
     );
     let found = variant_warnings(&p, &[linux_runner()]);
@@ -53,7 +53,8 @@ fn variants_that_can_match_the_same_runner_are_reported_as_overlapping() {
 
 #[test]
 fn a_variant_no_runner_of_this_installation_matches_is_reported() {
-    let p = profile("[profile.p.variant.mac]\ncommand = \"a\"\nwhen = { os = [\"macos\"] }\n");
+    let p =
+        profile("[profile.p.variant.mac]\ncommand = \"a\"\nwhen = { platforms = [\"macos\"] }\n");
     let found = variant_warnings(&p, &[linux_runner()]);
     assert!(
         found
@@ -70,8 +71,8 @@ fn a_variant_no_runner_of_this_installation_matches_is_reported() {
 #[test]
 fn disjoint_variants_that_all_have_a_runner_give_no_warning() {
     let p = profile(
-        "[profile.p.variant.linux]\ncommand = \"a\"\nwhen = { os = [\"linux\"] }\n\
-         [profile.p.variant.windows]\ncommand = \"b\"\nwhen = { os = [\"windows\"], runner = [\"w1\"] }\n",
+        "[profile.p.variant.linux]\ncommand = \"a\"\nwhen = { platforms = [\"linux\"] }\n\
+         [profile.p.variant.windows]\ncommand = \"b\"\nwhen = { platforms = [\"windows\"], runner = [\"w1\"] }\n",
     );
     let windows = RunnerFacts {
         name: "w1".into(),

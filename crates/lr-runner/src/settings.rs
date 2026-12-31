@@ -303,6 +303,9 @@ impl RunnerSettings {
         }
         let mut s = RunnerSettings::new(&f.name, state_dir);
         s.platforms = f.platforms;
+        if s.platforms.is_empty() {
+            s.platforms.insert(std::env::consts::OS.to_string());
+        }
         s.tags = f.tags;
         s.programs = f.programs.into_keys().collect();
         s.accept_min_mem_mb = f.accept.min_mem_mb;

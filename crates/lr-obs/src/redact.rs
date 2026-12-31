@@ -299,11 +299,15 @@ impl Redactor {
         truncate(out, max, cut.is_some())
     }
 
-    fn scan(&self, text: &str) -> String {
+    fn scan_shapes(&self, text: &str) -> String {
         let out = scan::private_keys(text);
         let out = scan::join_codes(&out);
         let out = scan::url_credentials(&out);
-        let out = scan::auth_schemes(&out);
+        scan::auth_schemes(&out)
+    }
+
+    fn scan(&self, text: &str) -> String {
+        let out = self.scan_shapes(text);
         scan::key_values(&out, |w| self.is_sensitive_field(w))
     }
 

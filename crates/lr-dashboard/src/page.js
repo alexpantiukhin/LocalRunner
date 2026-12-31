@@ -204,13 +204,20 @@
   var PF_COLS = [["name", "Profile"], ["mem_mb", "mem_mb"], ["cpu", "cpu"], ["timeout_s", "timeout_s"], ["disk_mb", "disk_mb"], ["zones", "Zones"], ["tags", "Tags"]];
   var PF_RESOURCES = ["mem_mb", "cpu", "timeout_s", "disk_mb"];
   var PF_FILTERS = PF_COLS.map(function (c) { return c[0]; });
-  function pfRange(text) {
-    var t = text.trim(), range = /^(\d*)\.\.(\d*)$/.exec(t);
+  var PF_SIZES = ["mem_mb", "disk_mb"];
+  function pfNumber(text, size) {
+    var m = (size ? /^(\d+)([mg]?)$/i : /^(\d+)()$/).exec(text);
+    return m ? Number(m[1]) * (m[2].toLowerCase() === "g" ? 1024 : 1) : null;
+  }
+  function pfRange(text, size) {
+    var t = text.trim(), ends = t.split("..");
     if (t === "-") return function (v) { return v == null; };
-    if (/^\d+$/.test(t)) return function (v) { return v === Number(t); };
-    if (!range || !range[1] && !range[2]) return null;
-    if (range[1] && range[2] && Number(range[1]) > Number(range[2])) return null;
-    return function (v) { return v != null && (!range[1] || v >= Number(range[1])) && (!range[2] || v <= Number(range[2])); };
+    var bounds = ends.map(function (e) { return e ? pfNumber(e, size) : undefined; });
+    if (ends.length > 2 || bounds.indexOf(null) >= 0) return null;
+    if (ends.length === 1) return t ? function (v) { return v === bounds[0]; } : null;
+    var low = bounds[0], high = bounds[1];
+    if (low === undefined && high === undefined || low > high) return null;
+    return function (v) { return v != null && (low === undefined || v >= low) && (high === undefined || v <= high); };
   }
   function pfFilter() {
     var f = S.pf.filters, tests = [], wrong = [];
@@ -219,8 +226,8 @@
     if (f.zones) tests.push(function (r) { return !r.error && r.zones.indexOf(f.zones) >= 0; });
     if (f.tags) tests.push(function (r) { return !r.error && r.tags.some(function (t) { return has(t, f.tags); }); });
     PF_RESOURCES.forEach(function (k) {
-      var fits = f[k] ? pfRange(f[k]) : null;
-      if (f[k] && !fits) wrong.push(k + ": " + f[k] + " is not a number, a range (1024..4096, 1024.., ..4096) or - for no value");
+      var size = PF_SIZES.indexOf(k) >= 0, fits = f[k] ? pfRange(f[k], size) : null;
+      if (f[k] && !fits) wrong.push(k + ": " + f[k] + (size ? " is not a size (4096, 4g, 512m), a range (1g..4g, 1g.., ..4g)" : " is not a number, a range (1024..4096, 1024.., ..4096)") + " or - for no value");
       if (fits) tests.push(function (r) { return !r.error && fits(r[k].value); });
     });
     return { shows: function (r) { return tests.every(function (t) { return t(r); }); }, wrong: wrong };
@@ -514,9 +521,9 @@
     if (text.length <= 160 && text.indexOf("\n") < 0) return el("div", { cls: "step-cmd" }, [el("strong", { text: st.name }), code]);
     return el("details", { cls: "step-cmd" }, [el("summary", {}, [el("strong", { text: st.name }), " " + text.split("\n")[0].slice(0, 80) + "…"]), code]);
   }
-  function osText(row) {
-    if (row.os.length) return row.os.join(", ");
-    return row.os_except.length ? "any except " + row.os_except.join(", ") : "any";
+  function platformsText(row) {
+    if (row.platforms.length) return row.platforms.join(", ");
+    return row.platforms_except.length ? "any except " + row.platforms_except.join(", ") : "any";
   }
   function acceptsText(a) {
     var what = a.one_of ? "one of " + a.one_of.join(", ") : a.pattern ? "pattern " + a.pattern : "any";
@@ -527,11 +534,11 @@
     if (row.error) { $("profile-commands").replaceChildren(note(row.error)); return; }
     var args = row.args.map(function (a) { return [a.name, a.required ? "yes" : "no", a.default == null ? "-" : a.default, acceptsText(a)]; });
     var commands = row.commands.map(function (r) {
-      return [r.variant, r.zones.join(", ") || "none", osText(r), r.conditions.length ? r.conditions.map(function (x) { return el("div", { text: x }); }) : "-", r.steps.map(stepBlock)];
+      return [r.variant, r.zones.join(", ") || "none", platformsText(r), r.conditions.length ? r.conditions.map(function (x) { return el("div", { text: x }); }) : "-", r.steps.map(stepBlock)];
     });
     $("profile-commands").replaceChildren(
       el("h3", { text: "Arguments" }), args.length ? cardTable(["Argument", "Required", "Default", "Accepts"], args) : note("The profile takes no arguments."),
-      el("h3", { text: "Commands" }), commands.length ? cardTable(["Variant", "Zones", "OS", "Other conditions", "Steps"], commands) : note("The profiles file of the project is not there: the commands are not known."));
+      el("h3", { text: "Commands" }), commands.length ? cardTable(["Variant", "Zones", "Platforms", "Other conditions", "Steps"], commands) : note("The profiles file of the project is not there: the commands are not known."));
   }
 
   function sortChoice() {

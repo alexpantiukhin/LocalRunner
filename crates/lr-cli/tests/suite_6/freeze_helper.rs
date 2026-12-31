@@ -4,13 +4,16 @@ use crate::common::TempDir;
 use clap::Parser;
 use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
-use lr_cli::actions_runner::helper_control::{after_upgrade, stop, turn_on, HelperHost};
+use lr_cli::actions_runner::helper_control::{
+    after_upgrade, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon, HelperHost,
+};
 use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
 use lr_cli::commands::unmanaged_cmd::{run_for, Reported};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::commands::{Cli, Command};
 use lr_cli::doctor::{freeze_checks, left_frozen_checks, Status};
+use lr_cli::os_service::autostart::{daemon_on, daemon_state_dir};
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
 };
@@ -72,16 +75,16 @@ impl Helper {
         }
     }
 
-    async fn says(&mut self, what: &str) {
+    async fn says(&mut self, what: &str) -> String {
         let wait = async {
             while let Some(line) = self.said.recv().await {
                 if line.contains(what) {
-                    return;
+                    return line;
                 }
             }
             panic!("the helper never said {what}");
         };
-        tokio::time::timeout(HANG, wait).await.expect(what);
+        tokio::time::timeout(HANG, wait).await.expect(what)
     }
 
     async fn ends(&mut self) -> Result<bool, String> {
@@ -145,10 +148,30 @@ async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
     let conn = tokio::time::timeout(HANG, broker.accept())
         .await
         .expect("the helper connects again");
+    h.says("the broker answers again").await;
     conn.paused(&[a]).await;
     h.says("listener 11 is frozen").await;
     assert_eq!(h.ends().await, Ok(true));
     assert_eq!(m.table.state_of(11), RunState::Running);
+}
+
+#[tokio::test]
+async fn a_helper_does_not_say_again_of_a_broker_it_reaches_for_the_first_time() {
+    let m = Machine::new();
+    let layout = layout(&m.dir);
+    layout.prepare_ipc().unwrap();
+    let mut h = Helper::start(&m, files(&m), Some(layout.clone()));
+    m.clock.wait_for_sleepers(2).await;
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .unwrap();
+    let broker = Broker { listener };
+    m.clock.advance(RETRY);
+    let _conn = tokio::time::timeout(HANG, broker.accept())
+        .await
+        .expect("the helper connects");
+    assert_eq!(h.says("answers").await, "the broker answers");
+    h.ends().await.unwrap();
 }
 
 #[tokio::test]
@@ -332,7 +355,7 @@ impl Starts {
 impl System for Starts {
     fn apply(&self, action: &Action) -> Result<(), String> {
         let text = action.to_string();
-        if self.starts && text.contains("restart") {
+        if self.starts && (text.contains("restart") || text.contains("bootstrap system")) {
             *self.lock.lock().unwrap() = self.files.hold(VERSION).unwrap();
         }
         self.done.lock().unwrap().push(text);
@@ -454,6 +477,301 @@ fn the_helper_of_another_installation_is_left_alone() {
     let e = turn_on(&files, &i, &system, Some(other), VERSION, os_freeze(), HANG).unwrap_err();
     assert!(e.contains("another installation"), "{e}");
     assert!(system.done.lock().unwrap().is_empty());
+}
+
+struct NoGui(Starts);
+
+impl System for NoGui {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        self.0.apply(action)?;
+        match action.to_string().contains("print gui/") {
+            true => Err("Domain does not support specified action".into()),
+            false => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn a_mac_user_without_a_gui_session_is_told_the_root_command_and_nothing_is_written() {
+    let dir = TempDir::new("helper-no-gui");
+    let files = HelperFiles::in_dir(dir.path());
+    let mut i = inputs(Os::MacOs, dir.path());
+    i.user = "ci".into();
+    let system = NoGui(Starts::new(&files, false));
+    let e = turn_on(
+        &files,
+        &i,
+        &system,
+        None,
+        VERSION,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
+        "{e}"
+    );
+    let done = system.0.done.lock().unwrap();
+    assert!(
+        done.iter().all(|a| a.contains("print gui/1000")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_mac_user_without_a_gui_session_keeps_the_agent_that_is_there() {
+    let dir = TempDir::new("helper-no-gui-kept");
+    let files = HelperFiles::in_dir(dir.path());
+    let mut i = inputs(Os::MacOs, dir.path());
+    i.user = "ci".into();
+    let agent = autostart_on(&i)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .unwrap();
+    let system = NoGui(Starts::new(&files, false));
+    let e = turn_on(
+        &files,
+        &i,
+        &system,
+        Some(&agent),
+        VERSION,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(e.contains("no GUI session"), "{e}");
+    let done = system.0.done.lock().unwrap();
+    assert!(
+        done.iter().all(|a| a.contains("print gui/1000")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn the_root_command_keeps_the_configuration_directory() {
+    let dir = TempDir::new("helper-daemon-config");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let mut i = mac_daemon(dir.path());
+    i.config_dir = Some(PathBuf::from("/etc/lr"));
+    let e = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        false,
+        os_freeze(),
+        HANG,
+    )
+    .unwrap_err();
+    assert!(e.contains("--config-dir /etc/lr"), "{e}");
+}
+
+fn mac_daemon(dir: &Path) -> AutostartInputs {
+    let mut i = inputs(Os::MacOs, dir);
+    i.user = "ci".into();
+    i
+}
+
+fn written(done: &[String]) -> bool {
+    done.iter().any(|a| a.contains("LaunchDaemons"))
+}
+
+#[test]
+fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
+    let dir = TempDir::new("helper-daemon-rights");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let e = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        false,
+        os_freeze(),
+        HANG,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
+        "{e}"
+    );
+    let installed = daemon_text(&i);
+    let e = turn_off_daemon(&files, &i, &system, &installed, false, os_freeze()).unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper off --user ci"),
+        "{e}"
+    );
+    assert!(system.done.lock().unwrap().is_empty());
+}
+
+fn daemon_text(i: &AutostartInputs) -> String {
+    daemon_on(i)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
+    let dir = TempDir::new("helper-daemon");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let started = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(started, Ok(true));
+    assert!(written(&system.done.lock().unwrap()));
+    let plist = daemon_text(&i);
+    for part in [
+        "<key>UserName</key>\n  <string>ci</string>",
+        "<string>com.al-localrunner.freezer.ci</string>",
+        "<key>HOME</key>",
+        "<key>KeepAlive</key>\n  <true/>",
+        "<string>helper</string>",
+    ] {
+        assert!(plist.contains(part), "no {part} in {plist}");
+    }
+    assert!(points_at(&plist, &i));
+    assert_eq!(daemon_state_dir(&plist), Some(i.state_dir.clone()));
+    let again = Starts::new(&files, true);
+    let runs = turn_on_daemon(
+        &files,
+        &i,
+        &again,
+        Some(&plist),
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(runs, Ok(false), "it runs already");
+    assert_eq!(refresh_daemon(&files, &i, &plist, VERSION, HANG), Ok(false));
+    drop(system);
+    let off = Starts::new(&files, false);
+    let lines = turn_off_daemon(&files, &i, &off, &plist, true, os_freeze()).unwrap();
+    assert!(lines.last().unwrap().contains("removed"), "{lines:?}");
+    let done = off.done.lock().unwrap();
+    assert!(
+        done.iter()
+            .any(|a| a.contains("bootout system/com.al-localrunner.freezer.ci")),
+        "{done:?}"
+    );
+    assert!(written(&done), "{done:?}");
+}
+
+#[test]
+fn a_daemon_helper_that_does_not_start_is_removed_again() {
+    let dir = TempDir::new("helper-daemon-dead");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let e = turn_on_daemon(
+        &files,
+        &mac_daemon(dir.path()),
+        &system,
+        None,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(e.contains("did not start"), "{e}");
+    let done = system.done.lock().unwrap();
+    assert!(
+        done.last().is_some_and(|a| a.contains("LaunchDaemons")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn the_user_of_a_daemon_helper_of_another_binary_is_told_the_root_command() {
+    let dir = TempDir::new("helper-daemon-moved");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = mac_daemon(dir.path());
+    let mut moved = i.clone();
+    moved.exe = PathBuf::from("/elsewhere/localrunner");
+    let e = refresh_daemon(&files, &i, &daemon_text(&moved), VERSION, HANG).unwrap_err();
+    assert!(e.contains("unmanaged helper on --user ci"), "{e}");
+}
+
+#[test]
+fn the_user_of_a_daemon_helper_is_named_on_the_command_line() {
+    for switch in ["on", "off"] {
+        let cli =
+            Cli::try_parse_from(["localrunner", "unmanaged", "helper", switch, "--user", "ci"])
+                .unwrap();
+        assert!(matches!(cli.command, Command::Unmanaged { .. }));
+    }
+}
+
+#[test]
+fn an_upgrade_names_every_runner_that_no_helper_covers() {
+    let dir = TempDir::new("helper-uncovered");
+    let layout = layout(&dir);
+    let found = Registrations::Known(vec![
+        registration("alpha", true),
+        registration("off", false),
+        registration("beta", true),
+    ]);
+    let host = FakeHost {
+        fails: true,
+        ..FakeHost::default()
+    };
+    let lines = after_upgrade(&host, &layout, Path::new("/opt/lr/localrunner"), &found);
+    let [(Level::Warn, line)] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(line.contains("alpha, beta"), "{line}");
+    assert!(!line.contains("off"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runner_directory_that_cannot_be_read_belongs_to_another_user() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = TempDir::new("helper-unreadable");
+    let home = dir.path().join("ci");
+    let runner = home.join("actions-runner");
+    std::fs::create_dir_all(&runner).unwrap();
+    let mode = |bits| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    let owner =
+        lr_cli::unmanaged_hooks::other_owner(&runner, Path::new("/opt/lr/localrunner"), None);
+    let missing = lr_cli::unmanaged_hooks::other_owner(
+        &dir.path().join("gone"),
+        Path::new("/opt/lr/localrunner"),
+        None,
+    );
+    mode(0o700).unwrap();
+    assert!(owner.is_some());
+    assert!(missing.is_none());
 }
 
 #[derive(Default)]
@@ -867,6 +1185,8 @@ fn doctor_warns_of_a_runner_nobody_can_freeze_and_of_one_frozen_without_a_slot()
             "{found:?}"
         );
     }
+    let found = freeze_checks(&per(vec![registered("a", FreezeState::NotFound)]));
+    assert!(found[0].detail.contains("not seen yet"), "{found:?}");
     let frozen = registered("a", FreezeState::Frozen);
     let found = freeze_checks(&per(vec![frozen.clone()]));
     assert_eq!(found[0].status, Status::Warn);
@@ -880,4 +1200,60 @@ fn doctor_warns_of_a_runner_nobody_can_freeze_and_of_one_frozen_without_a_slot()
     assert_eq!(found[0].status, Status::Warn);
     assert!(found[0].detail.contains("may still be frozen"), "{found:?}");
     assert!(freeze_checks(&[("office".to_string(), vec![left])]).is_empty());
+}
+
+#[test]
+fn a_daemon_that_does_not_start_leaves_the_agent_loaded() {
+    let dir = TempDir::new("helper-daemon-keeps-agent");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let i = mac_daemon(dir.path());
+    turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        Some(&mac_daemon(dir.path())),
+        VERSION,
+        true,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    let done = system.done.lock().unwrap();
+    let last = |needle: &str| done.iter().rposition(|a| a.contains(needle));
+    let out = last("bootout gui/").expect("the agent is unloaded for the start");
+    assert!(last("bootstrap gui/") > Some(out), "{done:?}");
+    assert!(
+        !done
+            .iter()
+            .any(|a| a.contains("LaunchAgents") && a.contains("remove")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_running_daemon_replaces_the_agent() {
+    let dir = TempDir::new("helper-daemon-takes-over");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let started = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        Some(&mac_daemon(dir.path())),
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(started, Ok(true));
+    let done = system.done.lock().unwrap();
+    let removed = autostart_off(&mac_daemon(dir.path()))
+        .last()
+        .unwrap()
+        .to_string();
+    assert_eq!(done.last(), Some(&removed), "{done:?}");
 }

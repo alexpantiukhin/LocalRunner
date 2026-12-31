@@ -20,8 +20,11 @@ mod logs;
 pub use logs::not_found_hint;
 mod metrics;
 mod moves;
+mod not_moved;
 mod orders;
-pub use orders::{order_needs, profile_needs, read_layers, NotDerived, ProfileNeeds, RunResources};
+pub use orders::{
+    checked_needs, order_needs, profile_needs, read_layers, NotDerived, ProfileNeeds, RunResources,
+};
 mod outbox;
 pub mod policy;
 mod rank;

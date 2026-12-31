@@ -87,9 +87,10 @@ pub struct VariantWhen {
     /// Zones of the runner relative to the client.
     #[serde(default)]
     pub zones: Vec<Zone>,
-    /// Platform labels of the runner (`linux`, `windows`, `macos`, ...).
-    #[serde(default)]
-    pub os: Vec<String>,
+    /// Platform labels of the runner (`linux`, `windows`, `macos`, ...); `os` on the wire,
+    /// the name releases up to 0.42.0 know.
+    #[serde(default, rename = "os")]
+    pub platforms: Vec<String>,
     /// Tags the runner declares.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -116,7 +117,7 @@ impl VariantWhen {
             wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
         };
         (self.zones.is_empty() || self.zones.contains(&zone))
-            && any(&self.os, platforms)
+            && any(&self.platforms, platforms)
             && any(&self.tags, tags)
             && (self.programs.is_empty()
                 || self.programs.iter().any(|w| meets(w, programs, versions)))
@@ -129,7 +130,7 @@ impl VariantWhen {
             theirs.is_empty() || (!mine.is_empty() && mine.iter().all(|m| theirs.contains(m)))
         }
         within(&self.zones, &other.zones)
-            && within(&self.os, &other.os)
+            && within(&self.platforms, &other.platforms)
             && within(&self.tags, &other.tags)
             && within(&self.programs, &other.programs)
             && within(&self.runners, &other.runners)
@@ -142,7 +143,7 @@ impl VariantWhen {
             a.is_empty() || b.is_empty() || a.iter().any(|x| b.contains(x))
         }
         meet(&self.zones, &other.zones)
-            && meet(&self.os, &other.os)
+            && meet(&self.platforms, &other.platforms)
             && meet(&self.tags, &other.tags)
             && meet(&self.programs, &other.programs)
             && meet(&self.runners, &other.runners)
@@ -162,7 +163,7 @@ impl VariantWhen {
             wanted.is_empty() || wanted.iter().any(|w| have.contains(w))
         };
         (self.zones.is_empty() || self.zones.contains(&zone))
-            && any(&self.os, platforms)
+            && any(&self.platforms, platforms)
             && any(&self.tags, tags)
             && (self.programs.is_empty()
                 || self.programs.iter().any(|w| meets(w, programs, versions)))

@@ -333,60 +333,116 @@ fn a_broker_without_load_is_named_in_a_note() {
     assert!(!shown.contains("oldest are left out"), "{shown}");
 }
 
+fn own_only(mut r: Value, brokers: &[usize], runs: u64) -> Value {
+    for i in brokers {
+        r["brokers"][*i]["own_only"] = json!(true);
+        r["brokers"][*i]["others"] = json!({"runs": runs, "busy_ms": 3_600_000u64});
+    }
+    r
+}
+
+const MARKS: &str = r##"
+  press("g"); press("s"); await tick();
+  var rowText = function (name) { return find($("ld-blocks"), function (n) { return n.attrs && n.attrs["data-broker"] === name; })[0].text(); };
+  var hints = function () { return find($("ld-blocks"), function (n) { return n.className === "hint" && n.text().indexOf("only your own") >= 0; }).map(function (n) { return n.text(); }); };
+  var marks = function () { return find($("ld-blocks"), function (n) { return n.tagName === "TEXT" && n.textContent.indexOf("own runs only") === 0; }).length; };
+  var notes = function () { return find($("ld-blocks"), function (n) { return n.className.indexOf("note") === 0; }).map(function (n) { return n.text(); }); };
+"##;
+
 #[test]
-fn a_broker_that_counts_only_your_runs_says_so_and_adds_up_the_others() {
-    let mut r = report();
-    r["brokers"][1]["own_only"] = json!(true);
-    r["brokers"][1]["others"] = json!({"runs": 162, "busy_ms": 3_600_000u64});
+fn a_broker_that_counts_only_your_runs_is_marked_in_its_row_with_one_hint_under_the_chart() {
     let out = run_with(
         LIVE,
-        &r,
-        r##"press("g"); press("s"); await tick(); out.text = shown();"##,
+        &own_only(report(), &[1], 162),
+        &format!(
+            r##"{MARKS}
+  out.vps = rowText("vps"); out.home = rowText("home"); out.hints = hints(); out.notes = notes();
+  out.group = block("group");
+  set("ld-metric", "runs"); await tick();
+  out.runs = rowText("vps");
+  set("ld-metric", "fill"); await tick();
+  out.fill = marks();
+"##
+        ),
         "a_broker_that_counts_only_your_runs",
     );
-    let shown = text(&out, "text");
-    assert!(
-        shown.contains("vps: only your own runs are counted"),
-        "{shown}"
+    let vps = text(&out, "vps");
+    assert!(vps.contains("own runs only · others 1h0m"), "{vps}");
+    assert!(!text(&out, "home").contains("own runs only"), "{out}");
+    assert_eq!(
+        out["hints"],
+        json!(["vps: only your own runs are counted (you do not own this broker)."]),
+        "{out}"
     );
-    assert!(shown.contains("vps: others: 162 runs, busy 1h"), "{shown}");
-    assert!(!shown.contains("home: only"), "{shown}");
+    assert_eq!(out["notes"], json!([]), "{out}");
+    let group = text(&out, "group");
+    assert!(
+        group.find("own runs only").unwrap() < group.find("vps: only your own").unwrap(),
+        "{group}"
+    );
+    let runs = text(&out, "runs");
+    assert!(runs.contains("own runs only · others 162 runs"), "{runs}");
+    assert_eq!(out["fill"], 1, "{out}");
 }
 
 #[test]
-fn the_own_only_notes_of_an_older_answer_are_grey() {
-    let mut old = report();
+fn others_without_runs_are_not_named_and_several_brokers_share_one_hint() {
+    let out = run_with(
+        LIVE,
+        &own_only(report(), &[0, 1], 0),
+        &format!(r##"{MARKS} out.vps = rowText("vps"); out.hints = hints(); out.all = shown();"##),
+        "others_without_runs_are_not_named",
+    );
+    assert!(text(&out, "vps").contains("own runs only"), "{out}");
+    assert!(!text(&out, "all").contains("others"), "{out}");
+    assert_eq!(
+        out["hints"],
+        json!(["home, vps: only your own runs are counted (you do not own these brokers)."]),
+        "{out}"
+    );
+}
+
+#[test]
+fn grouped_by_runner_the_runners_of_a_broker_that_counts_only_your_runs_are_marked() {
+    let out = run_with(
+        LIVE,
+        &own_only(report(), &[1], 162),
+        &format!(
+            r##"{MARKS}
+  set("ld-group", "runner"); await tick();
+  out.group = block("group"); out.hints = hints(); out.marks = marks();
+"##
+        ),
+        "runners_of_a_broker_that_counts_only_your_runs",
+    );
+    let group = text(&out, "group");
+    assert_eq!(out["marks"], 1, "{out}");
+    assert!(
+        group.find("vps-1").unwrap() < group.find("own runs only").unwrap(),
+        "{group}"
+    );
+    assert!(!group.contains("others"), "{group}");
+    assert_eq!(out["hints"].as_array().unwrap().len(), 1, "{out}");
+}
+
+#[test]
+fn the_own_only_mark_of_an_older_answer_is_grey_with_its_row() {
+    let mut old = own_only(report(), &[0, 1], 3);
     old["stale"] = json!(["vps"]);
-    for i in [0, 1] {
-        old["brokers"][i]["own_only"] = json!(true);
-        old["brokers"][i]["others"] = json!({"runs": 3, "busy_ms": 60_000u64});
-    }
     let out = run_with(
         LIVE,
         &old,
-        r##"
-  press("g"); press("s"); await tick();
-  out.grey = []; out.plain = [];
-  $("ld-blocks").children.forEach(function (n) {
-    var grey = /\bstale\b/.test(n.className || n.attrs["class"] || "");
-    (grey ? out.grey : out.plain).push(n.text());
-  });
-"##,
-        "own_only_notes_of_an_older_answer",
+        &format!(
+            r##"{MARKS}
+  out.grey = find($("ld-blocks"), function (n) {{ return /\bstale\b/.test(n.attrs["class"] || "") && n.text().indexOf("own runs only") >= 0; }}).map(function (n) {{ return n.text(); }});
+"##
+        ),
+        "own_only_mark_of_an_older_answer",
     );
-    let has = |key: &str, start: &str| {
-        out[key]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t.as_str().unwrap().starts_with(start))
-    };
-    for start in ["vps: only your own runs", "vps: others: 3 runs"] {
-        assert!(has("grey", start) && !has("plain", start), "{start}: {out}");
-    }
-    for start in ["home: only your own runs", "home: others: 3 runs"] {
-        assert!(has("plain", start) && !has("grey", start), "{start}: {out}");
-    }
+    let grey = out["grey"].as_array().unwrap();
+    assert_eq!(grey.len(), 1, "{out}");
+    assert!(grey[0].as_str().unwrap().contains("vps"), "{out}");
+    assert!(!grey[0].as_str().unwrap().contains("home"), "{out}");
 }
 
 #[test]

@@ -2,8 +2,12 @@
 
 use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
+use super::upgrade_hooks::Registrations;
 use super::RoleArg;
-use crate::actions_runner::helper_control::{HelperHost, OsHelper};
+use crate::actions_runner::helper_control::{
+    daemons_refusal, helper_daemons, remove_daemon, serves, uninstall_daemons, HelperDaemons,
+    HelperHost, OsHelper,
+};
 use crate::init::{self, NodeRole};
 use crate::os_service::autostart::WINDOWS_LAUNCHER;
 use crate::os_service::plans::Entry;
@@ -12,6 +16,9 @@ use crate::os_service::{
 };
 use crate::paths::Layout;
 use crate::purge::{purge_target, Protected};
+use crate::unmanaged_hooks::{
+    other_owner, plan_take_back, quote, take_back, Account, HookFlags, TakeBack,
+};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -44,6 +51,73 @@ pub fn default_bin_dir() -> Result<PathBuf, String> {
     } else {
         Ok(crate::os_service::home_dir()?.join(".local").join("bin"))
     }
+}
+
+/// The directory of the installed binary for `upgrade` and `uninstall`: `flag` (`--dir`), else
+/// the one the OS services of this state directory start (`services`: their programs), else
+/// `default`. Services in several directories, or in another one than the installation this
+/// binary runs from (`running`), are refused.
+pub fn bin_dir(
+    flag: Option<PathBuf>,
+    services: &[PathBuf],
+    running: Option<&Path>,
+    default: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = flag {
+        return Ok(dir);
+    }
+    let mut dirs: Vec<&Path> = Vec::new();
+    for dir in services.iter().filter_map(|p| p.parent()) {
+        if !dirs.iter().any(|d| same_dir(d, dir)) {
+            dirs.push(dir);
+        }
+    }
+    const FROM: &str =
+        "the OS services of the runners of this state directory start localrunner from";
+    match dirs.as_slice() {
+        [] => default(),
+        [dir] => match running.filter(|r| !same_dir(r, dir)) {
+            None => Ok(dir.to_path_buf()),
+            Some(running) => Err(format!(
+                "{FROM} {}, while this binary is installed in {}: name the installation with --dir",
+                dir.display(),
+                running.display()
+            )),
+        },
+        several => Err(format!(
+            "{FROM} several directories: {}; name the installation with --dir",
+            several
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn running_install() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| same_dir(&d, &dir)));
+    (on_path || default_bin_dir().is_ok_and(|d| same_dir(&d, &dir))).then_some(dir)
+}
+
+/// [`bin_dir`] for the installation of `layout` on this machine.
+pub fn installation_dir(layout: &Layout, flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = flag {
+        return Ok(dir);
+    }
+    let services = crate::os_service::runner_service::programs_of(Os::current(), layout);
+    bin_dir(
+        None,
+        &services,
+        running_install().as_deref(),
+        default_bin_dir,
+    )
 }
 
 pub(crate) fn binary_name() -> &'static str {
@@ -288,8 +362,9 @@ pub fn uninstall_may_go_on(stopped: Result<i32, String>) -> Result<(), String> {
     }
 }
 
-/// `uninstall [--purge] [--yes] [--dir] [--dry-run]` (spec 10.5): stops the roles (`down`), removes
-/// autostart, the broker service (as administrator) and the binary; keys and history stay
+/// `uninstall [--purge] [--yes] [--dir] [--dry-run]` (spec 10.5): stops the roles (`down`), takes
+/// back the job hooks of unmanaged runners (refusing before anything when one cannot be written),
+/// removes autostart, the broker service (as administrator) and the binary; keys and history stay
 /// unless `--purge` is confirmed. Keys stay registered at brokers until `runner remove`.
 pub async fn uninstall(
     layout: &Layout,
@@ -298,9 +373,11 @@ pub async fn uninstall(
     dir: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<i32, String> {
+    let found = helper_daemons();
+    let by_daemon = serves(&found, &layout.root);
     let stop = async {
         let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
-        if stopped == Ok(0) {
+        if stopped == Ok(0) && !by_daemon {
             for line in OsHelper.turn_off(layout)? {
                 println!("{line}");
             }
@@ -318,7 +395,95 @@ pub async fn uninstall(
         dir,
         dry_run,
     };
-    uninstall_with(layout, flags, rights, stop, system(dry_run)).await
+    let registrations = super::upgrade_hooks::registrations(layout, true).await;
+    let daemons = HelperDaemons {
+        elevated: !found.is_empty() && crate::host::is_elevated(),
+        found,
+    };
+    uninstall_with(
+        layout,
+        flags,
+        rights,
+        registrations,
+        daemons,
+        stop,
+        system(dry_run),
+    )
+    .await
+}
+
+fn hooks_to_take_back(
+    layout: &Layout,
+    dir: &Path,
+    registrations: &Registrations,
+) -> Result<Vec<TakeBack>, String> {
+    let found = match registrations {
+        Registrations::Known(found) => found,
+        Registrations::Unknown(why) => {
+            let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+            let bin = quote(
+                Os::current(),
+                &dir.join(binary_name()).display().to_string(),
+            );
+            return Err(format!(
+                "nothing was removed: the unmanaged runners of this machine cannot be listed ({why}), and the job hooks of one would go on calling the removed binary; start the hub with `{bin}{} up`, or make that broker database readable, then run `localrunner uninstall` again",
+                flags.quoted(Os::current())
+            ));
+        }
+    };
+    let os = Os::current();
+    let exe = dir.join(binary_name());
+    let mut hooks = Vec::new();
+    let mut refused = Vec::new();
+    for r in found {
+        let at = Path::new(&r.dir);
+        match plan_take_back(os, at, &r.name, &exe) {
+            Ok(plan) => hooks.extend(plan),
+            Err(why) => {
+                let owner = other_owner(at, &exe, None);
+                let program = owner.as_ref().and_then(|o| o.copy.clone());
+                let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
+                let who = match owner.map(|o| o.account) {
+                    Some(Account::Name(name)) => name,
+                    Some(Account::Uid(uid)) => format!("uid {uid}"),
+                    Some(Account::Unknown) | None => format!("the OS user that owns {}", r.dir),
+                };
+                refused.push(format!(
+                    "the job hooks of unmanaged runner {} cannot be taken back ({why}): run `{}{} unmanaged remove {}` as {who} and restart that Actions runner",
+                    r.name,
+                    quote(os, &program.unwrap_or_else(|| exe.clone()).display().to_string()),
+                    flags.quoted(os),
+                    r.name
+                ));
+            }
+        }
+    }
+    match refused.is_empty() {
+        true => Ok(hooks),
+        false => Err(format!(
+            "nothing was removed: {}; then run `localrunner uninstall` again",
+            refused.join("; ")
+        )),
+    }
+}
+
+fn take_back_hooks(hooks: &[TakeBack], dry_run: bool) -> bool {
+    let mut done = true;
+    for hook in hooks {
+        let (name, dir) = (&hook.name, hook.dir.display());
+        if dry_run {
+            println!("unmanaged runner {name}: remove the job hook lines from the .env in {dir} and make its hook scripts do nothing");
+            continue;
+        }
+        match take_back(Os::current(), hook) {
+            Ok(()) => println!("unmanaged runner {name}: the job hook lines are removed from the .env in {dir} and its hook scripts do nothing now; restart that Actions runner"),
+            Err(e) => {
+                eprintln!("unmanaged runner {name}: its job hooks were not taken back: {e}");
+                done = false;
+            }
+        }
+    }
+    done
 }
 
 /// The flags of `uninstall`.
@@ -349,14 +514,47 @@ pub fn service_stays_hint() -> &'static str {
     "the broker service stays: run `localrunner autostart off broker` as administrator"
 }
 
+/// Releases the held slot of each of the runners `names`, in order; the first release the broker
+/// does not confirm ends it with the refusal of `uninstall`.
+pub async fn release_held_slots(layout: &Layout, names: &[&str]) -> Result<(), String> {
+    let mut released = Vec::new();
+    for &name in names {
+        match super::slot_cmd::release_held(layout, name).await {
+            Ok(true) => {
+                println!("unmanaged runner {name}: its held slot is released");
+                released.push(name);
+            }
+            Ok(false) => {}
+            Err(why) => {
+                let gone = match released.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        "; slots already released: {}, so their jobs are no longer counted",
+                        released.join(", ")
+                    ),
+                };
+                return Err(format!(
+                    "nothing was removed: the slot of unmanaged runner {name} could not be released ({why}), and without its job hooks nothing would release it{gone}; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `uninstall` whose roles are stopped by `stop` (the `down --cancel` of every role) and whose
-/// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. An
-/// installed broker service goes only when `rights` say administrator, else it stays with
-/// [`service_stays_hint`] and exit code 1.
+/// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. The
+/// job hooks of `registrations` that call the binary are replaced with stubs before the plan is
+/// applied. An installed broker service goes only when `rights` say administrator, else it stays with
+/// [`service_stays_hint`] and exit code 1. Every helper LaunchDaemon of `daemons` that serves
+/// this state directory or starts the binary is removed with root rights; without them nothing is
+/// removed. Nothing is removed either when a slot held for one of the hooks cannot be released.
 pub async fn uninstall_with(
     layout: &Layout,
     flags: UninstallFlags,
     rights: ServiceRights,
+    registrations: Registrations,
+    daemons: HelperDaemons,
     stop: impl std::future::Future<Output = Result<i32, String>>,
     apply: &dyn System,
 ) -> Result<i32, String> {
@@ -366,18 +564,34 @@ pub async fn uninstall_with(
         dir,
         dry_run,
     } = flags;
-    let dir = match dir {
-        Some(d) => d,
-        None => default_bin_dir()?,
-    };
+    let dir = installation_dir(layout, dir)?;
+    println!("directory: {}", dir.display());
     let protected = Protected::of_process(&dir);
     let target = if purge {
         Some(purge_target(&layout.root, &protected)?)
     } else {
         None
     };
+    let hooks = match hooks_to_take_back(layout, &dir, &registrations) {
+        Ok(hooks) => hooks,
+        Err(refused) => {
+            eprintln!("{refused}");
+            return Ok(1);
+        }
+    };
+    let exe = dir.join(binary_name());
+    let left = uninstall_daemons(&daemons.found, &layout.root, &exe);
+    if !left.is_empty() && !daemons.elevated {
+        eprintln!("{}", daemons_refusal(&left, &exe));
+        return Ok(1);
+    }
     let mut code = 0;
     if !dry_run {
+        let names: Vec<&str> = hooks.iter().map(|h| h.name.as_str()).collect();
+        if let Err(refused) = release_held_slots(layout, &names).await {
+            eprintln!("{refused}");
+            return Ok(1);
+        }
         let stopped = stop.await;
         if let Err(why) = uninstall_may_go_on(stopped) {
             eprintln!("{why}");
@@ -395,6 +609,19 @@ pub async fn uninstall_with(
     };
     if let Some(t) = target.as_ref().filter(|_| !dry_run) {
         println!("deleting the state directory {}", t.display());
+    }
+    for daemon in &left {
+        match remove_daemon(layout, daemon, apply, dry_run) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(e) => {
+                eprintln!("the helper daemon of the OS user {}: {e}", daemon.user);
+                return Ok(1);
+            }
+        }
+    }
+    if !take_back_hooks(&hooks, dry_run) {
+        eprintln!("the binary stays, since the job hooks still call it");
+        return Ok(1);
     }
     let plan = uninstall_plan(layout, dir, with_service, target.clone())?;
     let (failed, purged) = apply_uninstall(&plan, apply, &protected);

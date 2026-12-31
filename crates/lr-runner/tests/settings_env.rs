@@ -147,3 +147,17 @@ fn capabilities_carry_the_os_the_host_reported() {
         Some("Debian GNU/Linux 12 (bookworm)")
     );
 }
+
+#[test]
+fn a_runner_that_declares_no_platforms_declares_the_one_of_its_operating_system() {
+    let own: std::collections::BTreeSet<String> = [std::env::consts::OS.to_string()].into();
+    assert_eq!(parse("").platforms, own);
+    assert_eq!(parse("").capabilities(None).platforms, own);
+}
+
+#[test]
+fn listed_platforms_replace_the_one_of_the_operating_system() {
+    let text = "name = \"a\"\nplatforms = [\"ios\"]\n[env]\npath = \"/usr/bin\"\n";
+    let listed = RunnerSettings::from_toml(text, "/s".into()).unwrap();
+    assert_eq!(listed.platforms, ["ios".to_string()].into());
+}

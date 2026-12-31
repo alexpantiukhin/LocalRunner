@@ -349,7 +349,7 @@ pub enum Command {
         open: bool,
     },
     /// Stop runners, the hub and the broker: runners finish the current job (default) or
-    /// cancel it.
+    /// cancel it. A runner that runs as an OS service is drained too and stays stopped.
     Down {
         /// Runner names, `runner` (every runner), `hub` or `broker`; every role of this
         /// installation when omitted or `all`.
@@ -469,7 +469,8 @@ pub enum Command {
         /// Confirm `--purge` without asking.
         #[arg(long)]
         yes: bool,
-        /// Directory the binary was installed to.
+        /// Directory the binary was installed to (default: the one the runner OS services of this
+        /// state directory start, else the user's program directory).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Print what would be done and change nothing.
@@ -923,8 +924,8 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         Command::Unmanaged { action } => match action {
             UnmanagedAction::Add { .. } => "unmanaged add: registering the runner",
             UnmanagedAction::Helper { action } => match action {
-                HelperAction::On => "unmanaged helper on: setting the helper up",
-                HelperAction::Off => "unmanaged helper off: stopping the helper",
+                HelperAction::On { .. } => "unmanaged helper on: setting the helper up",
+                HelperAction::Off { .. } => "unmanaged helper off: stopping the helper",
                 HelperAction::Run { .. } => return None,
             },
             UnmanagedAction::Label { .. } => "unmanaged label: changing the label of the runner",
@@ -1382,7 +1383,7 @@ pub async fn run(cli: Cli) -> i32 {
         } => setup::install(&layout, dir, role, allow_elevated, dry_run),
         Command::UpgradeHelper(args) => rights_helper::run(&args, crate::host::is_elevated()).await,
         Command::Upgrade(a) => {
-            let (dry_run, relay, yes) = (a.dry_run, upgrade_cmd::is_relay(&a), a.yes);
+            let (dry_run, relay, yes) = (a.dry_run, upgrade_cmd::is_relay(&layout, &a), a.yes);
             let bin_dir = a.dir.clone();
             let compose = a.compose.clone();
             let plugins = a.plugins.clone();
@@ -1406,8 +1407,7 @@ pub async fn run(cli: Cli) -> i32 {
                         let os = crate::os_service::Os::current();
                         let read =
                             service_cmd::service_version(&crate::os_service::service_binary(os));
-                        let installed = bin_dir
-                            .map_or_else(setup::default_bin_dir, Ok)
+                        let installed = setup::installation_dir(&layout, bin_dir)
                             .map(|d| d.join(setup::binary_name()))
                             .or_else(|_| std::env::current_exe())
                             .unwrap_or_default();

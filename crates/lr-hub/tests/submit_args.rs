@@ -439,7 +439,7 @@ steps = [{ name = "ref", command = "clone {ref}", timeout_s = 9 }, { name = "bui
 [profile.t.zone.remote]
 steps = [{ name = "ref", command = "r1", timeout_s = 9 }, { name = "build", command = "r2", timeout_s = 9 }, { name = "test", command = "r3", timeout_s = 9 }]
 [profile.t.variant.win]
-when = { zone = ["lan"], os = ["windows"] }
+when = { zone = ["lan"], platforms = ["windows"] }
 steps = [{ name = "ref", command = "win clone {ref}", timeout_s = 9 }, { name = "build", command = "nmake", timeout_s = 9 }, { name = "test", command = "win check", timeout_s = 9 }]
 "#;
     let profile = lr_core::parse_profiles(text).unwrap().remove(0);

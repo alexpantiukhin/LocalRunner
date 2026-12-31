@@ -37,7 +37,7 @@ fn filter_text(w: &VariantWhen) -> String {
     let zones: Vec<String> = w.zones.iter().map(|z| z.as_str().to_string()).collect();
     [
         any_of("zones", &zones),
-        any_of("platform", &w.os),
+        any_of("platform", &w.platforms),
         any_of("tags", &w.tags),
         any_of("programs", &w.programs),
         any_of("runners", &w.runners),

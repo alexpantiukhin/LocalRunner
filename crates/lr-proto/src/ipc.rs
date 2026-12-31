@@ -167,6 +167,10 @@ pub struct DryRunRunner {
     pub fits: bool,
     /// Why it does not fit, or what else is known.
     pub note: String,
+    /// The steps a fitting runner would run: `common`, `zone <zone>` or `variant <name>`;
+    /// absent for one that does not fit and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 /// What a cancel names.

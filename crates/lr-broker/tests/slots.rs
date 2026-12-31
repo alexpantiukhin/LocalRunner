@@ -2584,3 +2584,35 @@ async fn what_is_frozen_is_taken_from_local_clients_only() {
     let e = refused(&mut far, &HubToBroker::Freezing(Freezing::default())).await;
     assert_eq!(e.code, ProtocolErrorCode::Unauthorized, "{e:?}");
 }
+
+#[tokio::test]
+async fn the_runners_a_hub_is_told_of_do_not_include_unmanaged_registrations() {
+    let h = Harness::start("");
+    let _r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let mut hook = h.local_slot("alex").await;
+    added(&mut hook, "ci", 600).await;
+    let mut hub = h.member_hub("laptop", "agent", "10.0.0.20").await;
+    hub.send(&HubToBroker::CapabilitiesQuery(CapabilitiesQuery {
+        req: 1,
+        probe: Some(spec_of(order("probe", req(1_000_000, 1, 60)))),
+        load_window_s: None,
+        more_windows_s: Vec::new(),
+    }))
+    .await;
+    let reply = loop {
+        if let BrokerToHub::CapabilitiesReply(reply) = hub.hub().await {
+            break reply;
+        }
+    };
+    let names: Vec<&str> = reply.runners.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["r1"]);
+    let refusal = reply.refusal.map(|r| r.detail).unwrap_or_default();
+    assert!(!refusal.contains("ci:"), "{refusal}");
+}
+
+fn spec_of(msg: HubToBroker) -> Box<OrderSpec> {
+    let HubToBroker::Order(o) = msg else {
+        panic!("an order")
+    };
+    o.spec
+}

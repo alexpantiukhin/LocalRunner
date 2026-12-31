@@ -161,7 +161,7 @@ pub fn runner_template_for(path: Option<&str>, home: Option<&str>, windows: bool
          # copy reads this file (`config set runner-template` changes it).\n\
          \n\
          # name = \"linux-heavy\"          # default: --name, else the host name\n\
-         # platforms = [\"linux\"]\n\
+         # platforms = [\"linux\"]        # default: the OS of the machine (linux, macos, windows)\n\
          # tags = []\n\
          # mem_mb = 16384                 # default: all memory of the host\n\
          # cpu = 8                        # default: all cores of the host\n\

@@ -808,7 +808,7 @@ pub enum ProfileAction {
         /// a variant without a runner, a run that does not fit its limits.
         #[arg(long)]
         strict: bool,
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder. Default:
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default:
         /// the project of the current directory.
         #[arg(long)]
         project: Option<String>,
@@ -818,7 +818,7 @@ pub enum ProfileAction {
     },
     /// The profiles of the project as a table, with the values the hub sets over them.
     List {
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: Option<String>,
         /// Show the repository values only.
@@ -846,7 +846,7 @@ pub enum ProfileAction {
         /// Disk: MB or with a unit.
         #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
         disk: Option<u64>,
-        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default: the current one.
         #[arg(long)]
         project: Option<String>,
     },
@@ -857,7 +857,7 @@ pub enum ProfileAction {
         /// The values to drop: timeout_s, mem_mb, cpu, disk_mb; without one, all of them.
         #[arg(value_parser = ["timeout_s", "mem_mb", "cpu", "disk_mb"])]
         keys: Vec<String>,
-        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default: the current one.
         #[arg(long)]
         project: Option<String>,
     },
@@ -865,7 +865,7 @@ pub enum ProfileAction {
     /// confirmation that names it, together with the values the hub sets for it. The files of
     /// the project are not touched; it is listed again when the hub is next called from it.
     Forget {
-        /// The project: its name (`owner/repo`) or its folder.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: String,
         /// Do not ask.
@@ -887,7 +887,7 @@ pub enum ProfileAction {
         /// Print the resources of the profile with the source of each: `repo` or `hub`.
         #[arg(long)]
         origin: bool,
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: Option<String>,
         /// Without the values of the hub.
@@ -1012,11 +1012,19 @@ pub enum UnmanagedAction {
 pub enum HelperAction {
     /// Set the helper up: start it now and with every login of this OS user. Run it as the OS user
     /// the runners run under. A runner left frozen by an earlier helper runs again.
-    On,
+    On {
+        /// macOS, as root (`sudo`): run the helper of the OS user NAME as a system LaunchDaemon, for a user without a GUI session.
+        #[arg(long, value_name = "NAME")]
+        user: Option<String>,
+    },
     /// Stop the helper, let every frozen runner run and remove its autostart entry. The next
     /// `unmanaged add` or `upgrade` sets it up again; to leave one runner alone for good register it
     /// with `--no-freeze`.
-    Off,
+    Off {
+        /// macOS, as root (`sudo`): remove the LaunchDaemon that runs the helper of the OS user NAME.
+        #[arg(long, value_name = "NAME")]
+        user: Option<String>,
+    },
     /// Run the helper in this process; its autostart entry starts it.
     #[command(hide = true)]
     Run {
@@ -1053,7 +1061,8 @@ pub enum Switch {
 /// `upgrade [--dir] [--yes] [--allow-elevated] [--dry-run]`.
 #[derive(clap::Args, Debug, Clone)]
 pub struct UpgradeArgs {
-    /// Directory the binary was installed to (default: the user's program directory).
+    /// Directory the binary was installed to (default: the one the runner OS services of this
+    /// state directory start, else the user's program directory).
     #[arg(long)]
     pub dir: Option<PathBuf>,
     /// Confirm without asking; with running jobs it waits for them.

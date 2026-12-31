@@ -211,6 +211,7 @@ async fn serve<F>(
 {
     let mut stop = std::pin::pin!(stop);
     let mut told = None;
+    let mut reached = false;
     loop {
         let opened = tokio::select! {
             biased;
@@ -221,8 +222,10 @@ async fn serve<F>(
             Err(e) => (e, RETRY),
             Ok(mut link) => {
                 if told.take().is_some() {
-                    say("the broker answers again".into());
+                    let again = if reached { " again" } else { "" };
+                    say(format!("the broker answers{again}"));
                 }
+                reached = true;
                 let mut report = |event: Event| say(event.to_string());
                 let ended = watch(clock, &mut link, freezer, &mut report, &mut stop).await;
                 link.close().await;

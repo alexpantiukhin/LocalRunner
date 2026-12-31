@@ -208,6 +208,8 @@ run_install() {
     if [ "$UPGRADE" = 1 ]; then
         step "running localrunner upgrade"
         set -- upgrade
+        LOCALRUNNER_DIR_FILE="$WORK/upgrade-dir"
+        export LOCALRUNNER_DIR_FILE
     else
         step "running localrunner install"
         set -- install --role "$ROLE"
@@ -228,11 +230,32 @@ run_install() {
         set -- "$@" --dry-run
     fi
     "$WORK/bin/localrunner" "$@" || die "localrunner $1 failed"
+    if [ -s "$WORK/upgrade-dir" ]; then
+        DIR=$(cat "$WORK/upgrade-dir")
+    fi
+}
+
+installed_binary() {
+    if [ -n "$DIR" ]; then
+        printf '%s/localrunner' "$DIR"
+    elif [ "$UPGRADE" = 1 ] && found=$(command -v localrunner); then
+        printf '%s' "$found"
+    else
+        printf '%s/.local/bin/localrunner' "$HOME"
+    fi
 }
 
 run_doctor() {
+    if [ "$DRY_RUN" = 1 ]; then
+        return 0
+    fi
+    bin=$(installed_binary)
+    if [ ! -x "$bin" ]; then
+        printf 'install.sh: warning: %s is not there, localrunner doctor was not run: run it from the installed binary\n' "$bin" >&2
+        return 0
+    fi
     step "running localrunner doctor"
-    if ! "$WORK/bin/localrunner" doctor; then
+    if ! "$bin" doctor; then
         printf 'install.sh: warning: localrunner doctor reported problems (above); the installation is kept\n' >&2
     fi
 }

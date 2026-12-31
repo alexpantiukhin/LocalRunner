@@ -4,12 +4,13 @@
 
 use crate::engine::Shared;
 use crate::ledger::{Ledger, Placement};
+use crate::not_moved::{self, Why};
 use crate::policy::{BrokersPolicy, ZoneQuery};
 use crate::rank::BrokerCandidate;
 use crate::stage::{describe, load_windows};
 use crate::LOCAL_BROKER;
 use lr_abstractions::Frame;
-use lr_core::{satisfies, JobId, Leftover, QueueEntry, Requirements, Zone};
+use lr_core::{satisfies, Capabilities, JobId, Leftover, QueueEntry, Requirements, Zone};
 use lr_proto::{
     BrokerLoad, BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode,
     RejectReason, RunnerCaps,
@@ -169,7 +170,7 @@ pub(crate) enum MoveLook {
     /// This broker would start it now.
     To(String),
     /// No other broker would; why each would not, when there is another one.
-    Stays(Option<String>),
+    Stays(Option<Why>),
     /// The broker that holds it did not answer.
     Unknown,
 }
@@ -534,7 +535,7 @@ impl Choice {
     /// What each broker of the allowed zones says about the order and each of its runners: the
     /// dry run of `submit` lists it. A broker that does not answer, or would refuse the order,
     /// is one line about the broker.
-    pub(crate) async fn survey(&self) -> Vec<DryRunRunner> {
+    pub(crate) async fn survey(&self, spec: &OrderSpec) -> Vec<DryRunRunner> {
         let groups = self.groups();
         let all: Vec<Candidate> = groups.iter().flatten().cloned().collect();
         let answers = self.query(&all).await;
@@ -551,11 +552,14 @@ impl Choice {
                             (true, Ok(())) => (true, "fits".to_string()),
                             (true, Err(m)) => (false, m.to_string()),
                         };
+                        let variant =
+                            fits.then(|| block_of(spec, r.clone().into_capabilities(), &r.name));
                         out.push(DryRunRunner {
                             broker: c.name.clone(),
                             runner: Some(r.name.clone()),
                             fits,
                             note,
+                            variant,
                         });
                     }
                 }
@@ -564,18 +568,21 @@ impl Choice {
                     runner: None,
                     fits: false,
                     note: "the broker has no runners".into(),
+                    variant: None,
                 }),
                 Some(Answer::Refused(_, detail)) => out.push(DryRunRunner {
                     broker: c.name.clone(),
                     runner: None,
                     fits: false,
                     note: format!("the broker would refuse the order: {detail}"),
+                    variant: None,
                 }),
                 _ => out.push(DryRunRunner {
                     broker: c.name.clone(),
                     runner: None,
                     fits: false,
                     note: "no answer".into(),
+                    variant: None,
                 }),
             }
         }
@@ -591,9 +598,9 @@ impl Choice {
         match answers.get(from) {
             Some(Answer::Runners(_, Some(_), _)) => {}
             Some(Answer::Runners(..)) => {
-                return MoveLook::Stays(Some(format!(
+                return MoveLook::Stays(Some(Why::whole(format!(
                     "{from} does not say whether it would start the order now, so it is not asked to give it back"
-                )))
+                ))))
             }
             _ => return MoveLook::Unknown,
         }
@@ -604,30 +611,53 @@ impl Choice {
         match found {
             Some(broker) => MoveLook::To(broker),
             None => {
-                let why: Vec<String> = all
+                let why: Vec<Why> = all
                     .iter()
                     .filter(|c| c.name != from)
                     .map(|c| self.why_not(&c.name, answers.get(&c.name)))
                     .collect();
-                MoveLook::Stays((!why.is_empty()).then(|| why.join("; ")))
+                MoveLook::Stays(not_moved::join(why))
             }
         }
     }
 
-    fn why_not(&self, broker: &str, answer: Option<&Answer>) -> String {
-        let why = match answer {
+    fn why_not(&self, broker: &str, answer: Option<&Answer>) -> Why {
+        match answer {
             Some(Answer::Runners(runners, now, figures)) => match suitable(runners, &self.req) {
-                Err(why) => why.to_string(),
-                Ok(_) if now.is_none() => "does not say whether it would start it".into(),
+                Err(_) => Why::unfit(broker, "", &self.unfit_runners(runners)),
+                Ok(_) if now.is_none() => {
+                    Why::said(broker, "does not say whether it would start it")
+                }
                 Ok(_) => match &figures.wait {
-                    Some(wait) => format!("would wait ({wait})"),
-                    None => "would wait".into(),
+                    Some(wait) => Why::said(broker, &format!("would wait ({wait})")),
+                    None => Why::said(broker, "would wait"),
                 },
             },
-            Some(Answer::Refused(_, detail)) => format!("would refuse it: {detail}"),
-            _ => "did not answer".into(),
-        };
-        format!("{broker}: {}", why.replace('\n', " "))
+            Some(Answer::Refused(code, detail)) => {
+                let listed = (*code == ReasonCode::Rejected(RejectReason::NoMatchingRunner))
+                    .then(|| not_moved::refused_runners(detail))
+                    .flatten();
+                match listed {
+                    Some(runners) => Why::unfit(broker, "would refuse it: ", &runners),
+                    None => Why::said(broker, &format!("would refuse it: {detail}")),
+                }
+            }
+            _ => Why::said(broker, "did not answer"),
+        }
+    }
+
+    fn unfit_runners(&self, runners: &[RunnerCaps]) -> Vec<(String, Vec<String>)> {
+        runners
+            .iter()
+            .map(|r| {
+                let reasons = match satisfies(&r.clone().into_capabilities(), &self.req, &r.name) {
+                    _ if !r.online => vec!["not connected".to_string()],
+                    Err(m) => m.reasons.iter().map(ToString::to_string).collect(),
+                    Ok(()) => Vec::new(),
+                };
+                (r.name.clone(), reasons)
+            })
+            .collect()
     }
 
     /// One round of questions, the `attempt`-th of the order. A broker that was not waited for
@@ -686,5 +716,24 @@ impl Choice {
             }
             attempt += 1;
         }
+    }
+}
+
+/// The steps a runner named `name` with `caps` would get, as the broker picks them.
+fn block_of(spec: &OrderSpec, caps: Capabilities, name: &str) -> String {
+    let taken = spec.variants.iter().find(|v| {
+        v.when.matches(
+            caps.zone,
+            &caps.platforms,
+            &caps.tags,
+            &caps.programs,
+            &caps.program_versions,
+            name,
+        )
+    });
+    match (taken, spec.zone_steps.get(&caps.zone)) {
+        (Some(v), _) => format!("variant {}", v.name),
+        (None, Some(steps)) if *steps != spec.steps => format!("zone {}", caps.zone),
+        _ => "common".to_string(),
     }
 }

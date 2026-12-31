@@ -1,4 +1,4 @@
-use lr_cli::commands::profile_cmd::{report, Machine};
+use lr_cli::commands::profile_cmd::{report, Machine, SecretAnswer};
 use lr_cli::runner_config::SecretFrom;
 use std::collections::BTreeMap;
 
@@ -35,6 +35,7 @@ fn machine(label: &str, source: Option<SecretFrom>, set: fn(&str) -> bool) -> Ma
         label: label.into(),
         runners: vec![("r1".into(), sources)],
         env_set: set,
+        answered: None,
     }
 }
 
@@ -133,4 +134,32 @@ fn profile_check_takes_strict() {
         } => assert!(strict),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn an_unreadable_policy_takes_the_answer_of_the_broker() {
+    let mut m = machine("dev", Some(SecretFrom::Env("PKG_CRED".into())), |_| true);
+    m.policy = None;
+    let answered = |allowed: &[&str]| {
+        Some(SecretAnswer {
+            label: "dev".into(),
+            allowed: allowed.iter().map(|n| n.to_string()).collect(),
+        })
+    };
+    m.answered = answered(&["registry_cred"]);
+    let (lines, ok) = report(&profiles(), &m);
+    let text = lines.join("\n");
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("policy: allowed for the label \"dev\""),
+        "{text}"
+    );
+    m.answered = answered(&[]);
+    let (lines, ok) = report(&profiles(), &m);
+    let text = lines.join("\n");
+    assert!(!ok, "{text}");
+    assert!(text.contains("NOT allowed for the label \"dev\""), "{text}");
+    m.label = "other".into();
+    let text = report(&profiles(), &m).0.join("\n");
+    assert!(text.contains("policy: not checked"), "{text}");
 }

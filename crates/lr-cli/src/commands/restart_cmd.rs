@@ -40,7 +40,14 @@ pub async fn restart(
     names: Vec<String>,
     wait_timeout: Option<Duration>,
 ) -> Result<i32, String> {
-    let stopped = down_cmd::down_cli(layout, names.clone(), false, false, Some(wait_timeout));
+    let stopped = down_cmd::down_cli_reaching(
+        layout,
+        names.clone(),
+        false,
+        false,
+        Some(wait_timeout),
+        false,
+    );
     let started = up_cmd::up(layout, names.clone());
     restart_with(&names, stopped, started).await
 }

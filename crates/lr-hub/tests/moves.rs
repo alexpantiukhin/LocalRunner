@@ -6,7 +6,7 @@ use lr_core::JobId;
 use lr_core::Zone;
 use lr_proto::{
     BrokerToHub, CancelRequest, CancelTarget, CliRead, CliReply, CliRequest, HubToBroker,
-    ReadAnswer, ReadReply, ReadRequest, ReasonCode, WaitParts,
+    ReadAnswer, ReadReply, ReadRequest, ReasonCode, RejectReason, WaitParts,
 };
 
 async fn wait_connected(brokers: &[&common::broker::FakeBroker]) {
@@ -721,4 +721,168 @@ async fn an_order_a_broker_keeps_says_that_it_is_not_asked_back_any_more() {
         not_moved.contains("lan-a did not give it back"),
         "{not_moved}"
     );
+}
+
+fn job_detail(job: &JobId) -> lr_proto::JobDetail {
+    lr_proto::JobDetail {
+        summary: lr_proto::JobSummary {
+            zone: None,
+            priority: None,
+            rule: None,
+            job: job.clone(),
+            client_label: "alex".into(),
+            state: lr_core::JobState::Queued,
+            platform: None,
+            runner: None,
+            queued_at: Default::default(),
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+            reason: None,
+            project: None,
+            label: None,
+            profile: None,
+            source: None,
+            note: None,
+            cwd: None,
+            timeout_s: None,
+            github_run_url: None,
+            peak_mem_mb: None,
+            peak_disk_mb: None,
+            cpu_held: None,
+            labels: Vec::new(),
+            cancelled_by: None,
+        },
+        note: None,
+        cwd: None,
+        os_user: None,
+        source: None,
+        github_run_url: None,
+        steps: Vec::new(),
+        secrets: Vec::new(),
+        cancelled_by: None,
+        cancel_text: None,
+        wait_reason: None,
+        needs: None,
+        runner_os: None,
+    }
+}
+
+async fn status_reason(rig: &Rig, broker: &common::broker::FakeBroker, job: &JobId) -> String {
+    let shows = |b: &common::broker::FakeBroker| {
+        b.received()
+            .into_iter()
+            .filter_map(|m| match m {
+                HubToBroker::Read(c) if matches!(c.request, ReadRequest::HistoryShow { .. }) => {
+                    Some(c.req)
+                }
+                _ => None,
+            })
+            .collect::<Vec<u64>>()
+    };
+    let asked_before = shows(broker).len();
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Read(CliRead {
+        broker: Some("lan-a".into()),
+        request: ReadRequest::HistoryShow {
+            job: job.clone(),
+            client: None,
+        },
+    }))
+    .await;
+    until(broker, "the read reaches the broker", || {
+        shows(broker).len() > asked_before
+    })
+    .await;
+    let mut detail = job_detail(job);
+    detail.wait_reason = Some("slot of ci".into());
+    broker
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req: shows(broker)[asked_before],
+            reply: ReadReply::Job(Box::new(detail)),
+        }))
+        .await;
+    loop {
+        if let CliReply::Read {
+            reply: ReadReply::Job(detail),
+            ..
+        } = cli.reply().await
+        {
+            return detail.wait_reason.unwrap_or_default();
+        }
+    }
+}
+
+async fn waits_beside(far: Script) -> (String, String) {
+    let mut rig = Rig::new();
+    rig.join("far").await;
+    rig.join("lan-a").await;
+    let far = rig.broker("far", Zone::Remote, far);
+    let lan = rig.broker(
+        "lan-a",
+        Zone::Lan,
+        Script::linux(Zone::Lan).would_wait("slot of ci: needs 512 MB, 0 free"),
+    );
+    rig.start();
+    wait_connected(&[&far, &lan]).await;
+    let job = rig
+        .cli()
+        .await
+        .submit(submit("remote", Some("linux")))
+        .await;
+    until(&lan, "order placed", || lan.orders().len() == 1).await;
+    rig.leap(16).await;
+    let (_, full) = explain(&rig, &lan, &job).await;
+    (status_reason(&rig, &lan, &job).await, full)
+}
+
+fn refusing_with_unmanaged(unmanaged: usize) -> Script {
+    let virtual_runners = (0..unmanaged)
+        .map(|n| {
+            format!("ci{n}: the runner takes only the slot of its unmanaged registration; cargo not found")
+        })
+        .chain(["vps-a: cargo not found; git not found".to_string()])
+        .chain(["vps-b: cargo not found".to_string()])
+        .collect::<Vec<_>>()
+        .join(" | ");
+    Script::linux(Zone::Remote).refuses_the_probe(
+        ReasonCode::Rejected(RejectReason::NoMatchingRunner),
+        &virtual_runners,
+    )
+}
+
+#[tokio::test]
+async fn the_wait_reason_of_status_does_not_grow_with_unmanaged_runners() {
+    let (few, _) = waits_beside(refusing_with_unmanaged(1)).await;
+    let (many, full) = waits_beside(refusing_with_unmanaged(12)).await;
+    assert_eq!(few, many);
+    assert!(
+        many.contains("(not moved: far: ") && many.contains("cargo not found"),
+        "{many}"
+    );
+    assert!(
+        !many.contains("vps-") && !many.contains("git not found"),
+        "{many}"
+    );
+    assert!(!full.contains("unmanaged"), "{full}");
+}
+
+#[tokio::test]
+async fn explain_names_each_reason_once_with_its_runners() {
+    let mut far = Script::linux(Zone::Remote).start_now(false);
+    far.runners[0].caps = common::broker::caps(&["windows"], None);
+    let mut second = far.runners[0].clone();
+    second.name = "r2".into();
+    far.runners.push(second);
+    let (short, full) = waits_beside(far).await;
+    assert_eq!(full.matches("linux").count(), 1, "{full}");
+    assert!(full.contains("r1, r2"), "{full}");
+    assert!(!short.contains("r1") && !short.contains("r2"), "{short}");
+}
+
+#[tokio::test]
+async fn explain_groups_equal_reasons_of_a_refusal() {
+    let (_, full) = waits_beside(refusing_with_unmanaged(0)).await;
+    assert_eq!(full.matches("cargo not found").count(), 1, "{full}");
+    assert!(full.contains("vps-a, vps-b"), "{full}");
 }

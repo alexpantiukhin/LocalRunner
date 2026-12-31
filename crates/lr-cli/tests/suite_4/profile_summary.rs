@@ -323,12 +323,14 @@ zones = [\"local\", \"shared\", \"lan\", \"remote\"]
 timeout_s = 60
 command = \"echo common\"
 [profile.t.variant.linux-remote]
-when = { zone = [\"lan\", \"remote\"], os = [\"linux\"] }
+when = { zone = [\"lan\", \"remote\"], platforms = [\"linux\"] }
 command = \"sh run.sh\"
 ";
     let l = lines(text);
     assert!(
-        l.contains(&"  variant linux-remote (zone lan, remote; os linux): sh run.sh".to_string()),
+        l.contains(
+            &"  variant linux-remote (zone lan, remote; platforms linux): sh run.sh".to_string()
+        ),
         "{l:?}"
     );
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
@@ -343,15 +345,15 @@ timeout_s = 60
 programs = [\"python\"]
 command = \"python x.py\"
 [profile.t.variant.mac]
-when = { os = [\"macos\"] }
+when = { platforms = [\"macos\"] }
 programs = [\"python3@3.12\"]
 command = \"python3 x.py\"
 [profile.t.variant.win]
-when = { os = [\"windows\"] }
+when = { platforms = [\"windows\"] }
 command = \"py x.py\"
 ";
     let l = lines(text);
-    let line = "  variant mac (os macos), programs instead of the profile's: python3@3.12";
+    let line = "  variant mac (platforms macos), programs instead of the profile's: python3@3.12";
     assert!(l.contains(&line.to_string()), "{l:?}");
     let v = serde_json::to_value(summarize(&parse_profiles(text).unwrap()[0])).unwrap();
     assert_eq!(
@@ -522,9 +524,11 @@ async fn profile_check_zones_narrow_the_requirements_sent_to_the_hub() {
 #[tokio::test]
 async fn profile_check_a_profile_that_cannot_make_an_order_says_why_and_asks_nothing() {
     let (client, seen) = fake_hub(&["home"], two_brokers()).await;
-    let text =
-        "[profile.multi]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"true\"\ntimeout_s = 5\nplatforms = [\"linux\", \"macos\"]\n";
-    let list = hub_fits(&client, &parse_profiles(text).unwrap(), &Shape::default())
+    let shape = Shape {
+        args: vec![("nope".into(), "1".into())],
+        ..Shape::default()
+    };
+    let list = hub_fits(&client, &parse_profiles(SEVERAL).unwrap(), &shape)
         .await
         .unwrap();
     let lines = fit_lines(&list);
@@ -533,7 +537,7 @@ async fn profile_check_a_profile_that_cannot_make_an_order_says_why_and_asks_not
         lines[0].starts_with("profile multi on the runners of the hub: not checked: "),
         "{lines:?}"
     );
-    assert!(lines[0].contains("--platform"), "{lines:?}");
+    assert!(lines[0].contains("unknown argument"), "{lines:?}");
     assert!(seen
         .lock()
         .unwrap()
@@ -996,5 +1000,95 @@ async fn profile_list_finds_the_runners_of_a_profile_with_a_required_argument() 
         commands,
         Some(0),
         "a command without its argument is not known"
+    );
+}
+
+const NEEDS_REF: &str = "[profile.fetch]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"git fetch {ref}\"\ntimeout_s = 60\nmem_mb = 512\ncpu = 1\n[profile.fetch.args.ref]\npattern = \"[a-z]+\"\n";
+
+#[tokio::test]
+async fn profile_check_judges_the_runners_without_the_value_of_a_required_argument() {
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let list = hub_fits(
+        &client,
+        &parse_profiles(NEEDS_REF).unwrap(),
+        &Shape {
+            zones: Some([Zone::Local].into()),
+            ..Shape::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(list[0].error, None, "{list:?}");
+    assert!(list[0].brokers.is_some(), "{list:?}");
+    let asked = seen.lock().unwrap().iter().find_map(|r| match r {
+        CliRequest::Read(CliRead {
+            request: ReadRequest::Fits { needs },
+            ..
+        }) => Some(needs.requirements.clone()),
+        _ => None,
+    });
+    let asked = asked.expect("the hub was asked");
+    assert_eq!(asked.zones, Some([Zone::Local].into()));
+    assert!(asked.commands.is_empty(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn profile_check_still_validates_a_given_value_and_an_unknown_argument() {
+    let profiles = parse_profiles(NEEDS_REF).unwrap();
+    for (name, value, said) in [
+        ("ref", "NOT-ALLOWED", "does not match"),
+        ("reff", "main", "unknown argument"),
+    ] {
+        let (client, _) = fake_hub(&["home"], two_brokers()).await;
+        let shape = Shape {
+            args: vec![(name.into(), value.into())],
+            ..Shape::default()
+        };
+        let list = hub_fits(&client, &profiles, &shape).await.unwrap();
+        let error = list[0].error.clone().unwrap_or_default();
+        assert!(error.contains(said), "{list:?}");
+    }
+}
+
+const SEVERAL: &str = "[profile.multi]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"true\"\ntimeout_s = 5\nmem_mb = 512\ncpu = 1\nplatforms = [\"linux\", \"macos\"]\n";
+
+#[tokio::test]
+async fn profile_check_judges_every_platform_of_a_profile_as_the_runners_tab_does() {
+    let judge: Judge = Box::new(|_, req| {
+        let on = req.platform.clone().unwrap_or_default();
+        let only = |runner: &str, platform: &str| {
+            let other = format!("platform {on} is not of this runner");
+            let reasons: Vec<&str> = match on == platform {
+                true => vec![],
+                false => vec!["adb not found", &other],
+            };
+            fit(runner, &reasons, RunnerLiveness::Online)
+        };
+        vec![
+            only("lin", "linux"),
+            only("mac", "macos"),
+            only("win", "windows"),
+        ]
+    });
+    let (client, _) = fake_hub(&["home"], judge).await;
+    let list = hub_fits(
+        &client,
+        &parse_profiles(SEVERAL).unwrap(),
+        &Shape::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fit_lines(&list),
+        vec![
+            "profile multi on the runners of the hub, as they are now:",
+            "  broker home:",
+            "    lin (online): fits",
+            "    mac (online): fits",
+            "    win (online): does not fit",
+            "      adb not found",
+            "      on linux: platform linux is not of this runner",
+            "      on macos: platform macos is not of this runner",
+        ]
     );
 }

@@ -113,13 +113,15 @@ fn write_hooks_quotes_a_directory_with_spaces() {
     }
     if cfg!(windows) {
         assert!(
-            started.starts_with("# localrunner unmanaged hook ci\r\n& '"),
+            started.starts_with("# localrunner unmanaged hook ci\r\nif (-not (Test-Path ")
+                && started.contains("\r\n& '"),
             "{started}"
         );
         assert!(started.contains("exit $LASTEXITCODE"));
     } else {
         assert!(
-            started.starts_with("#!/bin/sh\n# localrunner unmanaged hook ci\n'"),
+            started.starts_with("#!/bin/sh\n# localrunner unmanaged hook ci\n[ -e ")
+                && started.contains("\n'"),
             "{started}"
         );
         assert!(started.contains("exit $?"));
@@ -136,18 +138,14 @@ fn write_hooks_quotes_single_quotes_of_either_shell() {
     let unix = write_hooks(Os::Linux, &runner, Path::new("/opt/o'brien/lr"), "ci").unwrap();
     let text = std::fs::read_to_string(&unix.started).unwrap();
     assert!(
-        text.starts_with(
-            "#!/bin/sh\n# localrunner unmanaged hook ci\n'/opt/o'\\''brien/lr' slot acquire"
-        ),
+        text.contains("\n'/opt/o'\\''brien/lr' slot acquire"),
         "{text}"
     );
     let ps = write_hooks(Os::Windows, &runner, Path::new("C:\\o'brien\\lr.exe"), "ci").unwrap();
     assert!(ps.started.to_string_lossy().ends_with("job-started.ps1"));
     let text = std::fs::read_to_string(&ps.started).unwrap();
     assert!(
-        text.starts_with(
-            "# localrunner unmanaged hook ci\r\n& 'C:\\o''brien\\lr.exe' slot acquire"
-        ),
+        text.contains("\r\n& 'C:\\o''brien\\lr.exe' slot acquire"),
         "{text}"
     );
 }
@@ -993,13 +991,14 @@ fn hooks_carry_the_state_directory_the_environment_gave() {
 
 fn full_hook(os: Os, exe: &str, name: &str, verb: &str, wait: &str, log: &Path) -> String {
     let log = log.display();
+    let said = format!("localrunner: {exe} is not there; the job goes on without a slot");
     if os == Os::Windows {
         format!(
-            "# localrunner unmanaged hook {name}\r\n& '{exe}' slot {verb} '{name}'{wait} --log '{log}'\r\nexit $LASTEXITCODE\r\n"
+            "# localrunner unmanaged hook {name}\r\nif (-not (Test-Path -LiteralPath '{exe}')) {{ Write-Output '{said}'; Add-Content -LiteralPath '{log}' -Value '{said}' -ErrorAction SilentlyContinue; exit 0 }}\r\n& '{exe}' slot {verb} '{name}'{wait} --log '{log}'\r\nexit $LASTEXITCODE\r\n"
         )
     } else {
         format!(
-            "#!/bin/sh\n# localrunner unmanaged hook {name}\n'{exe}' slot {verb} '{name}'{wait} --log '{log}'\nexit $?\n"
+            "#!/bin/sh\n# localrunner unmanaged hook {name}\n[ -e '{exe}' ] || {{ echo '{said}' | tee -a '{log}'; exit 0; }}\n'{exe}' slot {verb} '{name}'{wait} --log '{log}'\nexit $?\n"
         )
     }
 }
@@ -1041,6 +1040,68 @@ fn write_hooks_without_max_wait_get_the_default_wait() {
             full_hook(os, exe, "ci", "release", "", &files.log)
         );
     }
+}
+
+fn run_hook(script: &Path) -> std::process::Output {
+    let mut command = match cfg!(windows) {
+        true => {
+            let mut c = std::process::Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+            c
+        }
+        false => std::process::Command::new("sh"),
+    };
+    command.arg(script).output().unwrap()
+}
+
+#[test]
+fn a_hook_whose_binary_is_missing_exits_0_with_one_line() {
+    let dir = TempDir::new("hooks-no-binary");
+    let runner = spaced_runner_dir(&dir);
+    let gone = dir.path().join("it's gone").join("localrunner");
+    let files = write_hooks(Os::current(), &runner, &gone, "ci").unwrap();
+    for (at, script) in [&files.started, &files.completed].into_iter().enumerate() {
+        let out = run_hook(script);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(said.contains("is not there"), "{said}");
+        let log = std::fs::read(&files.log).unwrap();
+        let log = String::from_utf8_lossy(&log);
+        assert_eq!(log.lines().count(), at + 1, "{log}");
+    }
+}
+
+#[test]
+fn a_hook_of_an_earlier_version_without_the_guard_is_outdated() {
+    let dir = TempDir::new("hooks-earlier");
+    for (os, exe) in [(Os::Linux, "/opt/lr"), (Os::Windows, "C:\\lr.exe")] {
+        let files = write_hooks(os, dir.path(), Path::new(exe), "ci").unwrap();
+        for path in [&files.started, &files.completed] {
+            let text = std::fs::read_to_string(path).unwrap();
+            let guard = text
+                .split_inclusive('\n')
+                .find(|l| l.contains("is not there"))
+                .expect("the guard");
+            std::fs::write(path, text.replace(guard, "")).unwrap();
+        }
+        let found = review(os, dir.path(), Path::new(exe));
+        let now = hook_texts(os, dir.path(), Path::new(exe), "ci", &HookFlags::default());
+        assert_eq!(found.state, HookState::Outdated(now.into()), "{os:?}");
+    }
+}
+
+#[test]
+fn the_stubs_that_uninstall_left_are_reported_as_missing_hooks() {
+    let dir = TempDir::new("hooks-stubs");
+    let files = write_hooks(Os::Linux, dir.path(), &exe(), "ci").unwrap();
+    for path in [&files.started, &files.completed] {
+        std::fs::write(path, "#!/bin/sh\n# localrunner unmanaged hook ci\nexit 0\n").unwrap();
+    }
+    assert_eq!(
+        review(Os::Linux, dir.path(), &exe()).state,
+        HookState::Missing(vec![files.started, files.completed])
+    );
 }
 
 #[test]

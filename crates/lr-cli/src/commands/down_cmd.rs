@@ -683,6 +683,21 @@ pub trait Roles: Send + Sync {
     async fn runner_service_doubt(&self, _name: &str) -> Option<String> {
         None
     }
+    /// The pid the service manager reports for the process of the OS service of runner `name`;
+    /// `None` when it reports none or the service manager does not restart a service that left.
+    async fn runner_service_pid(&self, _name: &str) -> Option<u32> {
+        None
+    }
+    /// Whether the systemd unit of runner `name` starts it again after it left on its own
+    /// (`Restart=always`).
+    async fn runner_restarts_always(&self, _name: &str) -> bool {
+        false
+    }
+    /// The broker service of this machine, whichever installation it belongs to: `None` when
+    /// there is none, otherwise the version of its binary when that can be read.
+    fn machine_broker_service(&self) -> Option<Option<String>> {
+        None
+    }
     /// Starts the OS services of runners `names` again with the rights the user agreed to in
     /// [`Roles::agree_rights`]; the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
@@ -733,6 +748,65 @@ pub enum ServiceState {
     InstalledStateUnknown,
     /// No service is installed.
     NotInstalled,
+}
+
+/// A runner that runs as an OS service and was asked to stop, with the pid its process had before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRunner {
+    /// The runner.
+    pub name: String,
+    /// The pid of its process before the stop, when the service manager reports one.
+    pub pid: Option<u32>,
+}
+
+/// The runners of `names` that run as OS services and answer on their control channel now, so
+/// `down` can drain them.
+pub async fn reached_services(
+    layout: &Layout,
+    names: Vec<String>,
+    roles: &dyn Roles,
+) -> Vec<ServiceRunner> {
+    let mut out = Vec::new();
+    for target in down_targets(layout, &normalized(names)) {
+        let Target::Runner(name) = target else {
+            continue;
+        };
+        if let Some(service) = service_runner(roles, &name).await {
+            if roles.runner_channel(&name).await.is_ok() {
+                out.push(service);
+            }
+        }
+    }
+    out
+}
+
+async fn service_runner(roles: &dyn Roles, name: &str) -> Option<ServiceRunner> {
+    roles.runner_service(name).await?;
+    Some(ServiceRunner {
+        name: name.to_string(),
+        pid: roles.runner_service_pid(name).await,
+    })
+}
+
+async fn started_again(roles: &dyn Roles, service: &ServiceRunner) -> bool {
+    let Some(before) = service.pid else {
+        return false;
+    };
+    roles
+        .runner_service_pid(&service.name)
+        .await
+        .is_some_and(|pid| pid != before)
+}
+
+/// The roles as `down` of the command line reaches them.
+pub fn down_roles(layout: &Layout, principal: String) -> IpcRoles<'_> {
+    IpcRoles {
+        layout,
+        principal,
+        no_elevate: false,
+        elevated_child: false,
+        services: true,
+    }
 }
 
 /// The state of the broker service from what could be learned without administrator rights:
@@ -1022,6 +1096,27 @@ impl Roles for IpcRoles<'_> {
         .await
     }
 
+    async fn runner_service_pid(&self, name: &str) -> Option<u32> {
+        use crate::os_service::launch::{LaunchMode, ServiceProbe, SystemProbe};
+        if Os::current() != Os::Linux {
+            return None;
+        }
+        let service = crate::os_service::runner_service::service_name(Os::Linux, name);
+        let unit = LaunchMode::SystemUnit(format!("{service}.service"));
+        ask_manager(None, move || SystemProbe.main_pid(&unit)).await
+    }
+
+    async fn runner_restarts_always(&self, name: &str) -> bool {
+        if Os::current() != Os::Linux {
+            return false;
+        }
+        let service = crate::os_service::runner_service::service_name(Os::Linux, name);
+        ask_manager(false, move || {
+            crate::os_service::state::restarts_always(&format!("{service}.service"))
+        })
+        .await
+    }
+
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
         let session = super::rights::session(false, self.no_elevate, self.elevated_child);
         let mut args = super::rights::layout_args(self.layout);
@@ -1069,6 +1164,14 @@ impl Roles for IpcRoles<'_> {
             .is_some_and(|v| v == env!("CARGO_PKG_VERSION"));
         drop(asking);
         !current
+    }
+
+    fn machine_broker_service(&self) -> Option<Option<String>> {
+        let os = Os::current();
+        service_installed(os).then(|| {
+            let _asking = super::slow::step("reading the version of the broker service");
+            super::service_cmd::service_version(&service_binary(os))
+        })
     }
 
     fn broker_service_needs_repair(&self) -> bool {
@@ -1155,15 +1258,23 @@ pub async fn down_cli(
     yes: bool,
     wait: Option<Option<Duration>>,
 ) -> Result<i32, String> {
+    down_cli_reaching(layout, names, cancel, yes, wait, true).await
+}
+
+pub(crate) async fn down_cli_reaching(
+    layout: &Layout,
+    names: Vec<String>,
+    cancel: bool,
+    yes: bool,
+    wait: Option<Option<Duration>>,
+    services: bool,
+) -> Result<i32, String> {
     let names = normalized(names);
     let wait = wait.map(exit_limit);
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
-        layout,
-        principal,
-        no_elevate: false,
-        elevated_child: false,
-        services: false,
+        services,
+        ..down_roles(layout, principal)
     };
     let mut stdio = Stdio::new();
     let mut console = stdio.console();
@@ -1188,9 +1299,13 @@ pub async fn down_cli(
             return Ok(1);
         }
     }
+    let reached = match wait.is_some() && services {
+        true => reached_services(layout, names.clone(), &roles).await,
+        false => Vec::new(),
+    };
     let code = down_with(layout, names.clone(), cancel, &roles, ctrl_c()).await?;
     match wait {
-        Some(within) => Ok(wait_for_exit(layout, names, code, within, &roles).await),
+        Some(within) => Ok(wait_for_exit(layout, names, &reached, code, within, &roles).await),
         None => Ok(code),
     }
 }
@@ -1292,34 +1407,60 @@ pub async fn runners_still_answering(
     names: &[String],
     within: Duration,
 ) -> Vec<String> {
+    exits(roles, names, &[], within).await.0
+}
+
+async fn exits(
+    roles: &dyn Roles,
+    names: &[String],
+    services: &[ServiceRunner],
+    within: Duration,
+) -> (Vec<String>, Vec<String>) {
     if names.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let _step = roles.step(Ticker::new(format!(
         "waiting for {} to exit",
         names.join(", ")
     )));
     let start = tokio::time::Instant::now();
+    let mut again = Vec::new();
     loop {
         let mut left = Vec::new();
         for n in names {
-            if roles.runner_answers(n).await {
+            if again.contains(n) {
+                continue;
+            }
+            let service = services.iter().find(|s| &s.name == n);
+            if let Some(service) = service {
+                if started_again(roles, service).await {
+                    again.push(n.clone());
+                    continue;
+                }
+            }
+            let mut there = roles.runner_answers(n).await;
+            if !there && service.is_some() {
+                there = matches!(roles.runner_service(n).await, Some(s) if s != Some(false));
+            }
+            if there {
                 left.push(n.clone());
             }
         }
         if left.is_empty() || start.elapsed() >= within {
-            return left;
+            return (left, again);
         }
         tokio::time::sleep(POLL).await;
     }
 }
 
 /// `down --wait`: after [`down_asked`], waits up to `within` until the runners it stopped have
-/// exited and names the ones that did not (exit code 1). The hub and the broker are already
-/// waited for by `down` itself.
+/// exited, those of `services` also until the service manager says so, and names the ones that
+/// did not or were started again (exit code 1). The hub and the broker are already waited for
+/// by `down` itself.
 pub async fn wait_for_exit(
     layout: &Layout,
     names: Vec<String>,
+    services: &[ServiceRunner],
     code: i32,
     within: Duration,
     roles: &dyn Roles,
@@ -1331,7 +1472,14 @@ pub async fn wait_for_exit(
             _ => None,
         })
         .collect();
-    let left = runners_still_answering(roles, &runners, within).await;
+    let (left, again) = exits(roles, &runners, services, within).await;
+    for name in &again {
+        roles.say_err(&crate::os_service::runner_service::started_again_line(
+            Os::current(),
+            name,
+        ));
+    }
+    let code = if again.is_empty() { code } else { 1 };
     if left.is_empty() {
         return code;
     }
@@ -1432,6 +1580,15 @@ pub async fn stop_one_with(
     Ok(code)
 }
 
+async fn say_service_stop(roles: &dyn Roles, name: &str, mode: DownMode) {
+    use crate::os_service::runner_service::{draining_line, restart_always_line};
+    if roles.runner_restarts_always(name).await {
+        roles.say_err(&restart_always_line(Os::current(), name));
+    } else if mode == DownMode::Drain {
+        roles.say(&draining_line(Os::current(), name));
+    }
+}
+
 /// Stops `targets` as `down` does; `explicit` makes a role that does not run an error.
 pub async fn stop_targets(
     targets: Vec<Target>,
@@ -1455,6 +1612,7 @@ pub async fn stop_targets(
     };
     let not_running = |what: &str, code: &mut i32| report(&format!("{what}: not running"), code);
     let mut stopping = Vec::new();
+    let mut stopping_services = Vec::new();
     let mut waited_for_runners = false;
     for t in &targets {
         let _step = roles.step(Ticker::new(match t {
@@ -1463,33 +1621,43 @@ pub async fn stop_targets(
             Target::Broker => "stopping the broker".into(),
         }));
         match t {
-            Target::Runner(name) => match roles.stop_runner(name, mode, reason).await {
-                Ok(true) => {
-                    println!("{name}: stopping ({mode:?})");
-                    stopping.push(name.clone());
-                }
-                Ok(false) => match roles.runner_service(name).await {
-                    Some(running) => {
-                        let line = crate::os_service::runner_service::unreachable_line(
-                            Os::current(),
-                            name,
-                            running,
-                            "down",
-                        );
-                        if running == Some(false) {
-                            report(&line, &mut code);
-                        } else {
-                            roles.say_err(&line);
-                            code = 1;
+            Target::Runner(name) => {
+                let service_before = match reason {
+                    None => service_runner(roles, name).await,
+                    Some(_) => None,
+                };
+                match roles.stop_runner(name, mode, reason).await {
+                    Ok(true) => {
+                        println!("{name}: stopping ({mode:?})");
+                        stopping.push(name.clone());
+                        if let Some(service) = service_before {
+                            say_service_stop(roles, name, mode).await;
+                            stopping_services.push(service);
                         }
                     }
-                    None => not_running(name, &mut code),
-                },
-                Err(e) => {
-                    eprintln!("{name}: {e}");
-                    code = 1;
+                    Ok(false) => match roles.runner_service(name).await {
+                        Some(running) => {
+                            let line = crate::os_service::runner_service::unreachable_line(
+                                Os::current(),
+                                name,
+                                running,
+                                "down",
+                            );
+                            if running == Some(false) {
+                                report(&line, &mut code);
+                            } else {
+                                roles.say_err(&line);
+                                code = 1;
+                            }
+                        }
+                        None => not_running(name, &mut code),
+                    },
+                    Err(e) => {
+                        eprintln!("{name}: {e}");
+                        code = 1;
+                    }
                 }
-            },
+            }
             Target::Hub => {
                 match roles.stop_hub().await {
                     Ok(true) => println!("hub: stopped"),
@@ -1518,8 +1686,14 @@ pub async fn stop_targets(
                         }
                     });
                     let names = &stopping;
+                    let services = &stopping_services;
                     let any_answers = move || async move {
                         for n in names {
+                            if let Some(service) = services.iter().find(|s| &s.name == n) {
+                                if started_again(roles, service).await {
+                                    continue;
+                                }
+                            }
                             if roles.runner_answers(n).await {
                                 return true;
                             }

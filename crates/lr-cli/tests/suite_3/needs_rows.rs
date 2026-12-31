@@ -33,7 +33,7 @@ fn needs() -> JobNeeds {
             variant_gate: BTreeMap::from([(
                 Zone::Shared,
                 vec![VariantWhen {
-                    os: vec!["windows".into(), "linux".into()],
+                    platforms: vec!["windows".into(), "linux".into()],
                     ..VariantWhen::default()
                 }],
             )]),
@@ -155,7 +155,7 @@ fn the_own_programs_of_a_variant_follow_the_programs_of_the_profile() {
     let mut n = needs();
     n.requirements.variant_programs = vec![lr_core::VariantPrograms {
         when: VariantWhen {
-            os: vec!["macos".into()],
+            platforms: vec!["macos".into()],
             ..VariantWhen::default()
         },
         programs: Some(vec![Program {

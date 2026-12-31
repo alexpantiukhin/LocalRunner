@@ -47,6 +47,16 @@ impl SqliteBrokerStore {
         })
     }
 
+    /// The reservations stored in the `broker.db` at `path`, read as
+    /// [`SqliteBrokerStore::unmanaged_read_only`] reads.
+    pub fn reserves_read_only(path: &Path) -> Result<Vec<ReserveRow>, StoreError> {
+        let conn = schema::open_read_only(path, &schema::BROKER)?;
+        registry::reserves(&conn).map_err(|e| match e {
+            crate::db::Fail::Store(e) => e,
+            crate::db::Fail::Sql(e) => StoreError::Io(format!("{}: {e}", path.display())),
+        })
+    }
+
     /// The names of [`SqliteBrokerStore::unmanaged_read_only`].
     pub fn unmanaged_names_read_only(path: &Path) -> Result<Vec<String>, StoreError> {
         let rows = SqliteBrokerStore::unmanaged_read_only(path)?;

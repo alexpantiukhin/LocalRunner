@@ -10,10 +10,10 @@ fn shown(text: &str) -> Vec<String> {
         .iter()
         .map(|r| {
             let zones: Vec<&str> = r.zones.iter().map(|z| z.as_str()).collect();
-            let os = match (r.os.is_empty(), r.os_except.is_empty()) {
+            let os = match (r.platforms.is_empty(), r.platforms_except.is_empty()) {
                 (true, true) => "any".to_string(),
-                (true, false) => format!("any except {}", r.os_except.join(",")),
-                (false, _) => r.os.join(","),
+                (true, false) => format!("any except {}", r.platforms_except.join(",")),
+                (false, _) => r.platforms.join(","),
             };
             let steps: Vec<&str> = r.steps.iter().map(|s| s.name.as_str()).collect();
             format!(
@@ -44,7 +44,7 @@ steps = [{ name = "ref", command = "c", timeout_s = 9 }, { name = "build", comma
 [profile.t.zone.remote]
 steps = [{ name = "ref", command = "e", timeout_s = 9 }, { name = "build", command = "f", timeout_s = 9 }]
 [profile.t.variant.win-lan]
-when = { zone = ["lan"], os = ["windows"] }
+when = { zone = ["lan"], platforms = ["windows"] }
 steps = [{ name = "ref", command = "g", timeout_s = 9 }, { name = "build", command = "h", timeout_s = 9 }]
 "#,
     );
@@ -111,7 +111,7 @@ programs = ["python"]
 when = { zone = ["local"], tags = ["gpu", "cuda"] }
 command = "b"
 [profile.t.variant.b-mac]
-when = { os = ["macos"], programs = ["brew"], runner = ["m1"] }
+when = { platforms = ["macos"], programs = ["brew"], runner = ["m1"] }
 programs = ["python3@3.12"]
 command = "c"
 "#,
@@ -132,7 +132,7 @@ fn zones_left_with_different_platforms_give_a_row_each() {
         r#"
 command = "a"
 [profile.t.variant.win]
-when = { zone = ["local"], os = ["windows"] }
+when = { zone = ["local"], platforms = ["windows"] }
 command = "b"
 "#,
     );
@@ -155,7 +155,7 @@ command = "a"
 when = { tags = ["x"] }
 command = "b"
 [profile.t.variant.b]
-when = { tags = ["x"], os = ["linux"] }
+when = { tags = ["x"], platforms = ["linux"] }
 command = "c"
 "#,
     );
@@ -211,10 +211,10 @@ fn a_variant_serves_only_the_platforms_the_profile_lists() {
 command = "a"
 platforms = ["linux", "windows"]
 [profile.t.variant.mac]
-when = { zone = ["lan"], os = ["macos"] }
+when = { zone = ["lan"], platforms = ["macos"] }
 command = "b"
 [profile.t.variant.win]
-when = { zone = ["shared"], os = ["windows", "macos"] }
+when = { zone = ["shared"], platforms = ["windows", "macos"] }
 command = "c"
 "#,
     );

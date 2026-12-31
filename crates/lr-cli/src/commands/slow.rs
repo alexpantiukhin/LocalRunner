@@ -7,7 +7,7 @@
 
 use super::progress::{erase, rewrite, WIDTH};
 use std::io::{IsTerminal, Write};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a step works before its first line.
@@ -331,6 +331,36 @@ pub fn is_live() -> bool {
     PROCESS.0.terminal
 }
 
+static UNWRITTEN: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn unread<T>(written: std::io::Result<T>, taken: T) -> std::io::Result<T> {
+    match written {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(taken),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                UNWRITTEN.get_or_init(|| e.to_string());
+            }
+            Err(e)
+        }
+        written => written,
+    }
+}
+
+/// The exit code of a command that ended with `code`, after its standard output is flushed: a
+/// command that succeeded but could not write all of its output, for any reason other than a
+/// closed pipe, fails and says so on standard error.
+pub fn output_code(code: i32) -> i32 {
+    let _ = unread(std::io::stdout().flush(), ());
+    let Some(why) = UNWRITTEN.get() else {
+        return code;
+    };
+    let _ = writeln!(std::io::stderr(), "error: cannot write the output: {why}");
+    match code {
+        0 => 1,
+        code => code,
+    }
+}
+
 /// A standard stream of this process that takes the line of a step away before it writes.
 pub struct Aside<W: Write>(W);
 
@@ -346,10 +376,41 @@ pub fn stderr() -> Aside<std::io::Stderr> {
 
 impl<W: Write> Write for Aside<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        between(buf, || self.0.write(buf))
+        unread(between(buf, || self.0.write(buf)), buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        unread(self.0.flush(), ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    struct Failing(ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_a_closed_pipe_leaves_a_command_successful() {
+        assert!(Aside(Failing(ErrorKind::BrokenPipe))
+            .write_all(b"x")
+            .is_ok());
+        assert_eq!(output_code(0), 0);
+        assert!(Aside(Failing(ErrorKind::StorageFull))
+            .write_all(b"x")
+            .is_err());
+        assert_eq!(output_code(0), 1);
+        assert_eq!(output_code(2), 2);
     }
 }

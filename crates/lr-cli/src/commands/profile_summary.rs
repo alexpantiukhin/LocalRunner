@@ -101,7 +101,8 @@ impl ArgSummary {
 /// serves, then the steps of every block.
 pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> Vec<String> {
     let mut table =
-        crate::render::Table::new(&["VARIANT", "ZONES", "OS", "CONDITIONS", "STEPS"]).fixed(0);
+        crate::render::Table::new(&["VARIANT", "ZONES", "PLATFORMS", "CONDITIONS", "STEPS"])
+            .fixed(0);
     let mut steps = Vec::new();
     let mut last = None;
     for row in rows {
@@ -111,15 +112,15 @@ pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> 
             true => none.to_string(),
             false => text,
         };
-        let os = match row.os_except.is_empty() {
-            true => or(row.os.join(", "), "any"),
-            false => format!("any except {}", row.os_except.join(", ")),
+        let platforms = match row.platforms_except.is_empty() {
+            true => or(row.platforms.join(", "), "any"),
+            false => format!("any except {}", row.platforms_except.join(", ")),
         };
         table.row(
             [
                 row.variant.clone(),
                 or(zones.join(", "), "none"),
-                os,
+                platforms,
                 or(row.conditions.join("; "), "-"),
                 names.join(", "),
             ]
@@ -263,7 +264,7 @@ pub fn when_text(w: &lr_core::VariantWhen) -> String {
     let zones: Vec<String> = w.zones.iter().map(ToString::to_string).collect();
     [
         ("zone", &zones),
-        ("os", &w.os),
+        ("platforms", &w.platforms),
         ("tags", &w.tags),
         ("programs", &w.programs),
         ("runner", &w.runners),
@@ -656,6 +657,43 @@ fn without_slot_marks<S: serde::Serializer>(
         unmanaged: false,
         ..f.clone()
     }))
+}
+
+pub(crate) type OnPlatform = (Option<String>, Vec<String>);
+
+pub(crate) fn on_any_platform(
+    verdicts: Vec<(Option<String>, Vec<RunnerFit>)>,
+    silent: &[OnPlatform],
+) -> Vec<RunnerFit> {
+    let mut out: Vec<(RunnerFit, Vec<OnPlatform>)> = Vec::new();
+    for (platform, fits) in verdicts {
+        for fit in fits {
+            let reasons = (platform.clone(), fit.reasons.clone());
+            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
+                Some((known, all)) => {
+                    known.fits |= fit.fits;
+                    all.push(reasons);
+                }
+                None => out.push((fit, vec![reasons])),
+            }
+        }
+    }
+    let merged = |(fit, mut all): (RunnerFit, Vec<OnPlatform>)| {
+        all.extend_from_slice(silent);
+        let everywhere = |r: &String| all.iter().all(|(_, reasons)| reasons.contains(r));
+        let mut reasons = Vec::new();
+        if !fit.fits {
+            let first = all.first().into_iter().flat_map(|(_, reasons)| reasons);
+            reasons.extend(first.filter(|r| everywhere(r)).cloned());
+            for (platform, own) in &all {
+                let on = platform.as_deref().unwrap_or("any platform");
+                let only = own.iter().filter(|r| !everywhere(r));
+                reasons.extend(only.map(|r| format!("on {on}: {r}")));
+            }
+        }
+        RunnerFit { reasons, ..fit }
+    };
+    out.into_iter().map(merged).collect()
 }
 
 /// What the runners of the hub say about one profile.

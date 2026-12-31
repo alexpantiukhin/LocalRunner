@@ -77,6 +77,7 @@ pub fn cli_replies() -> Vec<CliReply> {
             runners: vec![DryRunRunner {
                 broker: "local".into(),
                 runner: Some("r1".into()),
+                variant: None,
                 fits: false,
                 note: "memory".into(),
             }],

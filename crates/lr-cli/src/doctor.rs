@@ -607,6 +607,21 @@ pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
     Some(check(label, detail.0, detail.1))
 }
 
+/// The `restart` check of runner `name`: `warn` when its systemd unit `unit` has
+/// `Restart=always` (`always`), `None` otherwise.
+pub fn restart_always_check(name: &str, unit: &str, always: bool) -> Option<Check> {
+    always.then(|| {
+        check(
+            format!("runner {name} restart"),
+            Status::Warn,
+            format!(
+                "{unit} has Restart=always, so systemd starts the runner again after `down` \
+                 drained it and it takes new jobs: set Restart=on-failure in the unit"
+            ),
+        )
+    })
+}
+
 /// The `limit` check of runner `name` installed as a Linux system service whose unit reads
 /// `unit`: `ok` when the unit delegates its cgroup subtree (`Delegate=yes`); whether the
 /// runner can use it (the memory controller, `cgroup.kill`, a writable subtree) is decided when
@@ -689,6 +704,14 @@ fn autostart(layout: &Layout, out: &mut Vec<Check>) {
             linger: if login { linger(layout, os) } else { None },
         };
         out.extend(autostart_check(&name, &found));
+        if os == Os::Linux && (found.service.is_some() || found.unit.is_some()) {
+            let unit = match &found.unit {
+                Some(unit) => unit.name.clone(),
+                None => format!("{}.service", runner_service::service_name(os, &name)),
+            };
+            let always = crate::os_service::state::restarts_always(&unit);
+            out.extend(restart_always_check(&name, &unit, always));
+        }
         if os == Os::Linux && found.service.is_some() {
             let unit = runner_service::definition_path(os, &name)
                 .and_then(|p| std::fs::read_to_string(p).ok());
@@ -1143,7 +1166,7 @@ pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> 
                 ),
                 FreezeState::NotFound => (
                     Status::Warn,
-                    format!("no helper can freeze this runner: its Runner.Listener is not among the processes a helper may stop. Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
+                    format!("no helper can freeze this runner: its Runner.Listener was not seen yet among the processes a helper may stop (the helper looks every 5 seconds, so a runner that just started is found shortly). Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
                 ),
                 FreezeState::Frozen if !held => (
                     Status::Warn,
@@ -1354,7 +1377,7 @@ fn judge(
             Account::Name(user) => facts
                 .owners_copy(dir, path)
                 .map(|found| (path.to_path_buf(), user.clone(), found)),
-            Account::Uid(_) => None,
+            Account::Uid(_) | Account::Unknown => None,
         },
         _ => None,
     };
@@ -1455,7 +1478,7 @@ fn hook_findings(
                 "the job hooks differ from what this version writes, so they keep the behavior of an earlier one;".to_string(),
             ),
             HookState::OtherBinary(exe) => {
-                let goal = match other.is_some_and(|o| o.copy.is_some() || matches!(o.account, Account::Uid(_))) {
+                let goal = match other.is_some_and(|o| o.copy.is_some() || matches!(o.account, Account::Uid(_) | Account::Unknown)) {
                     true => "",
                     false => " to make them call this one",
                 };

@@ -186,3 +186,8 @@ fn the_card_says_in_words_who_cancelled_the_order_and_why() {
     let text = show_lines("local", &detail_of(moved, Vec::new(), None)).join("\n");
     assert!(text.contains("moved: not cancelled"), "{text}");
 }
+
+#[test]
+fn an_empty_history_says_that_no_runs_match() {
+    assert_eq!(history_lines_for(&[], &Out::plain()), ["no runs match"]);
+}

@@ -196,11 +196,7 @@ async fn fits(
     profiles: &[Profile],
     awaiting: Awaiting<'_>,
 ) -> Result<Vec<ProfileFits>, String> {
-    let shape = Shape {
-        any_args: true,
-        ..Shape::default()
-    };
-    hub_fits_awaiting(client, profiles, &shape, awaiting).await
+    hub_fits_awaiting(client, profiles, &Shape::default(), awaiting).await
 }
 
 fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {

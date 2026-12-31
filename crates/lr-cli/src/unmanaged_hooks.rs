@@ -136,11 +136,51 @@ impl HookFlags {
 }
 
 fn script(os: Os, exe: &Path, flags: &HookFlags, verb: &str, name: &str, log: &Path) -> String {
-    let flags = HookFlags {
+    let text = script_as_given(os, exe, &with_wait(flags), verb, name, log);
+    guarded(os, exe, name, log, text)
+}
+
+fn guarded(os: Os, exe: &Path, name: &str, log: &Path, text: String) -> String {
+    let marker = format!("{MARKER}{name}{}", eol(os));
+    text.replacen(&marker, &format!("{marker}{}", guard(os, exe, log)), 1)
+}
+
+fn with_wait(flags: &HookFlags) -> HookFlags {
+    HookFlags {
         max_wait: flags.max_wait.or(Some(DEFAULT_MAX_WAIT)),
         ..flags.clone()
+    }
+}
+
+fn eol(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "\r\n",
+        _ => "\n",
+    }
+}
+
+fn guard(os: Os, exe: &Path, log: &Path) -> String {
+    let (exe, log) = (exe.display().to_string(), log.display().to_string());
+    let said = quote(
+        os,
+        &format!("localrunner: {exe} is not there; the job goes on without a slot"),
+    );
+    let (exe, log) = (quote(os, &exe), quote(os, &log));
+    match os {
+        Os::Windows => format!(
+            "if (-not (Test-Path -LiteralPath {exe})) {{ Write-Output {said}; Add-Content -LiteralPath {log} -Value {said} -ErrorAction SilentlyContinue; exit 0 }}\r\n"
+        ),
+        _ => format!("[ -e {exe} ] || {{ echo {said} | tee -a {log}; exit 0; }}\n"),
+    }
+}
+
+fn stub(os: Os, name: &str) -> String {
+    let eol = eol(os);
+    let first = match os {
+        Os::Windows => "",
+        _ => "#!/bin/sh\n",
     };
-    script_as_given(os, exe, &flags, verb, name, log)
+    format!("{first}{MARKER}{name}{eol}exit 0{eol}")
 }
 
 fn script_as_given(
@@ -312,7 +352,14 @@ fn generated(os: Os, verb: &str, name: &str, text: &str) -> Option<Generated> {
     if lines.next()?.strip_prefix(MARKER)? != name {
         return None;
     }
-    let call = lines.next()?;
+    let mut call = lines.next()?;
+    let guarded = match os == Os::Windows {
+        true => "if (-not (Test-Path ",
+        false => "[ -e ",
+    };
+    if call.starts_with(guarded) {
+        call = lines.next()?;
+    }
     let (call, end) = match os == Os::Windows {
         true => (call.strip_prefix("& ")?, "exit $LASTEXITCODE"),
         false => (call, "exit $?"),
@@ -417,14 +464,21 @@ pub fn review_hooks(
             }
         };
         let text = String::from_utf8(bytes).unwrap_or_default();
+        if text == stub(os, name) {
+            missing.push(path);
+            continue;
+        }
         let found = generated(os, verb, name, &text);
         if let Some(found) = &found {
             settings.get_or_insert(found.flags.clone());
         }
         let known = found.and_then(|Generated { exe, flags }| {
             let current = script(os, &exe, &flags, verb, name, &files.log);
-            let earlier = script_as_given(os, &exe, &flags, verb, name, &files.log);
-            (text == current || text == earlier).then_some((exe, current))
+            let earlier = [flags.clone(), with_wait(&flags)]
+                .map(|f| script_as_given(os, &exe, &f, verb, name, &files.log));
+            let unbounded = guarded(os, &exe, name, &files.log, earlier[0].clone());
+            (text == current || text == unbounded || earlier.contains(&text))
+                .then_some((exe, current))
         });
         let Some((called, current)) = known else {
             foreign.get_or_insert(format!(
@@ -465,7 +519,7 @@ pub fn rewrite_hooks(os: Os, outdated: &[(PathBuf, String)]) -> io::Result<()> {
     Ok(())
 }
 
-fn word(os: Os, text: &str) -> String {
+pub(crate) fn word(os: Os, text: &str) -> String {
     let plain = |c: char| {
         c.is_ascii_alphanumeric() || "-_./:".contains(c) || (c == '\\' && os == Os::Windows)
     };
@@ -482,6 +536,8 @@ pub enum Account {
     Name(String),
     /// The uid of an owner that has no passwd entry.
     Uid(u32),
+    /// An owner that cannot be told, since this user cannot read the directory.
+    Unknown,
 }
 
 impl From<&str> for Account {
@@ -549,6 +605,12 @@ pub fn add_advice(
     flags: &HookFlags,
     other: Option<&OtherOwner>,
 ) -> String {
+    if let Some(Account::Unknown) = other.map(|o| &o.account) {
+        return format!(
+            "run it as the OS user that owns {dir}, with a copy of localrunner that user can run and these arguments: {}",
+            add_arguments(os, name, dir, ttl_s, flags).trim_start()
+        );
+    }
     if let Some(Account::Uid(uid)) = other.map(|o| &o.account) {
         return format!(
             "run it as the owner of the files (uid {uid}, which has no passwd entry), with a copy of localrunner that user can run and these arguments: {}",
@@ -615,10 +677,13 @@ fn has_access_list(_path: &Path) -> bool {
 pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
     use std::os::unix::fs::MetadataExt;
     let script = HookFiles::of(Os::current(), dir).started;
-    let uid = std::fs::metadata(script)
-        .or_else(|_| std::fs::metadata(dir))
-        .ok()?
-        .uid();
+    let uid = match std::fs::metadata(script).or_else(|_| std::fs::metadata(dir)) {
+        Ok(found) => found.uid(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Some(unreadable_owner(dir, exe, hooks_exe))
+        }
+        Err(_) => return None,
+    };
     if uid == unsafe { libc::geteuid() } {
         return None;
     }
@@ -637,6 +702,25 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         .collect();
     let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
     Some(hook_owner(uid, account, exe, runs, hooks_exe))
+}
+
+#[cfg(unix)]
+fn unreadable_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> OtherOwner {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    let above = dir
+        .ancestors()
+        .skip(1)
+        .find_map(|path| std::fs::metadata(path).ok())
+        .map(|found| found.uid())
+        .filter(|uid| *uid != 0 && *uid != me);
+    match above {
+        Some(uid) => hook_owner(uid, lr_net::account_of_uid(uid), exe, false, hooks_exe),
+        None => OtherOwner {
+            account: Account::Unknown,
+            copy: None,
+        },
+    }
 }
 
 /// The owner `uid` of hook files, from its passwd entry `account` (login name and home) and from
@@ -910,4 +994,148 @@ pub fn remove_hooks(
 
 fn with_path(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// The hooks of one registration that `uninstall` takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeBack {
+    /// The name of the registration.
+    pub name: String,
+    /// The directory of the Actions runner.
+    pub dir: PathBuf,
+    scripts: Vec<PathBuf>,
+}
+
+/// What `uninstall` of the binary `exe` has to do with the hooks of runner `name` in `dir`, having
+/// changed nothing: `None` when the directory is gone, the hooks call another binary that stays,
+/// or neither the `.env` lines nor a script of this registration are there. An error is why the
+/// hooks cannot be taken back: they cannot be read or written.
+pub fn plan_take_back(os: Os, dir: &Path, name: &str, exe: &Path) -> io::Result<Option<TakeBack>> {
+    match std::fs::metadata(dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(with_path(dir, e)),
+    }
+    let read = |path: &Path| std::fs::read(path);
+    let called = hook_binaries(os, dir, name, &read).map_err(io::Error::other)?;
+    let stays = |other: &PathBuf| {
+        !same_binary(os, other, exe)
+            && !matches!(std::fs::metadata(other), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    };
+    if !called.is_empty() && called.iter().all(stays) {
+        return Ok(None);
+    }
+    let env = dir.join(".env");
+    let text = read_env(&env)
+        .map_err(|e| with_path(&env, e))?
+        .unwrap_or_default();
+    let files = HookFiles::of(os, dir);
+    let mut scripts = Vec::new();
+    let mut in_env = false;
+    for (at, path) in [files.started, files.completed].into_iter().enumerate() {
+        let wanted = path.display().to_string();
+        let set = text.split_inclusive(|b| *b == b'\n').any(|segment| {
+            let line = body(segment).0;
+            our_var(line) == Some(at)
+                && line
+                    .split(|b| *b == b'=')
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(&b'=')
+                    .trim_ascii()
+                    == wanted.as_bytes()
+        });
+        in_env |= set;
+        match owner_of(&path).map_err(|e| with_path(&path, e))? {
+            Owner::Runner(owner) if owner == name => scripts.push(path),
+            Owner::Absent if set => scripts.push(path),
+            _ => {}
+        }
+    }
+    if scripts.is_empty() && !in_env {
+        return Ok(None);
+    }
+    for path in &scripts {
+        replaceable(path).map_err(|e| with_path(path, e))?;
+    }
+    if in_env {
+        writable(&env).map_err(|e| with_path(&env, e))?;
+    }
+    Ok(Some(TakeBack {
+        name: name.to_string(),
+        dir: dir.to_path_buf(),
+        scripts,
+    }))
+}
+
+fn writable(path: &Path) -> io::Result<()> {
+    match std::fs::OpenOptions::new().append(true).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    #[cfg(unix)]
+    if let Some(parent) = existing_parent(path) {
+        writable_directory(parent)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+fn existing_parent(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|a| a.exists())
+}
+
+#[cfg(unix)]
+fn writable_directory(dir: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    match unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(windows))]
+fn replaceable(path: &Path) -> io::Result<()> {
+    writable(path)
+}
+
+#[cfg(windows)]
+fn replaceable(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    writable(path)?;
+    match std::fs::OpenOptions::new().access_mode(DELETE).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if let Some(parent) = existing_parent(path) {
+        let probe = parent.join(format!(".localrunner-probe-{}", std::process::id()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_WRITE | DELETE)
+            .custom_flags(DELETE_ON_CLOSE)
+            .open(probe)?;
+    }
+    Ok(())
+}
+
+/// Replaces the scripts of `plan` with stubs that do nothing and succeed, then removes the `.env`
+/// lines that point at them: a running Actions runner read `.env` when it started and goes on
+/// calling the scripts until it is restarted.
+pub fn take_back(os: Os, plan: &TakeBack) -> io::Result<()> {
+    for path in &plan.scripts {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| with_path(parent, e))?;
+        }
+        put(path, &stub(os, &plan.name), os != Os::Windows).map_err(|e| with_path(path, e))?;
+    }
+    remove_env(&plan.dir, &HookFiles::of(os, &plan.dir))
+        .map_err(|e| with_path(&plan.dir.join(".env"), e))?;
+    Ok(())
 }
