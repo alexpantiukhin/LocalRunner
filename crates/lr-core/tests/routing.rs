@@ -397,3 +397,13 @@ fn an_online_runner_that_reported_and_suits_keeps_the_order_off_the_offline_wait
     assert!(out.waiting.is_empty(), "{:?}", out.waiting);
     assert_eq!(runner_of(&out, "x").as_deref(), Some("reported"));
 }
+
+#[test]
+fn a_refusal_leaves_out_unmanaged_runners_when_ordinary_ones_are_listed() {
+    let mut e = entry("x", "agent", 0);
+    e.order.requirements.mem_mb = u64::MAX;
+    let err = check_runners(&e, &[slots_only_runner("ci"), runner("r1")], &site()).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("r1: "), "{text}");
+    assert!(!text.contains("ci: "), "{text}");
+}
