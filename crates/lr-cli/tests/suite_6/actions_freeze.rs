@@ -967,32 +967,19 @@ async fn the_broker_is_told_which_listeners_can_be_frozen_and_which_are() {
 }
 
 #[tokio::test]
-async fn a_listener_that_starts_while_nobody_is_paused_is_told_within_a_minute() {
+async fn a_runner_without_a_listener_is_looked_for_every_few_seconds() {
     let m = Machine::new();
     let a = m.runner("a", 11);
     let (clock, table) = (m.clock.clone(), m.table.clone());
     let exe = program(&m.runner_dir("a"), "bin", LISTENER);
     table.end(11);
-    let beat = Duration::from_secs(HEARTBEAT_INTERVAL_S);
     watched(&m, |w| async move {
         w.conn.told(&[], &[a]).await;
         assert_eq!(w.conn.freezing().await, covered(&[]));
         table.add(12, exe);
-        let mut waited = Duration::ZERO;
-        loop {
-            w.conn.send(BrokerToHub::Heartbeat).await;
-            clock.wait_for_sleepers(3).await;
-            clock.advance(beat);
-            waited += beat;
-            match w.conn.recv().await {
-                HubToBroker::Heartbeat => assert!(waited <= IDLE_RESCAN + beat, "never told"),
-                HubToBroker::Freezing(f) => {
-                    assert_eq!(f.runners[0].name, "a");
-                    break;
-                }
-                other => panic!("unexpected {other:?}"),
-            }
-        }
+        clock.wait_for_sleepers(3).await;
+        clock.advance(RESCAN);
+        assert_eq!(w.conn.freezing().await, covered(&[("a", false)]));
         w.conn.0.close().await;
         w
     })

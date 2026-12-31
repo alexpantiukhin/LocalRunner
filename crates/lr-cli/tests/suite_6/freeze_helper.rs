@@ -456,6 +456,91 @@ fn the_helper_of_another_installation_is_left_alone() {
     assert!(system.done.lock().unwrap().is_empty());
 }
 
+struct NoGui(Starts);
+
+impl System for NoGui {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        self.0.apply(action)?;
+        match action.to_string().contains("print gui/") {
+            true => Err("Domain does not support specified action".into()),
+            false => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn a_mac_user_without_a_gui_session_is_told_the_root_command_and_nothing_is_written() {
+    let dir = TempDir::new("helper-no-gui");
+    let files = HelperFiles::in_dir(dir.path());
+    let mut i = inputs(Os::MacOs, dir.path());
+    i.user = "ci".into();
+    let system = NoGui(Starts::new(&files, false));
+    let e = turn_on(
+        &files,
+        &i,
+        &system,
+        None,
+        VERSION,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
+        "{e}"
+    );
+    let done = system.0.done.lock().unwrap();
+    assert!(
+        done.iter().all(|a| a.contains("print gui/1000")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn an_upgrade_names_every_runner_that_no_helper_covers() {
+    let dir = TempDir::new("helper-uncovered");
+    let layout = layout(&dir);
+    let found = Registrations::Known(vec![
+        registration("alpha", true),
+        registration("off", false),
+        registration("beta", true),
+    ]);
+    let host = FakeHost {
+        fails: true,
+        ..FakeHost::default()
+    };
+    let lines = after_upgrade(&host, &layout, Path::new("/opt/lr/localrunner"), &found);
+    let [(Level::Warn, line)] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(line.contains("alpha, beta"), "{line}");
+    assert!(!line.contains("off"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runner_directory_that_cannot_be_read_belongs_to_another_user() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = TempDir::new("helper-unreadable");
+    let home = dir.path().join("ci");
+    let runner = home.join("actions-runner");
+    std::fs::create_dir_all(&runner).unwrap();
+    let mode = |bits| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    let owner = lr_cli::unmanaged_hooks::other_owner(&runner, Path::new("/opt/lr/localrunner"), None);
+    let missing = lr_cli::unmanaged_hooks::other_owner(
+        &dir.path().join("gone"),
+        Path::new("/opt/lr/localrunner"),
+        None,
+    );
+    mode(0o700).unwrap();
+    assert!(owner.is_some());
+    assert!(missing.is_none());
+}
+
 #[derive(Default)]
 struct FakeHost {
     calls: Mutex<Vec<String>>,
@@ -867,6 +952,8 @@ fn doctor_warns_of_a_runner_nobody_can_freeze_and_of_one_frozen_without_a_slot()
             "{found:?}"
         );
     }
+    let found = freeze_checks(&per(vec![registered("a", FreezeState::NotFound)]));
+    assert!(found[0].detail.contains("not seen yet"), "{found:?}");
     let frozen = registered("a", FreezeState::Frozen);
     let found = freeze_checks(&per(vec![frozen.clone()]));
     assert_eq!(found[0].status, Status::Warn);
