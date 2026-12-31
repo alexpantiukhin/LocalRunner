@@ -688,6 +688,11 @@ pub trait Roles: Send + Sync {
     async fn runner_service_pid(&self, _name: &str) -> Option<u32> {
         None
     }
+    /// Whether the systemd unit of runner `name` starts it again after it left on its own
+    /// (`Restart=always`).
+    async fn runner_restarts_always(&self, _name: &str) -> bool {
+        false
+    }
     /// The broker service of this machine, whichever installation it belongs to: `None` when
     /// there is none, otherwise the version of its binary when that can be read.
     fn machine_broker_service(&self) -> Option<Option<String>> {
@@ -743,6 +748,37 @@ pub enum ServiceState {
     InstalledStateUnknown,
     /// No service is installed.
     NotInstalled,
+}
+
+/// A runner that runs as an OS service and was asked to stop, with the pid its process had before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRunner {
+    /// The runner.
+    pub name: String,
+    /// The pid of its process before the stop, when the service manager reports one.
+    pub pid: Option<u32>,
+}
+
+/// The runners of `names` that run as OS services and answer on their control channel now, so
+/// `down` can drain them.
+pub async fn reached_services(
+    layout: &Layout,
+    names: Vec<String>,
+    roles: &dyn Roles,
+) -> Vec<ServiceRunner> {
+    let _ = (layout, names, roles);
+    Vec::new()
+}
+
+/// The roles as `down` of the command line reaches them.
+pub fn down_roles(layout: &Layout, principal: String) -> IpcRoles<'_> {
+    IpcRoles {
+        layout,
+        principal,
+        no_elevate: false,
+        elevated_child: false,
+        services: false,
+    }
 }
 
 /// The state of the broker service from what could be learned without administrator rights:
@@ -1218,7 +1254,7 @@ pub async fn down_cli(
     }
     let code = down_with(layout, names.clone(), cancel, &roles, ctrl_c()).await?;
     match wait {
-        Some(within) => Ok(wait_for_exit(layout, names, code, within, &roles).await),
+        Some(within) => Ok(wait_for_exit(layout, names, &[], code, within, &roles).await),
         None => Ok(code),
     }
 }
@@ -1348,6 +1384,7 @@ pub async fn runners_still_answering(
 pub async fn wait_for_exit(
     layout: &Layout,
     names: Vec<String>,
+    _services: &[ServiceRunner],
     code: i32,
     within: Duration,
     roles: &dyn Roles,

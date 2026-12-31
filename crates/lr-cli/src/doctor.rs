@@ -607,6 +607,13 @@ pub fn autostart_check(name: &str, found: &AutostartFound) -> Option<Check> {
     Some(check(label, detail.0, detail.1))
 }
 
+/// The `restart` check of runner `name` whose systemd unit `unit` has `Restart=always`
+/// (`always`): `warn`, `None` otherwise.
+pub fn restart_always_check(name: &str, unit: &str, always: bool) -> Option<Check> {
+    let _ = (name, unit, always);
+    None
+}
+
 /// The `limit` check of runner `name` installed as a Linux system service whose unit reads
 /// `unit`: `ok` when the unit delegates its cgroup subtree (`Delegate=yes`); whether the
 /// runner can use it (the memory controller, `cgroup.kill`, a writable subtree) is decided when

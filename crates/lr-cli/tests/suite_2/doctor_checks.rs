@@ -1838,3 +1838,23 @@ async fn doctor_names_the_version_that_did_not_pass() {
         "{all:?}"
     );
 }
+
+#[test]
+fn a_unit_with_restart_always_is_warned_about() {
+    use lr_cli::doctor::restart_always_check;
+    use lr_cli::os_service::state::parse_restart_always;
+    assert!(parse_restart_always("Restart=always\n"));
+    assert!(!parse_restart_always("Restart=on-failure\n"));
+    assert!(!parse_restart_always(""));
+    let check = restart_always_check("box", "al-localrunner-runner-box.service", true).unwrap();
+    assert_eq!(check.status, Status::Warn);
+    assert!(
+        check.detail.contains("Restart=always")
+            && check.detail.contains("al-localrunner-runner-box.service"),
+        "{check:?}"
+    );
+    assert_eq!(
+        restart_always_check("box", "al-localrunner-runner-box.service", false),
+        None
+    );
+}

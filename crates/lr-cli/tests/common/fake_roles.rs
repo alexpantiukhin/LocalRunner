@@ -114,6 +114,8 @@ pub struct FakeRoles {
     /// The runners whose control channel cannot be opened, with the reason.
     pub closed_channels: BTreeMap<String, String>,
     pub held_job: Option<Arc<HeldJob>>,
+    /// The runners whose systemd unit has `Restart=always`.
+    pub restart_always: std::collections::BTreeSet<String>,
     pub service_unreachable: bool,
     /// The broker service of this machine and the version of its binary.
     pub machine_broker: Option<Option<String>>,
@@ -208,6 +210,7 @@ impl FakeRoles {
             service_doubts: BTreeMap::new(),
             closed_channels: BTreeMap::new(),
             held_job: None,
+            restart_always: Default::default(),
             service_unreachable: false,
             machine_broker: None,
             pool_hangs: false,
@@ -296,6 +299,10 @@ impl Roles for FakeRoles {
             true => 200,
             false => 100,
         })
+    }
+
+    async fn runner_restarts_always(&self, name: &str) -> bool {
+        self.restart_always.contains(name)
     }
 
     fn machine_broker_service(&self) -> Option<Option<String>> {

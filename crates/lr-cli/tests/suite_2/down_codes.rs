@@ -1,8 +1,8 @@
-use crate::common::fake_roles::{with_runner, FakeRoles};
+use crate::common::fake_roles::{with_runner, FakeRoles, HeldJob};
 use crate::common::TempDir;
 use lr_cli::commands::down_cmd::{
     down, down_with, exit_limit, runners_still_answering, service_state, stop_targets,
-    wait_for_exit, wait_for_hub_orders, ServiceState, Target,
+    down_roles, reached_services, wait_for_exit, wait_for_hub_orders, ServiceState, Target,
 };
 use lr_cli::commands::up_cmd::{service_broker, startable};
 use lr_cli::init::NodeRole;
@@ -13,6 +13,7 @@ use lr_cli::os_service::{
 use lr_cli::paths::Layout;
 use lr_proto::DownMode;
 use std::future::pending;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn layout(dir: &TempDir) -> Layout {
@@ -458,7 +459,7 @@ async fn down_wait_returns_when_the_runners_have_exited_and_names_those_that_did
     let left = runners_still_answering(&gone, &["r1".to_string()], Duration::from_secs(60)).await;
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(
-        wait_for_exit(&layout, Vec::new(), 0, Duration::from_secs(60), &gone).await,
+        wait_for_exit(&layout, Vec::new(), &[], 0, Duration::from_secs(60), &gone).await,
         0
     );
     let stuck = FakeRoles::new(true, usize::MAX);
@@ -466,6 +467,7 @@ async fn down_wait_returns_when_the_runners_have_exited_and_names_those_that_did
     let code = wait_for_exit(
         &layout,
         vec!["local:r1".into()],
+        &[],
         0,
         Duration::from_secs(5),
         &stuck,
@@ -537,7 +539,7 @@ async fn down_wait_without_a_timeout_waits_as_long_as_the_runner_drains() {
     let layout = with_runner(&dir);
     let draining = FakeRoles::new(true, 3000);
     let start = tokio::time::Instant::now();
-    let code = wait_for_exit(&layout, Vec::new(), 0, exit_limit(None), &draining).await;
+    let code = wait_for_exit(&layout, Vec::new(), &[], 0, exit_limit(None), &draining).await;
     assert_eq!(code, 0);
     assert!(start.elapsed() > Duration::from_secs(60));
     assert_eq!(
@@ -562,7 +564,7 @@ async fn down_wait_names_the_order_that_holds_the_runner_when_the_limit_passes()
     let layout = with_runner(&dir);
     let stuck = FakeRoles::new(true, usize::MAX);
     *stuck.jobs.lock().unwrap() = Some(vec!["j1 on r1 (5s)".to_string()]);
-    let code = wait_for_exit(&layout, Vec::new(), 0, Duration::from_secs(5), &stuck).await;
+    let code = wait_for_exit(&layout, Vec::new(), &[], 0, Duration::from_secs(5), &stuck).await;
     assert_eq!(code, 1);
     let said = stuck.said_err();
     assert!(
@@ -574,4 +576,110 @@ async fn down_wait_names_the_order_that_holds_the_runner_when_the_limit_passes()
             .any(|l| l.contains("--wait-timeout") && l.contains("--cancel")),
         "{said:?}"
     );
+}
+
+fn service_roles(answers_left: usize) -> FakeRoles {
+    let mut roles = FakeRoles::new(false, answers_left);
+    roles.service_runners = [("r1".to_string(), Some(true))].into();
+    roles
+}
+
+fn held_service_job(restarts: bool) -> std::sync::Arc<HeldJob> {
+    std::sync::Arc::new(HeldJob {
+        restarts,
+        channel_lost: !restarts,
+        ..HeldJob::default()
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn down_drains_a_service_runner_named_or_not_and_says_that_it_stays_stopped() {
+    let dir = TempDir::new("down-drains-service");
+    let layout = with_runner(&dir);
+    for names in [vec!["r1".to_string()], Vec::new()] {
+        let roles = service_roles(0);
+        let code = down_with(&layout, names, false, &roles, pending::<()>()).await;
+        assert_eq!(code, Ok(0));
+        assert_eq!(
+            *roles.told.lock().unwrap(),
+            vec![("r1".to_string(), DownMode::Drain)]
+        );
+        let said = roles.said().join("\n");
+        assert!(
+            said.contains("takes no new job and stops when its job ends"),
+            "{said}"
+        );
+    }
+    assert!(down_roles(&layout, "user".into()).services);
+}
+
+#[tokio::test(start_paused = true)]
+async fn down_wait_of_a_service_runner_ends_when_the_service_manager_says_it_stopped() {
+    let dir = TempDir::new("down-wait-service");
+    let layout = with_runner(&dir);
+    let mut roles = service_roles(0);
+    let job = held_service_job(false);
+    let services = reached_services(&layout, Vec::new(), &roles).await;
+    assert_eq!(services.len(), 1);
+    roles.held_job = Some(job.clone());
+    roles.told.lock().unwrap().push(("r1".into(), DownMode::Drain));
+    let within = Duration::from_secs(5);
+    let code = wait_for_exit(&layout, Vec::new(), &services, 0, within, &roles).await;
+    assert_eq!(code, 1, "the channel is gone and the service still runs");
+    assert!(
+        roles.said_err().iter().any(|l| l == "did not exit within 5 s: r1"),
+        "{:?}",
+        roles.said_err()
+    );
+    let ends = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        job.ended.store(true, Ordering::SeqCst);
+    };
+    let start = tokio::time::Instant::now();
+    let (code, ()) = tokio::join!(
+        wait_for_exit(&layout, Vec::new(), &services, 0, exit_limit(None), &roles),
+        ends
+    );
+    assert_eq!(code, 0);
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_whose_channel_does_not_answer_is_not_waited_for_through_the_service_manager() {
+    let dir = TempDir::new("down-wait-unreachable");
+    let layout = with_runner(&dir);
+    let mut roles = service_roles(0);
+    roles.closed_channels = [("r1".to_string(), "no answer".to_string())].into();
+    assert!(reached_services(&layout, Vec::new(), &roles).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn down_warns_of_a_unit_with_restart_always_and_does_not_wait_for_the_restarted_service() {
+    let dir = TempDir::new("down-restart-always");
+    let layout = with_runner(&dir);
+    for names in [vec!["r1".to_string()], Vec::new()] {
+        let mut roles = service_roles(0);
+        roles.restart_always = ["r1".to_string()].into();
+        let job = held_service_job(true);
+        roles.held_job = Some(job.clone());
+        let ends = async {
+            job.probed.0.acquire().await.unwrap().forget();
+            job.ended.store(true, Ordering::SeqCst);
+        };
+        let (code, ()) = tokio::join!(
+            async {
+                let services = reached_services(&layout, names.clone(), &roles).await;
+                let code = down_with(&layout, names.clone(), false, &roles, pending::<()>())
+                    .await
+                    .unwrap();
+                wait_for_exit(&layout, names.clone(), &services, code, exit_limit(None), &roles)
+                    .await
+            },
+            ends
+        );
+        assert_eq!(code, 1);
+        let said = roles.said_err().join("\n");
+        assert!(said.contains("Restart=always"), "{said}");
+        assert!(said.contains("started it again after the drain"), "{said}");
+    }
 }
