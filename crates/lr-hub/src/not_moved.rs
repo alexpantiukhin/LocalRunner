@@ -1,11 +1,7 @@
-//! Why the other brokers do not take a waiting order: a short line per broker for the lists and
-//! the reasons in full, each once with its runners, for `explain`.
-
 use lr_core::MismatchReason;
 
 const MAIN_CAUSE_CHARS: usize = 100;
 
-/// What one other broker says about the order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Why {
     pub(crate) short: String,
@@ -13,7 +9,6 @@ pub(crate) struct Why {
 }
 
 impl Why {
-    /// A text that names its broker itself.
     pub(crate) fn whole(text: String) -> Why {
         Why {
             short: text.clone(),
@@ -21,7 +16,6 @@ impl Why {
         }
     }
 
-    /// One text of the broker `broker`, the same in both forms but cut in the short one.
     pub(crate) fn said(broker: &str, text: &str) -> Why {
         let text = text.replace('\n', " ");
         Why {
@@ -30,7 +24,6 @@ impl Why {
         }
     }
 
-    /// The broker has no runner for the order: `runners` with the reasons of each.
     pub(crate) fn unfit(broker: &str, lead: &str, runners: &[(String, Vec<String>)]) -> Why {
         let Some((_, closest)) = runners.iter().min_by_key(|(_, reasons)| reasons.len()) else {
             return Why::said(broker, &format!("{lead}no runners"));
@@ -63,9 +56,6 @@ fn cut(text: &str) -> String {
     }
 }
 
-/// The runners and reasons of the text of a broker that refuses an order for lack of a runner
-/// (`name: reason; reason | name: reason`). An older broker lists its unmanaged registrations
-/// there too; they are left out.
 pub(crate) fn refused_runners(detail: &str) -> Option<Vec<(String, Vec<String>)>> {
     let mut runners = Vec::new();
     for part in detail.split(" | ") {
@@ -79,7 +69,6 @@ pub(crate) fn refused_runners(detail: &str) -> Option<Vec<(String, Vec<String>)>
     Some(runners)
 }
 
-/// The reasons of every broker as the hub keeps them.
 pub(crate) fn join(brokers: Vec<Why>) -> Option<Why> {
     if brokers.is_empty() {
         return None;
