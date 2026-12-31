@@ -1,8 +1,8 @@
 use crate::common::fake_roles::{with_runner, FakeRoles, HeldJob};
 use crate::common::TempDir;
 use lr_cli::commands::down_cmd::{
-    down, down_with, exit_limit, runners_still_answering, service_state, stop_targets,
-    down_roles, reached_services, wait_for_exit, wait_for_hub_orders, ServiceState, Target,
+    down, down_roles, down_with, exit_limit, reached_services, runners_still_answering,
+    service_state, stop_targets, wait_for_exit, wait_for_hub_orders, ServiceState, Target,
 };
 use lr_cli::commands::up_cmd::{service_broker, startable};
 use lr_cli::init::NodeRole;
@@ -622,12 +622,19 @@ async fn down_wait_of_a_service_runner_ends_when_the_service_manager_says_it_sto
     let services = reached_services(&layout, Vec::new(), &roles).await;
     assert_eq!(services.len(), 1);
     roles.held_job = Some(job.clone());
-    roles.told.lock().unwrap().push(("r1".into(), DownMode::Drain));
+    roles
+        .told
+        .lock()
+        .unwrap()
+        .push(("r1".into(), DownMode::Drain));
     let within = Duration::from_secs(5);
     let code = wait_for_exit(&layout, Vec::new(), &services, 0, within, &roles).await;
     assert_eq!(code, 1, "the channel is gone and the service still runs");
     assert!(
-        roles.said_err().iter().any(|l| l == "did not exit within 5 s: r1"),
+        roles
+            .said_err()
+            .iter()
+            .any(|l| l == "did not exit within 5 s: r1"),
         "{:?}",
         roles.said_err()
     );
@@ -650,7 +657,9 @@ async fn a_runner_whose_channel_does_not_answer_is_not_waited_for_through_the_se
     let layout = with_runner(&dir);
     let mut roles = service_roles(0);
     roles.closed_channels = [("r1".to_string(), "no answer".to_string())].into();
-    assert!(reached_services(&layout, Vec::new(), &roles).await.is_empty());
+    assert!(reached_services(&layout, Vec::new(), &roles)
+        .await
+        .is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -668,15 +677,22 @@ async fn down_warns_of_a_unit_with_restart_always_and_does_not_wait_for_the_rest
         };
         let run = async {
             tokio::join!(
-            async {
-                let services = reached_services(&layout, names.clone(), &roles).await;
-                let code = down_with(&layout, names.clone(), false, &roles, pending::<()>())
+                async {
+                    let services = reached_services(&layout, names.clone(), &roles).await;
+                    let code = down_with(&layout, names.clone(), false, &roles, pending::<()>())
+                        .await
+                        .unwrap();
+                    wait_for_exit(
+                        &layout,
+                        names.clone(),
+                        &services,
+                        code,
+                        exit_limit(None),
+                        &roles,
+                    )
                     .await
-                    .unwrap();
-                wait_for_exit(&layout, names.clone(), &services, code, exit_limit(None), &roles)
-                    .await
-            },
-            ends
+                },
+                ends
             )
         };
         let (code, ()) = tokio::time::timeout(Duration::from_secs(60), run)
