@@ -6,10 +6,86 @@ use lr_cli::commands::setup::{service_stays_hint, uninstall_with, ServiceRights,
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
+use lr_abstractions::{Frame, Listener, Transport};
+use lr_net::{IpcAccess, IpcListener};
+use lr_proto::{
+    BrokerToHub, HubToBroker, SlotReleased, Welcome, HEARTBEAT_INTERVAL_S, PROTOCOL_VERSION,
+};
 use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+async fn frame(t: &dyn Transport) -> HubToBroker {
+    loop {
+        let frame = t.recv().await.expect("a frame of uninstall");
+        let msg: HubToBroker = lr_proto::decode(frame.as_bytes()).expect("a hub message");
+        if msg != HubToBroker::Heartbeat {
+            return msg;
+        }
+    }
+}
+
+async fn say(t: &dyn Transport, msg: BrokerToHub) {
+    t.send(Frame::json(&msg).unwrap()).await.unwrap();
+}
+
+async fn holding_broker(listener: IpcListener, released: &Mutex<Vec<String>>) {
+    loop {
+        let t = listener.accept().await.expect("a connection");
+        assert!(matches!(frame(t.as_ref()).await, HubToBroker::Hello(_)));
+        say(
+            t.as_ref(),
+            BrokerToHub::Welcome(Welcome {
+                version: PROTOCOL_VERSION,
+                zone: None,
+                heartbeat_s: HEARTBEAT_INTERVAL_S,
+                broker_lost_kill_s: None,
+                broker_version: None,
+                exclusive_dir: false,
+                variant_programs: false,
+            }),
+        )
+        .await;
+        let HubToBroker::SlotRelease(release) = frame(t.as_ref()).await else {
+            panic!("a release is expected");
+        };
+        released.lock().unwrap().push(release.name.clone());
+        say(
+            t.as_ref(),
+            BrokerToHub::SlotReleased(SlotReleased {
+                name: release.name,
+                held: true,
+            }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn uninstall_releases_the_held_slot_of_a_registration_before_it_stops_the_roles() {
+    let dir = TempDir::new("uninstall-slot");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let (mine, _) = runner(dir.path(), "gh", &exe);
+    layout.prepare_ipc().unwrap();
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .expect("broker IPC");
+    let released = Mutex::new(Vec::new());
+    let system = Recorder::default();
+    let stop = async {
+        assert_eq!(*released.lock().unwrap(), ["gh"], "before the roles stop");
+        Ok(0)
+    };
+    let found = Registrations::Known(vec![mine]);
+    let code = tokio::select! {
+        code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system) => code,
+        _ = holding_broker(listener, &released) => unreachable!(),
+    };
+    assert_eq!(code, Ok(0));
+}
 
 #[derive(Default)]
 struct Recorder(Mutex<Vec<Action>>);
