@@ -6,7 +6,7 @@ use super::{OsProcessTable, ProcessTable};
 use crate::commands::service_cmd::autostart_inputs;
 use crate::commands::upgrade_hooks::Registrations;
 use crate::os_service::autostart::{
-    daemon_off, daemon_on, daemon_path, daemon_state_dir, read_definition, starts, WINDOWS_LAUNCHER,
+    daemon_off, daemon_on, daemon_path, daemon_program, daemon_state_dir, read_definition, starts, WINDOWS_LAUNCHER,
 };
 use crate::os_service::plans::{
     autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
@@ -221,23 +221,75 @@ pub fn turn_off_daemon(
     Ok(lines)
 }
 
-#[cfg(target_os = "macos")]
-fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
-    let entries = std::fs::read_dir(crate::os_service::autostart::DAEMON_DIR).ok()?;
-    entries.flatten().find_map(|entry| {
-        let file = entry.file_name().to_string_lossy().into_owned();
-        let user = file
-            .strip_prefix(crate::os_service::autostart::DAEMON_PREFIX)?
-            .strip_suffix(".plist")?;
-        let definition = std::fs::read_to_string(entry.path()).ok()?;
-        (daemon_state_dir(&definition).as_deref() == Some(state_dir))
-            .then(|| (user.to_string(), definition))
-    })
+/// A LaunchDaemon of this machine that runs a freeze helper.
+#[derive(Debug, Clone)]
+pub struct HelperDaemon {
+    /// The OS user it runs as.
+    pub user: String,
+    /// Its plist.
+    pub definition: String,
 }
 
+/// What `uninstall` knows of the helper LaunchDaemons of this machine.
+#[derive(Debug, Clone, Default)]
+pub struct HelperDaemons {
+    /// Every one of them.
+    pub found: Vec<HelperDaemon>,
+    /// This process runs with the rights to remove them.
+    pub elevated: bool,
+}
+
+/// The helper LaunchDaemons of this machine; none on another OS than macOS.
+#[cfg(target_os = "macos")]
+pub fn helper_daemons() -> Vec<HelperDaemon> {
+    let Ok(entries) = std::fs::read_dir(crate::os_service::autostart::DAEMON_DIR) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let user = file
+                .strip_prefix(crate::os_service::autostart::DAEMON_PREFIX)?
+                .strip_suffix(".plist")?;
+            Some(HelperDaemon {
+                user: user.to_string(),
+                definition: std::fs::read_to_string(entry.path()).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// The helper LaunchDaemons of this machine; none on another OS than macOS.
 #[cfg(not(target_os = "macos"))]
-fn daemon_serving(_state_dir: &Path) -> Option<(String, String)> {
-    None
+pub fn helper_daemons() -> Vec<HelperDaemon> {
+    Vec::new()
+}
+
+fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
+    helper_daemons()
+        .into_iter()
+        .find(|d| daemon_state_dir(&d.definition).as_deref() == Some(state_dir))
+        .map(|d| (d.user, d.definition))
+}
+
+/// Those of `found` that `uninstall` of the state directory `state_dir` and the binary `exe` has
+/// to remove: the ones that serve that directory or start that binary.
+pub fn uninstall_daemons(
+    found: &[HelperDaemon],
+    state_dir: &Path,
+    exe: &Path,
+) -> Vec<HelperDaemon> {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let binary = real(exe);
+    found
+        .iter()
+        .filter(|d| {
+            daemon_state_dir(&d.definition).as_deref() == Some(state_dir)
+                || daemon_program(&d.definition).is_some_and(|program| real(&program) == binary)
+        })
+        .cloned()
+        .collect()
 }
 
 fn serving_inputs(layout: &Layout, user: &str) -> Result<AutostartInputs, String> {
@@ -246,19 +298,52 @@ fn serving_inputs(layout: &Layout, user: &str) -> Result<AutostartInputs, String
     Ok(inputs)
 }
 
-/// The refusal of `uninstall` while a daemon helper of `layout` is there and this process cannot
-/// remove it.
-pub fn daemon_left(layout: &Layout) -> Result<(), String> {
-    let Some((user, _)) = daemon_serving(&layout.root) else {
-        return Ok(());
-    };
-    match crate::host::is_elevated() {
-        true => Ok(()),
-        false => Err(format!(
-            "the helper of the OS user {user} is a LaunchDaemon, which only root removes; run first: {}",
-            root_command(&serving_inputs(layout, &user)?.exe, false, &user)
-        )),
+/// The refusal of `uninstall` while the daemon helpers `left` are there and this process cannot
+/// remove them; `exe` is the binary root runs.
+pub fn daemons_refusal(left: &[HelperDaemon], exe: &Path) -> String {
+    let each: Vec<String> = left
+        .iter()
+        .map(|d| {
+            format!(
+                "the helper of the OS user {} is a LaunchDaemon, which only root removes; run first: {}",
+                d.user,
+                root_command(exe, false, &d.user)
+            )
+        })
+        .collect();
+    format!(
+        "nothing was removed: {}; then run `localrunner uninstall` again",
+        each.join("; ")
+    )
+}
+
+/// Removes the daemon helper `daemon` of another state directory than the one of `layout` through
+/// `system`; with `dry_run` only its actions go to `system`.
+pub fn remove_daemon(
+    layout: &Layout,
+    daemon: &HelperDaemon,
+    system: &dyn System,
+    dry_run: bool,
+) -> Result<Vec<String>, String> {
+    let mut inputs = serving_inputs(layout, &daemon.user)?;
+    inputs.state_dir = daemon_state_dir(&daemon.definition).ok_or_else(|| {
+        format!(
+            "{}: not a helper daemon",
+            daemon_path(&daemon.user).display()
+        )
+    })?;
+    if dry_run {
+        apply_all(system, &daemon_off(&inputs))?;
+        return Ok(Vec::new());
     }
+    turn_off_daemon(
+        &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
+        &inputs,
+        system,
+        &daemon.definition,
+        true,
+        (Arc::new(OsProcessTable), Arc::new(SystemClock)),
+    )
 }
 
 #[cfg(unix)]

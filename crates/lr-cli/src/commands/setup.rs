@@ -4,7 +4,11 @@ use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::upgrade_hooks::Registrations;
 use super::RoleArg;
-use crate::actions_runner::helper_control::{daemon_left, HelperHost, OsHelper};
+use crate::os_service::autostart::daemon_state_dir;
+use crate::actions_runner::helper_control::{
+    daemons_refusal, helper_daemons, remove_daemon, uninstall_daemons, HelperDaemons, HelperHost,
+    OsHelper,
+};
 use crate::init::{self, NodeRole};
 use crate::os_service::autostart::WINDOWS_LAUNCHER;
 use crate::os_service::plans::Entry;
@@ -371,7 +375,6 @@ pub async fn uninstall(
     dry_run: bool,
 ) -> Result<i32, String> {
     let stop = async {
-        daemon_left(layout)?;
         let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
         if stopped == Ok(0) {
             for line in OsHelper.turn_off(layout)? {
@@ -392,7 +395,21 @@ pub async fn uninstall(
         dry_run,
     };
     let registrations = super::upgrade_hooks::registrations(layout, true).await;
-    uninstall_with(layout, flags, rights, registrations, stop, system(dry_run)).await
+    let found = helper_daemons();
+    let daemons = HelperDaemons {
+        elevated: !found.is_empty() && crate::host::is_elevated(),
+        found,
+    };
+    uninstall_with(
+        layout,
+        flags,
+        rights,
+        registrations,
+        daemons,
+        stop,
+        system(dry_run),
+    )
+    .await
 }
 
 fn hooks_to_take_back(
@@ -501,12 +518,15 @@ pub fn service_stays_hint() -> &'static str {
 /// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. The
 /// job hooks of `registrations` that call the binary are replaced with stubs before the plan is
 /// applied. An installed broker service goes only when `rights` say administrator, else it stays with
-/// [`service_stays_hint`] and exit code 1.
+/// [`service_stays_hint`] and exit code 1. A helper LaunchDaemon of `daemons` that serves this
+/// state directory or starts the binary is removed with root rights; without them nothing is
+/// removed.
 pub async fn uninstall_with(
     layout: &Layout,
     flags: UninstallFlags,
     rights: ServiceRights,
     registrations: Registrations,
+    daemons: HelperDaemons,
     stop: impl std::future::Future<Output = Result<i32, String>>,
     apply: &dyn System,
 ) -> Result<i32, String> {
@@ -531,6 +551,12 @@ pub async fn uninstall_with(
             return Ok(1);
         }
     };
+    let exe = dir.join(binary_name());
+    let left = uninstall_daemons(&daemons.found, &layout.root, &exe);
+    if !left.is_empty() && !daemons.elevated {
+        eprintln!("{}", daemons_refusal(&left, &exe));
+        return Ok(1);
+    }
     let mut code = 0;
     if !dry_run {
         for hook in &hooks {
@@ -555,6 +581,19 @@ pub async fn uninstall_with(
     };
     if let Some(t) = target.as_ref().filter(|_| !dry_run) {
         println!("deleting the state directory {}", t.display());
+    }
+    for daemon in &left {
+        let own = daemon_state_dir(&daemon.definition).as_deref() == Some(layout.root.as_path());
+        if own && !dry_run {
+            continue;
+        }
+        match remove_daemon(layout, daemon, apply, dry_run) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(e) => {
+                eprintln!("the helper daemon of the OS user {}: {e}", daemon.user);
+                return Ok(1);
+            }
+        }
     }
     if !take_back_hooks(&hooks, dry_run) {
         eprintln!("the binary stays, since the job hooks still call it");

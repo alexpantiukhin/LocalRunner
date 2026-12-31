@@ -243,6 +243,11 @@ pub fn daemon_state_dir(definition: &str) -> Option<PathBuf> {
     args.get(at + 1).map(PathBuf::from)
 }
 
+/// The binary the LaunchDaemon `definition` starts.
+pub fn daemon_program(definition: &str) -> Option<PathBuf> {
+    definition_command(definition, Os::MacOs).map(|(program, _)| PathBuf::from(program))
+}
+
 fn with_exe(a: &AutostartInputs) -> Vec<String> {
     let mut args = vec![s(&a.exe)];
     args.extend(role_args(a));
