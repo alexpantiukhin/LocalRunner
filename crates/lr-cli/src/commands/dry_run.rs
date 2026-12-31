@@ -99,7 +99,7 @@ fn other_blocks(spec: &OrderSpec) -> Vec<(String, &[StepSpec])> {
 fn step_line(s: &StepSpec, redactor: &Redactor) -> String {
     format!(
         "  {}: {} (timeout {} s{})",
-        s.name,
+        redactor.redact_job_text(&s.name),
         redactor.redact_job_text(&s.command),
         s.timeout_s,
         if s.continue_on_failure {
@@ -127,7 +127,7 @@ pub fn lines(
     out.extend(spec.steps.iter().map(|s| step_line(s, redactor)));
     let blocks = other_blocks(spec);
     for (name, steps) in &blocks {
-        out.push(format!("steps ({name}):"));
+        out.push(format!("steps ({}):", redactor.redact_job_text(name)));
         out.extend(steps.iter().map(|s| step_line(s, redactor)));
     }
     out.push(shown(claims_line(&spec.requirements)));
@@ -178,7 +178,7 @@ fn step_documents(steps: &[StepSpec], redactor: &Redactor) -> Vec<serde_json::Va
         .iter()
         .map(|s| {
             json!({
-                "name": s.name,
+                "name": redactor.redact_job_text(&s.name),
                 "command": redactor.redact_job_text(&s.command),
                 "timeout_s": s.timeout_s,
                 "continue_on_failure": s.continue_on_failure,
@@ -207,7 +207,10 @@ pub fn document(
                 "timeout_s": spec.requirements.timeout_s,
                 "platform": spec.requirements.platform,
                 "programs": spec.requirements.programs.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "variant_programs": own_programs(spec),
+                "variant_programs": own_programs(spec)
+                    .into_iter()
+                    .map(|(name, programs)| (redactor.redact_job_text(&name), programs))
+                    .collect::<BTreeMap<_, _>>(),
                 "tags": spec.requirements.tags,
                 "secrets": spec.requirements.secrets,
             },
@@ -228,7 +231,12 @@ pub fn document(
     out["variants"] = spec
         .variants
         .iter()
-        .map(|v| json!({ "name": v.name, "steps": step_documents(&v.steps, redactor) }))
+        .map(|v| {
+            json!({
+                "name": redactor.redact_job_text(&v.name),
+                "steps": step_documents(&v.steps, redactor),
+            })
+        })
         .collect::<Vec<_>>()
         .into();
     out
