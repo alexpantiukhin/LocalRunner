@@ -165,6 +165,14 @@ impl Engine {
             ReadRequest::Explain { job, client: run } => {
                 self.explain(&viewer, client, job, run.as_deref()).await
             }
+            ReadRequest::SecretAccess { mut names } => {
+                let allowed = self.policy.file().secrets_allowed(&client.label);
+                names.retain(|n| allowed.contains(n));
+                ReadReply::SecretAccess {
+                    label: client.label.clone(),
+                    allowed: names,
+                }
+            }
             ReadRequest::Fits { mut needs } => {
                 let commands = std::mem::take(&mut needs.requirements.commands);
                 needs.requirements.commands =

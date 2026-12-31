@@ -31,6 +31,17 @@ pub struct Machine {
     pub runners: Vec<(String, BTreeMap<String, SecretFrom>)>,
     /// Whether an environment variable is set to a non-empty value in this shell.
     pub env_set: fn(&str) -> bool,
+    /// What the broker of this machine says when the policy cannot be read here.
+    pub answered: Option<SecretAnswer>,
+}
+
+/// The answer of a broker about the secrets of the profiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretAnswer {
+    /// The label of this client at the broker.
+    pub label: String,
+    /// The names that label may use.
+    pub allowed: BTreeSet<String>,
 }
 
 fn wanted(profile: &Profile) -> BTreeSet<String> {
@@ -74,15 +85,25 @@ pub fn report_checked(profiles: &[Profile], machine: &Machine) -> (Vec<String>, 
                     message,
                 });
             };
-            match &machine.policy {
-                None => out.push(
-                    "    policy: not checked, policy.toml is not readable here (ask the machine owner)"
+            let allowed = match (&machine.policy, &machine.answered) {
+                (Some(file), _) => Some(file.secrets_allowed(&machine.label).contains(&name)),
+                (None, Some(a)) if a.label == machine.label => Some(a.allowed.contains(&name)),
+                _ => None,
+            };
+            match allowed {
+                None => out.push(match &machine.answered {
+                    Some(a) => format!(
+                        "    policy: not checked for the label \"{}\": policy.toml is not readable here and the broker answers only for your own label \"{}\"",
+                        machine.label, a.label
+                    ),
+                    None => "    policy: not checked, policy.toml is not readable here (ask the machine owner)"
                         .into(),
-                ),
-                Some(file) if file.secrets_allowed(&machine.label).contains(&name) => out.push(
-                    format!("    policy: allowed for the label \"{}\"", machine.label),
-                ),
-                Some(_) => {
+                }),
+                Some(true) => out.push(format!(
+                    "    policy: allowed for the label \"{}\"",
+                    machine.label
+                )),
+                Some(false) => {
                     let text = format!(
                         "policy: NOT allowed for the label \"{}\": add it to a [[secrets.allow]] entry with this label (the label of the [[local_user]] entry, not the --as of a run)",
                         machine.label
@@ -204,6 +225,23 @@ fn runner_sources(layout: &Layout) -> Vec<(String, BTreeMap<String, SecretFrom>)
             Some((name, cfg.secrets))
         })
         .collect()
+}
+
+/// Asks the broker of this machine, through the hub, which of the secrets of `profiles` this
+/// client may use; `None` without a secret, a hub or a broker that answers it.
+async fn broker_answer(layout: &Layout, profiles: &[Profile]) -> Option<SecretAnswer> {
+    let names: BTreeSet<String> = profiles.iter().flat_map(wanted).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let client = super::jobs::hub(layout).await.ok()?;
+    let request = ReadRequest::SecretAccess { names };
+    let reply = super::view::read(&client, lr_hub::LOCAL_BROKER, request).await;
+    client.close().await;
+    match reply {
+        Ok(ReadReply::SecretAccess { label, allowed }) => Some(SecretAnswer { label, allowed }),
+        _ => None,
+    }
 }
 
 /// The options of `submit` that change what an order needs, as `profile check` takes them.
@@ -986,15 +1024,21 @@ pub async fn check(
         )?,
     };
     let policy = read_policy(layout);
+    let answered = match &policy {
+        Some(_) => None,
+        None => broker_answer(layout, &profiles).await,
+    };
     let label = label
         .map(str::to_string)
         .or_else(|| policy.as_ref().and_then(local_label))
+        .or_else(|| answered.as_ref().map(|a| a.label.clone()))
         .unwrap_or_default();
     let machine = Machine {
         policy,
         label,
         runners: runner_sources(layout),
         env_set: var_set,
+        answered,
     };
     let (secret_lines, secret_problems) = report_checked(&profiles, &machine);
     let runners = runners_of_hub(layout, &profiles, shape).await;

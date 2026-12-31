@@ -6,7 +6,7 @@ use crate::reason::ReasonCode;
 use crate::stats_view::StatsView;
 use lr_core::{JobId, JobState, Requirements, StepState, Timestamp};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Default and largest page of `history`.
 pub const HISTORY_LIMIT_DEFAULT: u64 = 100;
@@ -277,6 +277,13 @@ pub enum ReadRequest {
         /// What the order needs; `requirements.commands` names the commands of its steps, which
         /// the broker keeps only for a client limited to named commands, as it does for an order.
         needs: JobNeeds,
+    },
+    /// Which of the secrets named the policy allows the label of the asking client; answered
+    /// with [`ReadReply::SecretAccess`], by an older broker with [`ReadReply::Unknown`]. It tells
+    /// neither the rest of the policy nor any value.
+    SecretAccess {
+        /// The names asked about.
+        names: BTreeSet<String>,
     },
     /// Stop streaming the log that the read call `req` of this connection follows (the viewer
     /// went away); answered with [`ReadReply::Unsubscribed`] carrying `req`.
@@ -1067,6 +1074,13 @@ pub struct ReserveView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReadReply {
+    /// Answer to `secret_access`.
+    SecretAccess {
+        /// The label of the asking client, which the policy compares with.
+        label: String,
+        /// The names asked about that the label may use; every other one is refused.
+        allowed: BTreeSet<String>,
+    },
     /// Answer to `status`; boxed so that the answers that carry an error stay small.
     Status(Box<StatusView>),
     /// Answer to `history`.
