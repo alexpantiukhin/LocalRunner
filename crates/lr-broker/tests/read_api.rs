@@ -2086,10 +2086,10 @@ async fn others_count_a_held_slot_only_once_it_is_released() {
 #[tokio::test]
 async fn a_client_is_told_which_of_the_named_secrets_its_label_may_use_and_no_more() {
     let h = Harness::start(
-        "[[local_user]]\nname = \"alex\"\nlabel = \"dev\"\n[[secrets.allow]]\nlabel = \"dev\"\nnames = [\"mine\", \"unasked\"]\n",
+        "[[local_user]]\nname = \"carol\"\nlabel = \"dev\"\n[[secrets.allow]]\nlabel = \"dev\"\nnames = [\"mine\", \"unasked\"]\n",
     );
-    let mut alex = h.local_hub("alex").await;
-    let reply = alex
+    let mut carol = h.local_hub("carol").await;
+    let reply = carol
         .read(ReadRequest::SecretAccess {
             names: ["mine".to_string(), "theirs".to_string()].into(),
         })
