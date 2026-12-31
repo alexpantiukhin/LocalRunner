@@ -75,16 +75,16 @@ impl Helper {
         }
     }
 
-    async fn says(&mut self, what: &str) {
+    async fn says(&mut self, what: &str) -> String {
         let wait = async {
             while let Some(line) = self.said.recv().await {
                 if line.contains(what) {
-                    return;
+                    return line;
                 }
             }
             panic!("the helper never said {what}");
         };
-        tokio::time::timeout(HANG, wait).await.expect(what);
+        tokio::time::timeout(HANG, wait).await.expect(what)
     }
 
     async fn ends(&mut self) -> Result<bool, String> {
@@ -148,10 +148,30 @@ async fn a_helper_comes_back_to_a_broker_that_went_away_and_a_stop_lets_go() {
     let conn = tokio::time::timeout(HANG, broker.accept())
         .await
         .expect("the helper connects again");
+    h.says("the broker answers again").await;
     conn.paused(&[a]).await;
     h.says("listener 11 is frozen").await;
     assert_eq!(h.ends().await, Ok(true));
     assert_eq!(m.table.state_of(11), RunState::Running);
+}
+
+#[tokio::test]
+async fn a_helper_does_not_say_again_of_a_broker_it_reaches_for_the_first_time() {
+    let m = Machine::new();
+    let layout = layout(&m.dir);
+    layout.prepare_ipc().unwrap();
+    let mut h = Helper::start(&m, files(&m), Some(layout.clone()));
+    m.clock.wait_for_sleepers(2).await;
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .unwrap();
+    let broker = Broker { listener };
+    m.clock.advance(RETRY);
+    let _conn = tokio::time::timeout(HANG, broker.accept())
+        .await
+        .expect("the helper connects");
+    assert_eq!(h.says("answers").await, "the broker answers");
+    h.ends().await.unwrap();
 }
 
 #[tokio::test]
