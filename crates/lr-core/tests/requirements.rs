@@ -557,7 +557,7 @@ zones = ["local", "shared", "lan", "remote"]
 command = "cargo test"
 timeout_s = 600
 [profile.p.variant.unix-remote]
-when = { zone = ["remote"], os = ["linux", "macos"] }
+when = { zone = ["remote"], platforms = ["linux", "macos"] }
 command = "sh run.sh"
 "#;
 
@@ -647,11 +647,11 @@ programs = ["git"]
 command = "python x.py"
 timeout_s = 600
 [profile.p.variant.mac]
-when = { os = ["macos"] }
+when = { platforms = ["macos"] }
 programs = ["python3@3.12"]
 command = "python3 x.py"
 [profile.p.variant.posix]
-when = { os = ["linux", "macos"] }
+when = { platforms = ["linux", "macos"] }
 command = "sh x.sh"
 "#;
 
@@ -686,7 +686,7 @@ fn a_matching_variant_replaces_the_profile_programs() {
 
 #[test]
 fn a_variant_for_a_named_runner_gives_its_programs_to_that_runner_only() {
-    let text = OWN_PROGRAMS.replace("os = [\"macos\"]", "runner = [\"box\"]");
+    let text = OWN_PROGRAMS.replace("platforms = [\"macos\"]", "runner = [\"box\"]");
     let r = req(&text, None);
     let caps = runner();
     let names = |runner: &str| {

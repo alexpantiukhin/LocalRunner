@@ -601,10 +601,10 @@ zones = ["local", "shared", "lan", "remote"]
 timeout_s = 60
 command = "echo common"
 [profile.t.variant.linux-remote]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = "sh run.sh"
 [profile.t.variant.win-remote]
-when = { zone = ["remote"], os = ["windows"], runner = ["box"] }
+when = { zone = ["remote"], platforms = ["windows"], runner = ["box"] }
 command = "pwsh run.ps1"
 "#;
 
@@ -618,14 +618,14 @@ fn variants_parse_with_their_filters_and_steps() {
     assert_eq!(p.variants.len(), 2);
     assert_eq!(p.variants[0].name, "linux-remote");
     assert_eq!(p.variants[0].when.zones, [Zone::Lan, Zone::Remote]);
-    assert_eq!(p.variants[0].when.os, ["linux", "macos"]);
+    assert_eq!(p.variants[0].when.platforms, ["linux", "macos"]);
     assert_eq!(p.variants[0].steps[0].command, "sh run.sh");
     assert_eq!(p.variants[1].when.runners, ["box"]);
 }
 
 #[test]
 fn variants_parse_their_programs() {
-    let text = "[profile.t]\nzones = [\"local\"]\ntimeout_s = 60\nprograms = [\"git\"]\ncommand = \"a\"\n[profile.t.variant.mac]\nwhen = { os = [\"macos\"] }\nprograms = [\"python3\", { name = \"tool@0.6\", check = \"tool -V\" }]\ncommand = \"b\"\n[profile.t.variant.win]\nwhen = { os = [\"windows\"] }\ncommand = \"c\"\n";
+    let text = "[profile.t]\nzones = [\"local\"]\ntimeout_s = 60\nprograms = [\"git\"]\ncommand = \"a\"\n[profile.t.variant.mac]\nwhen = { platforms = [\"macos\"] }\nprograms = [\"python3\", { name = \"tool@0.6\", check = \"tool -V\" }]\ncommand = \"b\"\n[profile.t.variant.win]\nwhen = { platforms = [\"windows\"] }\ncommand = \"c\"\n";
     let p = &parse_profiles(text).unwrap()[0];
     let of = |i: usize| {
         let programs = p.variants[i].programs.as_ref()?;
@@ -886,4 +886,22 @@ fn exclusive_dir_is_read_from_the_profile_and_its_needs() {
     let inherits = format!("{set}{own}needs = \"n\"\n");
     assert!(one(&inherits).exclusive_dir);
     assert!(!one(&format!("{inherits}exclusive_dir = false\n")).exclusive_dir);
+}
+
+#[test]
+fn the_filter_key_of_a_variant_is_platforms_and_stays_os_on_the_wire() {
+    let p = &parse_profiles(VARIANTS).unwrap()[0];
+    let wire = serde_json::to_value(&p.variants[0].when).unwrap();
+    assert_eq!(wire["os"], serde_json::json!(["linux", "macos"]), "{wire}");
+    assert!(wire.get("platforms").is_none(), "{wire}");
+}
+
+#[test]
+fn os_in_when_is_rejected_and_the_refusal_names_platforms() {
+    let text = VARIANTS.replace("platforms = [\"windows\"]", "os = [\"windows\"]");
+    let error = parse_profiles(&text).unwrap_err().to_string();
+    assert!(
+        error.contains("variant.win-remote.when") && error.contains("use `platforms`"),
+        "{error}"
+    );
 }

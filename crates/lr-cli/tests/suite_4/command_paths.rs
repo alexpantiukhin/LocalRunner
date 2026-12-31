@@ -247,7 +247,7 @@ tags = ["cargo"]
 default = "main"
 
 [profile.unit.variant.win]
-when = { zone = ["lan"], os = ["windows"], tags = ["cargo"] }
+when = { zone = ["lan"], platforms = ["windows"], tags = ["cargo"] }
 steps = [{ name = "ref", command = "fetch.cmd", timeout_s = 5 }, { name = "test", command = "test.cmd", timeout_s = 55 }]
 
 [profile.docs]

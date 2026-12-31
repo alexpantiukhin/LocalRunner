@@ -4,7 +4,7 @@ fn when(os: &[&str], zones: &[Zone], tags: &[&str]) -> VariantWhen {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     VariantWhen {
         zones: zones.to_vec(),
-        os: s(os),
+        platforms: s(os),
         tags: s(tags),
         ..Default::default()
     }

@@ -16,7 +16,7 @@ command = "python x.py"
 [profile.own.zone.lan]
 command = "python x.py"
 [profile.own.variant.mac]
-when = { os = ["macos"] }
+when = { platforms = ["macos"] }
 programs = ["python3"]
 command = "python3 x.py"
 "#;
