@@ -1043,7 +1043,9 @@ mod tests {
             let decided = bench.events.recv().await.unwrap();
 
             let id = JobId(String::new());
-            let poll = bench.engine.choice(id, None, spec.clone(), &BTreeMap::new());
+            let poll = bench
+                .engine
+                .choice(id, None, spec.clone(), &BTreeMap::new());
             let poll = tokio::spawn(async move { poll.survey(&spec).await });
             let asked = bench.queries().await;
             bench.answer(&asked, "lan-a", later);
