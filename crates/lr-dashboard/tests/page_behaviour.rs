@@ -4156,10 +4156,10 @@ const PROFILES: &str = r#"
         description: [{ label: "Project", value: "o/r", tone: "plain" }],
         requested: [{ label: "timeout_s", value: "600 (repository)", tone: "plain" }, { label: "mem_mb", value: "8000 (hub; repository: 4000)", tone: "plain" }],
         commands: [
-          { variant: "common", zones: ["local"], os: [], os_except: [], conditions: [], steps: [{ name: "ref", command: "git fetch" }, { name: "build", command: long }] },
-          { variant: "zone lan", zones: ["lan"], os: [], os_except: ["windows"], conditions: [], steps: [{ name: "build", command: "make" }] },
-          { variant: "variant win", zones: ["lan"], os: ["windows"], os_except: [], conditions: ["tags gpu"], steps: [{ name: "build", command: "nmake" }] },
-          { variant: "variant gone", zones: [], os: [], os_except: [], conditions: [], steps: [{ name: "build", command: "never" }] }
+          { variant: "common", zones: ["local"], platforms: [], platforms_except: [], conditions: [], steps: [{ name: "ref", command: "git fetch" }, { name: "build", command: long }] },
+          { variant: "zone lan", zones: ["lan"], platforms: [], platforms_except: ["windows"], conditions: [], steps: [{ name: "build", command: "make" }] },
+          { variant: "variant win", zones: ["lan"], platforms: ["windows"], platforms_except: [], conditions: ["tags gpu"], steps: [{ name: "build", command: "nmake" }] },
+          { variant: "variant gone", zones: [], platforms: [], platforms_except: [], conditions: [], steps: [{ name: "build", command: "never" }] }
         ] }]
     };
   };
@@ -4325,7 +4325,7 @@ fn the_commands_of_a_profile_are_its_arguments_then_a_row_per_block() {
     );
     assert_eq!(
         out["head"],
-        serde_json::json!(["Variant", "Zones", "OS", "Other conditions", "Steps"])
+        serde_json::json!(["Variant", "Zones", "Platforms", "Other conditions", "Steps"])
     );
     assert_eq!(
         out["rows"],

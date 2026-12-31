@@ -101,7 +101,7 @@ impl ArgSummary {
 /// serves, then the steps of every block.
 pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> Vec<String> {
     let mut table =
-        crate::render::Table::new(&["VARIANT", "ZONES", "OS", "CONDITIONS", "STEPS"]).fixed(0);
+        crate::render::Table::new(&["VARIANT", "ZONES", "PLATFORMS", "CONDITIONS", "STEPS"]).fixed(0);
     let mut steps = Vec::new();
     let mut last = None;
     for row in rows {
@@ -111,15 +111,15 @@ pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> 
             true => none.to_string(),
             false => text,
         };
-        let os = match row.os_except.is_empty() {
-            true => or(row.os.join(", "), "any"),
-            false => format!("any except {}", row.os_except.join(", ")),
+        let platforms = match row.platforms_except.is_empty() {
+            true => or(row.platforms.join(", "), "any"),
+            false => format!("any except {}", row.platforms_except.join(", ")),
         };
         table.row(
             [
                 row.variant.clone(),
                 or(zones.join(", "), "none"),
-                os,
+                platforms,
                 or(row.conditions.join("; "), "-"),
                 names.join(", "),
             ]
@@ -263,7 +263,7 @@ pub fn when_text(w: &lr_core::VariantWhen) -> String {
     let zones: Vec<String> = w.zones.iter().map(ToString::to_string).collect();
     [
         ("zone", &zones),
-        ("os", &w.os),
+        ("platforms", &w.platforms),
         ("tags", &w.tags),
         ("programs", &w.programs),
         ("runner", &w.runners),

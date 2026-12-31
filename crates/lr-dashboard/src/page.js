@@ -514,9 +514,9 @@
     if (text.length <= 160 && text.indexOf("\n") < 0) return el("div", { cls: "step-cmd" }, [el("strong", { text: st.name }), code]);
     return el("details", { cls: "step-cmd" }, [el("summary", {}, [el("strong", { text: st.name }), " " + text.split("\n")[0].slice(0, 80) + "…"]), code]);
   }
-  function osText(row) {
-    if (row.os.length) return row.os.join(", ");
-    return row.os_except.length ? "any except " + row.os_except.join(", ") : "any";
+  function platformsText(row) {
+    if (row.platforms.length) return row.platforms.join(", ");
+    return row.platforms_except.length ? "any except " + row.platforms_except.join(", ") : "any";
   }
   function acceptsText(a) {
     var what = a.one_of ? "one of " + a.one_of.join(", ") : a.pattern ? "pattern " + a.pattern : "any";
@@ -527,11 +527,11 @@
     if (row.error) { $("profile-commands").replaceChildren(note(row.error)); return; }
     var args = row.args.map(function (a) { return [a.name, a.required ? "yes" : "no", a.default == null ? "-" : a.default, acceptsText(a)]; });
     var commands = row.commands.map(function (r) {
-      return [r.variant, r.zones.join(", ") || "none", osText(r), r.conditions.length ? r.conditions.map(function (x) { return el("div", { text: x }); }) : "-", r.steps.map(stepBlock)];
+      return [r.variant, r.zones.join(", ") || "none", platformsText(r), r.conditions.length ? r.conditions.map(function (x) { return el("div", { text: x }); }) : "-", r.steps.map(stepBlock)];
     });
     $("profile-commands").replaceChildren(
       el("h3", { text: "Arguments" }), args.length ? cardTable(["Argument", "Required", "Default", "Accepts"], args) : note("The profile takes no arguments."),
-      el("h3", { text: "Commands" }), commands.length ? cardTable(["Variant", "Zones", "OS", "Other conditions", "Steps"], commands) : note("The profiles file of the project is not there: the commands are not known."));
+      el("h3", { text: "Commands" }), commands.length ? cardTable(["Variant", "Zones", "Platforms", "Other conditions", "Steps"], commands) : note("The profiles file of the project is not there: the commands are not known."));
   }
 
   function sortChoice() {
