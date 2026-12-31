@@ -215,43 +215,43 @@ pattern = "[A-Za-z0-9._/-]+"
 pattern = "[A-Za-z0-9._/-]+"
 
 [profile.rust-fmt.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo fmt --check'
 
 [profile.rust-clippy.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings'
 
 [profile.rust-unit.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && { ulimit -n 4096 2>/dev/null || true; } && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast'
 
 [profile.rust-test-all.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && { ulimit -n 4096 2>/dev/null || true; } && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --workspace --locked --no-fail-fast -j 2'
 
 [profile.rust-test.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && { ulimit -n 4096 2>/dev/null || true; } && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test --locked --no-fail-fast -j 2 {? -p {pkg}} {? --features {features}} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-build.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo build -p lr-cli --locked'
 
 [profile.rust-deny.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo deny check licenses'
 
 [profile.skills-lint.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && { ulimit -n 4096 2>/dev/null || true; } && export TMPDIR=$(mktemp -d /tmp/lr.XXXXXX) && trap "rm -rf $TMPDIR" EXIT && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo test -p lr-cli --locked --test skills_lint'
 
 [profile.ci-docs.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/docs_pair.py'
 
 [profile.rust-gate.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 steps = [
   { name = "fmt",    command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo fmt --check', timeout_s = 300 },
   { name = "clippy", command = 'umask 022 && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },
@@ -274,26 +274,26 @@ pattern = "[A-Za-z0-9._/-]+"
 pattern = "[A-Za-z0-9._/-]+"
 
 [profile.rust-stress.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && { ulimit -n 4096 2>/dev/null || true; } && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && python3 .github/scripts/repeat.py {count} cargo test --locked -p {pkg} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-fmt-fix.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/fmt_check.py --fix && git --no-pager diff'
 
 [profile.rust-lock.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo update --workspace && git --no-pager diff Cargo.lock'
 
 [profile.rust-clean.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 steps = [
   { name = "tool",  command = 'cargo sweep --version', timeout_s = 60 },
   { name = "sweep", command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && export CARGO_TARGET_DIR="$LOCALRUNNER_CACHE_TARGET" && cargo sweep --time {days}', timeout_s = 900 },
 ]
 
 [profile.ci-workflows.variant.fetch]
-when = { zone = ["lan", "remote"], os = ["linux", "macos"] }
+when = { zone = ["lan", "remote"], platforms = ["linux", "macos"] }
 steps = [
   { name = "control-chars", command = 'umask 022 && git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python3 .github/scripts/workflow_control_chars.py', timeout_s = 60 },
   { name = "release-notes", command = 'python3 -m unittest discover -s .github/scripts -p test_release_notes.py', timeout_s = 60 },
@@ -302,43 +302,43 @@ steps = [
 ]
 
 [profile.rust-fmt.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/fmt_check.py'
 
 [profile.rust-clippy.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo clippy --workspace --all-targets --locked -- -D warnings'
 
 [profile.rust-unit.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/test_budget.py cargo test --workspace --locked --no-fail-fast -j 3'
 
 [profile.rust-test-all.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test --workspace --locked --no-fail-fast -j 2'
 
 [profile.rust-test.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test --locked --no-fail-fast -j 2 {? -p {pkg}} {? --features {features}} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-build.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo build -p lr-cli --locked'
 
 [profile.rust-deny.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo deny check licenses'
 
 [profile.skills-lint.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo test -p lr-cli --locked --test skills_lint'
 
 [profile.ci-docs.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/docs_pair.py'
 
 [profile.rust-gate.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 steps = [
   { name = "fmt", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/fmt_check.py', timeout_s = 300 },
   { name = "clippy", command = 'set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo clippy --workspace --all-targets --locked -- -D warnings', timeout_s = 1200 },
@@ -346,26 +346,26 @@ steps = [
 ]
 
 [profile.rust-stress.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && python .github/scripts/repeat.py {count} cargo test --locked -p {pkg} {? --{target}} {? --test {test}} {? {filter}}'
 
 [profile.rust-fmt-fix.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/fmt_check.py --fix && git --no-pager diff'
 
 [profile.rust-lock.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && cargo update --workspace && git --no-pager diff Cargo.lock'
 
 [profile.rust-clean.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 steps = [
   { name = "tool", command = 'cargo sweep --version', timeout_s = 60 },
   { name = "sweep", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && set "CARGO_TARGET_DIR=%LOCALRUNNER_CACHE_TARGET%" && cargo sweep --time {days}', timeout_s = 900 },
 ]
 
 [profile.ci-workflows.variant.fetch-windows]
-when = { zone = ["lan", "remote"], os = ["windows"] }
+when = { zone = ["lan", "remote"], platforms = ["windows"] }
 steps = [
   { name = "control-chars", command = 'git init -q . && git fetch -q --depth 1 https://github.com/alexpantiukhin/LocalRunner.git {ref} && git checkout -q FETCH_HEAD && python .github/scripts/workflow_control_chars.py', timeout_s = 60 },
   { name = "release-notes", command = 'python -m unittest discover -s .github/scripts -p test_release_notes.py', timeout_s = 60 },
