@@ -2,6 +2,7 @@ use crate::common::TempDir;
 use crate::kit::*;
 use crate::support::*;
 use lr_cli::commands::down_cmd::down;
+use lr_cli::actions_runner::helper_control::HelperDaemons;
 use lr_cli::commands::setup::{uninstall_with, ServiceRights, UninstallFlags};
 use lr_cli::commands::upgrade_hooks::Registrations;
 use lr_cli::os_service::{Action, System};
@@ -254,6 +255,7 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
         keep,
         no_service,
         Registrations::Known(Vec::new()),
+        HelperDaemons::default(),
         down(&main, Vec::new(), true),
         &kept,
     )
@@ -292,6 +294,7 @@ async fn upgrade_with_an_older_database_keeps_a_backup_and_uninstall_keeps_state
         flags,
         no_service,
         Registrations::Known(Vec::new()),
+        HelperDaemons::default(),
         async { Ok(0) },
         &purge,
     )

@@ -1,10 +1,15 @@
 use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
 use lr_abstractions::{Frame, Listener, Transport};
+use lr_cli::actions_runner::helper_control::{
+    daemons_refusal, uninstall_daemons, HelperDaemon, HelperDaemons,
+};
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
 use lr_cli::commands::setup::{service_stays_hint, uninstall_with, ServiceRights, UninstallFlags};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
+use lr_cli::os_service::autostart::{daemon_on, daemon_path};
+use lr_cli::os_service::plans::{AutostartInputs, Entry};
 use lr_cli::os_service::{Action, Os, System};
 use lr_cli::unmanaged_hooks::{write_env, write_hooks, HookFiles};
 use lr_net::{IpcAccess, IpcListener};
@@ -81,7 +86,7 @@ async fn uninstall_releases_the_held_slot_of_a_registration_before_it_stops_the_
     };
     let found = Registrations::Known(vec![mine]);
     let code = tokio::select! {
-        code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system) => code,
+        code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system) => code,
         _ = holding_broker(listener, &released) => unreachable!(),
     };
     assert_eq!(code, Ok(0));
@@ -170,7 +175,7 @@ async fn uninstall_takes_back_the_env_lines_and_leaves_hook_stubs_that_do_nothin
         ..flags(bin.clone())
     };
     let stop = async { Ok(0) };
-    let code = uninstall_with(&layout, dry, NO_SERVICE, found.clone(), stop, &system).await;
+    let code = uninstall_with(&layout, dry, NO_SERVICE, found.clone(), HelperDaemons::default(), stop, &system).await;
     assert_eq!(code, Ok(0));
     assert_eq!(
         (text(&env), text(&files.started), text(&theirs.started)),
@@ -179,7 +184,7 @@ async fn uninstall_takes_back_the_env_lines_and_leaves_hook_stubs_that_do_nothin
     );
 
     let stop = async { Ok(0) };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
     assert_eq!(code, Ok(0));
     assert_eq!(text(&env), "LANG=C\n");
     assert_eq!(text(&files.started), stub("gh"));
@@ -210,7 +215,7 @@ async fn uninstall_removes_nothing_when_a_registration_cannot_be_written() {
         *stopped.lock().unwrap() = true;
         Ok(0)
     };
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
     assert_eq!(code, Ok(1));
     assert!(!*stopped.lock().unwrap(), "no role is stopped");
     assert!(system.0.lock().unwrap().is_empty());
@@ -234,7 +239,7 @@ async fn uninstall_removes_nothing_when_the_registrations_cannot_be_listed() {
             ..flags(bin.clone())
         };
         let found = Registrations::Unknown("broker.db: access denied".into());
-        let code = uninstall_with(&layout, flags, NO_SERVICE, found, stop, &system).await;
+        let code = uninstall_with(&layout, flags, NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
         assert_eq!(code, Ok(1), "dry run: {dry_run}");
         assert!(!*stopped.lock().unwrap(), "no role is stopped");
         assert!(system.0.lock().unwrap().is_empty());
@@ -276,7 +281,7 @@ async fn uninstall_removes_nothing_when_a_hook_script_can_be_opened_but_not_repl
         Ok(0)
     };
     let found = Registrations::Known(vec![locked]);
-    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, stop, &system).await;
+    let code = uninstall_with(&layout, flags(bin), NO_SERVICE, found, HelperDaemons::default(), stop, &system).await;
     let left = std::fs::read_dir(hooks).unwrap().count();
     for (path, _) in denied {
         icacls(path, &["/remove:d", "*S-1-1-0"]);
@@ -298,7 +303,7 @@ async fn uninstall_removes_nothing_when_a_runner_outlives_the_30_second_wait() {
         let roles = FakeRoles::new(service, usize::MAX);
         let start = tokio::time::Instant::now();
         let stop = down_with(&layout, Vec::new(), true, &roles, pending::<()>());
-        let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), stop, &system).await;
+        let code = uninstall_with(&layout, flags(bin), NO_SERVICE, none(), HelperDaemons::default(), stop, &system).await;
         assert_eq!(code, Ok(1), "service broker: {service}");
         let took = start.elapsed();
         assert!(
@@ -326,6 +331,7 @@ async fn uninstall_after_every_role_stopped_removes_autostart_binary_and_path_en
         flags(bin.clone()),
         NO_SERVICE,
         none(),
+        HelperDaemons::default(),
         stopped,
         &system,
     )
@@ -373,6 +379,7 @@ async fn an_installed_service_without_administrator_rights_stays_with_a_hint_and
             flags(bin.clone()),
             rights,
             none(),
+            HelperDaemons::default(),
             async { Ok(0) },
             &system,
         )
@@ -397,4 +404,106 @@ async fn an_installed_service_without_administrator_rights_stays_with_a_hint_and
         service_stays_hint(),
         "the broker service stays: run `localrunner autostart off broker` as administrator"
     );
+}
+
+fn daemon(user: &str, exe: &Path, state_dir: &Path) -> HelperDaemon {
+    let inputs = AutostartInputs {
+        os: Os::MacOs,
+        exe: exe.to_path_buf(),
+        entry: Entry::Freezer,
+        state_dir: state_dir.to_path_buf(),
+        config_dir: None,
+        home: state_dir.to_path_buf(),
+        uid: 611,
+        user: user.into(),
+        principal: "611".into(),
+    };
+    let definition = daemon_on(&inputs)
+        .into_iter()
+        .find_map(|action| match action {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .expect("a plist");
+    HelperDaemon {
+        user: user.into(),
+        definition,
+    }
+}
+
+#[test]
+fn uninstall_concerns_the_daemons_of_its_state_directory_and_of_its_binary() {
+    let exe = Path::new("/opt/bin/localrunner");
+    let mine = Path::new("/home/me/state");
+    let theirs = Path::new("/home/ci/state");
+    let found = [
+        daemon("same-state", Path::new("/elsewhere/localrunner"), mine),
+        daemon("same-binary", exe, theirs),
+        daemon("neither", Path::new("/elsewhere/localrunner"), theirs),
+    ];
+    let users: Vec<String> = uninstall_daemons(&found, mine, exe)
+        .into_iter()
+        .map(|d| d.user)
+        .collect();
+    assert_eq!(users, ["same-state", "same-binary"]);
+}
+
+#[tokio::test]
+async fn uninstall_without_root_refuses_for_a_daemon_of_another_state_directory() {
+    let dir = TempDir::new("uninstall-daemon-rights");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let found = vec![daemon("ci", &exe, &dir.path().join("ci-state"))];
+    let text = daemons_refusal(&found, &exe);
+    assert!(text.starts_with("nothing was removed: "), "{text}");
+    assert!(text.contains("unmanaged helper off --user ci"), "{text}");
+    assert!(!text.contains("localrunner down"), "{text}");
+
+    for dry_run in [true, false] {
+        let system = Recorder::default();
+        let flags = UninstallFlags {
+            dry_run,
+            ..flags(bin.clone())
+        };
+        let daemons = HelperDaemons {
+            found: found.clone(),
+            elevated: false,
+        };
+        let stop = async { panic!("no role is stopped") };
+        let code =
+            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        assert_eq!(code, Ok(1), "dry run: {dry_run}");
+        assert!(system.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn uninstall_as_root_names_and_removes_a_daemon_of_another_state_directory() {
+    let dir = TempDir::new("uninstall-daemon-root");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let found = vec![daemon("ci", &exe, &dir.path().join("ci-state"))];
+
+    for dry_run in [true, false] {
+        let system = Recorder::default();
+        let flags = UninstallFlags {
+            dry_run,
+            ..flags(bin.clone())
+        };
+        let daemons = HelperDaemons {
+            found: found.clone(),
+            elevated: true,
+        };
+        let stop = async { Ok(0) };
+        let code =
+            uninstall_with(&layout, flags, NO_SERVICE, none(), daemons, stop, &system).await;
+        assert_eq!(code, Ok(0), "dry run: {dry_run}");
+        let applied = system.0.lock().unwrap().clone();
+        assert!(
+            applied.contains(&Action::RemoveFile(daemon_path("ci"))),
+            "dry run: {dry_run}: {applied:?}"
+        );
+    }
 }
