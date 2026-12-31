@@ -161,6 +161,7 @@ struct Case {
     service_doubts: BTreeMap<String, String>,
     closed_channels: BTreeMap<String, String>,
     held_job: Option<Arc<HeldJob>>,
+    late_job: Option<Arc<HeldJob>>,
     machine_broker: Option<Option<String>>,
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
@@ -349,6 +350,7 @@ async fn run(case: Case) -> Outcome {
     roles.service_doubts = case.service_doubts.clone();
     roles.closed_channels = case.closed_channels.clone();
     roles.held_job = case.held_job.clone();
+    roles.late_job = case.late_job.clone();
     roles.machine_broker = case.machine_broker.clone();
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
@@ -428,8 +430,10 @@ async fn run(case: Case) -> Outcome {
     };
     let result = job
         .run(&roles, &system, &start, &mut console, async {
-            if !case.interrupted {
-                std::future::pending::<()>().await;
+            match (&case.late_job, case.interrupted) {
+                (_, true) => {}
+                (Some(late), false) => late.interrupt.notified().await,
+                (None, false) => std::future::pending::<()>().await,
             }
         })
         .await;
@@ -528,6 +532,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_doubts: BTreeMap::new(),
         closed_channels: BTreeMap::new(),
         held_job: None,
+        late_job: None,
         machine_broker: None,
         pool_hangs: false,
         back_after: None,
@@ -1902,6 +1907,67 @@ async fn a_service_started_again_is_not_stopped_while_its_jobs_are_not_known() {
             "{what}"
         );
     }
+}
+
+async fn until_the_late_job_is_seen(
+    interrupt: bool,
+) -> (Vec<String>, Outcome) {
+    let (mut c, job) = restarting_service(false);
+    let late = Arc::new(HeldJob::default());
+    c.late_job = Some(late.clone());
+    let events = c.events.clone();
+    let mut work = Box::pin(run(c));
+    tokio::select! {
+        o = &mut work => panic!("ended before the job: {:?} {:?}", o.result, o.events),
+        seen = job.probed.0.acquire_many(5) => seen.unwrap().forget(),
+    }
+    job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::select! {
+        o = &mut work => panic!("ended under the late job: {:?} {:?}", o.result, o.events),
+        seen = late.probed.0.acquire_many(5) => seen.unwrap().forget(),
+    }
+    let before = events.lock().unwrap().clone();
+    match interrupt {
+        true => late.interrupt.notify_one(),
+        false => late.ended.store(true, std::sync::atomic::Ordering::SeqCst),
+    }
+    (before, work.await)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_service_that_took_a_job_before_its_restart_is_not_stopped_under_it() {
+    let (before, o) = until_the_late_job_is_seen(false).await;
+    assert!(
+        before.iter().any(|e| e == "replace")
+            && !before.iter().any(|e| e.starts_with("start services")),
+        "{before:?}"
+    );
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+    let said = o.said.join("\n");
+    assert_eq!(said.matches("may hold a job").count(), 1, "{said}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_wait_for_a_late_job_leaves_the_service_running_and_names_its_restart() {
+    let (_, o) = until_the_late_job_is_seen(true).await;
+    assert_eq!(o.result, Ok(1), "{:?}", o.said);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    let report = report_of(&o);
+    assert!(report.contains("runner restart-service r1"), "{report}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_directory_of_the_upgrade_is_written_for_the_installer() {
+    let dir = crate::common::TempDir::new("upgrade-dir-file");
+    let file = dir.path().join("dir");
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.starts_answer = true;
+    c.env = vec![("LOCALRUNNER_DIR_FILE".into(), file.display().to_string())];
+    let wanted = c.dir.display().to_string();
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), wanted);
 }
 
 #[tokio::test(start_paused = true)]

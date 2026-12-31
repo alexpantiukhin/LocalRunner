@@ -81,6 +81,7 @@ pub struct HeldJob {
     pub restarts: bool,
     /// Gets a permit each time a drained runner is asked whether it is still there.
     pub probed: Probes,
+    pub interrupt: tokio::sync::Notify,
 }
 
 /// Running roles whose runners keep answering for `answers_left` probes (`usize::MAX`: they
@@ -114,6 +115,8 @@ pub struct FakeRoles {
     /// The runners whose control channel cannot be opened, with the reason.
     pub closed_channels: BTreeMap<String, String>,
     pub held_job: Option<Arc<HeldJob>>,
+    /// A job a runner took after the binary was replaced.
+    pub late_job: Option<Arc<HeldJob>>,
     /// The runners whose systemd unit has `Restart=always`.
     pub restart_always: std::collections::BTreeSet<String>,
     pub service_unreachable: bool,
@@ -210,6 +213,7 @@ impl FakeRoles {
             service_doubts: BTreeMap::new(),
             closed_channels: BTreeMap::new(),
             held_job: None,
+            late_job: None,
             restart_always: Default::default(),
             service_unreachable: false,
             machine_broker: None,
@@ -269,6 +273,23 @@ impl FakeRoles {
 
     pub fn broker_stops(&self) -> usize {
         self.broker_stops.load(Ordering::SeqCst)
+    }
+
+    fn jobs_now(&self) -> Option<Vec<lr_cli::commands::upgrade_jobs::RunningJob>> {
+        let mut listed = self.listed.lock().unwrap().clone()?;
+        let late = self.late_job.as_ref().filter(|j| {
+            !j.ended.load(Ordering::SeqCst)
+                && self.events.lock().unwrap().iter().any(|e| e == "replace")
+        });
+        if let Some(job) = late {
+            listed.push(lr_cli::commands::upgrade_jobs::RunningJob {
+                job: "j9".into(),
+                runner: Some("local:r1".into()),
+                running_ms: Some(10),
+            });
+            job.probed.0.add_permits(1);
+        }
+        Some(listed)
     }
 
     fn event(&self, line: impl Into<String>) {
@@ -469,7 +490,7 @@ impl Roles for FakeRoles {
     }
 
     async fn running_job_list(&self) -> Option<Vec<lr_cli::commands::upgrade_jobs::RunningJob>> {
-        self.listed.lock().unwrap().clone()
+        self.jobs_now()
     }
 
     async fn unreadable_brokers(&self) -> Vec<String> {
@@ -477,7 +498,7 @@ impl Roles for FakeRoles {
     }
 
     async fn idle_runners(&self, names: &[String]) -> Vec<String> {
-        let listed = self.listed.lock().unwrap().clone();
+        let listed = self.jobs_now();
         let seen = lr_cli::commands::upgrade_jobs::Activity {
             listing: listed.is_some(),
             running_jobs: listed.unwrap_or_default(),
