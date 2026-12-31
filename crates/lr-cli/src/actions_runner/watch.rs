@@ -5,8 +5,8 @@ use super::freezer::{Event, Freezer, Round};
 use crate::broker_local::BrokerLink;
 use lr_abstractions::Clock;
 use lr_proto::{
-    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, HEARTBEAT_INTERVAL_S,
-    MISSED_HEARTBEATS_OFFLINE, UnmanagedKind,
+    BrokerToHub, Freezable, Freezing, HubToBroker, PausedRunner, UnmanagedKind,
+    HEARTBEAT_INTERVAL_S, MISSED_HEARTBEATS_OFFLINE,
 };
 use std::future::Future;
 use std::time::Duration;
@@ -70,7 +70,9 @@ impl Told {
             .iter()
             .filter(|r| r.kind == UnmanagedKind::Actions)
             .count();
-        self.last.as_ref().is_some_and(|told| told.len() < looked_for)
+        self.last
+            .as_ref()
+            .is_some_and(|told| told.len() < looked_for)
     }
 
     async fn tell(&mut self, link: &mut BrokerLink, freezer: &Freezer) -> Result<(), String> {

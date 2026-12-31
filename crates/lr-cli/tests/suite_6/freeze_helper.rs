@@ -5,7 +5,7 @@ use clap::Parser;
 use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
 use lr_cli::actions_runner::helper_control::{
-    after_upgrade, refresh_daemon, stop, turn_on, turn_on_daemon, turn_off_daemon, HelperHost,
+    after_upgrade, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon, HelperHost,
 };
 use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
@@ -515,17 +515,8 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
     let files = HelperFiles::in_dir(dir.path());
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
-    let e = turn_on_daemon(
-        &files,
-        &i,
-        &system,
-        None,
-        VERSION,
-        false,
-        os_freeze(),
-        HANG,
-    )
-    .unwrap_err();
+    let e =
+        turn_on_daemon(&files, &i, &system, None, VERSION, false, os_freeze(), HANG).unwrap_err();
     assert!(
         e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
         "{e}"
@@ -555,16 +546,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     let files = HelperFiles::in_dir(dir.path());
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
-    let started = turn_on_daemon(
-        &files,
-        &i,
-        &system,
-        None,
-        VERSION,
-        true,
-        os_freeze(),
-        HANG,
-    );
+    let started = turn_on_daemon(&files, &i, &system, None, VERSION, true, os_freeze(), HANG);
     assert_eq!(started, Ok(true));
     assert!(written(&system.done.lock().unwrap()));
     let plist = daemon_text(&i);
@@ -598,7 +580,8 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     assert!(lines.last().unwrap().contains("removed"), "{lines:?}");
     let done = off.done.lock().unwrap();
     assert!(
-        done.iter().any(|a| a.contains("bootout system/com.al-localrunner.freezer.ci")),
+        done.iter()
+            .any(|a| a.contains("bootout system/com.al-localrunner.freezer.ci")),
         "{done:?}"
     );
     assert!(written(&done), "{done:?}");
@@ -642,15 +625,9 @@ fn the_user_of_a_daemon_helper_of_another_binary_is_told_the_root_command() {
 #[test]
 fn the_user_of_a_daemon_helper_is_named_on_the_command_line() {
     for switch in ["on", "off"] {
-        let cli = Cli::try_parse_from([
-            "localrunner",
-            "unmanaged",
-            "helper",
-            switch,
-            "--user",
-            "ci",
-        ])
-        .unwrap();
+        let cli =
+            Cli::try_parse_from(["localrunner", "unmanaged", "helper", switch, "--user", "ci"])
+                .unwrap();
         assert!(matches!(cli.command, Command::Unmanaged { .. }));
     }
 }
@@ -689,7 +666,8 @@ fn a_runner_directory_that_cannot_be_read_belongs_to_another_user() {
     std::fs::create_dir_all(&runner).unwrap();
     let mode = |bits| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits));
     mode(0o000).unwrap();
-    let owner = lr_cli::unmanaged_hooks::other_owner(&runner, Path::new("/opt/lr/localrunner"), None);
+    let owner =
+        lr_cli::unmanaged_hooks::other_owner(&runner, Path::new("/opt/lr/localrunner"), None);
     let missing = lr_cli::unmanaged_hooks::other_owner(
         &dir.path().join("gone"),
         Path::new("/opt/lr/localrunner"),

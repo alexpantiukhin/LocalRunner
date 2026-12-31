@@ -209,7 +209,9 @@ fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
     let entries = std::fs::read_dir(crate::os_service::autostart::DAEMON_DIR).ok()?;
     entries.flatten().find_map(|entry| {
         let file = entry.file_name().to_string_lossy().into_owned();
-        let user = file.strip_prefix(crate::os_service::autostart::DAEMON_PREFIX)?.strip_suffix(".plist")?;
+        let user = file
+            .strip_prefix(crate::os_service::autostart::DAEMON_PREFIX)?
+            .strip_suffix(".plist")?;
         let definition = std::fs::read_to_string(entry.path()).ok()?;
         (daemon_state_dir(&definition).as_deref() == Some(state_dir))
             .then(|| (user.to_string(), definition))
@@ -431,7 +433,9 @@ impl HelperHost for OsHelper {
     fn turn_off_for(&self, user: &str, exe: &Path) -> Result<Vec<String>, String> {
         let mut inputs = daemon_inputs(user, exe, None, None)?;
         let Ok(definition) = std::fs::read_to_string(daemon_path(user)) else {
-            return Ok(vec![format!("there is no helper daemon of the OS user {user}")]);
+            return Ok(vec![format!(
+                "there is no helper daemon of the OS user {user}"
+            )]);
         };
         inputs.state_dir = daemon_state_dir(&definition)
             .ok_or_else(|| format!("{}: not a helper daemon", daemon_path(user).display()))?;
