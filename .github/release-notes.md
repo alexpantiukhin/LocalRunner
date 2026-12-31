@@ -1,10 +1,11 @@
 **New:**
 
-- A profile variant may list its own `programs`, which replace the list of the profile.
-- `[snippet]` of the profiles file: a text written once and used in commands as `{@name}`.
-- The dashboard profile card has Details, Commands, Runners and History tabs, the table of profiles has filters by its columns, and a project can be removed from the list, also with `profile forget`.
-- `upgrade` asks for administrator rights once, right after the confirmation, and waits for the jobs of runners that run as OS services before it restarts them.
-- `stats` tells a client that sees only its own runs what the others used, where the visibility policy allows it.
-- Fixes of `history` totals, `submit --dry-run` and `profile list` with a silent broker, `upgrade --dry-run` in an elevated shell, and of the output of `upgrade` staying open on Windows.
+- The profile key of `when` is `platforms` (was `os`). A runner that lists no `platforms` declares the one of its operating system.
+- `down` drains a runner installed as a Windows service, and `--wait` waits for it to stop.
+- macOS: a runner user without a GUI session runs the freeze helper as a system LaunchDaemon (`sudo <bin> unmanaged helper on --user <name>`).
+- `submit --dry-run` prints the steps in full per zone and variant; `profile check` judges runners without argument values and asks the broker about secrets.
+- `status` shows one short "not moved" entry per broker, `explain` groups equal reasons, dashboard size filters take units, Stats rows mark brokers that show your own runs only.
+- `profile` commands accept the folder name of a project without `origin`; an empty `history` says so.
+- Fixes: `upgrade` no longer loops on a runner service that systemd starts again, names an outdated broker service and the runners no freeze helper covers, and finds the installation without `--dir`; `uninstall` takes back the job hooks of unmanaged runners; installers run `doctor` from the installed binary; a closed output pipe no longer panics.
 
-**Upgrade:** profiles with variant `programs` or `[snippet]` need the hub and the brokers on 0.42.0, so upgrade every machine before using them. A literal `{@name}` in a command without such a snippet is now an error. A Windows runner service started by 0.41.0 or older is not restarted by this upgrade: restart it as administrator once, when it runs no job. Update the plugin of your agent to 0.42.0.
+**Upgrade:** upgrade every machine first (brokers, then hubs, clients and runners; 0.42.0 and 0.43.0 nodes work together), and only then change profiles from `os` to `platforms`: 0.42.0 refuses `platforms` and 0.43.0 refuses `os`. Where the macOS helper runs as a LaunchDaemon, run `helper on` again after each upgrade. Update the plugin of your agent to 0.43.0.
