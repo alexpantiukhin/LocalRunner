@@ -1866,6 +1866,31 @@ async fn a_service_started_again_that_holds_a_job_is_not_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_service_started_again_is_not_stopped_while_its_jobs_are_not_known() {
+    for (channel_lost, unreadable) in [(false, false), (true, false), (false, true)] {
+        let (mut c, job) = restarting_service(channel_lost);
+        match unreadable {
+            true => c.unreadable = vec!["broker b is unreachable".into()],
+            false => c.listed = None,
+        }
+        job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        let o = run(c).await;
+        let what = format!("lost {channel_lost}, unreadable {unreadable}: {:?}", o.said);
+        assert_eq!(o.result, Ok(1), "{what}");
+        assert!(o.copies.is_empty(), "{what}");
+        assert!(o.service_starts.is_empty(), "{what}");
+        assert_eq!(o.told.len(), 1, "drained again: {what}");
+        let said = o.said.join("\n");
+        assert_eq!(
+            said.matches("it is not known whether that one holds a job")
+                .count(),
+            1,
+            "{what}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_wait_line_names_the_runners_once_the_jobs_have_finished() {
     let mut c = busy_case();
     c.answers = 100;
