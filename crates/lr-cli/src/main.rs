@@ -18,7 +18,7 @@ fn main() {
         .expect("the main thread starts")
         .join()
         .unwrap_or(101);
-    std::process::exit(code);
+    std::process::exit(lr_cli::commands::slow::output_code(code));
 }
 
 async fn start() -> i32 {
@@ -42,7 +42,17 @@ async fn start() -> i32 {
                     std::process::exit(2);
                 }
             }
-            e.exit()
+            if e.use_stderr() {
+                e.exit()
+            }
+            let printed = e.print();
+            return match printed {
+                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                    eprintln!("error: cannot write the output: {e}");
+                    1
+                }
+                _ => 0,
+            };
         }
     };
     let cli = match Cli::from_arg_matches(&matches) {

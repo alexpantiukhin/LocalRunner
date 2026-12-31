@@ -236,7 +236,7 @@ pub async fn heartbeat(pulse: &Pulse, json: bool) {
         return std::future::pending().await;
     }
     beat(HEARTBEAT_EVERY, pulse, |line| {
-        let _ = writeln!(std::io::stderr(), "{line}");
+        let _ = writeln!(super::slow::stderr(), "{line}");
     })
     .await
 }
@@ -253,7 +253,7 @@ fn print(job: &JobId, text: &str, json: bool, pulse: &Pulse) {
     } else {
         format!("{job}: {text}")
     };
-    let _ = writeln!(std::io::stderr(), "{line}");
+    let _ = writeln!(super::slow::stderr(), "{line}");
 }
 
 /// Prints the state of `job` and every change of it until the caller drops this future: the
