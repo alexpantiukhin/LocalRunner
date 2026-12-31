@@ -349,7 +349,7 @@ pub enum Command {
         open: bool,
     },
     /// Stop runners, the hub and the broker: runners finish the current job (default) or
-    /// cancel it.
+    /// cancel it. A runner that runs as an OS service is drained too and stays stopped.
     Down {
         /// Runner names, `runner` (every runner), `hub` or `broker`; every role of this
         /// installation when omitted or `all`.
