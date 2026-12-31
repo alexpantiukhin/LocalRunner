@@ -764,7 +764,9 @@ impl Job<'_> {
     ) -> Result<Ended, String> {
         if let Some(file) = roles.env("LOCALRUNNER_DIR_FILE") {
             if let Err(e) = std::fs::write(&file, self.dir.display().to_string()) {
-                roles.say_err(&format!("{file}: the directory of the upgrade was not written: {e}"));
+                roles.say_err(&format!(
+                    "{file}: the directory of the upgrade was not written: {e}"
+                ));
             }
         }
         let installed = self.dir.join(binary_name());
@@ -1189,12 +1191,14 @@ impl Job<'_> {
                 _ = late_jobs_end(roles, services, &installed) => false,
                 _ = interrupt.as_mut() => true,
             };
-        let not_started = |name: &String| match held_back {
+        let not_started = |name: &String| {
+            match held_back {
             true => format!(
                 "runner {name}: its OS service was not restarted, it may hold a job; when the job has ended run: {}",
                 restart_by_hand(&installed, name)
             ),
             false => stopped_line(name),
+        }
         };
         let started = match names.is_empty() || !rights || held_back {
             true => Vec::new(),
