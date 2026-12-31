@@ -313,12 +313,16 @@ impl fmt::Display for Reject {
                     return write!(f, "no registered runners");
                 }
                 let unmanaged = |m: &Mismatch| m.reasons.contains(&MismatchReason::SlotsOnly);
-                let only_unmanaged = runners.iter().all(|(_, m)| unmanaged(m));
                 let parts: Vec<String> = runners
                     .iter()
-                    .filter(|(_, m)| only_unmanaged || !unmanaged(m))
+                    .filter(|(_, m)| !unmanaged(m))
                     .map(|(n, m)| format!("{n}: {m}"))
                     .collect();
+                if parts.is_empty() {
+                    return f.write_str(
+                        "no runner takes orders: the registered runners are all unmanaged",
+                    );
+                }
                 f.write_str(&parts.join(" | "))
             }
             Self::NoRunnerOnMachine => {
