@@ -270,5 +270,8 @@ fn the_steps_of_every_zone_and_variant_are_printed_with_secret_values_masked() {
         assert!(!text.contains(hidden), "{hidden}\n{text}");
         assert!(!doc.contains(hidden), "{hidden}\n{doc}");
     }
-    assert!(doc.contains("variant win") && doc.contains("zone_steps"), "{doc}");
+    assert!(
+        doc.contains("variant win") && doc.contains("zone_steps"),
+        "{doc}"
+    );
 }

@@ -101,7 +101,8 @@ impl ArgSummary {
 /// serves, then the steps of every block.
 pub fn command_lines(rows: &[lr_core::CommandRow], out: &crate::render::Out) -> Vec<String> {
     let mut table =
-        crate::render::Table::new(&["VARIANT", "ZONES", "PLATFORMS", "CONDITIONS", "STEPS"]).fixed(0);
+        crate::render::Table::new(&["VARIANT", "ZONES", "PLATFORMS", "CONDITIONS", "STEPS"])
+            .fixed(0);
     let mut steps = Vec::new();
     let mut last = None;
     for row in rows {

@@ -150,7 +150,10 @@ fn an_unreadable_policy_takes_the_answer_of_the_broker() {
     let (lines, ok) = report(&profiles(), &m);
     let text = lines.join("\n");
     assert!(ok, "{text}");
-    assert!(text.contains("policy: allowed for the label \"dev\""), "{text}");
+    assert!(
+        text.contains("policy: allowed for the label \"dev\""),
+        "{text}"
+    );
     m.answered = answered(&[]);
     let (lines, ok) = report(&profiles(), &m);
     let text = lines.join("\n");

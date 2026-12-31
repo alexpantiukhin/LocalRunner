@@ -850,7 +850,8 @@ async fn resolve_folder_name(layout: &Layout, project: &mut Option<String>) -> R
     }
     let (current, _) = target(None);
     let client = super::jobs::hub(layout).await.ok();
-    let found = crate::project_forget::named_by_folder(layout, client.as_ref(), &current, name).await;
+    let found =
+        crate::project_forget::named_by_folder(layout, client.as_ref(), &current, name).await;
     if let Some(client) = client {
         client.close().await;
     }

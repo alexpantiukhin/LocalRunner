@@ -58,7 +58,9 @@ impl Platforms {
                 }
             }
             None => {
-                let new = taken.iter().filter(|platform| !self.except.contains(platform));
+                let new = taken
+                    .iter()
+                    .filter(|platform| !self.except.contains(platform));
                 let new: Vec<String> = new.cloned().collect();
                 self.except.extend(new);
             }
@@ -109,7 +111,8 @@ impl Block<'_> {
         for earlier in &p.variants[..self.after] {
             let when = &earlier.when;
             let takes = |zone: &Zone, platforms: &Platforms| {
-                (when.zones.is_empty() || when.zones.contains(zone)) && platforms.meets(&when.platforms)
+                (when.zones.is_empty() || when.zones.contains(zone))
+                    && platforms.meets(&when.platforms)
             };
             if self.is_hidden_by(when) {
                 served = served
@@ -120,7 +123,9 @@ impl Block<'_> {
                     })
                     .collect();
             } else if self.may_share_a_runner_with(when)
-                && served.iter().any(|(zone, platforms)| takes(zone, platforms))
+                && served
+                    .iter()
+                    .any(|(zone, platforms)| takes(zone, platforms))
             {
                 first.push(&earlier.name);
             }
@@ -183,22 +188,23 @@ pub fn command_rows(p: &Profile) -> Vec<CommandRow> {
         p.common && matches!(zone, Zone::Local | Zone::Shared) && !p.zone_steps.contains_key(zone)
     };
     let common: Vec<Zone> = zones.iter().copied().filter(unserved).collect();
-    let block =
-        |variant: String, zones: Vec<Zone>, platforms: Option<Vec<String>>, steps: &[StepSpec]| Block {
-            variant,
-            zones,
-            platforms,
-            when: &any,
-            programs: None,
-            after: p.variants.len(),
-            steps: steps.to_vec(),
-        };
+    let block = |variant: String,
+                 zones: Vec<Zone>,
+                 platforms: Option<Vec<String>>,
+                 steps: &[StepSpec]| Block {
+        variant,
+        zones,
+        platforms,
+        when: &any,
+        programs: None,
+        after: p.variants.len(),
+        steps: steps.to_vec(),
+    };
     let replaces = |over: &PlatformOverride| over.command.is_some() || over.steps.is_some();
     let mut blocks = Vec::new();
     if p.common {
         let plain = listed.clone().map(|list| {
-            let own =
-                |platform: &String| !p.platform_overrides.get(platform).is_some_and(replaces);
+            let own = |platform: &String| !p.platform_overrides.get(platform).is_some_and(replaces);
             list.into_iter().filter(own).collect::<Vec<_>>()
         });
         let left = match plain.as_ref().is_some_and(Vec::is_empty) {

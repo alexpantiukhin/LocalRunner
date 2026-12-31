@@ -551,7 +551,8 @@ impl Choice {
                             (true, Ok(())) => (true, "fits".to_string()),
                             (true, Err(m)) => (false, m.to_string()),
                         };
-                        let variant = fits.then(|| block_of(spec, r.clone().into_capabilities(), &r.name));
+                        let variant =
+                            fits.then(|| block_of(spec, r.clone().into_capabilities(), &r.name));
                         out.push(DryRunRunner {
                             broker: c.name.clone(),
                             runner: Some(r.name.clone()),

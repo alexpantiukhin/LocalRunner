@@ -53,7 +53,8 @@ fn variants_that_can_match_the_same_runner_are_reported_as_overlapping() {
 
 #[test]
 fn a_variant_no_runner_of_this_installation_matches_is_reported() {
-    let p = profile("[profile.p.variant.mac]\ncommand = \"a\"\nwhen = { platforms = [\"macos\"] }\n");
+    let p =
+        profile("[profile.p.variant.mac]\ncommand = \"a\"\nwhen = { platforms = [\"macos\"] }\n");
     let found = variant_warnings(&p, &[linux_runner()]);
     assert!(
         found

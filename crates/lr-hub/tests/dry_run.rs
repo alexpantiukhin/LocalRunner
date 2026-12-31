@@ -138,7 +138,9 @@ async fn a_dry_run_names_the_steps_each_fitting_runner_would_run() {
             let fitting: Vec<_> = runners.iter().filter(|r| r.fits).collect();
             assert!(!fitting.is_empty(), "{runners:?}");
             assert!(
-                fitting.iter().all(|r| r.variant.as_deref() == Some("common")),
+                fitting
+                    .iter()
+                    .all(|r| r.variant.as_deref() == Some("common")),
                 "{runners:?}"
             );
         }

@@ -40,14 +40,19 @@ async fn hub_that(old: bool, forgets: impl Fn() + Send + Sync + 'static) -> (Ipc
         while let Ok(frame) = hub.recv().await {
             let reply = match lr_proto::decode(frame.as_bytes()).unwrap() {
                 CliRequest::Projects => CliReply::Projects {
-                    projects: ["o/r", &folder("a/demo"), &folder("a/twin"), &folder("b/twin")]
-                        .into_iter()
-                        .map(|project| SeenProject {
-                            project: project.into(),
-                            root: "/r".into(),
-                            seen_at: Timestamp(1),
-                        })
-                        .collect(),
+                    projects: [
+                        "o/r",
+                        &folder("a/demo"),
+                        &folder("a/twin"),
+                        &folder("b/twin"),
+                    ]
+                    .into_iter()
+                    .map(|project| SeenProject {
+                        project: project.into(),
+                        root: "/r".into(),
+                        seen_at: Timestamp(1),
+                    })
+                    .collect(),
                 },
                 CliRequest::Brokers => CliReply::Brokers {
                     brokers: Vec::new(),
@@ -268,7 +273,12 @@ async fn a_folder_name_of_several_projects_lists_them_and_forgets_none() {
 
 #[test]
 fn a_folder_name_names_a_project_only_when_one_folder_has_it() {
-    let known = [folder("a/demo"), folder("a/twin"), folder("b/twin"), "o/r".to_string()];
+    let known = [
+        folder("a/demo"),
+        folder("a/twin"),
+        folder("b/twin"),
+        "o/r".to_string(),
+    ];
     let find = |name: &str| by_folder_name(name, &known);
     assert_eq!(find("demo"), Ok(Some(folder("a/demo"))));
     assert_eq!(find("r"), Ok(None));

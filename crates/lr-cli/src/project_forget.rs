@@ -6,8 +6,8 @@ use crate::ipc_client::IpcClient;
 use crate::layer_store::{self, ProjectValues};
 use crate::paths::Layout;
 use lr_core::{parse_layer_file, same_project, SeenProject};
-use std::path::Path;
 use lr_proto::{CliReply, CliRequest};
+use std::path::Path;
 
 const OLD_HUB: &str = "the running hub is older than this binary and cannot forget a project; nothing was removed: restart the hub from this binary (localrunner down hub, then localrunner up hub) and repeat";
 
@@ -94,7 +94,11 @@ fn known_projects(dir: &Path, seen: &[SeenProject]) -> Result<Vec<String>, Strin
         .into_iter()
         .filter_map(|(file, text)| parse_layer_file(&file, &text).ok())
         .map(|layer| layer.project);
-    Ok(seen.iter().map(|s| s.project.clone()).chain(layered).collect())
+    Ok(seen
+        .iter()
+        .map(|s| s.project.clone())
+        .chain(layered)
+        .collect())
 }
 
 /// [`by_folder_name`] among the projects the hub of `client` and the files of hub values know,

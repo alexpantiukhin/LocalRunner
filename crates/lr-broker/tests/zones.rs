@@ -173,7 +173,7 @@ fn variant(name: &str, os: &[&str], command: &str) -> OrderVariant {
     OrderVariant {
         name: name.into(),
         when: lr_core::VariantWhen {
-            os: os.iter().map(|s| s.to_string()).collect(),
+            platforms: os.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         },
         programs: None,
