@@ -514,6 +514,23 @@ pub fn service_stays_hint() -> &'static str {
     "the broker service stays: run `localrunner autostart off broker` as administrator"
 }
 
+/// Releases the held slot of each of the runners `names`, in order; the first release the broker
+/// does not confirm ends it with the refusal of `uninstall`.
+pub async fn release_held_slots(layout: &Layout, names: &[&str]) -> Result<(), String> {
+    for name in names {
+        match super::slot_cmd::release_held(layout, name).await {
+            Ok(true) => println!("unmanaged runner {name}: its held slot is released"),
+            Ok(false) => {}
+            Err(why) => {
+                return Err(format!(
+                    "nothing was removed: the slot of unmanaged runner {name} could not be released ({why}), and without its job hooks nothing would release it; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `uninstall` whose roles are stopped by `stop` (the `down --cancel` of every role) and whose
 /// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. The
 /// job hooks of `registrations` that call the binary are replaced with stubs before the plan is
@@ -559,18 +576,10 @@ pub async fn uninstall_with(
     }
     let mut code = 0;
     if !dry_run {
-        for hook in &hooks {
-            match super::slot_cmd::release_held(layout, &hook.name).await {
-                Ok(true) => println!("unmanaged runner {}: its held slot is released", hook.name),
-                Ok(false) => {}
-                Err(why) => {
-                    eprintln!(
-                        "nothing was removed: the slot of unmanaged runner {} could not be released ({why}), and without its job hooks nothing would release it; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed",
-                        hook.name
-                    );
-                    return Ok(1);
-                }
-            }
+        let names: Vec<&str> = hooks.iter().map(|h| h.name.as_str()).collect();
+        if let Err(refused) = release_held_slots(layout, &names).await {
+            eprintln!("{refused}");
+            return Ok(1);
         }
         let stopped = stop.await;
         if let Err(why) = uninstall_may_go_on(stopped) {

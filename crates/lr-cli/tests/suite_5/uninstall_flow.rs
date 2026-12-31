@@ -6,7 +6,9 @@ use lr_cli::actions_runner::helper_control::{
 };
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
-use lr_cli::commands::setup::{service_stays_hint, uninstall_with, ServiceRights, UninstallFlags};
+use lr_cli::commands::setup::{
+    release_held_slots, service_stays_hint, uninstall_with, ServiceRights, UninstallFlags,
+};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::os_service::autostart::{daemon_on, daemon_path};
 use lr_cli::os_service::plans::{AutostartInputs, Entry};
@@ -168,6 +170,51 @@ async fn uninstall_removes_nothing_when_a_held_slot_cannot_be_released() {
         assert!(system.0.lock().unwrap().is_empty(), "broker: {broker}");
         assert_eq!(text(&files.started), before, "broker: {broker}");
     }
+}
+
+async fn broker_that_keeps(listener: IpcListener, kept: &str) {
+    loop {
+        let t = listener.accept().await.expect("a connection");
+        assert!(matches!(frame(t.as_ref()).await, HubToBroker::Hello(_)));
+        say(t.as_ref(), welcome()).await;
+        let HubToBroker::SlotRelease(release) = frame(t.as_ref()).await else {
+            panic!("a release is expected");
+        };
+        let answer = match release.name == kept {
+            true => BrokerToHub::SlotDenied(SlotDenied {
+                name: release.name,
+                message: "storage failed: disk full; the slot stays held".into(),
+                released: false,
+            }),
+            false => BrokerToHub::SlotReleased(SlotReleased {
+                name: release.name,
+                held: true,
+            }),
+        };
+        say(t.as_ref(), answer).await;
+    }
+}
+
+#[tokio::test]
+async fn the_refusal_names_the_slots_that_are_already_released() {
+    let dir = TempDir::new("uninstall-slot-partly");
+    let layout = with_runner(&dir);
+    layout.prepare_ipc().unwrap();
+    let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
+        .await
+        .expect("broker IPC");
+    let refused = tokio::select! {
+        done = release_held_slots(&layout, &["first", "second", "third"]) => done.unwrap_err(),
+        _ = broker_that_keeps(listener, "third") => unreachable!(),
+    };
+    assert!(
+        refused.contains("slot of unmanaged runner third could not be released"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("already released: first, second"),
+        "{refused}"
+    );
 }
 
 #[derive(Default)]
