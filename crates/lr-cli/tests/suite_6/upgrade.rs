@@ -1807,7 +1807,6 @@ async fn a_runner_service_whose_channel_is_lost_is_not_restarted_when_the_upgrad
     assert!(told.contains("stops when its job ends"), "{told}");
 }
 
-/// [`busy_service`] whose service manager starts the drained service again once its job ends.
 fn restarting_service(channel_lost: bool) -> (Case, Arc<HeldJob>) {
     let mut c = busy_service();
     let job = Arc::new(HeldJob {

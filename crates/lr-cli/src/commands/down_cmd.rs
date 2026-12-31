@@ -780,7 +780,6 @@ pub async fn reached_services(
     out
 }
 
-/// Runner `name` with the pid it has now, when it is an OS service.
 async fn service_runner(roles: &dyn Roles, name: &str) -> Option<ServiceRunner> {
     roles.runner_service(name).await?;
     Some(ServiceRunner {
@@ -789,7 +788,6 @@ async fn service_runner(roles: &dyn Roles, name: &str) -> Option<ServiceRunner> 
     })
 }
 
-/// Whether the service manager runs another process than the one that was told to stop.
 async fn started_again(roles: &dyn Roles, service: &ServiceRunner) -> bool {
     let Some(before) = service.pid else {
         return false;
@@ -1263,8 +1261,6 @@ pub async fn down_cli(
     down_cli_reaching(layout, names, cancel, yes, wait, true).await
 }
 
-/// [`down_cli`]; with `services` false a runner that runs as an OS service under another account
-/// is left alone, as `restart` needs: it cannot start that service again.
 pub(crate) async fn down_cli_reaching(
     layout: &Layout,
     names: Vec<String>,
@@ -1414,9 +1410,6 @@ pub async fn runners_still_answering(
     exits(roles, names, &[], within).await.0
 }
 
-/// Polls until every runner of `names` has exited: it no longer answers and, for one of
-/// `services`, the service manager says that its service has stopped. The second list names
-/// the services that were started again instead.
 async fn exits(
     roles: &dyn Roles,
     names: &[String],
@@ -1587,7 +1580,6 @@ pub async fn stop_one_with(
     Ok(code)
 }
 
-/// What `down` says of a runner OS service it told to stop.
 async fn say_service_stop(roles: &dyn Roles, name: &str, mode: DownMode) {
     use crate::os_service::runner_service::{draining_line, restart_always_line};
     if roles.runner_restarts_always(name).await {

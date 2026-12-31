@@ -92,8 +92,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The directory this binary runs from, when it is an installation: the default one or one on
-/// `PATH`. A downloaded binary runs from neither.
 fn running_install() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let on_path = std::env::var_os("PATH")
