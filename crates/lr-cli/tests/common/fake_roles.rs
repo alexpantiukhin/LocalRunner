@@ -76,6 +76,9 @@ pub struct HeldJob {
     pub ended: AtomicBool,
     /// The services do not answer on their control channel while the job runs.
     pub channel_lost: bool,
+    /// The service manager starts the drained service again once the job has ended: a new
+    /// process with another pid stands there.
+    pub restarts: bool,
     /// Gets a permit each time a drained runner is asked whether it is still there.
     pub probed: Probes,
 }
@@ -287,6 +290,14 @@ impl Roles for FakeRoles {
         Ok(!self.service_unreachable)
     }
 
+    async fn runner_service_pid(&self, _name: &str) -> Option<u32> {
+        let job = self.held_job.as_ref().filter(|j| j.restarts)?;
+        Some(match job.ended.load(Ordering::SeqCst) {
+            true => 200,
+            false => 100,
+        })
+    }
+
     fn machine_broker_service(&self) -> Option<Option<String>> {
         self.machine_broker.clone()
     }
@@ -303,6 +314,10 @@ impl Roles for FakeRoles {
         let told = self.told.lock().unwrap().iter().any(|(n, _)| n == name);
         if !told || self.service_unreachable || state.is_none() {
             return Some(state);
+        }
+        if let Some(job) = self.held_job.as_ref().filter(|j| j.restarts) {
+            let again = job.ended.load(Ordering::SeqCst) && job.channel_lost;
+            return Some((!again).then_some(true));
         }
         Some(Some(match &self.held_job {
             Some(job) => !job.ended.load(Ordering::SeqCst),
@@ -502,7 +517,7 @@ impl Roles for FakeRoles {
     async fn runner_answers(&self, _name: &str) -> bool {
         if let Some(job) = &self.held_job {
             job.probed.0.add_permits(1);
-            return !job.channel_lost && !job.ended.load(Ordering::SeqCst);
+            return !job.channel_lost && (job.restarts || !job.ended.load(Ordering::SeqCst));
         }
         let left = self.answers_left.load(Ordering::SeqCst);
         if left == usize::MAX {

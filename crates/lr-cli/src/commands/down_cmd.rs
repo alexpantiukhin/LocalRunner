@@ -683,6 +683,11 @@ pub trait Roles: Send + Sync {
     async fn runner_service_doubt(&self, _name: &str) -> Option<String> {
         None
     }
+    /// The pid the service manager reports for the process of the OS service of runner `name`;
+    /// `None` when it reports none or the service manager does not restart a service that left.
+    async fn runner_service_pid(&self, _name: &str) -> Option<u32> {
+        None
+    }
     /// The broker service of this machine, whichever installation it belongs to: `None` when
     /// there is none, otherwise the version of its binary when that can be read.
     fn machine_broker_service(&self) -> Option<Option<String>> {
@@ -1025,6 +1030,16 @@ impl Roles for IpcRoles<'_> {
             move || crate::os_service::runner_service::registered(Os::current(), &name).err(),
         )
         .await
+    }
+
+    async fn runner_service_pid(&self, name: &str) -> Option<u32> {
+        use crate::os_service::launch::{LaunchMode, ServiceProbe, SystemProbe};
+        if Os::current() != Os::Linux {
+            return None;
+        }
+        let service = crate::os_service::runner_service::service_name(Os::Linux, name);
+        let unit = LaunchMode::SystemUnit(format!("{service}.service"));
+        ask_manager(None, move || SystemProbe.main_pid(&unit)).await
     }
 
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {

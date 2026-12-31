@@ -583,12 +583,60 @@ enum Present {
     Answers,
     /// Its channel is lost, but its OS service has not stopped, so its job may still run.
     Silent,
+    /// The process that was told to stop has left and the service manager runs another one,
+    /// which holds no job.
+    Replaced,
     Gone,
 }
 
+/// The processes of the runner services as they were before the drain.
+#[derive(Default)]
+struct Processes(Mutex<BTreeMap<String, u32>>);
+
+impl Processes {
+    async fn before(roles: &dyn Roles, services: &[String]) -> Processes {
+        let processes = Processes::default();
+        for name in services {
+            processes.replaced(roles, name).await;
+        }
+        processes
+    }
+
+    /// Whether the process of the service of `name` is another one than the first seen and no
+    /// broker lists a job on the runner, so the service may be restarted.
+    async fn replaced(&self, roles: &dyn Roles, name: &str) -> bool {
+        let Some(now) = roles.runner_service_pid(name).await else {
+            return false;
+        };
+        let first = *self
+            .0
+            .lock()
+            .unwrap()
+            .entry(name.to_string())
+            .or_insert(now);
+        if first == now {
+            return false;
+        }
+        let local = [name.to_string()].into();
+        !roles
+            .running_job_list()
+            .await
+            .is_some_and(|jobs| !super::upgrade_jobs::own(jobs, &local).is_empty())
+    }
+}
+
 /// Looks for runner `name`. One of the OS `services` is gone only when the service manager says
-/// that it has stopped: a lost control channel alone does not tell that its job has ended.
-async fn still_there(roles: &dyn Roles, name: &String, services: &[String]) -> Present {
+/// that it has stopped or runs another process than before the drain: a lost control channel
+/// alone does not tell that its job has ended.
+async fn still_there(
+    roles: &dyn Roles,
+    name: &String,
+    services: &[String],
+    processes: &Processes,
+) -> Present {
+    if services.contains(name) && processes.replaced(roles, name).await {
+        return Present::Replaced;
+    }
     if roles.runner_answers(name).await {
         return Present::Answers;
     }
@@ -1012,12 +1060,17 @@ impl Job<'_> {
         if this.running.runners.iter().all(|r| names.contains(r)) {
             again.retain(|r| *r != RoleArg::Runner);
         }
+        let processes = Processes::before(roles, &names).await;
+        let services = Services {
+            names: &names,
+            processes: &processes,
+        };
         let stopped = this
-            .stop_roles(roles, mode, &blocking, update_agreed, &names, interrupt)
+            .stop_roles(roles, mode, &blocking, update_agreed, services, interrupt)
             .await;
         if !matches!(stopped, Ok(true)) {
             leave(helper.take()).await;
-            this.give_services_back(roles, &names, rights, &installed)
+            this.give_services_back(roles, services, rights, &installed)
                 .await;
             stopped?;
             if this.running.runners.iter().any(|r| !names.contains(r)) {
@@ -1278,14 +1331,15 @@ impl Job<'_> {
     async fn give_services_back(
         &self,
         roles: &dyn Roles,
-        names: &[String],
+        services: Services<'_>,
         rights: bool,
         installed: &Path,
     ) {
         let (mut gone, mut left) = (Vec::new(), Vec::new());
+        let names = services.names;
         for name in names.iter().filter(|n| self.running.runners.contains(*n)) {
-            match still_there(roles, name, names).await {
-                Present::Gone => gone.push(name.clone()),
+            match still_there(roles, name, names, services.processes).await {
+                Present::Gone | Present::Replaced => gone.push(name.clone()),
                 _ => left.push(name.clone()),
             }
         }
@@ -1665,7 +1719,7 @@ impl Job<'_> {
         mode: Mode,
         blocking: &super::upgrade_jobs::Activity,
         agreed: bool,
-        services: &[String],
+        services: Services<'_>,
         interrupt: impl Future<Output = ()>,
     ) -> Result<bool, String> {
         let cancel = mode == Mode::Cancel;
@@ -1684,10 +1738,10 @@ impl Job<'_> {
                 return Err("a runner could not be told to stop: nothing replaced".into());
             }
             let watching = mode == Mode::Wait && blocking.busy();
-            let waiting = roles.step(match watching {
+            let waiting = Mutex::new(roles.step(match watching {
                 true => Ticker::new("waiting for the running jobs"),
                 false => Ticker::new("waiting for the runners to stop"),
-            });
+            }));
             let started = tokio::time::Instant::now();
             let (progress, first) = WaitProgress::start(blocking);
             if watching {
@@ -1704,15 +1758,28 @@ impl Job<'_> {
                 next: started + JOBS_REFRESH,
                 jobs: blocking.running_jobs.clone(),
                 frame: 0,
+                jobs_over: false,
             });
             let silent = Mutex::new(BTreeSet::new());
+            let replaced = Mutex::new(BTreeSet::new());
             let (names, shown, silent) = (&runners, &shown, &silent);
+            let (replaced, step) = (&replaced, &waiting);
             let local = &self.running.runners;
             let any_answers = move || async move {
                 let mut any = false;
                 let mut answering = Vec::new();
                 for n in names {
-                    let present = still_there(roles, n, services).await;
+                    if replaced.lock().unwrap().contains(n) {
+                        continue;
+                    }
+                    let present = still_there(roles, n, services.names, services.processes).await;
+                    if present == Present::Replaced {
+                        replaced.lock().unwrap().insert(n.clone());
+                        roles.say(&format!(
+                            "runner {n}: its OS service started a new process after the drained one left; it takes no new job and is restarted after the binary is replaced"
+                        ));
+                        continue;
+                    }
                     if present == Present::Silent && silent.lock().unwrap().insert(n.clone()) {
                         roles.say(&format!(
                             "runner {n}: its control channel does not answer, but its OS service has not stopped: waiting for it to stop"
@@ -1728,6 +1795,16 @@ impl Job<'_> {
                 }
                 if any && watching {
                     refresh_jobs(roles, shown, started, local, &answering).await;
+                    let ended = {
+                        let mut shown = shown.lock().unwrap();
+                        let ended = shown.jobs.is_empty() && !shown.jobs_over;
+                        shown.jobs_over |= ended;
+                        ended
+                    };
+                    if ended {
+                        let next = roles.step(Ticker::new("waiting for the runners to stop"));
+                        *step.lock().unwrap() = next;
+                    }
                     if roles.is_live() {
                         let mut shown = shown.lock().unwrap();
                         roles.live(&spinner_line(shown.frame, &shown.jobs));
@@ -1959,6 +2036,14 @@ struct Shown {
     next: tokio::time::Instant,
     jobs: Vec<RunningJob>,
     frame: usize,
+    jobs_over: bool,
+}
+
+/// The runners that run as OS services and their processes before the drain.
+#[derive(Clone, Copy)]
+struct Services<'a> {
+    names: &'a [String],
+    processes: &'a Processes,
 }
 
 /// Asks for the running jobs every [`JOBS_REFRESH`] and prints the progress line when they

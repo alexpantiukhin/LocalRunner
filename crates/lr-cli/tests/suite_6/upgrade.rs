@@ -1807,6 +1807,82 @@ async fn a_runner_service_whose_channel_is_lost_is_not_restarted_when_the_upgrad
     assert!(told.contains("stops when its job ends"), "{told}");
 }
 
+/// [`busy_service`] whose service manager starts the drained service again once its job ends.
+fn restarting_service(channel_lost: bool) -> (Case, Arc<HeldJob>) {
+    let mut c = busy_service();
+    let job = Arc::new(HeldJob {
+        channel_lost,
+        restarts: true,
+        ..HeldJob::default()
+    });
+    c.held_job = Some(job.clone());
+    c.wait_timeout = Some(std::time::Duration::from_secs(900));
+    (c, job)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_started_again_after_the_drain_ends_the_wait_and_is_not_drained_again() {
+    for channel_lost in [false, true] {
+        let (c, job) = restarting_service(channel_lost);
+        let events = c.events.clone();
+        let mut work = Box::pin(run(c));
+        tokio::select! {
+            o = &mut work => panic!("ended before the job: {:?} {:?}", o.result, o.events),
+            seen = job.probed.0.acquire_many(5) => seen.unwrap().forget(),
+        }
+        no_replacement_or_start(&events.lock().unwrap());
+        let drains = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "drain r1")
+            .count();
+        job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        let o = work.await;
+        assert_eq!(o.result, Ok(0), "lost {channel_lost}: {:?}", o.said);
+        assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+        assert_eq!(o.told.len(), drains, "lost {channel_lost}: drained again");
+        let said = o.said.join("\n");
+        assert_eq!(
+            said.matches("started a new process after the drained one left")
+                .count(),
+            1,
+            "{said}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_started_again_that_holds_a_job_is_not_stopped() {
+    for channel_lost in [false, true] {
+        let (mut c, job) = restarting_service(channel_lost);
+        c.listed = Some(c.activity.running_jobs.clone());
+        job.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(1), "{:?}", o.said);
+        assert!(o.copies.is_empty(), "{:?}", o.copies);
+        assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_line_names_the_runners_once_the_jobs_have_finished() {
+    let mut c = busy_case();
+    c.answers = 100;
+    c.starts_answer = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    let running = o
+        .steps
+        .iter()
+        .position(|s| s == "waiting for the running jobs");
+    let stopping = o
+        .steps
+        .iter()
+        .position(|s| s == "waiting for the runners to stop");
+    assert!(running.is_some() && running < stopping, "{:?}", o.steps);
+}
+
 fn machine_broker_line(o: &Outcome) -> Vec<&String> {
     o.said
         .iter()
