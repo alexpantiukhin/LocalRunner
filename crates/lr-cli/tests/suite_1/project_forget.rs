@@ -5,7 +5,7 @@ use lr_cli::commands::confirm::Console;
 use lr_cli::ipc_client::IpcClient;
 use lr_cli::layer_store;
 use lr_cli::paths::Layout;
-use lr_cli::project_forget::{forget, forget_asked};
+use lr_cli::project_forget::{by_folder_name, forget, forget_asked};
 use lr_core::{Endpoint, SeenProject, Timestamp};
 use lr_proto::{CliReply, CliRequest, IpcChannel, IpcOpenReply, PROTOCOL_VERSION};
 use std::sync::{Arc, Mutex};
@@ -40,11 +40,14 @@ async fn hub_that(old: bool, forgets: impl Fn() + Send + Sync + 'static) -> (Ipc
         while let Ok(frame) = hub.recv().await {
             let reply = match lr_proto::decode(frame.as_bytes()).unwrap() {
                 CliRequest::Projects => CliReply::Projects {
-                    projects: vec![SeenProject {
-                        project: "o/r".into(),
-                        root: "/r".into(),
-                        seen_at: Timestamp(1),
-                    }],
+                    projects: ["o/r", &folder("a/demo"), &folder("a/twin"), &folder("b/twin")]
+                        .into_iter()
+                        .map(|project| SeenProject {
+                            project: project.into(),
+                            root: "/r".into(),
+                            seen_at: Timestamp(1),
+                        })
+                        .collect(),
                 },
                 CliRequest::Brokers => CliReply::Brokers {
                     brokers: Vec::new(),
@@ -231,4 +234,44 @@ async fn an_unknown_project_is_an_error() {
         Err("the hub does not know project o/typo".to_string())
     );
     assert!(forgotten.lock().unwrap().is_empty());
+}
+
+fn folder(tail: &str) -> String {
+    match cfg!(windows) {
+        true => format!("C:\\work\\{}", tail.replace('/', "\\")),
+        false => format!("/work/{tail}"),
+    }
+}
+
+#[tokio::test]
+async fn a_project_without_origin_is_forgotten_by_the_folder_name_history_prints() {
+    let dir = TempDir::new("forget-folder");
+    let layout = installation(&dir);
+    let (client, forgotten) = fake_hub(false).await;
+    let (done, out) = asked(&layout, &client, "demo", None, true).await;
+    assert_eq!(done, Ok(0), "{out}");
+    assert_eq!(*forgotten.lock().unwrap(), [folder("a/demo")]);
+}
+
+#[tokio::test]
+async fn a_folder_name_of_several_projects_lists_them_and_forgets_none() {
+    let dir = TempDir::new("forget-twins");
+    let layout = installation(&dir);
+    let (client, forgotten) = fake_hub(false).await;
+    let (done, _) = asked(&layout, &client, "twin", None, true).await;
+    let refusal = done.unwrap_err();
+    for part in [folder("a/twin"), folder("b/twin")] {
+        assert!(refusal.contains(&part), "{refusal}");
+    }
+    assert!(forgotten.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_name_names_a_project_only_when_one_folder_has_it() {
+    let known = [folder("a/demo"), folder("a/twin"), folder("b/twin"), "o/r".to_string()];
+    let find = |name: &str| by_folder_name(name, &known);
+    assert_eq!(find("demo"), Ok(Some(folder("a/demo"))));
+    assert_eq!(find("r"), Ok(None));
+    assert_eq!(find("o/r"), Ok(None));
+    assert!(find("twin").unwrap_err().contains(&folder("b/twin")));
 }
