@@ -808,7 +808,7 @@ pub enum ProfileAction {
         /// a variant without a runner, a run that does not fit its limits.
         #[arg(long)]
         strict: bool,
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder. Default:
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default:
         /// the project of the current directory.
         #[arg(long)]
         project: Option<String>,
@@ -818,7 +818,7 @@ pub enum ProfileAction {
     },
     /// The profiles of the project as a table, with the values the hub sets over them.
     List {
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: Option<String>,
         /// Show the repository values only.
@@ -846,7 +846,7 @@ pub enum ProfileAction {
         /// Disk: MB or with a unit.
         #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
         disk: Option<u64>,
-        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default: the current one.
         #[arg(long)]
         project: Option<String>,
     },
@@ -857,7 +857,7 @@ pub enum ProfileAction {
         /// The values to drop: timeout_s, mem_mb, cpu, disk_mb; without one, all of them.
         #[arg(value_parser = ["timeout_s", "mem_mb", "cpu", "disk_mb"])]
         keys: Vec<String>,
-        /// The project: its name (`owner/repo`) or its folder. Default: the current one.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`. Default: the current one.
         #[arg(long)]
         project: Option<String>,
     },
@@ -865,7 +865,7 @@ pub enum ProfileAction {
     /// confirmation that names it, together with the values the hub sets for it. The files of
     /// the project are not touched; it is listed again when the hub is next called from it.
     Forget {
-        /// The project: its name (`owner/repo`) or its folder.
+        /// The project: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: String,
         /// Do not ask.
@@ -887,7 +887,7 @@ pub enum ProfileAction {
         /// Print the resources of the profile with the source of each: `repo` or `hub`.
         #[arg(long)]
         origin: bool,
-        /// The project whose hub values apply: its name (`owner/repo`) or its folder.
+        /// The project whose hub values apply: its name (`owner/repo`), its folder, or the folder name of a project without `origin`.
         #[arg(long)]
         project: Option<String>,
         /// Without the values of the hub.
