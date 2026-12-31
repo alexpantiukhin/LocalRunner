@@ -35,6 +35,7 @@ use crate::paths::Layout;
 use crate::render::{Card, Level, Out, Report};
 use crate::unmanaged_hooks::HookFlags;
 use crate::upgrade_lock::{write, UpgradeLock};
+use futures_util::FutureExt;
 use lr_proto::DrainReason;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -619,6 +620,35 @@ async fn holds_a_job(roles: &dyn Roles, name: &str) -> Option<bool> {
     (!super::upgrade_jobs::own(jobs, &local).is_empty()).then_some(true)
 }
 
+fn restart_by_hand(installed: &Path, name: &str) -> String {
+    format!("sudo {} runner restart-service {name}", installed.display())
+}
+
+async fn late_jobs_end(roles: &dyn Roles, services: Services<'_>, installed: &Path) {
+    let mut said = BTreeSet::new();
+    loop {
+        let mut held = false;
+        for name in services.names {
+            if !services.processes.changed(roles, name).await
+                || holds_a_job(roles, name).await == Some(false)
+            {
+                continue;
+            }
+            held = true;
+            if said.insert(name) {
+                roles.say(&format!(
+                    "runner {name}: its new process may hold a job: waiting before the restart of its service; Ctrl+C leaves it running, then run: {}",
+                    restart_by_hand(installed, name)
+                ));
+            }
+        }
+        if !held {
+            return;
+        }
+        tokio::time::sleep(RECONNECT_POLL).await;
+    }
+}
+
 /// Looks for runner `name`. One of the OS `services` is gone only when the service manager says
 /// that it has stopped or runs another process than before the drain: a lost control channel
 /// alone does not tell that its job has ended.
@@ -732,6 +762,11 @@ impl Job<'_> {
         console: &mut Console<'_>,
         interrupt: impl Future<Output = ()>,
     ) -> Result<Ended, String> {
+        if let Some(file) = roles.env("LOCALRUNNER_DIR_FILE") {
+            if let Err(e) = std::fs::write(&file, self.dir.display().to_string()) {
+                roles.say_err(&format!("{file}: the directory of the upgrade was not written: {e}"));
+            }
+        }
         let installed = self.dir.join(binary_name());
         let old_text = self.old.map_or("unknown", |v| v.text.as_str());
         let mut versions = Card::new();
@@ -1063,8 +1098,16 @@ impl Job<'_> {
             names: &names,
             processes: &processes,
         };
+        let mut interrupt = std::pin::pin!(interrupt.fuse());
         let stopped = this
-            .stop_roles(roles, mode, &blocking, update_agreed, services, interrupt)
+            .stop_roles(
+                roles,
+                mode,
+                &blocking,
+                update_agreed,
+                services,
+                interrupt.as_mut(),
+            )
             .await;
         if !matches!(stopped, Ok(true)) {
             leave(helper.take()).await;
@@ -1140,7 +1183,20 @@ impl Job<'_> {
             }),
         };
         drop(starting);
-        let started = match names.is_empty() || !rights {
+        let held_back = !names.is_empty()
+            && rights
+            && tokio::select! {
+                _ = late_jobs_end(roles, services, &installed) => false,
+                _ = interrupt.as_mut() => true,
+            };
+        let not_started = |name: &String| match held_back {
+            true => format!(
+                "runner {name}: its OS service was not restarted, it may hold a job; when the job has ended run: {}",
+                restart_by_hand(&installed, name)
+            ),
+            false => stopped_line(name),
+        };
+        let started = match names.is_empty() || !rights || held_back {
             true => Vec::new(),
             false => {
                 let _step = roles.step(Ticker::new("starting the runner services"));
@@ -1166,7 +1222,7 @@ impl Job<'_> {
                 roles.say(&line);
             }
             for name in &left {
-                roles.say_err(&stopped_line(name));
+                roles.say_err(&not_started(name));
             }
             return Err(why);
         }
@@ -1240,9 +1296,13 @@ impl Job<'_> {
             false => summary.line(
                 Level::Fail,
                 format!(
-                    "upgraded to {}, but runner service {} stopped",
+                    "upgraded to {}, but runner service {} {}",
                     self.new.text,
-                    left.iter().cloned().collect::<Vec<_>>().join(", ")
+                    left.iter().cloned().collect::<Vec<_>>().join(", "),
+                    match held_back {
+                        true => "was not restarted",
+                        false => "stopped",
+                    }
                 ),
             ),
         }
@@ -1278,7 +1338,7 @@ impl Job<'_> {
             summary.line(level, line);
         }
         for name in &left {
-            summary.line(Level::Warn, stopped_line(name));
+            summary.line(Level::Warn, not_started(name));
         }
         for (name, why) in &kept {
             summary.line(Level::Warn, runner_service::kept_line(os, name, why));
