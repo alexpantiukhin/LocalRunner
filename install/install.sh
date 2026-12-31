@@ -230,9 +230,27 @@ run_install() {
     "$WORK/bin/localrunner" "$@" || die "localrunner $1 failed"
 }
 
+installed_binary() {
+    if [ -n "$DIR" ]; then
+        printf '%s/localrunner' "$DIR"
+    elif [ "$UPGRADE" = 1 ] && found=$(command -v localrunner); then
+        printf '%s' "$found"
+    else
+        printf '%s/.local/bin/localrunner' "$HOME"
+    fi
+}
+
 run_doctor() {
+    if [ "$DRY_RUN" = 1 ]; then
+        return 0
+    fi
+    bin=$(installed_binary)
+    if [ ! -x "$bin" ]; then
+        printf 'install.sh: warning: %s is not there, localrunner doctor was not run: run it from the installed binary\n' "$bin" >&2
+        return 0
+    fi
     step "running localrunner doctor"
-    if ! "$WORK/bin/localrunner" doctor; then
+    if ! "$bin" doctor; then
         printf 'install.sh: warning: localrunner doctor reported problems (above); the installation is kept\n' >&2
     fi
 }

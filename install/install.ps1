@@ -187,6 +187,37 @@ function Test-ReleaseChecksum {
     }
 }
 
+function Get-InstalledBinary {
+    param([hashtable]$Opts)
+    if ($Opts.Dir) {
+        return Join-Path $Opts.Dir 'localrunner.exe'
+    }
+    if ($Opts.Upgrade) {
+        $found = Get-Command localrunner -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) {
+            return $found.Source
+        }
+    }
+    Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'Al.LocalRunner') 'localrunner.exe'
+}
+
+function Invoke-LocalRunnerDoctor {
+    param([hashtable]$Opts)
+    if ($Opts.DryRun) {
+        return
+    }
+    $installed = Get-InstalledBinary $Opts
+    if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
+        Write-Warning "install.ps1: $installed is not there, localrunner doctor was not run: run it from the installed binary"
+        return
+    }
+    Write-Step 'running localrunner doctor'
+    & $installed 'doctor'
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'install.ps1: localrunner doctor reported problems (above); the installation is kept'
+    }
+}
+
 function Invoke-LocalRunnerInstall {
     param([string]$Exe, [hashtable]$Opts)
     $verb = 'install'
@@ -215,11 +246,7 @@ function Invoke-LocalRunnerInstall {
     if ($LASTEXITCODE -ne 0) {
         Stop-Install "localrunner $verb failed"
     }
-    Write-Step 'running localrunner doctor'
-    & $Exe 'doctor'
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning 'install.ps1: localrunner doctor reported problems (above); the installation is kept'
-    }
+    Invoke-LocalRunnerDoctor $Opts
 }
 
 function Install-LocalRunner {
