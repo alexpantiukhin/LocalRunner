@@ -539,7 +539,7 @@ fn the_root_command_keeps_the_configuration_directory() {
     let mut i = mac_daemon(dir.path());
     i.config_dir = Some(PathBuf::from("/etc/lr"));
     let e =
-        turn_on_daemon(&files, &i, &system, None, VERSION, false, os_freeze(), HANG).unwrap_err();
+        turn_on_daemon(&files, &i, &system, None, None, VERSION, false, os_freeze(), HANG).unwrap_err();
     assert!(e.contains("--config-dir /etc/lr"), "{e}");
 }
 
@@ -560,7 +560,7 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
     let e =
-        turn_on_daemon(&files, &i, &system, None, VERSION, false, os_freeze(), HANG).unwrap_err();
+        turn_on_daemon(&files, &i, &system, None, None, VERSION, false, os_freeze(), HANG).unwrap_err();
     assert!(
         e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
         "{e}"
@@ -590,7 +590,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     let files = HelperFiles::in_dir(dir.path());
     let system = Starts::new(&files, true);
     let i = mac_daemon(dir.path());
-    let started = turn_on_daemon(&files, &i, &system, None, VERSION, true, os_freeze(), HANG);
+    let started = turn_on_daemon(&files, &i, &system, None, None, VERSION, true, os_freeze(), HANG);
     assert_eq!(started, Ok(true));
     assert!(written(&system.done.lock().unwrap()));
     let plist = daemon_text(&i);
@@ -611,6 +611,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
         &i,
         &again,
         Some(&plist),
+        None,
         VERSION,
         true,
         os_freeze(),
@@ -640,6 +641,7 @@ fn a_daemon_helper_that_does_not_start_is_removed_again() {
         &files,
         &mac_daemon(dir.path()),
         &system,
+        None,
         None,
         VERSION,
         true,
@@ -1148,4 +1150,60 @@ fn doctor_warns_of_a_runner_nobody_can_freeze_and_of_one_frozen_without_a_slot()
     assert_eq!(found[0].status, Status::Warn);
     assert!(found[0].detail.contains("may still be frozen"), "{found:?}");
     assert!(freeze_checks(&[("office".to_string(), vec![left])]).is_empty());
+}
+
+#[test]
+fn a_daemon_that_does_not_start_leaves_the_agent_loaded() {
+    let dir = TempDir::new("helper-daemon-keeps-agent");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let i = mac_daemon(dir.path());
+    turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        Some(&mac_daemon(dir.path())),
+        VERSION,
+        true,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    let done = system.done.lock().unwrap();
+    let last = |needle: &str| done.iter().rposition(|a| a.contains(needle));
+    let out = last("bootout gui/").expect("the agent is unloaded for the start");
+    assert!(last("bootstrap gui/") > Some(out), "{done:?}");
+    assert!(
+        !done
+            .iter()
+            .any(|a| a.contains("LaunchAgents") && a.contains("remove")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_running_daemon_replaces_the_agent() {
+    let dir = TempDir::new("helper-daemon-takes-over");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let started = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        Some(&mac_daemon(dir.path())),
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(started, Ok(true));
+    let done = system.done.lock().unwrap();
+    let removed = autostart_off(&mac_daemon(dir.path()))
+        .last()
+        .unwrap()
+        .to_string();
+    assert_eq!(done.last(), Some(&removed), "{done:?}");
 }
