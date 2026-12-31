@@ -404,7 +404,10 @@ fn hooks_to_take_back(
         Registrations::Known(found) => found,
         Registrations::Unknown(why) => {
             let flags = HookFlags::of_layout(layout, layout.default_root().as_deref());
-            let bin = quote(Os::current(), &dir.join(binary_name()).display().to_string());
+            let bin = quote(
+                Os::current(),
+                &dir.join(binary_name()).display().to_string(),
+            );
             return Err(format!(
                 "nothing was removed: the unmanaged runners of this machine cannot be listed ({why}), and the job hooks of one would go on calling the removed binary; start the hub with `{bin}{} up`, or make that broker database readable, then run `localrunner uninstall` again",
                 flags.quoted(Os::current())
