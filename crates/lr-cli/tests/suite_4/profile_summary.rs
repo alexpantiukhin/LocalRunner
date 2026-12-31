@@ -1050,7 +1050,7 @@ async fn profile_check_still_validates_a_given_value_and_an_unknown_argument() {
     }
 }
 
-const SEVERAL: &str = "[profile.multi]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"true\"\ntimeout_s = 5\nplatforms = [\"linux\", \"macos\"]\n";
+const SEVERAL: &str = "[profile.multi]\nzones = [\"local\", \"shared\", \"lan\", \"remote\"]\ncommand = \"true\"\ntimeout_s = 5\nmem_mb = 512\ncpu = 1\nplatforms = [\"linux\", \"macos\"]\n";
 
 #[tokio::test]
 async fn profile_check_judges_every_platform_of_a_profile_as_the_runners_tab_does() {
