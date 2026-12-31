@@ -5,7 +5,8 @@ use crate::commands::confirm::{proceed, Console, Strength};
 use crate::ipc_client::IpcClient;
 use crate::layer_store::{self, ProjectValues};
 use crate::paths::Layout;
-use lr_core::same_project;
+use lr_core::{parse_layer_file, same_project, SeenProject};
+use std::path::Path;
 use lr_proto::{CliReply, CliRequest};
 
 const OLD_HUB: &str = "the running hub is older than this binary and cannot forget a project; nothing was removed: restart the hub from this binary (localrunner down hub, then localrunner up hub) and repeat";
@@ -46,6 +47,81 @@ pub fn question(project: &str, held: &ProjectValues) -> String {
     )
 }
 
+fn folder_of(project: &str) -> Option<String> {
+    let path = Path::new(project);
+    if !path.is_absolute() {
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some(match cfg!(windows) {
+        true => name.to_lowercase(),
+        false => name,
+    })
+}
+
+/// The project among `known` that `name` names by its folder, as `history` prints a project
+/// without `origin`; `None` when `name` is one of `known` or a path, or no folder has it. A
+/// name of several folders is an error that lists them.
+pub fn by_folder_name(name: &str, known: &[String]) -> Result<Option<String>, String> {
+    if name.contains(['/', '\\']) || known.iter().any(|k| same_project(k, name)) {
+        return Ok(None);
+    }
+    let wanted = match cfg!(windows) {
+        true => name.to_lowercase(),
+        false => name.to_string(),
+    };
+    let mut found: Vec<&String> = Vec::new();
+    for project in known {
+        if folder_of(project).as_deref() == Some(wanted.as_str())
+            && !found.iter().any(|f| same_project(f, project))
+        {
+            found.push(project);
+        }
+    }
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        many => Err(format!(
+            "several projects are in a folder named {name}; nothing was done, pass one of these paths to --project: {}",
+            many.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// The projects of `seen` and those the files of hub values in `dir` declare.
+fn known_projects(dir: &Path, seen: &[SeenProject]) -> Result<Vec<String>, String> {
+    let layered = layer_store::files(dir)?
+        .into_iter()
+        .filter_map(|(file, text)| parse_layer_file(&file, &text).ok())
+        .map(|layer| layer.project);
+    Ok(seen.iter().map(|s| s.project.clone()).chain(layered).collect())
+}
+
+/// [`by_folder_name`] among the projects the hub of `client` and the files of hub values know,
+/// and `current`, the project of the current directory. Without a hub the last two count.
+pub async fn named_by_folder(
+    layout: &Layout,
+    client: Option<&IpcClient>,
+    current: &str,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let seen = match client {
+        Some(client) => projects_of(client).await?,
+        None => Vec::new(),
+    };
+    let dir = layer_store::profiles_dir(layout)?;
+    let mut known = known_projects(&dir, &seen)?;
+    known.push(current.to_string());
+    by_folder_name(name, &known)
+}
+
+async fn projects_of(client: &IpcClient) -> Result<Vec<SeenProject>, String> {
+    match ask(client, &CliRequest::Projects).await? {
+        CliReply::Projects { projects } => Ok(projects),
+        other => Err(format!("unexpected answer from the hub: {other:?}")),
+    }
+}
+
 /// Makes the hub forget `project` and deletes the files with its hub values. The files are set
 /// aside before the hub is asked, so a file that cannot be removed or read, or a hub that cannot
 /// do it, leaves everything as it was and the command can be repeated. A file that cannot be
@@ -80,13 +156,17 @@ pub async fn forget_asked(
     yes: bool,
     console: &mut Console<'_>,
 ) -> Result<i32, String> {
-    let seen = match ask(client, &CliRequest::Projects).await? {
-        CliReply::Projects { projects } => projects,
-        other => return Err(format!("unexpected answer from the hub: {other:?}")),
-    };
+    let seen = projects_of(client).await?;
     let dir = layer_store::profiles_dir(layout)?;
+    let mut names = names.to_vec();
+    if let Some(first) = names.first() {
+        let known = known_projects(&dir, &seen)?;
+        if let Some(project) = by_folder_name(first, &known)? {
+            names.insert(0, project);
+        }
+    }
     let mut found = None;
-    for name in names {
+    for name in &names {
         let held = layer_store::project_values(&dir, name)?;
         let listed = seen.iter().find(|s| same_project(&s.project, name));
         if listed.is_some() || !held.files.is_empty() {

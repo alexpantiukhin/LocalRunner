@@ -840,8 +840,36 @@ async fn remember(layout: &Layout, project: Option<&str>) {
     client.close().await;
 }
 
+/// Replaces a `--project` that names a project by its folder with the path of that project.
+async fn resolve_folder_name(layout: &Layout, project: &mut Option<String>) -> Result<(), String> {
+    let Some(name) = project.as_deref() else {
+        return Ok(());
+    };
+    if name.contains(['/', '\\']) {
+        return Ok(());
+    }
+    let (current, _) = target(None);
+    let client = super::jobs::hub(layout).await.ok();
+    let found = crate::project_forget::named_by_folder(layout, client.as_ref(), &current, name).await;
+    if let Some(client) = client {
+        client.close().await;
+    }
+    if let Some(found) = found? {
+        *project = Some(found);
+    }
+    Ok(())
+}
+
 /// `profile check ...`: dispatches the action.
-pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> {
+pub async fn run(layout: &Layout, mut action: ProfileAction) -> Result<i32, String> {
+    match &mut action {
+        ProfileAction::Forget { .. } => {}
+        ProfileAction::Show { project, .. }
+        | ProfileAction::Check { project, .. }
+        | ProfileAction::List { project, .. }
+        | ProfileAction::Set { project, .. }
+        | ProfileAction::Unset { project, .. } => resolve_folder_name(layout, project).await?,
+    }
     let seen = match &action {
         ProfileAction::Forget { .. } => None,
         ProfileAction::Show { project, .. }
