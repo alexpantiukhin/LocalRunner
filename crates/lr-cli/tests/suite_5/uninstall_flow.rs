@@ -199,6 +199,7 @@ async fn broker_that_keeps(listener: IpcListener, kept: &str) {
 async fn the_refusal_names_the_slots_that_are_already_released() {
     let dir = TempDir::new("uninstall-slot-partly");
     let layout = with_runner(&dir);
+    hold_slot(&layout, "third").await;
     layout.prepare_ipc().unwrap();
     let listener = IpcListener::bind(&layout.broker_ipc(), IpcAccess::OwnerOnly)
         .await
