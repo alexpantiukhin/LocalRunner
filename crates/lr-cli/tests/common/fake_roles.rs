@@ -112,6 +112,8 @@ pub struct FakeRoles {
     pub closed_channels: BTreeMap<String, String>,
     pub held_job: Option<Arc<HeldJob>>,
     pub service_unreachable: bool,
+    /// The broker service of this machine and the version of its binary.
+    pub machine_broker: Option<Option<String>>,
     pub pool_hangs: bool,
     /// The runners show up in `after_restart` only this long after the first question.
     pub back_after: Option<std::time::Duration>,
@@ -204,6 +206,7 @@ impl FakeRoles {
             closed_channels: BTreeMap::new(),
             held_job: None,
             service_unreachable: false,
+            machine_broker: None,
             pool_hangs: false,
             back_after: None,
             before_back: Vec::new(),
@@ -282,6 +285,10 @@ impl Roles for FakeRoles {
             self.lock_seen.lock().unwrap().push(path.exists());
         }
         Ok(!self.service_unreachable)
+    }
+
+    fn machine_broker_service(&self) -> Option<Option<String>> {
+        self.machine_broker.clone()
     }
 
     async fn runner_service_doubt(&self, name: &str) -> Option<String> {

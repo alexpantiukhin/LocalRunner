@@ -697,8 +697,11 @@ impl Job<'_> {
         let protocol_changed = match verdict(self.old, self.new) {
             Verdict::UpToDate => {
                 println!("already up to date");
-                if self.foreign_broker_service(roles) {
-                    roles.say(FOREIGN_BROKER_SERVICE);
+                let outdated = self.outdated_broker(roles, &installed);
+                match &outdated {
+                    Some(line) => roles.say(line),
+                    None if self.foreign_broker_service(roles) => roles.say(FOREIGN_BROKER_SERVICE),
+                    None => {}
                 }
                 let found = self.other_copies(roles, &installed).await;
                 if self.dry_run {
@@ -781,6 +784,9 @@ impl Job<'_> {
                 if let Some(why) = &not_updated {
                     summary.line(Level::Fail, service_failure_line(why));
                 }
+                if let Some(line) = outdated {
+                    summary.line(Level::Warn, line);
+                }
                 let code = if partly || not_updated.is_some() {
                     2
                 } else {
@@ -831,7 +837,10 @@ impl Job<'_> {
             ..*self
         };
         let stop = stop_names(this.running, service);
-        if self.foreign_broker_service(roles) {
+        let outdated = self.outdated_broker(roles, &installed);
+        if let Some(line) = &outdated {
+            roles.say(line);
+        } else if self.foreign_broker_service(roles) {
             roles.say(FOREIGN_BROKER_SERVICE);
         } else if this.running.broker && service && roles.broker_service_is_old() {
             for line in broker_service_plan(self.yes, self.no_elevate) {
@@ -1189,6 +1198,9 @@ impl Job<'_> {
         if let Some(why) = &not_updated {
             summary.line(Level::Fail, service_failure_line(why));
         }
+        if let Some(line) = outdated {
+            summary.line(Level::Warn, line);
+        }
         if !policy_written {
             summary.line(
                 Level::Fail,
@@ -1436,6 +1448,24 @@ impl Job<'_> {
         console: &mut Console<'_>,
     ) -> bool {
         !steps.is_empty() && roles.agree_rights(steps, self.yes, console)
+    }
+
+    /// The line about a broker service of this machine that this `upgrade` does not reach and
+    /// that is not on the new version.
+    fn outdated_broker(&self, roles: &dyn Roles, installed: &Path) -> Option<String> {
+        if self.own_broker_service(roles) {
+            return None;
+        }
+        let version = roles.machine_broker_service()?;
+        if version.as_deref() == Some(self.new.text.as_str()) {
+            return None;
+        }
+        Some(format!(
+            "broker service of this machine is {}, this upgrade installs {}: upgrade does not update it; update it as an administrator: {}",
+            version.as_deref().unwrap_or("of an unknown version"),
+            self.new.text,
+            super::service_cmd::elevated_command(crate::os_service::Os::current(), installed)
+        ))
     }
 
     fn own_broker_service(&self, roles: &dyn Roles) -> bool {

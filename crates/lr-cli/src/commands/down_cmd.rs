@@ -683,6 +683,11 @@ pub trait Roles: Send + Sync {
     async fn runner_service_doubt(&self, _name: &str) -> Option<String> {
         None
     }
+    /// The broker service of this machine, whichever installation it belongs to: `None` when
+    /// there is none, otherwise the version of its binary when that can be read.
+    fn machine_broker_service(&self) -> Option<Option<String>> {
+        None
+    }
     /// Starts the OS services of runners `names` again with the rights the user agreed to in
     /// [`Roles::agree_rights`]; the names that were started. The default starts none.
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
@@ -1069,6 +1074,14 @@ impl Roles for IpcRoles<'_> {
             .is_some_and(|v| v == env!("CARGO_PKG_VERSION"));
         drop(asking);
         !current
+    }
+
+    fn machine_broker_service(&self) -> Option<Option<String>> {
+        let os = Os::current();
+        service_installed(os).then(|| {
+            let _asking = super::slow::step("reading the version of the broker service");
+            super::service_cmd::service_version(&service_binary(os))
+        })
     }
 
     fn broker_service_needs_repair(&self) -> bool {

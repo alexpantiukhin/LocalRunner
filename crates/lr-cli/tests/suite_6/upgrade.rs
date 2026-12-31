@@ -161,6 +161,7 @@ struct Case {
     service_doubts: BTreeMap<String, String>,
     closed_channels: BTreeMap<String, String>,
     held_job: Option<Arc<HeldJob>>,
+    machine_broker: Option<Option<String>>,
     pool_hangs: bool,
     back_after: Option<std::time::Duration>,
     before_back: Vec<PoolRunner>,
@@ -348,6 +349,7 @@ async fn run(case: Case) -> Outcome {
     roles.service_doubts = case.service_doubts.clone();
     roles.closed_channels = case.closed_channels.clone();
     roles.held_job = case.held_job.clone();
+    roles.machine_broker = case.machine_broker.clone();
     roles.pool_hangs = case.pool_hangs;
     roles.back_after = case.back_after;
     roles.before_back = case.before_back.clone();
@@ -526,6 +528,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         service_doubts: BTreeMap::new(),
         closed_channels: BTreeMap::new(),
         held_job: None,
+        machine_broker: None,
         pool_hangs: false,
         back_after: None,
         before_back: Vec::new(),
@@ -1802,6 +1805,61 @@ async fn a_runner_service_whose_channel_is_lost_is_not_restarted_when_the_upgrad
     assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
     let told = o.said_err.join("\n");
     assert!(told.contains("stops when its job ends"), "{told}");
+}
+
+fn machine_broker_line(o: &Outcome) -> Vec<&String> {
+    o.said
+        .iter()
+        .filter(|l| l.contains("broker service of this machine is 0.1.0"))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outdated_broker_service_of_another_layout_is_named_in_the_plan_and_the_summary() {
+    let new = "0.1.1 (protocol 1.0)";
+    for (old, dry_run) in [
+        ("0.1.0 (protocol 1.0)", false),
+        ("0.1.0 (protocol 1.0)", true),
+        (new, false),
+    ] {
+        let mut c = case(old, new);
+        c.machine_broker = Some(Some("0.1.0".into()));
+        c.starts_answer = true;
+        c.dry_run = dry_run;
+        let o = run(c).await;
+        assert_eq!(o.result, Ok(0), "{old}: {:?}", o.said);
+        let lines = machine_broker_line(&o);
+        assert!(
+            lines.iter().all(|l| l.contains("broker update-service")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines.len(),
+            if dry_run { 1 } else { 2 },
+            "{old}: {:?}",
+            o.said
+        );
+        assert_eq!(
+            o.report
+                .join("\n")
+                .contains("broker service of this machine"),
+            !dry_run
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_current_broker_service_of_another_layout_is_not_reported() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.machine_broker = Some(Some("0.1.1".into()));
+    c.starts_answer = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0));
+    assert!(
+        !o.said.join("\n").contains("broker service of this machine"),
+        "{:?}",
+        o.said
+    );
 }
 
 #[tokio::test(start_paused = true)]
