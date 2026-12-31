@@ -583,13 +583,11 @@ enum Present {
     Answers,
     /// Its channel is lost, but its OS service has not stopped, so its job may still run.
     Silent,
-    /// The process that was told to stop has left and the service manager runs another one,
-    /// which holds no job.
     Replaced,
+    Unknown,
     Gone,
 }
 
-/// The processes of the runner services as they were before the drain.
 #[derive(Default)]
 struct Processes(Mutex<BTreeMap<String, u32>>);
 
@@ -597,32 +595,28 @@ impl Processes {
     async fn before(roles: &dyn Roles, services: &[String]) -> Processes {
         let processes = Processes::default();
         for name in services {
-            processes.replaced(roles, name).await;
+            processes.changed(roles, name).await;
         }
         processes
     }
 
-    /// Whether the process of the service of `name` is another one than the first seen and no
-    /// broker lists a job on the runner, so the service may be restarted.
-    async fn replaced(&self, roles: &dyn Roles, name: &str) -> bool {
+    async fn changed(&self, roles: &dyn Roles, name: &str) -> bool {
         let Some(now) = roles.runner_service_pid(name).await else {
             return false;
         };
-        let first = *self
-            .0
-            .lock()
-            .unwrap()
-            .entry(name.to_string())
-            .or_insert(now);
-        if first == now {
-            return false;
-        }
-        let local = [name.to_string()].into();
-        !roles
-            .running_job_list()
-            .await
-            .is_some_and(|jobs| !super::upgrade_jobs::own(jobs, &local).is_empty())
+        let mut seen = self.0.lock().unwrap();
+        *seen.entry(name.to_string()).or_insert(now) != now
     }
+}
+
+async fn holds_a_job(roles: &dyn Roles, name: &str) -> Option<bool> {
+    let names = [name.to_string()];
+    if !roles.idle_runners(&names).await.is_empty() {
+        return Some(false);
+    }
+    let local = names.into();
+    let jobs = roles.running_job_list().await?;
+    (!super::upgrade_jobs::own(jobs, &local).is_empty()).then_some(true)
 }
 
 /// Looks for runner `name`. One of the OS `services` is gone only when the service manager says
@@ -634,8 +628,12 @@ async fn still_there(
     services: &[String],
     processes: &Processes,
 ) -> Present {
-    if services.contains(name) && processes.replaced(roles, name).await {
-        return Present::Replaced;
+    if services.contains(name) && processes.changed(roles, name).await {
+        match holds_a_job(roles, name).await {
+            Some(false) => return Present::Replaced,
+            Some(true) => {}
+            None => return Present::Unknown,
+        }
     }
     if roles.runner_answers(name).await {
         return Present::Answers;
@@ -1504,8 +1502,6 @@ impl Job<'_> {
         !steps.is_empty() && roles.agree_rights(steps, self.yes, console)
     }
 
-    /// The line about a broker service of this machine that this `upgrade` does not reach and
-    /// that is not on the new version.
     fn outdated_broker(&self, roles: &dyn Roles, installed: &Path) -> Option<String> {
         if self.own_broker_service(roles) {
             return None;
@@ -1761,8 +1757,10 @@ impl Job<'_> {
                 jobs_over: false,
             });
             let silent = Mutex::new(BTreeSet::new());
+            let unknown = Mutex::new(BTreeSet::new());
             let replaced = Mutex::new(BTreeSet::new());
             let (names, shown, silent) = (&runners, &shown, &silent);
+            let unknown = &unknown;
             let (replaced, step) = (&replaced, &waiting);
             let local = &self.running.runners;
             let any_answers = move || async move {
@@ -1780,6 +1778,11 @@ impl Job<'_> {
                         ));
                         continue;
                     }
+                    if present == Present::Unknown && unknown.lock().unwrap().insert(n.clone()) {
+                        roles.say(&format!(
+                            "runner {n}: its OS service started a new process, but it is not known whether that one holds a job: waiting until the jobs can be read"
+                        ));
+                    }
                     if present == Present::Silent && silent.lock().unwrap().insert(n.clone()) {
                         roles.say(&format!(
                             "runner {n}: its control channel does not answer, but its OS service has not stopped: waiting for it to stop"
@@ -1788,9 +1791,11 @@ impl Job<'_> {
                     if present != Present::Gone {
                         any = true;
                         answering.push(n.clone());
-                        let _ = roles
-                            .stop_runner(n, down_mode(cancel), Some(DrainReason::Upgrade))
-                            .await;
+                        if present != Present::Unknown {
+                            let _ = roles
+                                .stop_runner(n, down_mode(cancel), Some(DrainReason::Upgrade))
+                                .await;
+                        }
                     }
                 }
                 if any && watching {
@@ -2039,7 +2044,6 @@ struct Shown {
     jobs_over: bool,
 }
 
-/// The runners that run as OS services and their processes before the drain.
 #[derive(Clone, Copy)]
 struct Services<'a> {
     names: &'a [String],
