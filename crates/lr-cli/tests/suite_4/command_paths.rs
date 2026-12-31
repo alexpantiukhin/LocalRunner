@@ -364,7 +364,7 @@ async fn profile_show_lists_the_commands_of_every_block() {
         assert_eq!(commands.len(), 2, "{json}");
         assert_eq!(commands[1]["variant"], "variant win");
         assert_eq!(commands[1]["zones"], serde_json::json!(["lan"]));
-        assert_eq!(commands[1]["os"], serde_json::json!(["windows"]));
+        assert_eq!(commands[1]["platforms"], serde_json::json!(["windows"]));
         assert_eq!(commands[1]["steps"][1]["command"], "test.cmd");
     }
 }
