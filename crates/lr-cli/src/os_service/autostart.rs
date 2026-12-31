@@ -188,6 +188,61 @@ fn agent(a: &AutostartInputs) -> (String, PathBuf) {
     (label, path)
 }
 
+/// Where the LaunchDaemons that run the freeze helper of a user without a GUI session lie (macOS);
+/// each name starts with [`DAEMON_PREFIX`] and ends with the user.
+pub const DAEMON_DIR: &str = "/Library/LaunchDaemons";
+/// The start of the label of such a LaunchDaemon.
+pub const DAEMON_PREFIX: &str = "com.al-localrunner.freezer.";
+
+/// The label of the LaunchDaemon that runs the freeze helper as `user`.
+pub fn daemon_label(user: &str) -> String {
+    format!("{DAEMON_PREFIX}{user}")
+}
+
+/// The plist of the LaunchDaemon that runs the freeze helper as `user`.
+pub fn daemon_path(user: &str) -> PathBuf {
+    PathBuf::from(format!("{DAEMON_DIR}/{}.plist", daemon_label(user)))
+}
+
+fn daemon_stop(a: &AutostartInputs) -> Action {
+    Action::run(
+        "launchctl",
+        &["bootout", &format!("system/{}", daemon_label(&a.user))],
+    )
+    .tolerating(Tolerate::Anything)
+}
+
+/// The freeze helper of `a` as a LaunchDaemon that runs as `a.user`; only root can do it. launchd
+/// starts it again whenever it ends, so a command of that user can restart it without root.
+pub fn daemon_on(a: &AutostartInputs) -> Vec<Action> {
+    let path = daemon_path(&a.user);
+    let extra = format!(
+        "  <key>UserName</key>\n  <string>{}</string>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>HOME</key>\n    <string>{}</string>\n  </dict>\n  <key>KeepAlive</key>\n  <true/>\n",
+        xml(&a.user),
+        xml(&s(&a.home))
+    );
+    vec![
+        daemon_stop(a),
+        Action::WriteFile {
+            path: path.clone(),
+            contents: plist(&daemon_label(&a.user), &with_exe(a), &extra),
+        },
+        Action::run("launchctl", &["bootstrap", "system", &s(&path)]),
+    ]
+}
+
+/// Removes the LaunchDaemon of `a.user`; only root can do it.
+pub fn daemon_off(a: &AutostartInputs) -> Vec<Action> {
+    vec![daemon_stop(a), Action::RemoveFile(daemon_path(&a.user))]
+}
+
+/// The state directory the helper of the LaunchDaemon `definition` serves.
+pub fn daemon_state_dir(definition: &str) -> Option<PathBuf> {
+    let (_, args) = definition_command(definition, Os::MacOs)?;
+    let at = args.iter().position(|a| a == "--state-dir")?;
+    args.get(at + 1).map(PathBuf::from)
+}
+
 fn with_exe(a: &AutostartInputs) -> Vec<String> {
     let mut args = vec![s(&a.exe)];
     args.extend(role_args(a));

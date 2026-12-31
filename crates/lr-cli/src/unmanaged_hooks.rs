@@ -519,7 +519,7 @@ pub fn rewrite_hooks(os: Os, outdated: &[(PathBuf, String)]) -> io::Result<()> {
     Ok(())
 }
 
-fn word(os: Os, text: &str) -> String {
+pub(crate) fn word(os: Os, text: &str) -> String {
     let plain = |c: char| {
         c.is_ascii_alphanumeric() || "-_./:".contains(c) || (c == '\\' && os == Os::Windows)
     };
@@ -536,6 +536,8 @@ pub enum Account {
     Name(String),
     /// The uid of an owner that has no passwd entry.
     Uid(u32),
+    /// An owner that cannot be told, since this user cannot read the directory.
+    Unknown,
 }
 
 impl From<&str> for Account {
@@ -603,6 +605,12 @@ pub fn add_advice(
     flags: &HookFlags,
     other: Option<&OtherOwner>,
 ) -> String {
+    if let Some(Account::Unknown) = other.map(|o| &o.account) {
+        return format!(
+            "run it as the OS user that owns {dir}, with a copy of localrunner that user can run and these arguments: {}",
+            add_arguments(os, name, dir, ttl_s, flags).trim_start()
+        );
+    }
     if let Some(Account::Uid(uid)) = other.map(|o| &o.account) {
         return format!(
             "run it as the owner of the files (uid {uid}, which has no passwd entry), with a copy of localrunner that user can run and these arguments: {}",
@@ -669,10 +677,13 @@ fn has_access_list(_path: &Path) -> bool {
 pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<OtherOwner> {
     use std::os::unix::fs::MetadataExt;
     let script = HookFiles::of(Os::current(), dir).started;
-    let uid = std::fs::metadata(script)
-        .or_else(|_| std::fs::metadata(dir))
-        .ok()?
-        .uid();
+    let uid = match std::fs::metadata(script).or_else(|_| std::fs::metadata(dir)) {
+        Ok(found) => found.uid(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            return Some(unreadable_owner(dir, exe, hooks_exe))
+        }
+        Err(_) => return None,
+    };
     if uid == unsafe { libc::geteuid() } {
         return None;
     }
@@ -691,6 +702,25 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         .collect();
     let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
     Some(hook_owner(uid, account, exe, runs, hooks_exe))
+}
+
+#[cfg(unix)]
+fn unreadable_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> OtherOwner {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    let above = dir
+        .ancestors()
+        .skip(1)
+        .find_map(|path| std::fs::metadata(path).ok())
+        .map(|found| found.uid())
+        .filter(|uid| *uid != 0 && *uid != me);
+    match above {
+        Some(uid) => hook_owner(uid, lr_net::account_of_uid(uid), exe, false, hooks_exe),
+        None => OtherOwner {
+            account: Account::Unknown,
+            copy: None,
+        },
+    }
 }
 
 /// The owner `uid` of hook files, from its passwd entry `account` (login name and home) and from

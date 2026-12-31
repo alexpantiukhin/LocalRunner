@@ -5,17 +5,19 @@ use super::helper::HelperFiles;
 use super::{OsProcessTable, ProcessTable};
 use crate::commands::service_cmd::autostart_inputs;
 use crate::commands::upgrade_hooks::Registrations;
-use crate::os_service::autostart::{read_definition, starts, WINDOWS_LAUNCHER};
+use crate::os_service::autostart::{
+    daemon_off, daemon_on, daemon_path, daemon_state_dir, read_definition, starts, WINDOWS_LAUNCHER,
+};
 use crate::os_service::plans::{
     autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
 };
-use crate::os_service::{apply_all, Os, OsSystem, System};
-use crate::paths::Layout;
+use crate::os_service::{apply_all, Action, Os, OsSystem, System};
+use crate::paths::{Layout, UNIX_DEFAULT};
 use crate::render::Level;
-use crate::unmanaged_hooks::Account;
+use crate::unmanaged_hooks::{word, Account};
 use lr_abstractions::Clock;
 use lr_exec::SystemClock;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,251 @@ pub trait HelperHost: Send + Sync {
     fn turn_on(&self, layout: &Layout, exe: &Path) -> Result<Vec<String>, String>;
     /// Stops the helper of `layout`, removes its autostart entry and lets every listener go.
     fn turn_off(&self, layout: &Layout) -> Result<Vec<String>, String>;
+    /// Sets the helper of the OS user `user` up as a LaunchDaemon (macOS, as root) with the binary
+    /// `exe`, the state directory `state` (the user's default one when none) and `config`.
+    fn turn_on_for(
+        &self,
+        _user: &str,
+        _exe: &Path,
+        _state: Option<&Path>,
+        _config: Option<&Path>,
+    ) -> Result<Vec<String>, String> {
+        Err(DAEMON_MACOS_ONLY.into())
+    }
+    /// Removes the LaunchDaemon that runs the helper as `user`.
+    fn turn_off_for(&self, _user: &str, _exe: &Path) -> Result<Vec<String>, String> {
+        Err(DAEMON_MACOS_ONLY.into())
+    }
+}
+
+const DAEMON_MACOS_ONLY: &str = "--user sets up a LaunchDaemon and is for macOS only; on this OS run `unmanaged helper on` or `off` as that user";
+const DAEMON_WITHIN: Duration = Duration::from_secs(30);
+
+/// The command root runs to set the daemon helper of `user` up (`on`) or to remove it.
+pub fn root_command(exe: &Path, on: bool, user: &str) -> String {
+    let switch = if on { "on" } else { "off" };
+    format!(
+        "sudo {} unmanaged helper {switch} --user {}",
+        word(Os::MacOs, &exe.display().to_string()),
+        word(Os::MacOs, user)
+    )
+}
+
+fn root_command_for(inputs: &AutostartInputs, on: bool) -> String {
+    let mut command = root_command(&inputs.exe, on, &inputs.user);
+    let default = inputs.home.join(UNIX_DEFAULT);
+    if on && inputs.state_dir != default {
+        command.push_str(&format!(
+            " --state-dir {}",
+            word(Os::MacOs, &inputs.state_dir.display().to_string())
+        ));
+    }
+    command
+}
+
+fn is_current(files: &HelperFiles, version: &str) -> bool {
+    files.runs() && files.info().is_some_and(|info| info.version == version)
+}
+
+/// Installs the helper of `inputs` as a LaunchDaemon of `inputs.user` and waits for it `within`;
+/// `false` when that daemon runs already with this binary and `version`. Without `elevated` rights
+/// nothing is touched. A daemon that does not start is removed again.
+#[allow(clippy::too_many_arguments)]
+pub fn turn_on_daemon(
+    files: &HelperFiles,
+    inputs: &AutostartInputs,
+    system: &dyn System,
+    definition: Option<&str>,
+    version: &str,
+    elevated: bool,
+    (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
+    within: Duration,
+) -> Result<bool, String> {
+    if !elevated {
+        return Err(format!(
+            "a LaunchDaemon needs root; run: {}",
+            root_command_for(inputs, true)
+        ));
+    }
+    if let Some(definition) = definition {
+        if !points_at(definition, inputs) {
+            return Err(ANOTHER.into());
+        }
+        if starts(definition, inputs) && is_current(files, version) {
+            return Ok(false);
+        }
+    }
+    let plan = daemon_on(inputs);
+    apply_all(system, &plan[..1])?;
+    end_running(files, WITHIN)?;
+    let left = let_go(files, table, clock).err();
+    let started = apply_all(system, &plan[1..]).and_then(|()| {
+        match until(within, || is_current(files, version)) {
+            true => Ok(()),
+            false => Err(format!(
+                "the helper did not start; its log: {}; the OS user {} must be able to run {}",
+                files.log().display(),
+                inputs.user,
+                inputs.exe.display()
+            )),
+        }
+    });
+    started.map(|()| true).map_err(|e| {
+        for undo in daemon_off(inputs) {
+            let _ = system.apply(&undo);
+        }
+        match left {
+            Some(left) => format!("{e}; {left}"),
+            None => e,
+        }
+    })
+}
+
+/// What the user of an installed daemon helper can do without root: `false` when it runs with this
+/// binary and `version`; else the running one is asked to end, launchd starts it again, and the new
+/// one is waited for `within`.
+pub fn refresh_daemon(
+    files: &HelperFiles,
+    inputs: &AutostartInputs,
+    definition: &str,
+    version: &str,
+    within: Duration,
+) -> Result<bool, String> {
+    let as_root = root_command_for(inputs, true);
+    if !starts(definition, inputs) {
+        return Err(format!(
+            "the LaunchDaemon of the helper starts another binary; run: {as_root}"
+        ));
+    }
+    if is_current(files, version) {
+        return Ok(false);
+    }
+    let request = files.stop_request();
+    if files.runs() {
+        std::fs::write(&request, "").map_err(|e| format!("{}: {e}", request.display()))?;
+    }
+    let started = until(within, || is_current(files, version));
+    let _ = std::fs::remove_file(&request);
+    match started {
+        true => Ok(true),
+        false => Err(format!(
+            "launchd did not start the helper again; its log: {}; run: {as_root}",
+            files.log().display()
+        )),
+    }
+}
+
+/// Removes the daemon helper of `inputs`, whose plist is `definition`, and lets go what it held.
+/// Without `elevated` rights nothing is touched.
+pub fn turn_off_daemon(
+    files: &HelperFiles,
+    inputs: &AutostartInputs,
+    system: &dyn System,
+    definition: &str,
+    elevated: bool,
+    (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
+) -> Result<Vec<String>, String> {
+    if !elevated {
+        return Err(format!(
+            "the helper of the OS user {} is a LaunchDaemon, which only root removes; run: {}",
+            inputs.user,
+            root_command_for(inputs, false)
+        ));
+    }
+    if daemon_state_dir(definition).as_deref() != Some(inputs.state_dir.as_path()) {
+        return Err(ANOTHER.into());
+    }
+    apply_all(system, &daemon_off(inputs))?;
+    let mut lines = stop(files, table, clock, WITHIN)?;
+    lines.push(format!(
+        "the LaunchDaemon that froze idle Actions runners of {} is removed",
+        inputs.user
+    ));
+    Ok(lines)
+}
+
+#[cfg(target_os = "macos")]
+fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
+    let entries = std::fs::read_dir(crate::os_service::autostart::DAEMON_DIR).ok()?;
+    entries.flatten().find_map(|entry| {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let user = file.strip_prefix(crate::os_service::autostart::DAEMON_PREFIX)?.strip_suffix(".plist")?;
+        let definition = std::fs::read_to_string(entry.path()).ok()?;
+        (daemon_state_dir(&definition).as_deref() == Some(state_dir))
+            .then(|| (user.to_string(), definition))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn daemon_serving(_state_dir: &Path) -> Option<(String, String)> {
+    None
+}
+
+fn serving_inputs(layout: &Layout, user: &str) -> Result<AutostartInputs, String> {
+    let mut inputs = autostart_inputs(layout, Entry::Freezer)?;
+    inputs.user = user.into();
+    Ok(inputs)
+}
+
+/// The refusal of `uninstall` while a daemon helper of `layout` is there and this process cannot
+/// remove it.
+pub fn daemon_left(layout: &Layout) -> Result<(), String> {
+    let Some((user, _)) = daemon_serving(&layout.root) else {
+        return Ok(());
+    };
+    match crate::host::is_elevated() {
+        true => Ok(()),
+        false => Err(format!(
+            "the helper of the OS user {user} is a LaunchDaemon, which only root removes; run first: {}",
+            root_command(&serving_inputs(layout, &user)?.exe, false, &user)
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn account_named(user: &str) -> Option<(u32, PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(user).ok()?;
+    let entry = unsafe { libc::getpwnam(name.as_ptr()).as_ref() }?;
+    let home = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    Some((
+        entry.pw_uid,
+        std::ffi::OsStr::from_bytes(home.to_bytes()).into(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn account_named(_user: &str) -> Option<(u32, PathBuf)> {
+    None
+}
+
+fn daemon_inputs(
+    user: &str,
+    exe: &Path,
+    state: Option<&Path>,
+    config: Option<&Path>,
+) -> Result<AutostartInputs, String> {
+    if Os::current() != Os::MacOs {
+        return Err(DAEMON_MACOS_ONLY.into());
+    }
+    let (uid, home) = account_named(user).ok_or_else(|| format!("there is no OS user {user}"))?;
+    Ok(AutostartInputs {
+        os: Os::MacOs,
+        exe: exe.to_path_buf(),
+        entry: Entry::Freezer,
+        state_dir: state.map_or_else(|| home.join(UNIX_DEFAULT), Path::to_path_buf),
+        config_dir: config.map(Path::to_path_buf),
+        home,
+        uid,
+        user: user.into(),
+        principal: uid.to_string(),
+    })
+}
+
+fn helper_lines() -> Vec<String> {
+    vec![
+        "a helper of this OS user runs now and after every login: it freezes the idle Actions runners of this user while another runner holds the slot of the pool".to_string(),
+    ]
 }
 
 /// This machine.
@@ -54,6 +301,7 @@ impl HelperHost for OsHelper {
         Some(match owner.account {
             Account::Name(name) => name,
             Account::Uid(uid) => format!("with uid {uid}"),
+            Account::Unknown => format!("that owns {}", dir.display()),
         })
     }
 
@@ -68,8 +316,19 @@ impl HelperHost for OsHelper {
             ));
         }
         let files = HelperFiles::of(layout);
-        let definition = read_definition(&inputs);
         let version = env!("CARGO_PKG_VERSION");
+        if let Some((user, daemon)) = daemon_serving(&layout.root) {
+            inputs.user = user;
+            let started = refresh_daemon(&files, &inputs, &daemon, version, DAEMON_WITHIN)?;
+            return Ok(match started {
+                true => vec![format!(
+                    "the LaunchDaemon helper of the OS user {} was started again",
+                    inputs.user
+                )],
+                false => Vec::new(),
+            });
+        }
+        let definition = read_definition(&inputs);
         let started = turn_on(
             &files,
             &inputs,
@@ -89,9 +348,7 @@ impl HelperHost for OsHelper {
         if !started {
             return Ok(Vec::new());
         }
-        let mut lines = vec![
-            "a helper of this OS user runs now and after every login: it freezes the idle Actions runners of this user while another runner holds the slot of the pool".to_string(),
-        ];
+        let mut lines = helper_lines();
         lines.extend(
             crate::commands::service_cmd::linger_hint(inputs.os, true, false).map(str::to_string),
         );
@@ -101,6 +358,16 @@ impl HelperHost for OsHelper {
     fn turn_off(&self, layout: &Layout) -> Result<Vec<String>, String> {
         let inputs = autostart_inputs(layout, Entry::Freezer)?;
         let files = HelperFiles::of(layout);
+        if let Some((user, daemon)) = daemon_serving(&layout.root) {
+            return turn_off_daemon(
+                &files,
+                &serving_inputs(layout, &user)?,
+                &OsSystem,
+                &daemon,
+                crate::host::is_elevated(),
+                (Arc::new(OsProcessTable), Arc::new(SystemClock)),
+            );
+        }
         let definition = read_definition(&inputs);
         let end = || {
             stop(
@@ -126,6 +393,56 @@ impl HelperHost for OsHelper {
         }
         lines.push("the helper that freezes idle Actions runners is stopped and removed".into());
         Ok(lines)
+    }
+
+    fn turn_on_for(
+        &self,
+        user: &str,
+        exe: &Path,
+        state: Option<&Path>,
+        config: Option<&Path>,
+    ) -> Result<Vec<String>, String> {
+        let inputs = daemon_inputs(user, exe, state, config)?;
+        let elevated = crate::host::is_elevated();
+        let mut agent = inputs.clone();
+        agent.config_dir = None;
+        if elevated && read_definition(&agent).is_some_and(|d| points_at(&d, &agent)) {
+            apply_all(&OsSystem, &autostart_off(&agent))?;
+        }
+        let definition = std::fs::read_to_string(daemon_path(user)).ok();
+        let started = turn_on_daemon(
+            &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
+            &inputs,
+            &OsSystem,
+            definition.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+            elevated,
+            (Arc::new(OsProcessTable), Arc::new(SystemClock)),
+            DAEMON_WITHIN,
+        )?;
+        Ok(match started {
+            true => vec![format!(
+                "a helper runs now as the OS user {user} and after every start of the machine (a LaunchDaemon): it freezes the idle Actions runners of that user while another runner holds the slot of the pool"
+            )],
+            false => Vec::new(),
+        })
+    }
+
+    fn turn_off_for(&self, user: &str, exe: &Path) -> Result<Vec<String>, String> {
+        let mut inputs = daemon_inputs(user, exe, None, None)?;
+        let Ok(definition) = std::fs::read_to_string(daemon_path(user)) else {
+            return Ok(vec![format!("there is no helper daemon of the OS user {user}")]);
+        };
+        inputs.state_dir = daemon_state_dir(&definition)
+            .ok_or_else(|| format!("{}: not a helper daemon", daemon_path(user).display()))?;
+        turn_off_daemon(
+            &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
+            &inputs,
+            &OsSystem,
+            &definition,
+            crate::host::is_elevated(),
+            (Arc::new(OsProcessTable), Arc::new(SystemClock)),
+        )
     }
 }
 
@@ -219,6 +536,21 @@ pub fn turn_on(
             return Ok(false);
         }
     }
+    let domain = format!("gui/{}", inputs.uid);
+    if inputs.os == Os::MacOs
+        && system
+            .apply(&Action::run("launchctl", &["print", &domain]))
+            .is_err()
+    {
+        if definition.is_some() {
+            apply_all(system, &autostart_off(inputs))?;
+        }
+        return Err(format!(
+            "the OS user {} has no GUI session, so launchd takes no LaunchAgent of it; set the helper up once as a LaunchDaemon of that user: {}",
+            inputs.user,
+            root_command_for(inputs, true)
+        ));
+    }
     end_running(files, WITHIN)?;
     let left = let_go(files, table, clock).err();
     install_and_start(files, inputs, system, within)
@@ -274,24 +606,48 @@ pub fn after_upgrade(
         return Vec::new();
     }
     let mut lines = Vec::new();
-    let mut mine = false;
+    let mut mine = Vec::new();
     for r in found.iter().filter(|r| r.freeze) {
         match host.other_user(Path::new(&r.dir)) {
-            Some(user) => lines.push((Level::Warn, other_user_line(&r.name, &user))),
-            None => mine = true,
+            Some(user) => lines.push((
+                Level::Warn,
+                other_user_advice(Os::current(), exe, &r.name, &user),
+            )),
+            None => mine.push(r.name.as_str()),
         }
     }
-    if mine {
+    if !mine.is_empty() {
         match host.turn_on(layout, exe) {
             Ok(done) => lines.extend(done.into_iter().map(|line| (Level::Info, line))),
             Err(e) => lines.push((
                 Level::Warn,
                 format!(
-                    "idle unmanaged runners are not frozen while another one holds the slot: {e}; run: {}",
-                    on_command(exe)
+                    "idle unmanaged runners ({}) are not frozen while another one holds the slot: {}",
+                    mine.join(", "),
+                    with_on_command(&e, exe)
                 ),
             )),
         }
     }
     lines
+}
+
+/// `e` of a helper that could not be set up, with the command that sets it up unless it names one.
+pub fn with_on_command(e: &str, exe: &Path) -> String {
+    match e.contains("unmanaged helper on") {
+        true => e.to_string(),
+        false => format!("{e}; run: {}", on_command(exe)),
+    }
+}
+
+/// [`other_user_line`], with the root command of macOS for a user without a GUI session.
+pub fn other_user_advice(os: Os, exe: &Path, name: &str, user: &str) -> String {
+    let line = other_user_line(name, user);
+    match os {
+        Os::MacOs if !user.contains(' ') => format!(
+            "{line}; a user without a GUI session needs, once and after every upgrade, `{}` instead",
+            root_command(exe, true, user)
+        ),
+        _ => line,
+    }
 }

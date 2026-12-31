@@ -1,7 +1,9 @@
 //! `unmanaged add` and `unmanaged remove`: register a GitHub Actions runner the broker does not
 //! start, and write or take back the hook files and `.env` lines that tie it to the broker.
 
-use crate::actions_runner::helper_control::{on_command, other_user_line, HelperHost, OsHelper};
+use crate::actions_runner::helper_control::{
+    other_user_advice, with_on_command, HelperHost, OsHelper,
+};
 use crate::broker_local::{self, BrokerLink};
 use crate::commands::args::{HelperAction, UnmanagedAction, UnmanagedKindArg};
 use crate::commands::slot_cmd::REPLY_WAIT;
@@ -216,15 +218,21 @@ pub async fn run_for(
                 )),
                 _ => {}
             }
-            settle_helper(layout, host, exe, Some(&name), &mut out).await;
+            settle_helper(layout, host, exe, os, Some(&name), &mut out).await;
             out
         }
         UnmanagedAction::Label { name, label } => label_with(layout, &name, label).await,
-        UnmanagedAction::Helper { action } => helper(layout, host, exe, action).await,
+        UnmanagedAction::Helper { action } => {
+            let own = state_flag.is_some() || env_state.is_some();
+            let state = own.then(|| layout.root.clone());
+            let config = (layout.config != layout.root && config_flag.is_some())
+                .then(|| layout.config.clone());
+            helper(layout, host, exe, action, state, config).await
+        }
         UnmanagedAction::Registrations => registrations(layout),
         UnmanagedAction::Remove { name } => {
             let mut out = remove_with(layout, os, &name).await;
-            settle_helper(layout, host, exe, None, &mut out).await;
+            settle_helper(layout, host, exe, os, None, &mut out).await;
             out
         }
     }
@@ -235,16 +243,25 @@ async fn helper(
     host: &dyn HelperHost,
     exe: &Path,
     action: HelperAction,
+    state: Option<PathBuf>,
+    config: Option<PathBuf>,
 ) -> Reported {
     let done = match action {
-        HelperAction::On if host.in_container() => Err(
+        HelperAction::On { .. } if host.in_container() => Err(
             "a helper in a container cannot freeze runners; run it on the machine itself, as the OS user of the runners".into(),
         ),
-        HelperAction::On => host.turn_on(layout, exe).map(|lines| match lines.is_empty() {
+        HelperAction::On { user: Some(user) } => host
+            .turn_on_for(&user, exe, state.as_deref(), config.as_deref())
+            .map(|lines| match lines.is_empty() {
+                true => vec!["the helper runs already".to_string()],
+                false => lines,
+            }),
+        HelperAction::Off { user: Some(user) } => host.turn_off_for(&user, exe),
+        HelperAction::On { user: None } => host.turn_on(layout, exe).map(|lines| match lines.is_empty() {
             true => vec!["the helper runs already".to_string()],
             false => lines,
         }),
-        HelperAction::Off => host.turn_off(layout).map(|lines| match lines.is_empty() {
+        HelperAction::Off { user: None } => host.turn_off(layout).map(|lines| match lines.is_empty() {
             true => vec!["no helper is set up for this OS user".to_string()],
             false => lines,
         }),
@@ -283,6 +300,7 @@ async fn settle_helper(
     layout: &Layout,
     host: &dyn HelperHost,
     exe: &Path,
+    os: Os,
     added: Option<&str>,
     out: &mut Reported,
 ) {
@@ -291,8 +309,8 @@ async fn settle_helper(
     }
     let warning = |e: String| {
         format!(
-            "warning: idle runners are not frozen while another one holds the slot: {e}; to set the helper up run: {}",
-            on_command(exe)
+            "warning: idle runners are not frozen while another one holds the slot: {}",
+            with_on_command(&e, exe)
         )
     };
     let runners = match registered(layout).await {
@@ -323,11 +341,16 @@ async fn settle_helper(
     };
     match done {
         Ok(lines) => out.stdout.extend(lines),
-        Err(e) => out.stderr.push(warning(e)),
+        Err(e) if mine => out.stderr.push(warning(e)),
+        Err(e) => out
+            .stderr
+            .push(format!("warning: the freeze helper was not removed: {e}")),
     }
     if let Some((name, user)) = other {
-        out.stderr
-            .push(format!("warning: {}", other_user_line(name, &user)));
+        out.stderr.push(format!(
+            "warning: {}",
+            other_user_advice(os, exe, name, &user)
+        ));
     }
 }
 

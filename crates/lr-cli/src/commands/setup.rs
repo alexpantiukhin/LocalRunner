@@ -4,7 +4,7 @@ use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::upgrade_hooks::Registrations;
 use super::RoleArg;
-use crate::actions_runner::helper_control::{HelperHost, OsHelper};
+use crate::actions_runner::helper_control::{daemon_left, HelperHost, OsHelper};
 use crate::init::{self, NodeRole};
 use crate::os_service::autostart::WINDOWS_LAUNCHER;
 use crate::os_service::plans::Entry;
@@ -371,6 +371,7 @@ pub async fn uninstall(
     dry_run: bool,
 ) -> Result<i32, String> {
     let stop = async {
+        daemon_left(layout)?;
         let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
         if stopped == Ok(0) {
             for line in OsHelper.turn_off(layout)? {
@@ -421,7 +422,7 @@ fn hooks_to_take_back(
                 let who = match owner.map(|o| o.account) {
                     Some(Account::Name(name)) => name,
                     Some(Account::Uid(uid)) => format!("uid {uid}"),
-                    None => format!("the OS user that owns {}", r.dir),
+                    Some(Account::Unknown) | None => format!("the OS user that owns {}", r.dir),
                 };
                 refused.push(format!(
                     "the job hooks of unmanaged runner {} cannot be taken back ({why}): run `{}{} unmanaged remove {}` as {who} and restart that Actions runner",

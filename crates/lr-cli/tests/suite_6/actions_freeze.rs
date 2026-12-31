@@ -4,7 +4,7 @@ use lr_abstractions::fakes::ManualClock;
 use lr_abstractions::{Frame, Listener, Transport};
 use lr_cli::actions_runner::freezer::{Event, Freezer};
 use lr_cli::actions_runner::record::{self, Frozen};
-use lr_cli::actions_runner::watch::{watch, Ended, ANSWER_WAIT, IDLE_RESCAN, RESCAN};
+use lr_cli::actions_runner::watch::{watch, Ended, ANSWER_WAIT, RESCAN};
 use lr_cli::actions_runner::{diag, runs_in, ProcessTable, LISTENER, WORKER};
 use lr_cli::broker_local;
 use lr_cli::commands::timefmt::format_time;

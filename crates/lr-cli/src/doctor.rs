@@ -1166,7 +1166,7 @@ pub fn freeze_checks(per: &[(String, Vec<lr_proto::RunnerInfo>)]) -> Vec<Check> 
                 ),
                 FreezeState::NotFound => (
                     Status::Warn,
-                    format!("no helper can freeze this runner: its Runner.Listener is not among the processes a helper may stop. Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
+                    format!("no helper can freeze this runner: its Runner.Listener was not seen yet among the processes a helper may stop (the helper looks every 5 seconds, so a runner that just started is found shortly). Start the runner if it is stopped; when it runs under another OS user, run {on} as that user; when it runs in a container, register it again inside the container; `unmanaged add ... --no-freeze` leaves it alone"),
                 ),
                 FreezeState::Frozen if !held => (
                     Status::Warn,

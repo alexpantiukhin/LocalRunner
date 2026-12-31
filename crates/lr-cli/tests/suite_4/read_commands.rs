@@ -2148,7 +2148,7 @@ fn a_frozen_runner_is_shown_as_frozen_and_the_card_says_how_each_is_kept_from_wo
         (F::Container, "not freezable: it runs in a container"),
         (F::NoDirectory, "not freezable: no directory is registered"),
         (F::NoHelper, "no helper runs"),
-        (F::NotFound, "no helper finds its listener"),
+        (F::NotFound, "its listener is not seen yet"),
         (F::Ready, "ready"),
         (F::Frozen, "frozen"),
         (F::LeftFrozen, "left frozen"),

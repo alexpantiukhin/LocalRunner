@@ -4,13 +4,16 @@ use crate::common::TempDir;
 use clap::Parser;
 use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
-use lr_cli::actions_runner::helper_control::{after_upgrade, stop, turn_on, HelperHost};
+use lr_cli::actions_runner::helper_control::{
+    after_upgrade, refresh_daemon, stop, turn_on, turn_on_daemon, turn_off_daemon, HelperHost,
+};
 use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
 use lr_cli::commands::unmanaged_cmd::{run_for, Reported};
 use lr_cli::commands::upgrade_hooks::{Registration, Registrations};
 use lr_cli::commands::{Cli, Command};
 use lr_cli::doctor::{freeze_checks, left_frozen_checks, Status};
+use lr_cli::os_service::autostart::{daemon_on, daemon_state_dir};
 use lr_cli::os_service::plans::{
     autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
 };
@@ -332,7 +335,7 @@ impl Starts {
 impl System for Starts {
     fn apply(&self, action: &Action) -> Result<(), String> {
         let text = action.to_string();
-        if self.starts && text.contains("restart") {
+        if self.starts && (text.contains("restart") || text.contains("bootstrap system")) {
             *self.lock.lock().unwrap() = self.files.hold(VERSION).unwrap();
         }
         self.done.lock().unwrap().push(text);
@@ -494,6 +497,162 @@ fn a_mac_user_without_a_gui_session_is_told_the_root_command_and_nothing_is_writ
         done.iter().all(|a| a.contains("print gui/1000")),
         "{done:?}"
     );
+}
+
+fn mac_daemon(dir: &Path) -> AutostartInputs {
+    let mut i = inputs(Os::MacOs, dir);
+    i.user = "ci".into();
+    i
+}
+
+fn written(done: &[String]) -> bool {
+    done.iter().any(|a| a.contains("LaunchDaemons"))
+}
+
+#[test]
+fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
+    let dir = TempDir::new("helper-daemon-rights");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let e = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        VERSION,
+        false,
+        os_freeze(),
+        HANG,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper on --user ci"),
+        "{e}"
+    );
+    let installed = daemon_text(&i);
+    let e = turn_off_daemon(&files, &i, &system, &installed, false, os_freeze()).unwrap_err();
+    assert!(
+        e.contains("sudo /opt/bin/localrunner unmanaged helper off --user ci"),
+        "{e}"
+    );
+    assert!(system.done.lock().unwrap().is_empty());
+}
+
+fn daemon_text(i: &AutostartInputs) -> String {
+    daemon_on(i)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
+    let dir = TempDir::new("helper-daemon");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let i = mac_daemon(dir.path());
+    let started = turn_on_daemon(
+        &files,
+        &i,
+        &system,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(started, Ok(true));
+    assert!(written(&system.done.lock().unwrap()));
+    let plist = daemon_text(&i);
+    for part in [
+        "<key>UserName</key>\n  <string>ci</string>",
+        "<string>com.al-localrunner.freezer.ci</string>",
+        "<key>HOME</key>",
+        "<key>KeepAlive</key>\n  <true/>",
+        "<string>helper</string>",
+    ] {
+        assert!(plist.contains(part), "no {part} in {plist}");
+    }
+    assert!(points_at(&plist, &i));
+    assert_eq!(daemon_state_dir(&plist), Some(i.state_dir.clone()));
+    let again = Starts::new(&files, true);
+    let runs = turn_on_daemon(
+        &files,
+        &i,
+        &again,
+        Some(&plist),
+        VERSION,
+        true,
+        os_freeze(),
+        HANG,
+    );
+    assert_eq!(runs, Ok(false), "it runs already");
+    assert_eq!(refresh_daemon(&files, &i, &plist, VERSION, HANG), Ok(false));
+    drop(system);
+    let off = Starts::new(&files, false);
+    let lines = turn_off_daemon(&files, &i, &off, &plist, true, os_freeze()).unwrap();
+    assert!(lines.last().unwrap().contains("removed"), "{lines:?}");
+    let done = off.done.lock().unwrap();
+    assert!(
+        done.iter().any(|a| a.contains("bootout system/com.al-localrunner.freezer.ci")),
+        "{done:?}"
+    );
+    assert!(written(&done), "{done:?}");
+}
+
+#[test]
+fn a_daemon_helper_that_does_not_start_is_removed_again() {
+    let dir = TempDir::new("helper-daemon-dead");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let e = turn_on_daemon(
+        &files,
+        &mac_daemon(dir.path()),
+        &system,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(e.contains("did not start"), "{e}");
+    let done = system.done.lock().unwrap();
+    assert!(
+        done.last().is_some_and(|a| a.contains("LaunchDaemons")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn the_user_of_a_daemon_helper_of_another_binary_is_told_the_root_command() {
+    let dir = TempDir::new("helper-daemon-moved");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = mac_daemon(dir.path());
+    let mut moved = i.clone();
+    moved.exe = PathBuf::from("/elsewhere/localrunner");
+    let e = refresh_daemon(&files, &i, &daemon_text(&moved), VERSION, HANG).unwrap_err();
+    assert!(e.contains("unmanaged helper on --user ci"), "{e}");
+}
+
+#[test]
+fn the_user_of_a_daemon_helper_is_named_on_the_command_line() {
+    for switch in ["on", "off"] {
+        let cli = Cli::try_parse_from([
+            "localrunner",
+            "unmanaged",
+            "helper",
+            switch,
+            "--user",
+            "ci",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Command::Unmanaged { .. }));
+    }
 }
 
 #[test]

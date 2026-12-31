@@ -163,7 +163,7 @@ fn freezing_text(freeze: FreezeState) -> Option<(&'static str, CardTone)> {
             CardTone::Warn,
         ),
         FreezeState::NotFound => (
-            "no helper finds its listener: see localrunner doctor",
+            "its listener is not seen yet: see localrunner doctor",
             CardTone::Warn,
         ),
         FreezeState::Ready => ("ready", CardTone::Ok),

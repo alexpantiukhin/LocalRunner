@@ -81,7 +81,7 @@ pub fn installation_owner(_root: &Path) -> Option<Owner> {
     None
 }
 
-const UNIX_DEFAULT: &str = ".local/share/al-localrunner";
+pub(crate) const UNIX_DEFAULT: &str = ".local/share/al-localrunner";
 
 fn fnv64(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {

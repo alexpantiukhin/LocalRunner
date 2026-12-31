@@ -1012,11 +1012,19 @@ pub enum UnmanagedAction {
 pub enum HelperAction {
     /// Set the helper up: start it now and with every login of this OS user. Run it as the OS user
     /// the runners run under. A runner left frozen by an earlier helper runs again.
-    On,
+    On {
+        /// macOS, as root (`sudo`): run the helper of the OS user NAME as a system LaunchDaemon, for a user without a GUI session.
+        #[arg(long, value_name = "NAME")]
+        user: Option<String>,
+    },
     /// Stop the helper, let every frozen runner run and remove its autostart entry. The next
     /// `unmanaged add` or `upgrade` sets it up again; to leave one runner alone for good register it
     /// with `--no-freeze`.
-    Off,
+    Off {
+        /// macOS, as root (`sudo`): remove the LaunchDaemon that runs the helper of the OS user NAME.
+        #[arg(long, value_name = "NAME")]
+        user: Option<String>,
+    },
     /// Run the helper in this process; its autostart entry starts it.
     #[command(hide = true)]
     Run {
