@@ -666,7 +666,8 @@ async fn down_warns_of_a_unit_with_restart_always_and_does_not_wait_for_the_rest
             job.probed.0.acquire().await.unwrap().forget();
             job.ended.store(true, Ordering::SeqCst);
         };
-        let (code, ()) = tokio::join!(
+        let run = async {
+            tokio::join!(
             async {
                 let services = reached_services(&layout, names.clone(), &roles).await;
                 let code = down_with(&layout, names.clone(), false, &roles, pending::<()>())
@@ -676,7 +677,11 @@ async fn down_warns_of_a_unit_with_restart_always_and_does_not_wait_for_the_rest
                     .await
             },
             ends
-        );
+            )
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .expect("down must not wait for the service that was started again");
         assert_eq!(code, 1);
         let said = roles.said_err().join("\n");
         assert!(said.contains("Restart=always"), "{said}");
