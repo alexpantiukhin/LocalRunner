@@ -217,9 +217,6 @@ pub struct Shape {
     pub zones: Option<BTreeSet<Zone>>,
     /// `--timeout`, `--mem` and `--cpu`.
     pub run: lr_hub::RunResources,
-    /// Whether the arguments are not asked for: a required one without a value does not stop the
-    /// check, and the commands that need it are left out.
-    pub any_args: bool,
     /// The argument names the whole file declares, when every profile of it is checked: such an
     /// argument goes only to the profiles that declare it.
     pub declared: BTreeSet<String>,
@@ -300,24 +297,6 @@ fn awaiting_broker(broker: &str) -> Step {
     slow::step(awaiting_text(broker))
 }
 
-/// The requirements of `profile` when its arguments are not given; `refused` when they are not
-/// what stops an order of it.
-fn without_args(
-    profile: &Profile,
-    refused: NotDerived,
-) -> Result<lr_core::Requirements, NotDerived> {
-    let Ok(mut needs) = lr_hub::profile_needs(profile) else {
-        return Err(refused);
-    };
-    if !needs.left_to_run.is_empty() {
-        return Err(NotDerived::LeftToRun(needs.left_to_run));
-    }
-    match needs.platforms.len() {
-        1 => Ok(needs.platforms.remove(0)),
-        _ => Err(refused),
-    }
-}
-
 /// Asks every broker the hub knows which of its runners suit an order of each of `profiles`,
 /// with the requirements derived as `submit` derives them with the options of `shape`. A profile
 /// that leaves `--timeout`, `--mem` or `--cpu` to the run and does not get them from `shape` is
@@ -348,17 +327,13 @@ pub async fn hub_fits_awaiting(
             continue;
         }
         let args = args_of(p, profiles, &shape.declared, &shape.args);
-        let derived = lr_hub::order_needs(
+        let derived = lr_hub::checked_needs(
             p.clone(),
             shape.platform.as_deref(),
             shape.zones.as_ref(),
             &args,
             shape.run,
-        )
-        .or_else(|e| match shape.any_args {
-            true => without_args(p, e),
-            false => Err(e),
-        });
+        );
         let mut found = ProfileFits {
             profile: p.name.clone(),
             error: None,
@@ -922,7 +897,6 @@ pub async fn run(layout: &Layout, action: ProfileAction) -> Result<i32, String> 
         } => {
             let hub = HubValues { project, repo_only };
             let shape = Shape {
-                any_args: false,
                 declared: BTreeSet::new(),
                 platform,
                 args,
