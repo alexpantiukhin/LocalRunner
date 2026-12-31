@@ -1377,7 +1377,7 @@ fn judge(
             Account::Name(user) => facts
                 .owners_copy(dir, path)
                 .map(|found| (path.to_path_buf(), user.clone(), found)),
-            Account::Uid(_) => None,
+            Account::Uid(_) | Account::Unknown => None,
         },
         _ => None,
     };
@@ -1478,7 +1478,7 @@ fn hook_findings(
                 "the job hooks differ from what this version writes, so they keep the behavior of an earlier one;".to_string(),
             ),
             HookState::OtherBinary(exe) => {
-                let goal = match other.is_some_and(|o| o.copy.is_some() || matches!(o.account, Account::Uid(_))) {
+                let goal = match other.is_some_and(|o| o.copy.is_some() || matches!(o.account, Account::Uid(_) | Account::Unknown)) {
                     true => "",
                     false => " to make them call this one",
                 };
