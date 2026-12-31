@@ -1,5 +1,5 @@
 use crate::admission::LoadResource;
-use crate::matching::Mismatch;
+use crate::matching::{Mismatch, MismatchReason};
 use crate::model::{JobId, Timestamp};
 use crate::requirements::Requirements;
 use serde::{Deserialize, Serialize};
@@ -312,7 +312,13 @@ impl fmt::Display for Reject {
                 if runners.is_empty() {
                     return write!(f, "no registered runners");
                 }
-                let parts: Vec<String> = runners.iter().map(|(n, m)| format!("{n}: {m}")).collect();
+                let unmanaged = |m: &Mismatch| m.reasons.contains(&MismatchReason::SlotsOnly);
+                let only_unmanaged = runners.iter().all(|(_, m)| unmanaged(m));
+                let parts: Vec<String> = runners
+                    .iter()
+                    .filter(|(_, m)| only_unmanaged || !unmanaged(m))
+                    .map(|(n, m)| format!("{n}: {m}"))
+                    .collect();
                 f.write_str(&parts.join(" | "))
             }
             Self::NoRunnerOnMachine => {

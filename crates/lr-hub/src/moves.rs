@@ -1,5 +1,6 @@
 use crate::decide::unless_stopped;
 use crate::engine::{Due, Engine, Event, MAX_ASKED_BACK, MOVE_CHECK_S, MOVE_PAUSE_S};
+use crate::not_moved::{self, Why};
 use crate::select::MoveLook;
 use crate::track::Stage;
 use crate::turns::Turn;
@@ -99,18 +100,17 @@ impl Engine {
         let gen = track.gen;
         let excluded = track.excluded.clone();
         let choice = self.choice(job.clone(), None, spec, &excluded);
-        let refused: Vec<String> = excluded
+        let refused: Vec<Why> = excluded
             .keys()
             .filter(|b| **b != from)
-            .map(|b| format!("{b}: refused the order before"))
+            .map(|b| Why::said(b, "refused the order before"))
             .collect();
         let tx = self.tx.clone();
         let stopped = self.asks_now(&job);
         tokio::spawn(async move {
             let found = match unless_stopped(stopped, choice.move_target(&from)).await {
                 Some(MoveLook::Stays(why)) if !refused.is_empty() => {
-                    let lines: Vec<String> = why.into_iter().chain(refused).collect();
-                    MoveLook::Stays(Some(lines.join("; ")))
+                    MoveLook::Stays(not_moved::join(why.into_iter().chain(refused).collect()))
                 }
                 Some(found) => found,
                 None => MoveLook::Unknown,
@@ -191,7 +191,7 @@ impl Engine {
             );
             self.s
                 .ledger()
-                .not_moved(job, Some((from.to_string(), why)));
+                .not_moved(job, Some((from.to_string(), Why::whole(why))));
         }
         self.s.diag(
             Level::Info,

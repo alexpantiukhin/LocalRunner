@@ -1,4 +1,5 @@
 use crate::limits::RECENT_MAX;
+use crate::not_moved::Why;
 use lr_core::JobId;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -34,7 +35,7 @@ pub(crate) struct Ledger {
     claims: BTreeMap<JobId, Claim>,
     placements: BTreeMap<JobId, (String, Placement)>,
     placed: VecDeque<JobId>,
-    not_moved: BTreeMap<JobId, (String, String)>,
+    not_moved: BTreeMap<JobId, (String, Why)>,
 }
 
 impl Ledger {
@@ -95,16 +96,16 @@ impl Ledger {
     }
 
     /// Records why the broker that holds the order keeps it, or that nothing is known.
-    pub(crate) fn not_moved(&mut self, job: &JobId, why: Option<(String, String)>) {
+    pub(crate) fn not_moved(&mut self, job: &JobId, why: Option<(String, Why)>) {
         match why {
             Some(why) => self.not_moved.insert(job.clone(), why),
             None => self.not_moved.remove(job),
         };
     }
 
-    pub(crate) fn why_not_moved(&self, job: &JobId, broker: &str) -> Option<&str> {
+    pub(crate) fn why_not_moved(&self, job: &JobId, broker: &str) -> Option<&Why> {
         let (held, why) = self.not_moved.get(job)?;
-        (held == broker).then_some(why.as_str())
+        (held == broker).then_some(why)
     }
 
     pub(crate) fn forget(&mut self, job: &JobId) {
