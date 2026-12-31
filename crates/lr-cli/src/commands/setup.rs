@@ -4,9 +4,8 @@ use super::confirm::{confirm, Console, Strength};
 use super::service_cmd::{autostart_plan, entries, uninstall_service_plan};
 use super::upgrade_hooks::Registrations;
 use super::RoleArg;
-use crate::os_service::autostart::daemon_state_dir;
 use crate::actions_runner::helper_control::{
-    daemons_refusal, helper_daemons, remove_daemon, uninstall_daemons, HelperDaemons, HelperHost,
+    daemons_refusal, helper_daemons, remove_daemon, serves, uninstall_daemons, HelperDaemons, HelperHost,
     OsHelper,
 };
 use crate::init::{self, NodeRole};
@@ -374,9 +373,11 @@ pub async fn uninstall(
     dir: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<i32, String> {
+    let found = helper_daemons();
+    let by_daemon = serves(&found, &layout.root);
     let stop = async {
         let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
-        if stopped == Ok(0) {
+        if stopped == Ok(0) && !by_daemon {
             for line in OsHelper.turn_off(layout)? {
                 println!("{line}");
             }
@@ -395,7 +396,6 @@ pub async fn uninstall(
         dry_run,
     };
     let registrations = super::upgrade_hooks::registrations(layout, true).await;
-    let found = helper_daemons();
     let daemons = HelperDaemons {
         elevated: !found.is_empty() && crate::host::is_elevated(),
         found,
@@ -518,9 +518,9 @@ pub fn service_stays_hint() -> &'static str {
 /// plan is applied by `apply`; nothing is applied unless `stop` says every role stopped. The
 /// job hooks of `registrations` that call the binary are replaced with stubs before the plan is
 /// applied. An installed broker service goes only when `rights` say administrator, else it stays with
-/// [`service_stays_hint`] and exit code 1. A helper LaunchDaemon of `daemons` that serves this
-/// state directory or starts the binary is removed with root rights; without them nothing is
-/// removed.
+/// [`service_stays_hint`] and exit code 1. Every helper LaunchDaemon of `daemons` that serves
+/// this state directory or starts the binary is removed with root rights; without them nothing is
+/// removed. Nothing is removed either when a slot held for one of the hooks cannot be released.
 pub async fn uninstall_with(
     layout: &Layout,
     flags: UninstallFlags,
@@ -560,8 +560,16 @@ pub async fn uninstall_with(
     let mut code = 0;
     if !dry_run {
         for hook in &hooks {
-            if super::slot_cmd::release_held(layout, &hook.name).await {
-                println!("unmanaged runner {}: its held slot is released", hook.name);
+            match super::slot_cmd::release_held(layout, &hook.name).await {
+                Ok(true) => println!("unmanaged runner {}: its held slot is released", hook.name),
+                Ok(false) => {}
+                Err(why) => {
+                    eprintln!(
+                        "nothing was removed: the slot of unmanaged runner {} could not be released ({why}), and without its job hooks nothing would release it; start the broker with `localrunner up` and run `localrunner uninstall` again, or run it after the TTL of the slot has passed",
+                        hook.name
+                    );
+                    return Ok(1);
+                }
             }
         }
         let stopped = stop.await;
@@ -583,10 +591,6 @@ pub async fn uninstall_with(
         println!("deleting the state directory {}", t.display());
     }
     for daemon in &left {
-        let own = daemon_state_dir(&daemon.definition).as_deref() == Some(layout.root.as_path());
-        if own && !dry_run {
-            continue;
-        }
         match remove_daemon(layout, daemon, apply, dry_run) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(e) => {

@@ -266,6 +266,13 @@ pub fn helper_daemons() -> Vec<HelperDaemon> {
     Vec::new()
 }
 
+/// Whether one of the daemon helpers `found` serves the state directory `state_dir`.
+pub fn serves(found: &[HelperDaemon], state_dir: &Path) -> bool {
+    found
+        .iter()
+        .any(|d| daemon_state_dir(&d.definition).as_deref() == Some(state_dir))
+}
+
 fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
     helper_daemons()
         .into_iter()
@@ -317,8 +324,8 @@ pub fn daemons_refusal(left: &[HelperDaemon], exe: &Path) -> String {
     )
 }
 
-/// Removes the daemon helper `daemon` of another state directory than the one of `layout` through
-/// `system`; with `dry_run` only its actions go to `system`.
+/// Removes the daemon helper `daemon`, of the state directory of `layout` or of another one,
+/// through `system`; with `dry_run` only its actions go to `system`.
 pub fn remove_daemon(
     layout: &Layout,
     daemon: &HelperDaemon,
