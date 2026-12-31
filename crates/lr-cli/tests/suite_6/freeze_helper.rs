@@ -499,6 +499,50 @@ fn a_mac_user_without_a_gui_session_is_told_the_root_command_and_nothing_is_writ
     );
 }
 
+#[test]
+fn a_mac_user_without_a_gui_session_keeps_the_agent_that_is_there() {
+    let dir = TempDir::new("helper-no-gui-kept");
+    let files = HelperFiles::in_dir(dir.path());
+    let mut i = inputs(Os::MacOs, dir.path());
+    i.user = "ci".into();
+    let agent = autostart_on(&i)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents),
+            _ => None,
+        })
+        .unwrap();
+    let system = NoGui(Starts::new(&files, false));
+    let e = turn_on(
+        &files,
+        &i,
+        &system,
+        Some(&agent),
+        VERSION,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert!(e.contains("no GUI session"), "{e}");
+    let done = system.0.done.lock().unwrap();
+    assert!(
+        done.iter().all(|a| a.contains("print gui/1000")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn the_root_command_keeps_the_configuration_directory() {
+    let dir = TempDir::new("helper-daemon-config");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let mut i = mac_daemon(dir.path());
+    i.config_dir = Some(PathBuf::from("/etc/lr"));
+    let e =
+        turn_on_daemon(&files, &i, &system, None, VERSION, false, os_freeze(), HANG).unwrap_err();
+    assert!(e.contains("--config-dir /etc/lr"), "{e}");
+}
+
 fn mac_daemon(dir: &Path) -> AutostartInputs {
     let mut i = inputs(Os::MacOs, dir);
     i.user = "ci".into();
