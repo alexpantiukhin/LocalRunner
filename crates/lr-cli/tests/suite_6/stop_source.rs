@@ -177,11 +177,11 @@ async fn a_role_that_ends_without_being_asked_keeps_its_mark() {
     let layout = layout(&dir);
     let broker = start_broker(&layout, false).await.expect("broker starts");
     let hub = start_hub(&layout, false).await.expect("hub starts");
-    hub.close_listeners();
+    hub.end_unasked();
     tokio::time::timeout(HANG, hub.wait())
         .await
         .expect("hub ends");
-    broker.close_listeners();
+    broker.end_unasked();
     tokio::time::timeout(HANG, broker.wait())
         .await
         .expect("broker ends");

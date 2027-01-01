@@ -181,14 +181,14 @@ impl Running {
         out
     }
 
-    /// Closes the listeners of the role while it runs, as when the system takes them away: a
-    /// test seam for a role that ends without being asked to.
-    pub fn close_listeners(&self) {
+    /// Ends the tasks of a hub or broker without a panic and without a request to stop: a test
+    /// seam for a role that ends by itself.
+    pub fn end_unasked(&self) {
+        for t in &self.tasks {
+            t.abort();
+        }
         for l in &self.listeners {
             l.close();
-        }
-        if let Some(tls) = &self.tls {
-            tls.close();
         }
     }
 
