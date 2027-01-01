@@ -164,6 +164,8 @@ pub struct FakeRoles {
     pub session: Option<Session>,
     /// The binaries that do not exist.
     pub missing: Vec<PathBuf>,
+    /// The programs the runner services start; a runner without one cannot be read.
+    pub service_programs: BTreeMap<String, PathBuf>,
     pub service_old: bool,
     pub service_needs_repair: bool,
     pub runner_needs_limit: bool,
@@ -247,6 +249,7 @@ impl FakeRoles {
             agrees: true,
             session: None,
             missing: Vec::new(),
+            service_programs: BTreeMap::new(),
             service_old: true,
             service_needs_repair: false,
             runner_needs_limit: false,
@@ -334,6 +337,10 @@ impl Roles for FakeRoles {
 
     fn machine_broker_service(&self) -> Option<Option<String>> {
         self.machine_broker.clone()
+    }
+
+    async fn runner_service_program(&self, name: &str) -> Option<PathBuf> {
+        self.service_programs.get(name).cloned()
     }
 
     async fn runner_service_doubt(&self, name: &str) -> Option<String> {

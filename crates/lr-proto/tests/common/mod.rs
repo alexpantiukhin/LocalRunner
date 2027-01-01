@@ -225,6 +225,7 @@ pub fn runner_info() -> RunnerInfo {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     }
 }
 

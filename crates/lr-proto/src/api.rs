@@ -1022,6 +1022,10 @@ pub struct RunnerInfo {
     /// Details of an unmanaged runner; absent for the other kinds and from an older broker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmanaged: Option<UnmanagedInfo>,
+    /// The broker restarted a moment ago and this runner, which has a job, has not connected to
+    /// it yet; absent from an older broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconnecting: bool,
 }
 
 /// A pool: the budget its runners share.

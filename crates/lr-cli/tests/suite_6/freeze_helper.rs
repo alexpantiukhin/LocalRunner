@@ -5,7 +5,7 @@ use clap::Parser;
 use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
 use lr_cli::actions_runner::helper_control::{
-    after_upgrade, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon, HelperHost,
+    after_upgrade, helper_binary, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon, HelperDaemon, HelperHost,
 };
 use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
@@ -337,6 +337,7 @@ fn removing_the_helper_also_ends_one_that_systemd_started_again_meanwhile() {
 struct Starts {
     files: HelperFiles,
     done: Mutex<Vec<String>>,
+    actions: Mutex<Vec<Action>>,
     lock: Mutex<Option<helper::Hold>>,
     starts: bool,
 }
@@ -346,6 +347,7 @@ impl Starts {
         Starts {
             files: files.clone(),
             done: Mutex::default(),
+            actions: Mutex::default(),
             lock: Mutex::default(),
             starts,
         }
@@ -359,6 +361,7 @@ impl System for Starts {
             *self.lock.lock().unwrap() = self.files.hold(VERSION).unwrap();
         }
         self.done.lock().unwrap().push(text);
+        self.actions.lock().unwrap().push(action.clone());
         Ok(())
     }
 }
@@ -562,6 +565,7 @@ fn the_root_command_keeps_the_configuration_directory() {
         &files,
         &i,
         &system,
+        &|_| true,
         None,
         None,
         VERSION,
@@ -593,6 +597,7 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
         &files,
         &i,
         &system,
+        &|_| true,
         None,
         None,
         VERSION,
@@ -634,6 +639,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
         &files,
         &i,
         &system,
+        &|_| true,
         None,
         None,
         VERSION,
@@ -660,6 +666,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
         &files,
         &i,
         &again,
+        &|_| true,
         Some(&plist),
         None,
         VERSION,
@@ -667,11 +674,11 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
         os_freeze(),
         HANG,
     );
-    assert_eq!(runs, Ok(false), "it runs already");
+    assert_eq!(runs, Ok(true), "a repeated run takes the new copy");
     assert_eq!(refresh_daemon(&files, &i, &plist, VERSION, HANG), Ok(false));
     drop(system);
     let off = Starts::new(&files, false);
-    let lines = turn_off_daemon(&files, &i, &off, &plist, true, os_freeze()).unwrap();
+    let lines = turn_off_daemon(&files, &i, &off, &plist, &[], true, os_freeze()).unwrap();
     assert!(lines.last().unwrap().contains("removed"), "{lines:?}");
     let done = off.done.lock().unwrap();
     assert!(
@@ -691,6 +698,7 @@ fn a_daemon_helper_that_does_not_start_is_removed_again() {
         &files,
         &mac_daemon(dir.path()),
         &system,
+        &|_| true,
         None,
         None,
         VERSION,
@@ -1212,6 +1220,7 @@ fn a_daemon_that_does_not_start_leaves_the_agent_loaded() {
         &files,
         &i,
         &system,
+        &|_| true,
         None,
         Some(&mac_daemon(dir.path())),
         VERSION,
@@ -1242,6 +1251,7 @@ fn a_running_daemon_replaces_the_agent() {
         &files,
         &i,
         &system,
+        &|_| true,
         None,
         Some(&mac_daemon(dir.path())),
         VERSION,
@@ -1256,4 +1266,198 @@ fn a_running_daemon_replaces_the_agent() {
         .unwrap()
         .to_string();
     assert_eq!(done.last(), Some(&removed), "{done:?}");
+}
+
+fn plist_of(system: &Starts) -> String {
+    system
+        .actions
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|a| match a {
+            Action::WriteFile { contents, .. } => Some(contents.clone()),
+            _ => None,
+        })
+        .expect("a plist")
+}
+
+fn copy_plist(i: &AutostartInputs) -> String {
+    let mut copy = i.clone();
+    copy.exe = helper_binary(Os::MacOs);
+    daemon_text(&copy)
+}
+
+fn turn_on_as_root(
+    files: &HelperFiles,
+    system: &Starts,
+    runs: &dyn Fn(&Path) -> bool,
+    definition: Option<&str>,
+    within: Duration,
+) -> Result<bool, String> {
+    turn_on_daemon(
+        files,
+        &mac_daemon(&files_dir(files)),
+        system,
+        runs,
+        definition,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        within,
+    )
+}
+
+fn files_dir(files: &HelperFiles) -> PathBuf {
+    files.log().parent().unwrap().to_path_buf()
+}
+
+#[test]
+fn the_daemon_runs_a_root_copy() {
+    let dir = TempDir::new("helper-copy");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let check = |copy: &Path| {
+        let line = format!("check {}", copy.display());
+        system.done.lock().unwrap().push(line);
+        true
+    };
+    assert_eq!(
+        turn_on_as_root(&files, &system, &check, None, HANG),
+        Ok(true)
+    );
+    let copy = helper_binary(Os::MacOs);
+    let done = system.done.lock().unwrap();
+    let at = |needle: &str| {
+        done.iter()
+            .position(|a| a.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}: {done:?}"))
+    };
+    let replaced = at(&format!("replace {} with", copy.display()));
+    let checked = at("check ");
+    let stopped = at("bootout system/");
+    let written = at("LaunchDaemons");
+    assert!(
+        replaced < checked && checked < stopped && checked < written,
+        "{done:?}"
+    );
+    assert!(written < at("bootstrap system"), "{done:?}");
+    assert!(
+        plist_of(&system).contains(&format!("<string>{}</string>", copy.display())),
+        "{}",
+        plist_of(&system)
+    );
+}
+
+#[test]
+fn a_second_helper_on_updates_the_copy_and_restarts() {
+    let dir = TempDir::new("helper-copy-again");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let definition = copy_plist(&mac_daemon(dir.path()));
+    assert_eq!(
+        turn_on_as_root(&files, &system, &|_| true, Some(&definition), HANG),
+        Ok(true)
+    );
+    let done = system.done.lock().unwrap();
+    assert!(done.iter().any(|a| a.starts_with("replace ")), "{done:?}");
+    assert!(
+        done.iter().any(|a| a.contains("bootstrap system")),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_user_who_cannot_run_the_copy_gets_no_daemon() {
+    let dir = TempDir::new("helper-copy-closed");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, true);
+    let e = turn_on_as_root(&files, &system, &|_| false, None, HANG).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "the OS user ci cannot run {}; no helper was started",
+            helper_binary(Os::MacOs).display()
+        )
+    );
+    let done = system.done.lock().unwrap();
+    assert!(!done.iter().any(|a| a.contains("launchctl")), "{done:?}");
+}
+
+#[test]
+fn the_start_error_names_no_missing_log() {
+    let dir = TempDir::new("helper-copy-no-log");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let e = turn_on_as_root(&files, &system, &|_| true, None, Duration::ZERO).unwrap_err();
+    assert_eq!(e, "the helper did not start");
+    std::fs::write(files.log(), "boom").unwrap();
+    let e = turn_on_as_root(&files, &system, &|_| true, None, Duration::ZERO).unwrap_err();
+    assert_eq!(
+        e,
+        format!("the helper did not start; its log: {}", files.log().display())
+    );
+}
+
+#[test]
+fn the_user_of_a_daemon_with_an_older_copy_is_told_the_root_command() {
+    let dir = TempDir::new("helper-copy-old");
+    let files = HelperFiles::in_dir(dir.path());
+    let i = mac_daemon(dir.path());
+    let _old = files.hold("0.0.1").unwrap().unwrap();
+    let e = refresh_daemon(&files, &i, &copy_plist(&i), VERSION, Duration::ZERO).unwrap_err();
+    assert_eq!(
+        e,
+        "the helper runs an older copy; run: sudo /opt/bin/localrunner unmanaged helper on --user ci"
+    );
+}
+
+fn other_daemon(user: &str, dir: &Path) -> HelperDaemon {
+    let mut i = mac_daemon(dir);
+    i.user = user.into();
+    HelperDaemon {
+        user: user.into(),
+        definition: copy_plist(&i),
+    }
+}
+
+fn turned_off(others: &[HelperDaemon], dir: &Path) -> Vec<String> {
+    let files = HelperFiles::in_dir(dir);
+    let system = Starts::new(&files, false);
+    let i = mac_daemon(dir);
+    turn_off_daemon(
+        &files,
+        &i,
+        &system,
+        &copy_plist(&i),
+        others,
+        true,
+        os_freeze(),
+    )
+    .unwrap();
+    let done = system.done.lock().unwrap();
+    done.clone()
+}
+
+fn removes_the_copy(done: &[String]) -> bool {
+    let dir = helper_binary(Os::MacOs);
+    let line = format!("remove directory {}", dir.parent().unwrap().display());
+    done.contains(&line)
+}
+
+#[test]
+fn the_last_helper_off_removes_the_copy() {
+    let dir = TempDir::new("helper-copy-last");
+    let own = other_daemon("ci", dir.path());
+    let done = turned_off(&[own], dir.path());
+    assert!(removes_the_copy(&done), "{done:?}");
+}
+
+#[test]
+fn a_helper_off_while_another_user_has_one_keeps_the_copy() {
+    let dir = TempDir::new("helper-copy-shared");
+    let other = other_daemon("build", dir.path());
+    let done = turned_off(&[other], dir.path());
+    assert!(!removes_the_copy(&done), "{done:?}");
 }

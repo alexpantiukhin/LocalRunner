@@ -189,6 +189,7 @@ impl Engine {
                         name,
                     )),
                     unmanaged: None,
+                    reconnecting: false,
                 }
             })
             .chain(self.unmanaged_infos(client))

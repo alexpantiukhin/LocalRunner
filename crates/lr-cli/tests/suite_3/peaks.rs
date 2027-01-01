@@ -235,6 +235,7 @@ fn runners_list_shows_enforcement() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let mut current = runner("r3", Some("os"));
     current.caps.enforce_limit = true;

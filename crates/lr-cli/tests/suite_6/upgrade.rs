@@ -161,6 +161,7 @@ struct Case {
     after_restart: Vec<PoolRunner>,
     service_runners: BTreeMap<String, Option<bool>>,
     service_doubts: BTreeMap<String, String>,
+    service_programs: BTreeMap<String, PathBuf>,
     closed_channels: BTreeMap<String, String>,
     held_job: Option<Arc<HeldJob>>,
     late_job: Option<Arc<HeldJob>>,
@@ -351,6 +352,7 @@ async fn run(case: Case) -> Outcome {
     roles.update_fails = case.update_fails;
     roles.service_runners = case.service_runners.clone();
     roles.service_doubts = case.service_doubts.clone();
+    roles.service_programs = case.service_programs.clone();
     roles.closed_channels = case.closed_channels.clone();
     roles.held_job = case.held_job.clone();
     roles.late_job = case.late_job.clone();
@@ -535,6 +537,7 @@ fn case(old: &'static str, new: &'static str) -> Case {
         after_restart: Vec::new(),
         service_runners: BTreeMap::new(),
         service_doubts: BTreeMap::new(),
+        service_programs: BTreeMap::new(),
         closed_channels: BTreeMap::new(),
         held_job: None,
         late_job: None,
@@ -2436,6 +2439,7 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     }
 }
 
@@ -4803,4 +4807,94 @@ async fn a_missing_source_stops_no_role() {
         assert_eq!((o.hub_stops, o.broker_stops), (0, 0));
         assert!(o.copies.is_empty(), "{:?}", o.copies);
     }
+}
+
+fn service_running(program: PathBuf) -> Case {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.service_runners = service("r1", true);
+    c.service_programs = [("r1".to_string(), program)].into();
+    c
+}
+
+fn nothing_of_the_service_was_touched(o: &Outcome) {
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    assert!(!o.copies.is_empty(), "the node itself is upgraded");
+    let said = o.said.join("\n");
+    for absent in [
+        "restart it as administrator",
+        "starts it again",
+        "start it as administrator",
+    ] {
+        assert!(!said.contains(absent), "{absent}: {said}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_with_another_binary_is_left_running_with_its_path() {
+    let program = PathBuf::from("/opt/other/localrunner");
+    let o = run(service_running(program.clone())).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    nothing_of_the_service_was_touched(&o);
+    let line = format!(
+        "runner r1: OS service {} runs {path}, which this upgrade does not replace: it keeps the old version until {path} is updated by whatever installed the service",
+        lr_cli::os_service::runner_service::service_name(Os::current(), "r1"),
+        path = program.display()
+    );
+    let plan = &o.said[..o.said.len() - o.report.len()];
+    assert!(plan.contains(&line), "{:?}", o.said);
+    assert!(report_of(&o).contains(&line), "{}", report_of(&o));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_copy_points_to_update_service() {
+    let program = lr_cli::os_service::service_binary(Os::current());
+    let o = run(service_running(program)).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    nothing_of_the_service_was_touched(&o);
+    let report = report_of(&o);
+    assert!(
+        report.contains("is updated by `localrunner broker update-service`"),
+        "{report}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_service_with_another_binary_gets_no_start_command() {
+    let mut c = service_running(PathBuf::from("/opt/other/localrunner"));
+    c.service_runners = service("r1", false);
+    c.running = running(false, false, &[]);
+    let o = run(c).await;
+    nothing_of_the_service_was_touched(&o);
+    assert!(
+        report_of(&o).contains("which this upgrade does not replace"),
+        "{}",
+        report_of(&o)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_with_the_replaced_binary_is_restarted() {
+    let name = if cfg!(windows) {
+        "localrunner.exe"
+    } else {
+        "localrunner"
+    };
+    let o = run(service_running(PathBuf::from("bin").join(name))).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_service_program_keeps_the_old_advice() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.service_runners = service("r1", true);
+    c.no_elevate = true;
+    c.agrees = false;
+    let o = run(c).await;
+    let report = report_of(&o);
+    assert!(
+        report.contains("restart it as administrator") && !report.contains("does not replace"),
+        "{report}"
+    );
 }

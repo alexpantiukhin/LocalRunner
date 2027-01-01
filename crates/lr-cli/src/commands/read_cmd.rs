@@ -1033,6 +1033,9 @@ pub fn starting_runners(
         .collect()
 }
 
+/// Rewrites the runners of one broker for the text views.
+pub fn settle_runners(_lists: Vec<&mut Vec<RunnerInfo>>, _alive: &std::collections::BTreeSet<String>) {}
+
 /// The line about a runner that is `starting`.
 pub fn starting_text(name: &str) -> String {
     format!(

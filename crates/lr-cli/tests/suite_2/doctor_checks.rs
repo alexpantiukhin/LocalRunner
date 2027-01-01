@@ -493,6 +493,7 @@ fn runners_on_another_version_are_named_per_broker() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let per = vec![
         ("a".to_string(), vec![runner("r1", Some("1.2.0"))]),
@@ -561,6 +562,7 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let per = vec![(
         "office".to_string(),
@@ -806,6 +808,7 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let checks = runner_disk_checks(&[("b".to_string(), vec![runner(true, None)])], &[]);
     let found = find(&checks, "broker b runner r cache");
@@ -1024,6 +1027,7 @@ mod unmanaged_doctor {
                 label: None,
                 freeze: None,
             }),
+            reconnecting: false,
         }
     }
 

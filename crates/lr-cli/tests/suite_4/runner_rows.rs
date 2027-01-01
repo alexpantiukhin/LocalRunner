@@ -77,6 +77,7 @@ fn runner() -> RunnerInfo {
         can_start_now: Some(true),
         busy: Some(false),
         unmanaged: None,
+        reconnecting: false,
         zone: Some(Zone::Local),
     }
 }

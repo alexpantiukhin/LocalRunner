@@ -94,6 +94,11 @@ fn is_current(files: &HelperFiles, version: &str) -> bool {
     files.runs() && files.info().is_some_and(|info| info.version == version)
 }
 
+/// The root-owned copy of the binary that a helper LaunchDaemon runs.
+pub fn helper_binary(_os: Os) -> PathBuf {
+    PathBuf::from("/usr/local/libexec/al-localrunner/helper/localrunner")
+}
+
 /// Installs the helper of `inputs` as a LaunchDaemon of `inputs.user` and waits for it `within`;
 /// `false` when that daemon runs already with this binary and `version`. Without `elevated` rights
 /// nothing is touched. A daemon that does not start is removed again.
@@ -102,6 +107,7 @@ pub fn turn_on_daemon(
     files: &HelperFiles,
     inputs: &AutostartInputs,
     system: &dyn System,
+    _runs: &dyn Fn(&Path) -> bool,
     definition: Option<&str>,
     agent: Option<&AutostartInputs>,
     version: &str,
@@ -200,6 +206,7 @@ pub fn turn_off_daemon(
     inputs: &AutostartInputs,
     system: &dyn System,
     definition: &str,
+    _others: &[HelperDaemon],
     elevated: bool,
     (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
 ) -> Result<Vec<String>, String> {
@@ -330,6 +337,7 @@ pub fn daemons_refusal(left: &[HelperDaemon], exe: &Path) -> String {
 pub fn remove_daemon(
     layout: &Layout,
     daemon: &HelperDaemon,
+    others: &[HelperDaemon],
     system: &dyn System,
     dry_run: bool,
 ) -> Result<Vec<String>, String> {
@@ -349,6 +357,7 @@ pub fn remove_daemon(
         &inputs,
         system,
         &daemon.definition,
+        others,
         true,
         (Arc::new(OsProcessTable), Arc::new(SystemClock)),
     )
@@ -476,6 +485,7 @@ impl HelperHost for OsHelper {
                 &serving_inputs(layout, &user)?,
                 &OsSystem,
                 &daemon,
+                &helper_daemons(),
                 crate::host::is_elevated(),
                 (Arc::new(OsProcessTable), Arc::new(SystemClock)),
             );
@@ -526,6 +536,7 @@ impl HelperHost for OsHelper {
             &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
             &inputs,
             &OsSystem,
+            &|_| true,
             definition.as_deref(),
             agent,
             env!("CARGO_PKG_VERSION"),
@@ -555,6 +566,7 @@ impl HelperHost for OsHelper {
             &inputs,
             &OsSystem,
             &definition,
+            &helper_daemons(),
             crate::host::is_elevated(),
             (Arc::new(OsProcessTable), Arc::new(SystemClock)),
         )

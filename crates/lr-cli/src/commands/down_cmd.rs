@@ -740,6 +740,10 @@ pub trait Roles: Send + Sync {
             tokio::time::sleep(POLL).await;
         }
     }
+    /// The program the OS service of runner `name` starts; `None` when it cannot be read.
+    async fn runner_service_program(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
     /// Whether `path`, a binary `upgrade` would copy, is there.
     fn binary_source_exists(&self, path: &Path) -> bool {
         path.is_file()

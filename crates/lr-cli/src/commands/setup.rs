@@ -616,7 +616,7 @@ pub async fn uninstall_with(
         println!("deleting the state directory {}", t.display());
     }
     for daemon in &left {
-        match remove_daemon(layout, daemon, apply, dry_run) {
+        match remove_daemon(layout, daemon, &[], apply, dry_run) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(e) => {
                 eprintln!("the helper daemon of the OS user {}: {e}", daemon.user);

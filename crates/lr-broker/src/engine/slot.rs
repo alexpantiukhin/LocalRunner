@@ -1248,6 +1248,7 @@ impl Engine {
                         label: row.label.clone(),
                         freeze: Some(self.freeze_state(row)),
                     }),
+                    reconnecting: false,
                 }
             })
             .collect()

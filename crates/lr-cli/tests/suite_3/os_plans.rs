@@ -3062,3 +3062,22 @@ fn root_runs_the_service_binary_only_as_the_service_account() {
     assert!(ask(false, Some((250, 251))).is_some());
     assert_eq!(*ran.borrow(), [Some((250, 251)), None]);
 }
+
+#[test]
+fn an_unquoted_exec_start_is_read() {
+    let state = Path::new("/var/lib/lr");
+    for line in [
+        "ExecStart=/opt/x/localrunner runner run --name box --service --state-dir /var/lib/lr",
+        "ExecStart=-/opt/x/localrunner  runner run --state-dir '/var/lib/lr'",
+    ] {
+        assert_eq!(
+            lr_cli::os_service::runner_service::service_program(
+                Os::Linux,
+                &format!("[Service]\n{line}\n"),
+                state
+            ),
+            Some(Path::new("/opt/x/localrunner").to_path_buf()),
+            "{line}"
+        );
+    }
+}

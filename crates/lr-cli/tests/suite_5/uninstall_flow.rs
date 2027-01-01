@@ -2,7 +2,7 @@ use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
 use lr_abstractions::{BrokerStore, Frame, Listener, ReserveRow, Transport};
 use lr_cli::actions_runner::helper_control::{
-    daemons_refusal, uninstall_daemons, HelperDaemon, HelperDaemons,
+    daemons_refusal, helper_binary, uninstall_daemons, HelperDaemon, HelperDaemons,
 };
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
@@ -727,4 +727,35 @@ async fn uninstall_as_root_removes_every_daemon_of_its_state_directory() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn uninstall_removes_the_daemon_that_runs_the_copy() {
+    let dir = TempDir::new("uninstall-daemon-copy");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let copy = helper_binary(Os::MacOs);
+    let found = vec![daemon("ci", &copy, &dir.path().join("ci-state"))];
+    assert_eq!(uninstall_daemons(&found, &layout.root, &exe).len(), 1);
+    let system = Recorder::default();
+    let daemons = HelperDaemons {
+        found,
+        elevated: true,
+    };
+    let stop = async { Ok(0) };
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        none(),
+        daemons,
+        stop,
+        &system,
+    )
+    .await;
+    assert_eq!(code, Ok(0));
+    let applied = system.0.lock().unwrap().clone();
+    let removed = Action::RemoveDirAll(copy.parent().unwrap().to_path_buf());
+    assert!(applied.contains(&removed), "{applied:?}");
 }
