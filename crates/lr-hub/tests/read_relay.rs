@@ -389,6 +389,7 @@ fn listed(name: &str) -> RunnerInfo {
         reconnecting: false,
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
     }
 }
 
@@ -435,6 +436,25 @@ async fn the_runners_of_this_machine_are_always_of_speed_one() {
     assert_eq!(speeds, [(Some(1000), false), (Some(1000), false)]);
 }
 
+#[tokio::test]
+async fn a_runner_of_another_machine_on_the_local_broker_has_its_speed() {
+    let mut rig = Rig::new();
+    let text = "[own]\n\"local:vm\" = 0.25\n";
+    rig.files
+        .write(&speeds_file(), text.as_bytes())
+        .await
+        .unwrap();
+    let away = |name: &str| RunnerInfo {
+        other_machine: true,
+        ..listed(name)
+    };
+    let speeds = relayed_speeds(&mut rig, vec![away("vm"), away("vm2"), listed("r2")]).await;
+    assert_eq!(
+        speeds,
+        [(Some(250), true), (None, false), (Some(1000), false)]
+    );
+}
+
 #[test]
 fn an_own_value_replaces_the_measured_one_and_an_old_test_is_not_applied() {
     let text = format!(
@@ -446,6 +466,6 @@ fn an_own_value_replaces_the_measured_one_and_an_old_test_is_not_applied() {
     assert_eq!(speeds.applied("far", "local:r2"), Some(800));
     assert_eq!(speeds.applied("far", "r3"), None);
     assert_eq!(speeds.applied("far", "r4"), None);
-    assert_eq!(speeds.applied("local", "r1"), Some(1000));
+    assert_eq!(speeds.applied("local", "r1"), None);
     assert_eq!(lr_hub::parse_speeds(&speeds.render()).unwrap(), speeds);
 }

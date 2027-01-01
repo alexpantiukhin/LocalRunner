@@ -147,6 +147,21 @@ fn idle() -> ReadReply {
     ))
 }
 
+fn scored(name: &str, score: Option<u64>) -> MeasuredRunner {
+    MeasuredRunner {
+        name: name.into(),
+        score,
+        bench: score.map(|_| BENCH_VERSION),
+    }
+}
+
+fn away(name: &str) -> RunnerInfo {
+    RunnerInfo {
+        other_machine: true,
+        ..runner(name)
+    }
+}
+
 fn runner(name: &str) -> RunnerInfo {
     serde_json::from_value(serde_json::json!({
         "name": name, "online": true, "last_seen": null,
@@ -198,23 +213,22 @@ async fn fleet() -> IpcClient {
                         pools: Vec::new(),
                     };
                     let reply = match (b.as_str(), request) {
-                        ("local", ReadRequest::Runners) => listed(&["local:pc"]),
+                        ("local", ReadRequest::Runners) => ReadReply::Runners {
+                            runners: vec![runner("local:pc"), away("vm")],
+                            pools: Vec::new(),
+                        },
+                        ("local", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
+                            runners: vec![
+                                scored("local:pc", Some(3000)),
+                                scored("vm", Some(4000)),
+                            ],
+                            busy: false,
+                        },
                         ("local", ReadRequest::Status(_)) => idle(),
                         ("old", ReadRequest::Runners) => listed(&["r9"]),
                         ("old", ReadRequest::MeasureSpeeds) => ReadReply::Unknown,
                         ("far", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
-                            runners: vec![
-                                MeasuredRunner {
-                                    name: "r1".into(),
-                                    score: Some(1000),
-                                    bench: Some(BENCH_VERSION),
-                                },
-                                MeasuredRunner {
-                                    name: "r2".into(),
-                                    score: None,
-                                    bench: None,
-                                },
-                            ],
+                            runners: vec![scored("r1", Some(1000)), scored("r2", None)],
                             busy: false,
                         },
                         other => panic!("measure asked {other:?}"),
@@ -235,7 +249,7 @@ async fn fleet() -> IpcClient {
 async fn a_measurement_stores_the_speeds_and_prints_the_table() {
     let dir = TempDir::new("runner-speed-measure");
     let text = format!(
-        "[own]\n\"far:r2\" = 1.1\n[measured]\n\"gone:g1\" = {{ speed = 0.8, bench = {BENCH_VERSION} }}\n"
+        "[own]\n\"far:r2\" = 1.1\n\"gone:g2\" = 2.0\n\"local:pc\" = 0.5\n[measured]\n\"far:r2\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"old:r9\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"gone:g1\" = {{ speed = 0.8, bench = {BENCH_VERSION} }}\n"
     );
     std::fs::write(dir.path().join("runner-speeds.toml"), text).unwrap();
     let client = fleet().await;
@@ -247,8 +261,10 @@ async fn a_measurement_stores_the_speeds_and_prints_the_table() {
             "RUNNER    MEASURED      OWN   SPEED",
             "far:r1    0.50          -     0.50",
             "far:r2    -             1.10  1.10",
-            "gone:g1   0.80          -     0.80",
+            "gone:g1   -             -     1.00",
+            "gone:g2   -             2.00  2.00",
             "local:pc  this machine  -     1.00",
+            "local:vm  2.00          -     2.00",
             "old:r9    -             -     1.00",
         ]
     );
@@ -256,9 +272,27 @@ async fn a_measurement_stores_the_speeds_and_prints_the_table() {
         table.warnings,
         [
             "warning: broker old is older than speed measurement: its runners count as 1.00; upgrade localrunner on its machine",
-            "warning: broker gone does not answer: its runners keep their earlier values",
+            "warning: broker gone does not answer: its runners count as 1.00 unless they have a value of their own",
         ]
     );
     assert_eq!(bench.calls(), 1);
-    assert!(stored(&dir).contains("\"far:r1\""), "{}", stored(&dir));
+    let kept = stored(&dir);
+    for gone in ["local:pc", "gone:g1", "old:r9"] {
+        assert!(!kept.contains(gone), "{gone}: {kept}");
+    }
+    assert!(!kept.contains("speed = 0.7"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
+    let dir = TempDir::new("runner-speed-away");
+    let client = fleet().await;
+    let set = speed_on(dir.path(), &client, "local:vm", Some(0.5))
+        .await
+        .unwrap();
+    assert_eq!(set.line, "speed of local:vm set to 0.50");
+    assert_eq!(set.warning, None);
+    let refused = speed_on(dir.path(), &client, "local:pc", Some(0.5)).await;
+    assert!(refused.unwrap_err().contains("this machine is the unit of speed"));
+    assert!(stored(&dir).contains("\"local:vm\" = 0.5"), "{}", stored(&dir));
 }

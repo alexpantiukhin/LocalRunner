@@ -677,6 +677,7 @@ fn stats_and_runners_print_per_broker() {
     let runner = RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         zone: None,
         name: "r1".into(),
         online: true,
@@ -977,6 +978,7 @@ fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo 
     RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: liveness != RunnerLiveness::Offline,
@@ -3068,6 +3070,7 @@ fn the_runner_table_shows_the_speed_of_each_runner() {
     let with = |name: &str, speed_milli: Option<u32>, speed_manual: bool| RunnerInfo {
         speed_milli,
         speed_manual,
+        other_machine: false,
         ..runner_info(name, RunnerLiveness::Online, 0)
     };
     let view = vec![(

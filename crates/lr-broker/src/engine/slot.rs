@@ -1225,6 +1225,7 @@ impl Engine {
                 RunnerInfo {
                     speed_milli: None,
                     speed_manual: false,
+                    other_machine: false,
                     name: row.name.clone(),
                     online: true,
                     caps: virtual_caps(pool.mem_mb, pool.cpu),

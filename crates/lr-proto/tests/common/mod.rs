@@ -208,6 +208,7 @@ pub fn runner_info() -> RunnerInfo {
     RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         zone: None,
         name: "r-1".into(),
         online: true,

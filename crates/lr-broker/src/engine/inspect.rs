@@ -154,6 +154,7 @@ impl Engine {
                 RunnerInfo {
                     speed_milli: None,
                     speed_manual: false,
+                    other_machine: false,
                     name: name.clone(),
                     online: liveness != RunnerLiveness::Offline,
                     caps: {

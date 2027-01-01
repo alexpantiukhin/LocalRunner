@@ -16,6 +16,7 @@ fn runner() -> RunnerInfo {
     RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         name: "dev-win".into(),
         online: true,
         caps: WireCapabilities {

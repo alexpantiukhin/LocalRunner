@@ -102,6 +102,14 @@ fn capabilities_and_runner_rows_of_older_senders_have_no_speed() {
     assert!(row.get("speed_milli").is_none() && row.get("speed_manual").is_none());
     let old: RunnerInfo = serde_json::from_value(row).unwrap();
     assert_eq!((old.speed_milli, old.speed_manual), (None, false));
+    assert!(!old.other_machine);
+    let away = RunnerInfo {
+        other_machine: true,
+        ..runner_info()
+    };
+    let v = serde_json::to_value(&away).unwrap();
+    assert_eq!(v["other_machine"], true);
+    assert_eq!(serde_json::from_value::<RunnerInfo>(v).unwrap(), away);
 }
 
 #[test]

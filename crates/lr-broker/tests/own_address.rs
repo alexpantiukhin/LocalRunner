@@ -227,6 +227,19 @@ async fn a_runner_of_another_machine_is_refused_at_hello_and_keeps_its_key() {
     back.welcome().await;
 }
 
+#[tokio::test]
+async fn the_runner_list_tells_a_runner_of_another_machine() {
+    let h = Harness::on_host(ALLOWED, host(&[("eth0", "192.168.1.35/24")]));
+    let mut hub = h.member_hub("laptop", "dev", "10.0.0.9").await;
+    let _own = h.member_runner("own", "192.168.1.35", linux()).await;
+    let mut away = h.member_runner("r1", "10.0.0.7", linux()).await;
+    assert!(!row(&mut hub, "own").await.other_machine);
+    assert!(row(&mut hub, "r1").await.other_machine);
+    away.close().await;
+    hub.until_runner("r1", false).await;
+    assert!(row(&mut hub, "r1").await.other_machine);
+}
+
 #[test]
 fn a_remote_runner_is_listed_once_by_a_name() {
     use lr_broker::policy::load;

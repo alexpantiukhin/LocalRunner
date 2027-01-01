@@ -2429,6 +2429,7 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
     lr_proto::RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
@@ -2491,6 +2492,7 @@ fn only_joined_runners_the_owner_did_not_allow_may_be_refused() {
     let info = |name, kind| lr_proto::RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         kind,
         ..runner_info(name, "m", Some("0.39.0"))
     };
@@ -2517,6 +2519,7 @@ fn a_runner_its_broker_refuses_is_named_by_doctor_and_stays_listed() {
     let gone = lr_proto::RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         name: "gone".into(),
         ..refused.clone()
     };

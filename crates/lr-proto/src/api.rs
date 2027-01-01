@@ -1052,6 +1052,10 @@ pub struct RunnerInfo {
     /// `speed_milli` was set by hand.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub speed_manual: bool,
+    /// The runner connects from another machine than that of its broker; absent for a runner
+    /// of that machine and from an older broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_machine: bool,
 }
 
 /// A pool: the budget its runners share.

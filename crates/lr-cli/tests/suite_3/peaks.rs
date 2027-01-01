@@ -221,6 +221,7 @@ fn runners_list_shows_enforcement() {
     let runner = |name: &str, enforcement: Option<&str>| RunnerInfo {
         speed_milli: None,
         speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
