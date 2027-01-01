@@ -3016,7 +3016,10 @@ fn a_busy_runner_whose_process_runs_is_not_shown_offline() {
     let text = shown(&runners);
     assert!(text.contains("busy") && !text.contains("offline"), "{text}");
     let (runners, _) = settled(vec![r], &[]);
-    assert!(shown(&runners).contains("offline"), "a dead process stays offline");
+    assert!(
+        shown(&runners).contains("offline"),
+        "a dead process stays offline"
+    );
 }
 
 #[test]

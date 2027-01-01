@@ -397,7 +397,10 @@ async fn runner_row(h: &Harness, name: &str) -> RunnerInfo {
     let ReadReply::Runners { runners, .. } = alex.read(ReadRequest::Runners).await else {
         panic!("runners")
     };
-    runners.into_iter().find(|r| r.name == name).expect("listed")
+    runners
+        .into_iter()
+        .find(|r| r.name == name)
+        .expect("listed")
 }
 
 async fn restarted_with_a_job() -> Harness {

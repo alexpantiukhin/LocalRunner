@@ -1490,13 +1490,14 @@ impl Job<'_> {
         let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let os = crate::os_service::Os::current();
         let broker = crate::os_service::service_binary(os);
-        let mut replaced: Vec<PathBuf> = upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf())
-            .iter()
-            .filter_map(|a| match a {
-                Action::ReplaceBinary { to, .. } => Some(real(to)),
-                _ => None,
-            })
-            .collect();
+        let mut replaced: Vec<PathBuf> =
+            upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf())
+                .iter()
+                .filter_map(|a| match a {
+                    Action::ReplaceBinary { to, .. } => Some(real(to)),
+                    _ => None,
+                })
+                .collect();
         replaced.push(real(installed));
         replaced.extend(
             found

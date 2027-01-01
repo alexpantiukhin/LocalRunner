@@ -5,7 +5,8 @@ use clap::Parser;
 use lr_abstractions::{Clock, Frame, Listener};
 use lr_cli::actions_runner::helper::{self, HelperFiles, RETRY};
 use lr_cli::actions_runner::helper_control::{
-    after_upgrade, helper_binary, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon, HelperDaemon, HelperHost,
+    after_upgrade, helper_binary, refresh_daemon, stop, turn_off_daemon, turn_on, turn_on_daemon,
+    HelperDaemon, HelperHost,
 };
 use lr_cli::actions_runner::{record, OsProcessTable, ProcessTable};
 use lr_cli::broker_local::{self, BrokerLink};
@@ -611,8 +612,7 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
         "{e}"
     );
     let installed = daemon_text(&i);
-    let e =
-        turn_off_daemon(&files, &i, &system, &installed, &[], false, os_freeze()).unwrap_err();
+    let e = turn_off_daemon(&files, &i, &system, &installed, &[], false, os_freeze()).unwrap_err();
     assert!(
         e.contains("sudo /opt/bin/localrunner unmanaged helper off --user ci"),
         "{e}"
@@ -1398,7 +1398,10 @@ fn the_start_error_names_no_missing_log() {
     let e = turn_on_as_root(&files, &system, &|_| true, None, Duration::ZERO).unwrap_err();
     assert_eq!(
         e,
-        format!("the helper did not start; its log: {}", files.log().display())
+        format!(
+            "the helper did not start; its log: {}",
+            files.log().display()
+        )
     );
 }
 

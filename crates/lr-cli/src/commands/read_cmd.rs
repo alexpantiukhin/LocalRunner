@@ -1104,7 +1104,10 @@ pub async fn runners(layout: &Layout, a: RunnersArgs) -> Result<i32, String> {
     let starting = starting_runners(&per, &alive);
     let mut per = per;
     if !a.json {
-        settle_runners(per.iter_mut().map(|(_, runners, _)| runners).collect(), &alive);
+        settle_runners(
+            per.iter_mut().map(|(_, runners, _)| runners).collect(),
+            &alive,
+        );
     }
     let (per, hidden) = if a.all || a.name.is_some() {
         (per, Vec::new())
