@@ -860,8 +860,9 @@ async fn the_runner_reports_its_score_once() {
     let b = Broker::accept(&rig).await;
     let first = b.hello.capabilities.clone().unwrap();
     assert_eq!((first.core_score, first.bench), (Some(3000), Some(1)));
-    drop(b);
-    rig.advance(30 * SEC).await;
+    rig.net.cut(BROKER);
+    rig.advance(10 * SEC).await;
+    rig.advance(SEC).await;
     let b = Broker::accept(&rig).await;
     assert_eq!(b.hello.capabilities.clone().unwrap().core_score, Some(3000));
     assert_eq!(rig.bench.calls(), 1);
