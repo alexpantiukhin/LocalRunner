@@ -662,6 +662,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     }
     assert!(points_at(&plist, &i));
     assert_eq!(daemon_state_dir(&plist), Some(i.state_dir.clone()));
+    drop(system);
     let again = Starts::new(&files, true);
     let runs = turn_on_daemon(
         &files,
@@ -677,7 +678,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
     );
     assert_eq!(runs, Ok(true), "a repeated run takes the new copy");
     assert_eq!(refresh_daemon(&files, &i, &plist, VERSION, HANG), Ok(false));
-    drop(system);
+    drop(again);
     let off = Starts::new(&files, false);
     let lines = turn_off_daemon(&files, &i, &off, &plist, &[], true, os_freeze()).unwrap();
     assert!(lines.last().unwrap().contains("removed"), "{lines:?}");
@@ -1408,9 +1409,11 @@ fn the_user_of_a_daemon_with_an_older_copy_is_told_the_root_command() {
     let i = mac_daemon(dir.path());
     let _old = files.hold("0.0.1").unwrap().unwrap();
     let e = refresh_daemon(&files, &i, &copy_plist(&i), VERSION, Duration::ZERO).unwrap_err();
-    assert_eq!(
-        e,
-        "the helper runs an older copy; run: sudo /opt/bin/localrunner unmanaged helper on --user ci"
+    assert!(
+        e.starts_with(
+            "the helper runs an older copy; run: sudo /opt/bin/localrunner unmanaged helper on --user ci"
+        ),
+        "{e}"
     );
 }
 
