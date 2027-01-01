@@ -218,10 +218,7 @@ async fn fleet() -> IpcClient {
                             pools: Vec::new(),
                         },
                         ("local", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
-                            runners: vec![
-                                scored("local:pc", Some(3000)),
-                                scored("vm", Some(4000)),
-                            ],
+                            runners: vec![scored("local:pc", Some(3000)), scored("vm", Some(4000))],
                             busy: false,
                         },
                         ("local", ReadRequest::Status(_)) => idle(),
@@ -293,6 +290,12 @@ async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
     assert_eq!(set.line, "speed of local:vm set to 0.50");
     assert_eq!(set.warning, None);
     let refused = speed_on(dir.path(), &client, "local:pc", Some(0.5)).await;
-    assert!(refused.unwrap_err().contains("this machine is the unit of speed"));
-    assert!(stored(&dir).contains("\"local:vm\" = 0.5"), "{}", stored(&dir));
+    assert!(refused
+        .unwrap_err()
+        .contains("this machine is the unit of speed"));
+    assert!(
+        stored(&dir).contains("\"local:vm\" = 0.5"),
+        "{}",
+        stored(&dir)
+    );
 }

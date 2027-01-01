@@ -155,9 +155,9 @@ impl Engine {
                     speed_milli: None,
                     speed_manual: false,
                     other_machine: slot.persisted
-                        && slot.elsewhere.unwrap_or_else(|| {
-                            self.gate.as_ref().is_some_and(|g| g.allows(name))
-                        }),
+                        && slot
+                            .elsewhere
+                            .unwrap_or_else(|| self.gate.as_ref().is_some_and(|g| g.allows(name))),
                     name: name.clone(),
                     online: liveness != RunnerLiveness::Offline,
                     caps: {
