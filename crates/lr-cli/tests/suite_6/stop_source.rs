@@ -106,6 +106,8 @@ async fn a_hub_and_a_broker_log_the_command_that_stops_them() {
         .await
         .expect("broker stops")
         .expect("the broker is told to stop");
+    assert!(!Marked::Hub.path(&layout).exists());
+    assert!(!Marked::Broker.path(&layout).exists());
     assert_eq!(log_lines_with(&layout.root, &logged(&who("upgrade"))), 1);
     assert_eq!(log_lines_with(&layout.root, &logged(&who("restart"))), 1);
 }
@@ -167,6 +169,24 @@ async fn an_orderly_stop_removes_the_mark() {
     assert!(Marked::Hub.path(&layout).exists());
     hub.stopped().await;
     assert!(!Marked::Hub.path(&layout).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_that_ends_without_being_asked_keeps_its_mark() {
+    let dir = TempDir::new("stop-own-end");
+    let layout = layout(&dir);
+    let broker = start_broker(&layout, false).await.expect("broker starts");
+    let hub = start_hub(&layout, false).await.expect("hub starts");
+    hub.close_listeners();
+    tokio::time::timeout(HANG, hub.wait())
+        .await
+        .expect("hub ends");
+    broker.close_listeners();
+    tokio::time::timeout(HANG, broker.wait())
+        .await
+        .expect("broker ends");
+    assert!(Marked::Hub.path(&layout).exists());
+    assert!(Marked::Broker.path(&layout).exists());
 }
 
 fn dead_mark() -> RunMark {

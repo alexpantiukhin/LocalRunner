@@ -130,3 +130,17 @@ pub(super) async fn watch() -> StopCause {
         _ = console_event!(windows::ctrl_shutdown) => StopCause::WindowsShutdown,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_watch_gets_the_end_of_the_session() {
+        drop(session_end());
+        let mut again = session_end();
+        finished();
+        unsafe { procedure(std::ptr::null_mut(), WM_ENDSESSION, 1, 0) };
+        assert_eq!(again.try_recv(), Ok(StopCause::WindowsShutdown));
+    }
+}

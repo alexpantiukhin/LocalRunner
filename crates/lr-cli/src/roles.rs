@@ -181,6 +181,14 @@ impl Running {
         out
     }
 
+    /// Closes the listeners of the role while it runs, as when the system takes them away: a
+    /// test seam for a role that ends without being asked to.
+    pub fn close_listeners(&self) {
+        for l in &self.listeners {
+            l.close();
+        }
+    }
+
     /// Stops the role at once and flushes its diagnostics.
     pub fn stop(mut self) {
         self.halt();
