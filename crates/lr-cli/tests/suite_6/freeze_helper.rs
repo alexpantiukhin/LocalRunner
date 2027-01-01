@@ -716,8 +716,9 @@ fn a_daemon_helper_that_does_not_start_is_removed_again() {
     .unwrap_err();
     assert!(e.contains("did not start"), "{e}");
     let done = system.done.lock().unwrap();
+    let removed = &done[done.len() - 2..];
     assert!(
-        done.last().is_some_and(|a| a.contains("LaunchDaemons")),
+        removed[0].contains("LaunchDaemons") && removed[1].contains("remove directory"),
         "{done:?}"
     );
 }
