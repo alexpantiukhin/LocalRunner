@@ -731,7 +731,7 @@ pub fn zones_suffix(separator: &str, zones: &[String]) -> String {
     format!("{separator}zones {}", zones.join(", "))
 }
 
-/// `speed 0.50, timeout 1000 s, cpu 4`, for the verdict of an order with formulas.
+/// `speed 0.5, timeout 1000 s, cpu 4`, for the verdict of an order with formulas.
 pub(crate) fn scaled_text(fit: &RunnerFit) -> Option<String> {
     let speed = lr_core::speed_text(fit.speed_milli?);
     let mut parts = vec![format!("speed {speed}")];

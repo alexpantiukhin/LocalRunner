@@ -5,7 +5,7 @@ use crate::broker_admin::{ipc_access, listen_addresses, BrokerAdmin, TlsListenin
 use crate::fs_files::StdFiles;
 use crate::host;
 use crate::host_load;
-use crate::net::{LocalBrokerDialer, MergedListener, NetAdmission, RoutingDialer};
+use crate::net::{KeyFileDialer, LocalBrokerDialer, MergedListener, NetAdmission, RoutingDialer};
 use crate::paths::Layout;
 use crate::runner_config::{check_runner_name, elevation_allowed, RunnerConfig};
 use crate::secrets::ConfigSecrets;
@@ -15,8 +15,8 @@ use lr_broker::{Broker, BrokerDeps, BrokerHandle};
 use lr_exec::{ExecRunner, OsProcessInspector, SystemClock};
 use lr_hub::{parse_hub_policy, Hub, HubDeps};
 use lr_net::{
-    current_os_principal, current_os_user, BrokerIdentity, ClientKey, IpcAccess, IpcDialer,
-    IpcListener, Registry, TlsDialer,
+    current_os_principal, current_os_user, BrokerIdentity, IpcAccess, IpcDialer,
+    IpcListener, Registry,
 };
 use lr_obs::logger::Resource;
 use lr_obs::{Logger, LoggingConfig, Metrics, ObsEnv, RedactingSecrets};
@@ -131,17 +131,9 @@ fn socket_warnings(
 }
 
 fn dialer(key: &Path, warnings: Arc<lr_net::SocketWarnings>) -> Result<Arc<dyn Dialer>, String> {
-    let tls: Option<Arc<dyn Dialer>> = if key.exists() {
-        let key = ClientKey::load(key).map_err(|e| format!("{}: {e}", key.display()))?;
-        Some(Arc::new(
-            TlsDialer::new(Arc::new(key)).with_warnings(warnings),
-        ))
-    } else {
-        None
-    };
     Ok(Arc::new(RoutingDialer {
         ipc: ipc_dialer()?,
-        tls,
+        tls: Arc::new(KeyFileDialer::new(key.to_path_buf(), warnings)?),
     }))
 }
 

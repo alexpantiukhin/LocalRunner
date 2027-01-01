@@ -644,7 +644,7 @@ fn has_details(r: &RunnerInfo) -> bool {
         || !r.caps.programs_missing.is_empty()
 }
 
-/// The speed of a runner as it is shown: `1.00`, or `0.50 set` for one set by hand; `None`
+/// The speed of a runner as it is shown: `1.0`, or `0.5 set` for one set by hand; `None`
 /// when it is not known.
 pub fn speed_text_of(r: &RunnerInfo) -> Option<String> {
     let speed = lr_core::speed_text(r.speed_milli?);

@@ -128,11 +128,11 @@ fn silent(broker: &str) -> String {
 }
 
 fn unmeasured(broker: &str) -> String {
-    format!("warning: broker {broker} does not answer: its runners count as 1.00 unless they have a value of their own")
+    format!("warning: broker {broker} does not answer: its runners count as 1.0 unless they have a value of their own")
 }
 
 fn older(broker: &str) -> String {
-    format!("warning: broker {broker} is older than speed measurement: its runners count as 1.00; upgrade localrunner on its machine")
+    format!("warning: broker {broker} is older than speed measurement: its runners count as 1.0; upgrade localrunner on its machine")
 }
 
 /// The stored runners of the brokers in `unheard`, as `broker:runner`.
@@ -326,7 +326,7 @@ pub async fn measure_on(
     }
     for (broker, runner, score, version, busy) in answers.scores {
         let measured = Measurement {
-            milli: speed_milli_of(score, here).clamp(10, 100_000),
+            milli: speed_milli_of(score, here).min(100_000),
             bench: version,
             loaded: busy || answers.local_busy,
         };
@@ -377,7 +377,7 @@ pub async fn speed_on(
     };
     if here {
         return Err(format!(
-            "{key}: this machine is the unit of speed: its runners are always 1.00 and take no value of their own"
+            "{key}: this machine is the unit of speed: its runners are always 1.0 and take no value of their own"
         ));
     }
     let listed = found.map(|r| r.is_some());

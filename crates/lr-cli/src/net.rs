@@ -6,8 +6,9 @@ use lr_abstractions::{Dialer, Listener, Peer, PeerAccess, Transport, TransportEr
 use lr_broker::policy::LocalUserEntry;
 use lr_broker::{LocalAdmission, LocalClient};
 use lr_core::Endpoint;
-use lr_net::{LocalUser, LocalUsers};
-use std::sync::Arc;
+use lr_net::{ClientKey, LocalUser, LocalUsers, SocketWarnings, TlsDialer};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
@@ -87,8 +88,8 @@ impl Listener for MergedListener {
 pub struct RoutingDialer {
     /// Local IPC.
     pub ipc: Arc<dyn Dialer>,
-    /// TLS to joined brokers; `None` before this participant has a key.
-    pub tls: Option<Arc<dyn Dialer>>,
+    /// TLS to joined brokers.
+    pub tls: Arc<dyn Dialer>,
 }
 
 #[async_trait]
@@ -98,13 +99,60 @@ impl Dialer for RoutingDialer {
         address: &str,
         fingerprint: Option<&str>,
     ) -> Result<Box<dyn Transport>, TransportError> {
-        match (fingerprint, &self.tls) {
-            (None, _) => self.ipc.dial(address, None).await,
-            (Some(f), Some(tls)) => tls.dial(address, Some(f)).await,
-            (Some(_), None) => Err(TransportError::Refused(
-                "this participant has no key for TLS brokers yet (join first)".into(),
-            )),
+        match fingerprint {
+            None => self.ipc.dial(address, None).await,
+            Some(f) => self.tls.dial(address, Some(f)).await,
         }
+    }
+}
+
+/// TLS with the participant key of a file. The key appears with the first join, which may come
+/// while the role runs, so it is read at the first dial that finds it.
+pub struct KeyFileDialer {
+    key: PathBuf,
+    warnings: Arc<SocketWarnings>,
+    tls: OnceLock<TlsDialer>,
+}
+
+impl KeyFileDialer {
+    /// A dialer for the key at `key`; a key that is already there and cannot be read is an error.
+    pub fn new(key: PathBuf, warnings: Arc<SocketWarnings>) -> Result<KeyFileDialer, String> {
+        let dialer = KeyFileDialer {
+            key,
+            warnings,
+            tls: OnceLock::new(),
+        };
+        if dialer.key.exists() {
+            dialer.tls()?;
+        }
+        Ok(dialer)
+    }
+
+    fn tls(&self) -> Result<&TlsDialer, String> {
+        if let Some(tls) = self.tls.get() {
+            return Ok(tls);
+        }
+        let key =
+            ClientKey::load(&self.key).map_err(|e| format!("{}: {e}", self.key.display()))?;
+        let tls = TlsDialer::new(Arc::new(key)).with_warnings(self.warnings.clone());
+        Ok(self.tls.get_or_init(|| tls))
+    }
+}
+
+#[async_trait]
+impl Dialer for KeyFileDialer {
+    async fn dial(
+        &self,
+        address: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        if self.tls.get().is_none() && !self.key.exists() {
+            return Err(TransportError::Refused(
+                "this participant has no key for TLS brokers yet (join first)".into(),
+            ));
+        }
+        let tls = self.tls().map_err(TransportError::Refused)?;
+        tls.dial(address, fingerprint).await
     }
 }
 

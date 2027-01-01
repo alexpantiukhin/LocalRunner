@@ -53,16 +53,21 @@ pub struct RanWith {
     pub speed_milli: u32,
 }
 
-/// The speed in thousandths of a runner with `score` for a hub with `hub_score`.
+/// The measured speed, in thousandths, of a runner with `score` for a hub with `hub_score`: a
+/// whole number of tenths, at least one.
 pub fn speed_milli_of(score: u64, hub_score: u64) -> u32 {
     let hub = u128::from(hub_score.max(1));
-    let milli = (u128::from(score) * u128::from(SPEED_ONE) + hub / 2) / hub;
-    u32::try_from(milli.max(1)).unwrap_or(u32::MAX)
+    let tenths = (u128::from(score) * 10 + hub / 2) / hub;
+    u32::try_from(tenths.max(1) * u128::from(SPEED_ONE / 10)).unwrap_or(u32::MAX)
 }
 
-/// A speed in thousandths as people read it: `0.50`.
+/// A speed in thousandths as people read it, with no digit lost: `0.5`, `1.0`, `0.125`.
 pub fn speed_text(milli: u32) -> String {
-    format!("{:.2}", f64::from(milli) / f64::from(SPEED_ONE))
+    let mut text = format!("{:.3}", f64::from(milli) / f64::from(SPEED_ONE));
+    while text.ends_with('0') && !text.ends_with(".0") {
+        text.pop();
+    }
+    text
 }
 
 impl Scaling {

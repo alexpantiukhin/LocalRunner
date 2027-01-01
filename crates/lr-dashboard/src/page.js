@@ -715,6 +715,7 @@
     Object.keys(attrs).forEach(function (k) { if (k === "text") { n.textContent = attrs[k]; } else { n.setAttribute(k, attrs[k]); } });
     return n;
   }
+  function speedText(milli) { var t = String(milli / 1000); return t.indexOf(".") < 0 ? t + ".0" : t; }
   function gb(mb) { return mb == null ? "—" : (Math.round(mb / 102.4) / 10) + " GB"; }
   function capacity(r) { return (r.cpu == null ? "?" : r.cpu) + " cores · " + gb(r.memMb); }
   function poolText(p) { return p ? "pool free " + p.freeCpu + "/" + p.totalCpu + " cores · " + gb(p.freeMemMb) + "/" + gb(p.totalMemMb) : "pool unknown"; }
@@ -968,7 +969,7 @@
       return el("tr", { "data-runner": f.runner }, [
         el("td", { "data-label": FIT_COLS[0] }, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
         el("td", { "data-label": FIT_COLS[1], text: zoneOf(broker, f.runner) }),
-        el("td", { "data-label": FIT_COLS[2], text: f.speed_milli == null ? "-" : (f.speed_milli / 1000).toFixed(2) }),
+        el("td", { "data-label": FIT_COLS[2], text: f.speed_milli == null ? "-" : speedText(f.speed_milli) }),
         el("td", { "data-label": FIT_COLS[3], text: known(f.timeout_s) }),
         el("td", { "data-label": FIT_COLS[4], text: known(f.cpu) }),
         el("td", { "data-label": FIT_COLS[5], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
@@ -1141,14 +1142,26 @@
       S.speed.error ? [el("span", { cls: "error", text: " " + S.speed.error })] : [],
       warnings.map(function (w) { return el("span", { cls: "note", text: " " + w }); })));
   }
+  function sharedNames() {
+    var owner = {}, shared = {};
+    (S.data.runners || []).forEach(function (b) {
+      b.runners.forEach(function (r) {
+        var name = r.name.replace(/^local:/, "");
+        if (owner[name] !== undefined && owner[name] !== b.broker) shared[name] = true;
+        owner[name] = b.broker;
+      });
+    });
+    return shared;
+  }
   function nodeRows(model) {
-    var rows = [];
+    var rows = [], shared = sharedNames();
     model.machines.forEach(function (m) {
       if (m.matched) rows.push({ speed: null, measured: "", own: "", name: m.broker, kind: m.roles.join("+"), zone: m.zone || "", state: m.state, version: m.version || "", tags: "", free: m.pool ? m.pool.freeCpu + "/" + m.pool.totalCpu + " cores · " + gb(m.pool.freeMemMb) + "/" + gb(m.pool.totalMemMb) : "", queue: m.queue, open: function () { openMachine(m, false); } });
       m.host.concat(m.container).forEach(function (r) {
-        var key = m.broker + ":" + r.name.replace(/^local:/, "");
+        var bare = r.name.replace(/^local:/, "");
+        var key = m.broker + ":" + bare;
         var speed = !r.unmanaged && S.speed.table && (S.speed.table.rows || []).filter(function (s) { return s.runner === key; })[0];
-        rows.push({ speed: speed || null, measured: speed ? speed.measured : "", own: speed ? speed.own || "-" : "", name: r.name, kind: r.unmanaged ? "unmanaged runner" : "runner", zone: r.zone || m.zone || "", state: r.state, version: r.version || "", tags: r.tags.join(", "), free: r.unmanaged ? "" : capacity(r), queue: "", open: function () { openRunner(m.broker, r.name, false); } });
+        rows.push({ speed: speed || null, measured: speed ? speed.measured : "", own: speed ? speed.own || "-" : "", name: shared[bare] ? key : r.name, kind: r.unmanaged ? "unmanaged runner" : "runner", zone: r.zone || m.zone || "", state: r.state, version: r.version || "", tags: r.tags.join(", "), free: r.unmanaged ? "" : capacity(r), queue: "", open: function () { openRunner(m.broker, r.name, false); } });
       });
     });
     return rows;
