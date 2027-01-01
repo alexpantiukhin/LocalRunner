@@ -88,7 +88,24 @@ fn a_broker_that_trims_clamps_the_value_of_the_runner() {
     let slow = r.for_runner("slow", &measured(500));
     assert_eq!(slow.timeout_s, 900);
     assert_eq!(slow.step_timeout_s(600), 900);
-    assert_eq!(slow.step_timeout_s(60), 100);
+    assert_eq!(slow.step_timeout_s(60), 90);
+}
+
+#[test]
+fn a_step_follows_the_timeout_granted_after_the_trim() {
+    let mut r = req(1024, 1, 100);
+    r.scaling = Some(Box::new(Scaling {
+        timeout: Some("200".into()),
+        base_timeout_s: 100,
+        hub_score: 1000,
+        bench: 1,
+        limit_timeout_s: Some(150),
+        limit_trim: true,
+        ..Scaling::default()
+    }));
+    let granted = r.for_runner("r", &measured(1000));
+    assert_eq!(granted.timeout_s, 150);
+    assert_eq!(granted.step_timeout_s(40), 60);
 }
 
 #[test]
