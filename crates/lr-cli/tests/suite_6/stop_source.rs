@@ -165,7 +165,7 @@ async fn an_orderly_stop_removes_the_mark() {
 
 fn dead_mark() -> RunMark {
     RunMark {
-        pid: u32::MAX - 7,
+        pid: i32::MAX as u32 - 7,
         start: 1,
         boot: lr_exec::boot_id(),
         since: Timestamp(0),
