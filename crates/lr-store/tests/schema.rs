@@ -55,7 +55,7 @@ fn broker_db_has_the_tables_and_columns_of_the_er_diagram() {
         ("join_code", "code_hash, kind, name, label, uses_left, issued_at, expires_at, redeemed_at, machine_name"),
         ("reserve", "name, mem_mb, cpu, tags, exclusive, taken_at, expires_at, slot"),
         ("unmanaged", "name, kind, dir, ttl_s, registered_at, last_hook_at, last_hook, label, freeze"),
-        ("runner", "name, machine_name, programs, platforms, tags, max_timeout_s, cache_max_mb, cache_used_mb, free_disk_mb, services, accept, last_seen, state, enforcement, version, environment, os, program_versions"),
+        ("runner", "name, machine_name, programs, platforms, tags, max_timeout_s, cache_max_mb, cache_used_mb, free_disk_mb, services, accept, last_seen, state, enforcement, version, environment, os, program_versions, core_score, bench"),
         ("result_outbox", "client_machine, job_id, seq, kind, payload_json, created_at, acked_at"),
         ("order", "client_key, job_id, client_machine, spec_json, platform, priority_hint, enqueued_at, state"),
     ]);
