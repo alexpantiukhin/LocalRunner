@@ -1,4 +1,5 @@
 use lr_abstractions::BENCH_VERSION;
+use lr_core::{speed_milli_of, Requirements};
 use lr_proto::{RunnerInfo, RunnerKind};
 use std::collections::BTreeMap;
 
@@ -32,6 +33,29 @@ pub fn speed_milli(factor: f64) -> Option<u32> {
         .then(|| (factor * 1000.0).round() as u32)
 }
 
+/// Makes the formulas of `req` ready for `broker`: its speeds set by hand, or no formulas for a
+/// broker that does not know them.
+pub(crate) fn aim(
+    req: &mut Requirements,
+    broker: &str,
+    manual: &BTreeMap<String, u32>,
+    knows_formulas: bool,
+) {
+    if !knows_formulas {
+        req.scaling = None;
+        return;
+    }
+    if let Some(scaling) = &mut req.scaling {
+        scaling.manual_milli = manual
+            .iter()
+            .filter_map(|(key, milli)| {
+                let runner = key.strip_prefix(broker)?.strip_prefix(':')?;
+                Some((runner.to_string(), *milli))
+            })
+            .collect();
+    }
+}
+
 pub(crate) fn fill(
     runners: &mut [RunnerInfo],
     broker: &str,
@@ -47,13 +71,7 @@ pub(crate) fn fill(
         runner.speed_manual = set.is_some();
         runner.speed_milli = set.or_else(|| {
             let score = runner.caps.core_score?;
-            (runner.caps.bench == Some(BENCH_VERSION)).then(|| relative(score, hub_score))
+            (runner.caps.bench == Some(BENCH_VERSION)).then(|| speed_milli_of(score, hub_score))
         });
     }
-}
-
-fn relative(score: u64, hub: u64) -> u32 {
-    let hub = u128::from(hub.max(1));
-    let milli = (u128::from(score) * 1000 + hub / 2) / hub;
-    u32::try_from(milli.max(1)).unwrap_or(u32::MAX)
 }

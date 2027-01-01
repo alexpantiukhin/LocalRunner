@@ -64,6 +64,7 @@ fn a_speed_set_by_hand_wins_over_the_measured_one() {
         .manual_milli
         .insert("r".into(), 250);
     assert_eq!(r.for_runner("r", &measured(2000)).timeout_s, 1800);
+    assert_eq!(r.for_runner("local:r", &measured(2000)).timeout_s, 1800);
     assert_eq!(r.for_runner("other", &measured(2000)).timeout_s, 400);
 }
 

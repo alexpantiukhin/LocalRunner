@@ -49,10 +49,12 @@ impl Engine {
         req: &Requirements,
     ) -> Option<IntakeRefusal> {
         let now = self.now();
+        let mut requirements = req.clone();
+        self.limit_scaling(&mut requirements);
         let entry = QueueEntry {
             order: Order {
                 job: JobId("#probe".into()),
-                requirements: req.clone(),
+                requirements,
                 enqueued_at: now,
                 declared: Declared::default(),
                 wanted_priority: None,
@@ -76,7 +78,9 @@ impl Engine {
         client: &Client,
         req: &Requirements,
     ) -> Vec<RunnerFit> {
-        let mut fits = self.fit_list(&client_view(client), req);
+        let mut limited = req.clone();
+        self.limit_scaling(&mut limited);
+        let mut fits = self.fit_list(&client_view(client), &limited);
         if let Some(r) = self.intake_refusal_of(client, req) {
             let repeats_runners = r.code == ReasonCode::Rejected(RejectReason::NoMatchingRunner);
             for fit in &mut fits {
@@ -120,12 +124,17 @@ impl Engine {
                 if avoid.contains(&view.name) {
                     reasons.push(MismatchReason::OutOfDiskBefore.to_string());
                 }
+                let own = req.for_runner(&view.name, &view.caps).ran_with();
                 let fit = RunnerFit {
                     runner: view.name.clone(),
                     fits: reasons.is_empty(),
                     reasons,
                     state,
-                    unmanaged: view.slots_only, speed_milli: None, timeout_s: None, cpu: None, };
+                    unmanaged: view.slots_only,
+                    speed_milli: own.map(|o| o.speed_milli),
+                    timeout_s: own.map(|o| o.timeout_s),
+                    cpu: own.map(|o| o.cpu),
+                };
                 Some((fit, long_offline))
             })
             .collect()

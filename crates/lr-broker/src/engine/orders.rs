@@ -470,12 +470,25 @@ impl Engine {
         ))
     }
 
+    /// Gives the formulas of `requirements` the limits of this broker as they are now.
+    pub(crate) fn limit_scaling(&self, requirements: &mut Requirements) {
+        let Some(scaling) = &mut requirements.scaling else {
+            return;
+        };
+        let limits = &self.policy.file().limits;
+        scaling.limit_timeout_s = limits.max_job_timeout_s.map(|max| max.get());
+        scaling.limit_trim = limits.timeout_above_max == TimeoutAboveMax::Trim;
+        scaling.limit_cpu = Some(self.policy.policy().pool().cpu);
+    }
+
     /// The order as the planner reads it; `spec.requirements.commands` is already filled.
     pub(crate) fn queue_entry(&self, client: &Client, spec: &OrderSpec, id: JobId) -> QueueEntry {
+        let mut requirements = spec.requirements.clone();
+        self.limit_scaling(&mut requirements);
         QueueEntry {
             order: lr_core::Order {
                 job: id,
-                requirements: spec.requirements.clone(),
+                requirements,
                 enqueued_at: spec.enqueued_at,
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
@@ -547,6 +560,14 @@ impl Engine {
             return None;
         }
         spec.requirements.timeout_s = max;
+        if spec
+            .requirements
+            .scaling
+            .as_ref()
+            .is_some_and(|s| s.timeout.is_some())
+        {
+            return Some(max);
+        }
         for step in spec
             .steps
             .iter_mut()

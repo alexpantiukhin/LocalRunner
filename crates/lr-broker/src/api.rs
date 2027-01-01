@@ -225,13 +225,27 @@ pub fn summary_of(row: &JobRow) -> JobSummary {
 pub fn record_summary(rec: &JobRecord) -> JobSummary {
     let mut s = summary_of(&rec.job);
     s.github_run_url = rec.github.as_ref().map(|g| g.run_url.clone());
-    s.timeout_s = serde_json::from_str::<serde_json::Value>(&rec.spec.resolved_json)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/requirements/timeout_s")
-                .and_then(|t| t.as_u64())
-        });
+    s.timeout_s = rec.job.ran_with.map(|ran| ran.timeout_s).or_else(|| {
+        serde_json::from_str::<serde_json::Value>(&rec.spec.resolved_json)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/requirements/timeout_s")
+                    .and_then(|t| t.as_u64())
+            })
+    });
     s
+}
+
+/// The steps of a stored run with the timeouts it was granted with.
+pub(crate) fn step_views(rec: &JobRecord) -> Vec<StepView> {
+    let mut steps: Vec<StepView> = rec.steps.iter().map(step_view).collect();
+    let granted = rec.job.ran_with.and_then(|_| stored_needs(rec));
+    if let Some(needs) = granted {
+        for step in &mut steps {
+            step.timeout_s = needs.requirements.step_timeout_s(step.timeout_s);
+        }
+    }
+    steps
 }
 
 /// The view of a stored step.
@@ -288,11 +302,17 @@ pub fn live_steps(
 
 pub(crate) fn stored_needs(rec: &JobRecord) -> Option<JobNeeds> {
     let spec: OrderSpec = serde_json::from_str(&rec.spec.resolved_json).ok()?;
+    let mut requirements = spec.requirements;
+    if let Some(ran) = rec.job.ran_with {
+        requirements.restore(ran);
+    }
     Some(JobNeeds {
-        requirements: spec.requirements,
+        requirements,
         args: spec.args.into_iter().collect(),
         bound_args: spec.bound_args,
-        zones_default: spec.zones_default, ran_with: None, })
+        zones_default: spec.zones_default,
+        ran_with: rec.job.ran_with,
+    })
 }
 
 /// The unmasked full record of a stored run.
@@ -309,7 +329,7 @@ pub fn detail_of(rec: &JobRecord, wait_reason: Option<String>) -> JobDetail {
         source: Some(wire_source(row.source)),
         github_run_url: rec.github.as_ref().map(|g| g.run_url.clone()),
         steps: live_steps(
-            rec.steps.iter().map(step_view).collect(),
+            step_views(rec),
             row.state,
             row.started_at,
         ),

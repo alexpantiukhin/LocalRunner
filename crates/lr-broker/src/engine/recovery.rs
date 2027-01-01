@@ -195,7 +195,11 @@ impl Engine {
             return None;
         };
         let key = rec.job.key.clone();
-        let requirements = spec.requirements.clone();
+        let mut requirements = spec.requirements.clone();
+        self.limit_scaling(&mut requirements);
+        if let Some(ran) = rec.job.ran_with {
+            requirements.restore(ran);
+        }
         let now = self.now();
         let entry = QueueEntry {
             order: lr_core::Order {

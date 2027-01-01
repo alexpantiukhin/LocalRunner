@@ -108,7 +108,7 @@ impl Engine {
             .profiles_dir
             .as_ref()
             .unwrap_or(&self.s.profiles_dir);
-        let built = match build(&req, self.s.files.as_ref(), layers, now).await {
+        let built = match build(&req, self.s.files.as_ref(), layers, self.s.core_score, now).await {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
@@ -544,8 +544,12 @@ impl Engine {
         }
         for (name, out) in targets {
             let s = self.s.clone();
-            let (reply, request) = (reply.clone(), r.request.clone());
+            let (reply, mut request) = (reply.clone(), r.request.clone());
+            let knows = self.links.get(&name).is_some_and(|l| l.speed_formulas);
             tokio::spawn(async move {
+                if let ReadRequest::Fits { needs } = &mut request {
+                    s.aim_needs(&mut needs.requirements, &name, knows).await;
+                }
                 let req = s.next_req();
                 let rx = s.pending.register(req, &name);
                 let sent =

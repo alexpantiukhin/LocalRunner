@@ -77,6 +77,11 @@ impl Engine {
 
     pub(crate) async fn plan(&mut self) {
         let now = self.now();
+        let mut queue = std::mem::take(&mut self.queue);
+        for job in &mut queue {
+            self.limit_scaling(&mut job.entry.order.requirements);
+        }
+        self.queue = queue;
         let plan = self.plan_pass(now);
         self.waits = plan
             .waiting
@@ -139,6 +144,14 @@ impl Engine {
         };
         let origin = self.policy.policy().priority_origin(&self.queue[i].entry);
         let rule = origin.rule.map(|r| r.name);
+        let own = self.runners.get(&a.runner).map(|slot| {
+            self.queue[i]
+                .entry
+                .order
+                .requirements
+                .for_runner(&a.runner, &slot.caps)
+                .into_owned()
+        });
         let placement = lr_abstractions::Placement {
             zone: Some(a.zone.as_str().to_string()),
             priority: Some(origin.priority),
@@ -146,7 +159,9 @@ impl Engine {
             runner_os: self
                 .runners
                 .get(&a.runner)
-                .and_then(|slot| slot.wire.os.clone()), ran_with: None, };
+                .and_then(|slot| slot.wire.os.clone()),
+            ran_with: own.as_ref().and_then(|r| r.ran_with()),
+        };
         if self
             .store
             .grant_with(&self.queue[i].key, &a.runner, placement)
@@ -161,6 +176,9 @@ impl Engine {
             &[("job", &self.queue[i].key.job.0), ("runner", &a.runner)],
         );
         let mut job = self.queue.remove(i);
+        if let Some(own) = own {
+            job.entry.order.requirements = own;
+        }
         job.zone = Some(a.zone);
         job.priority = Some(origin.priority);
         job.rule = rule;
@@ -212,6 +230,10 @@ impl Engine {
                 .to_vec();
         }
         requirements.variant_programs.clear();
+        let mut sent = steps.clone();
+        for step in &mut sent {
+            step.timeout_s = requirements.step_timeout_s(step.timeout_s);
+        }
         let cache_client = (self.policy.file().cache.share == CacheShare::Project)
             .then(|| SHARED_CACHE_CLIENT.to_string());
         let enforce_limit = self
@@ -227,7 +249,7 @@ impl Engine {
                     client: job.key.client.clone(),
                     project: spec.identity.project.clone(),
                     requirements,
-                    steps: steps.clone(),
+                    steps: sent,
                     secrets: job
                         .entry
                         .order
@@ -549,7 +571,13 @@ impl Engine {
             .spec
             .steps
             .get(s.ord as usize)
-            .map_or(0, |st| st.timeout_s);
+            .map_or(0, |st| {
+                self.active[i]
+                    .entry
+                    .order
+                    .requirements
+                    .step_timeout_s(st.timeout_s)
+            });
         let begun = Timestamp(now.0.saturating_sub(s.duration_ms));
         let not_run = s.state == lr_core::StepState::Skipped
             || (s.duration_ms == 0

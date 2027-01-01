@@ -104,6 +104,7 @@ impl Engine {
         if let Err(e) = self.store.requeue(&job.key).await {
             return self.retry_later("put a run back into the queue", &e, Retry::Requeue(job));
         }
+        job.entry.order.requirements = job.entry.order.requirements.unscaled();
         job.runner = None;
         job.confirmed = false;
         job.gone_since = None;

@@ -94,7 +94,29 @@ impl Shared {
         let lr_proto::ReadReply::Runners { runners, .. } = reply else {
             return;
         };
-        let manual = match self.files.read(&self.speeds_file).await {
+        let manual = self.manual_speeds().await;
+        crate::speeds::fill(runners, broker, self.core_score, &manual);
+    }
+
+    /// Gives the formulas of requirements asked about `broker` what the hub knows.
+    pub(crate) async fn aim_needs(
+        &self,
+        needs: &mut lr_core::Requirements,
+        broker: &str,
+        knows_formulas: bool,
+    ) {
+        let Some(scaling) = &mut needs.scaling else {
+            return;
+        };
+        scaling.hub_score = self.core_score;
+        scaling.bench = lr_abstractions::BENCH_VERSION;
+        let manual = self.manual_speeds().await;
+        crate::speeds::aim(needs, broker, &manual, knows_formulas);
+    }
+
+    /// The speeds set by hand as they are now.
+    pub(crate) async fn manual_speeds(&self) -> std::collections::BTreeMap<String, u32> {
+        match self.files.read(&self.speeds_file).await {
             Ok(None) => Ok(Default::default()),
             Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map_err(|e| e.to_string())
@@ -109,8 +131,7 @@ impl Shared {
                 &[("path", &path), ("error", &why)],
             );
             Default::default()
-        });
-        crate::speeds::fill(runners, broker, self.core_score, &manual);
+        })
     }
 }
 
@@ -138,6 +159,7 @@ pub(crate) enum BrokerEvent {
         version: Option<String>,
         exclusive_dir: bool,
         variant_programs: bool,
+        speed_formulas: bool,
         out: mpsc::Sender<Frame>,
         kill: Arc<Notify>,
     },

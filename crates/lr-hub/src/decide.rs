@@ -64,11 +64,29 @@ pub(crate) async fn unless_stopped<T>(
     }
 }
 
-fn aimed_at(job: &JobId, spec: &mut OrderSpec, broker: &str) -> Option<String> {
+fn aimed_at(
+    job: &JobId,
+    spec: &mut OrderSpec,
+    broker: &str,
+    manual: &BTreeMap<String, u32>,
+    knows_formulas: bool,
+) -> Option<String> {
     if let Some(retry) = &mut spec.disk_retry {
         retry.avoid = retry.tried_at(broker);
     }
-    serde_json::to_string(&order_payload(job, spec)).ok()
+    let mut sent = spec.clone();
+    crate::speeds::aim(&mut sent.requirements, broker, manual, knows_formulas);
+    serde_json::to_string(&order_payload(job, &sent)).ok()
+}
+
+/// The warning for an order with formulas that goes to a broker of an earlier version: that
+/// broker gives it the values of speed 1.
+fn formula_warning(spec: &OrderSpec, broker: &str) -> Option<String> {
+    spec.requirements.scaling.as_ref().map(|_| {
+        format!(
+            "warning: broker {broker} is older than speed formulas: runners there get the values of speed 1; upgrade localrunner on its machine"
+        )
+    })
 }
 
 /// The warning for an order that wants its directory for itself and goes to a broker of an
@@ -94,6 +112,12 @@ impl Engine {
         let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
         choice.patient = true;
         let older = self.older_brokers();
+        let plain: BTreeSet<String> = self
+            .links
+            .iter()
+            .filter(|(_, l)| !l.speed_formulas)
+            .map(|(n, _)| n.clone())
+            .collect();
         tokio::spawn(async move {
             let runners = choice.survey(&spec).await;
             let verdict = match choice.run().await {
@@ -103,6 +127,9 @@ impl Engine {
                 } => {
                     if in_directory && older.contains(&broker) {
                         warnings.extend(directory_warning(&spec, &broker));
+                    }
+                    if plain.contains(&broker) {
+                        warnings.extend(formula_warning(&spec, &broker));
                     }
                     DryRunVerdict::Accepted { broker }
                 }
@@ -144,6 +171,19 @@ impl Engine {
         let warning = spec
             .filter(|_| older)
             .and_then(|s| directory_warning(s, broker));
+        self.warn_order(job, warning).await;
+    }
+
+    async fn warn_about_formulas(&mut self, job: &JobId, broker: &str) {
+        let plain = self.links.get(broker).is_some_and(|l| !l.speed_formulas);
+        let spec = self.tracks.get(job).and_then(|t| t.spec.as_ref());
+        let warning = spec
+            .filter(|_| plain)
+            .and_then(|s| formula_warning(s, broker));
+        self.warn_order(job, warning).await;
+    }
+
+    async fn warn_order(&mut self, job: &JobId, warning: Option<String>) {
         let Some(warning) = warning else {
             return;
         };
@@ -177,6 +217,7 @@ impl Engine {
                 zone: broker_zone(n, l.zone),
                 out: l.out.clone(),
                 variant_programs: l.variant_programs,
+                speed_formulas: l.speed_formulas,
             })
             .collect();
         Choice {
@@ -188,6 +229,7 @@ impl Engine {
             candidates,
             shared: self.s.clone(),
             patient: false,
+            manual: Default::default(),
         }
     }
 
@@ -345,6 +387,24 @@ impl Engine {
         }
         self.move_ended(job);
         let refused = self.locally_refused();
+        let scaled = self
+            .tracks
+            .get(job)
+            .and_then(|t| t.spec.as_ref())
+            .is_some_and(|s| s.requirements.scaling.is_some());
+        let manual = match scaled {
+            true => self.s.manual_speeds().await,
+            false => BTreeMap::new(),
+        };
+        if !self.selecting(job, gen) {
+            return;
+        }
+        let plain: BTreeSet<String> = self
+            .links
+            .iter()
+            .filter(|(_, l)| !l.speed_formulas)
+            .map(|(n, _)| n.clone())
+            .collect();
         let stages = self
             .tracks
             .get(job)
@@ -370,9 +430,13 @@ impl Engine {
                     let old = std::mem::replace(&mut spec.runner_stages, now);
                     old != spec.runner_stages
                 });
-                if restaged || track.tried_on_disk() {
-                    if let Some(payload) = track.spec.as_mut().and_then(|s| aimed_at(job, s, &name))
-                    {
+                if restaged || track.tried_on_disk() || scaled {
+                    let knows = !plain.contains(&name);
+                    let payload = track
+                        .spec
+                        .as_mut()
+                        .and_then(|s| aimed_at(job, s, &name, &manual, knows));
+                    if let Some(payload) = payload {
                         let now = self.s.clock.now();
                         let store = &self.s.store;
                         saved = store
@@ -400,6 +464,7 @@ impl Engine {
                 if in_directory {
                     self.warn_about_directory(job, &name).await;
                 }
+                self.warn_about_formulas(job, &name).await;
                 self.flush(&name).await;
             }
             Decision::Wait(reason) => {

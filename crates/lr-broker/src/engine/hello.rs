@@ -42,7 +42,8 @@ impl Engine {
                 broker_lost_kill_s: Some(self.lost_kill_s()),
                 broker_version: self.version.clone(),
                 exclusive_dir: true,
-                variant_programs: true, speed_formulas: false, }),
+                variant_programs: true, speed_formulas: true,
+            }),
         );
     }
 

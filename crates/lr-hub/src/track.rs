@@ -230,6 +230,8 @@ pub(crate) struct Link {
     pub(crate) exclusive_dir: bool,
     /// Whether the broker said that it knows the programs of a profile variant.
     pub(crate) variant_programs: bool,
+    /// Whether the broker said that it computes the formulas of an order for each runner.
+    pub(crate) speed_formulas: bool,
 }
 
 impl Link {
