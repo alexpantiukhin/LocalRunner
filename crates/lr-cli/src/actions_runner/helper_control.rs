@@ -126,7 +126,8 @@ fn copy_removal(user: &str, others: &[HelperDaemon]) -> Option<Action> {
 /// Copies the binary of `inputs` to [`helper_binary`], installs the copy as a LaunchDaemon of
 /// `inputs.user` and waits for it `within`; a repeated run replaces the copy and starts it again.
 /// `runs` says whether that user can execute the copy. Without `elevated` rights nothing is
-/// touched. A daemon that does not start is removed again.
+/// touched. A daemon that does not start is removed again, and so is the copy unless a daemon of
+/// `others` or the one that was there before runs it.
 #[allow(clippy::too_many_arguments)]
 pub fn turn_on_daemon(
     files: &HelperFiles,
@@ -150,11 +151,14 @@ pub fn turn_on_daemon(
     if definition.is_some_and(|definition| !points_at(definition, inputs)) {
         return Err(ANOTHER.into());
     }
-    let _ = others;
     let mut daemon = inputs.clone();
     daemon.exe = helper_binary(inputs.os);
     apply_all(system, &copy_binary(&inputs.exe, &daemon.exe))?;
     if !runs(&daemon.exe) {
+        let kept = definition.is_some_and(|definition| starts(definition, &daemon));
+        if let Some(removal) = copy_removal(&inputs.user, others).filter(|_| !kept) {
+            let _ = system.apply(&removal);
+        }
         return Err(format!(
             "the OS user {} cannot run {}; no helper was started",
             inputs.user,
@@ -183,7 +187,10 @@ pub fn turn_on_daemon(
     });
     let started = started.and_then(|()| apply_all(system, remove).map(|()| true));
     started.map_err(|e| {
-        for undo in daemon_off(&daemon) {
+        for undo in daemon_off(&daemon)
+            .into_iter()
+            .chain(copy_removal(&inputs.user, others))
+        {
             let _ = system.apply(&undo);
         }
         for again in agent.map(autostart_on).unwrap_or_default() {

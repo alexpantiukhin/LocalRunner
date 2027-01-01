@@ -91,11 +91,12 @@ async fn a_hub_and_a_broker_log_the_command_that_stops_them() {
         hub.wait().await;
     };
     tokio::time::timeout(HANG, asking).await.expect("hub stops");
-    let asking = async {
-        roles(&layout, "restart").stop_broker().await.unwrap();
-        broker.wait().await;
-    };
-    tokio::time::timeout(HANG, asking).await.expect("broker stops");
+    let restarting = roles(&layout, "restart");
+    let asking = async { tokio::join!(restarting.stop_broker(), broker.wait()).0 };
+    tokio::time::timeout(HANG, asking)
+        .await
+        .expect("broker stops")
+        .expect("the broker is told to stop");
     assert_eq!(log_lines_with(&layout.root, &who("upgrade")), 1);
     assert_eq!(log_lines_with(&layout.root, &who("restart")), 1);
 }

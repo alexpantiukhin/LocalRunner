@@ -25,7 +25,15 @@ pub enum StopCause {
 impl StopCause {
     /// The line the role writes to its log.
     pub fn line(self) -> &'static str {
-        ""
+        match self {
+            StopCause::SigTerm => "stopped by signal SIGTERM",
+            StopCause::SigInt => "stopped by signal SIGINT",
+            StopCause::CtrlC => "stopped by Ctrl+C",
+            StopCause::ConsoleClosed => "stopped: the console was closed",
+            StopCause::Logoff => "stopped: the user logs off",
+            StopCause::WindowsShutdown => "stopped: Windows is shutting down",
+            StopCause::ServiceManager => "stopped by the service manager",
+        }
     }
 }
 

@@ -1,8 +1,9 @@
 //! The mark of a running role: written once it runs and removed by every orderly stop, so a
 //! mark whose process is gone means that the previous run ended without one.
 
+use crate::commands::timefmt::format_time;
 use crate::paths::Layout;
-use lr_abstractions::ProcessInspector;
+use lr_abstractions::{Liveness, ProcessInspector};
 use lr_core::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -73,13 +74,25 @@ impl RunMark {
 
 /// Writes the mark of `role`; `Err` names why it could not.
 pub fn write(layout: &Layout, role: &Marked, mark: &RunMark) -> Result<PathBuf, String> {
-    let _ = mark;
-    Ok(role.path(layout))
+    let path = role.path(layout);
+    let dir = role.dir(layout);
+    let text = serde_json::to_string(mark).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("running.tmp");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// Removes the mark at `path` when it is the one of process `pid`.
 pub fn remove(path: &Path, pid: u32) {
-    let _ = (path, pid);
+    if read(path).is_some_and(|mark| mark.pid == pid) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn read(path: &Path) -> Option<RunMark> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// What to say when the previous run of `role` ended without an orderly stop; `None` for no
@@ -90,8 +103,22 @@ pub fn unexpected(
     inspector: &dyn ProcessInspector,
     boot: Option<&str>,
 ) -> Option<String> {
-    let _ = (layout, role, inspector, boot, role.name(), role.dir(layout));
-    None
+    let mark = read(&role.path(layout))?;
+    let restarted = matches!((&mark.boot, boot), (Some(then), Some(now)) if then != now);
+    if !restarted && inspector.liveness(mark.pid, mark.start) != Liveness::Dead {
+        return None;
+    }
+    let after = match restarted {
+        true => "; the machine was restarted since",
+        false => "",
+    };
+    Some(format!(
+        "{}: the previous run ended unexpectedly (pid {}, started {}); see {}{after}",
+        role.name(),
+        mark.pid,
+        format_time(mark.since),
+        role.dir(layout).join("logs").display()
+    ))
 }
 
 /// [`unexpected`] for the hub, the broker and every runner of `layout`, on this machine.

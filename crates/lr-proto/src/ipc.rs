@@ -103,8 +103,14 @@ pub struct StopSource {
 /// The line a role writes when a command stops it; `source` is absent from older commands, of
 /// which `older` names the command when the request tells it.
 pub fn stopped_by(source: Option<&StopSource>, older: Option<&str>) -> String {
-    let _ = (source, older);
-    String::new()
+    match (source, older) {
+        (Some(s), _) => format!(
+            "stopped by localrunner {} (user {}, pid {}, directory {})",
+            s.command, s.user, s.pid, s.dir
+        ),
+        (None, Some(command)) => format!("stopped by localrunner {command} of an older version"),
+        (None, None) => "stopped by a localrunner command of an older version".to_string(),
+    }
 }
 
 /// The CLI places an order through its hub.
