@@ -15,10 +15,8 @@ fn measured(score: u64) -> Capabilities {
 }
 
 fn scaled() -> Requirements {
-    let mut r = req();
-    r.timeout_s = 600;
-    r.cpu = 2;
-    r.scaling = Some(Scaling {
+    let mut r = req(1024, 2, 600);
+    r.scaling = Some(Box::new(Scaling {
         timeout: Some("200 + 400 / speed".into()),
         cpu: Some("2 / speed".into()),
         base_timeout_s: 600,
@@ -26,7 +24,7 @@ fn scaled() -> Requirements {
         hub_score: 1000,
         bench: 1,
         ..Scaling::default()
-    });
+    }));
     r
 }
 
@@ -128,7 +126,7 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
 
 #[test]
 fn an_order_stored_without_formulas_reads_as_before() {
-    let mut value = serde_json::to_value(req()).unwrap();
+    let mut value = serde_json::to_value(req(1024, 1, 600)).unwrap();
     assert!(value.get("scaling").is_none());
     value.as_object_mut().unwrap().remove("scaling");
     let back: Requirements = serde_json::from_value(value).unwrap();

@@ -210,6 +210,7 @@ pub enum Topic {
 /// its `Unknown` variant instead of failing the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ReadRequest {
     /// Queue and running jobs with steps and wait reasons.
     Status(StatusFilter),

@@ -82,7 +82,7 @@ pub struct Requirements {
     /// hold the values of speed 1 until [`Requirements::for_runner`]. Absent from senders of an
     /// earlier minor version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scaling: Option<Scaling>,
+    pub scaling: Option<Box<Scaling>>,
 }
 
 /// [`Requirements`] as it is read: a record written before zones were a collection carries the
@@ -117,7 +117,7 @@ struct WireRequirements {
     #[serde(default)]
     hub_values: Vec<String>,
     #[serde(default)]
-    scaling: Option<Scaling>,
+    scaling: Option<Box<Scaling>>,
 }
 
 impl From<WireRequirements> for Requirements {

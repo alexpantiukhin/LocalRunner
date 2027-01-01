@@ -19,7 +19,7 @@ fn measured(score: u64) -> WireCapabilities {
 
 fn scaled(timeout: &str, cpu: Option<&str>, base_timeout_s: u64) -> Requirements {
     let mut r = req(512, 2, base_timeout_s);
-    r.scaling = Some(Scaling {
+    r.scaling = Some(Box::new(Scaling {
         timeout: Some(timeout.into()),
         cpu: cpu.map(str::to_string),
         base_timeout_s,
@@ -27,7 +27,7 @@ fn scaled(timeout: &str, cpu: Option<&str>, base_timeout_s: u64) -> Requirements
         hub_score: HUB_SCORE,
         bench: BENCH_VERSION,
         ..Scaling::default()
-    });
+    }));
     r
 }
 
