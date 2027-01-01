@@ -182,13 +182,14 @@ impl Requirements {
         let Some(scaling) = &self.scaling else {
             return base_s;
         };
-        let Some(speed) = scaling.applied_milli else {
-            return base_s;
-        };
-        if scaling.timeout.is_none() || scaling.base_timeout_s == 0 || base_s == 0 {
+        if scaling.applied_milli.is_none()
+            || scaling.timeout.is_none()
+            || scaling.base_timeout_s == 0
+            || base_s == 0
+        {
             return base_s;
         }
-        let scaled = (u128::from(base_s) * u128::from(scaling.timeout_at(speed)))
+        let scaled = (u128::from(base_s) * u128::from(self.timeout_s))
             .div_ceil(u128::from(scaling.base_timeout_s));
         u64::try_from(scaled)
             .unwrap_or(u64::MAX)
