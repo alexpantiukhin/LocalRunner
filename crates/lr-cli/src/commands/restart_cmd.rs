@@ -1,6 +1,7 @@
 //! `restart <runners>`: the runners finish their jobs and stop, then the same runners start
 //! again, so the user does not chain `down --wait` and `up` by hand.
 
+use crate::commands::confirm::Console;
 use crate::commands::{down_cmd, up_cmd};
 use crate::paths::Layout;
 use std::future::Future;
@@ -31,6 +32,22 @@ pub async fn restart_with(
         0 => started.await,
         code => Ok(code),
     }
+}
+
+/// `restart` of the runners `names` through `roles`; `start` is `up` of the names given to it.
+pub async fn restart_on<F, Fut>(
+    _layout: &Layout,
+    _roles: &dyn down_cmd::Roles,
+    names: Vec<String>,
+    _wait_timeout: Option<Duration>,
+    _console: &mut Console<'_>,
+    start: F,
+) -> Result<i32, String>
+where
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: Future<Output = Result<i32, String>>,
+{
+    start(names).await
 }
 
 /// `restart names [--wait-timeout T]`: a drain that waits for the runners to exit, without a

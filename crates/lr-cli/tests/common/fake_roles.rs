@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
-use lr_cli::commands::rights::Need;
+use lr_cli::commands::rights::{agree, Need, Session};
 use lr_cli::commands::service_cmd::restart_runner_services_on;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
@@ -160,6 +160,10 @@ pub struct FakeRoles {
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
+    /// The rights are asked for as this session would, instead of `agrees`.
+    pub session: Option<Session>,
+    /// The binaries that do not exist.
+    pub missing: Vec<PathBuf>,
     pub service_old: bool,
     pub service_needs_repair: bool,
     pub runner_needs_limit: bool,
@@ -241,6 +245,8 @@ impl FakeRoles {
             watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
+            session: None,
+            missing: Vec::new(),
             service_old: true,
             service_needs_repair: false,
             runner_needs_limit: false,
@@ -599,10 +605,17 @@ impl Roles for FakeRoles {
         self.runner_needs_limit
     }
 
-    fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {
+    fn agree_rights(&self, steps: &[Need<'_>], yes: bool, console: &mut Console<'_>) -> bool {
         let named: Vec<&str> = steps.iter().map(|s| s.what).collect();
         self.event(format!("agree rights: {}", named.join(", ")));
-        self.agrees
+        match &self.session {
+            Some(session) => agree(steps, session, Os::current(), yes, console),
+            None => self.agrees,
+        }
+    }
+
+    fn binary_source_exists(&self, path: &Path) -> bool {
+        !self.missing.iter().any(|m| m == path)
     }
 
     async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {

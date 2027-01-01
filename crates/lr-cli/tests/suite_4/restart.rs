@@ -1,5 +1,15 @@
-use lr_cli::commands::restart_cmd::{restart_with, runner_names_only};
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::common::fake_roles::{with_runner, FakeRoles};
+use crate::common::TempDir;
+use lr_cli::commands::confirm::Console;
+use lr_cli::commands::restart_cmd::{restart_on, runner_names_only};
+use lr_cli::commands::rights::Session;
+use lr_cli::commands::upgrade_pool::LinkAnswer;
+use lr_cli::os_service::runner_service::service_name;
+use lr_cli::os_service::state::named_restart_command;
+use lr_cli::os_service::Os;
+use lr_cli::paths::Layout;
+use std::sync::Mutex;
+use std::time::Duration;
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -19,26 +29,182 @@ fn restart_takes_runners_and_refuses_the_hub_the_broker_and_no_names() {
     }
 }
 
-#[tokio::test]
-async fn restart_starts_the_runners_again_only_after_they_stopped() {
-    let started = AtomicBool::new(false);
-    let code = restart_with(&names(&["r1"]), async { Ok(0) }, async {
-        started.store(true, Ordering::SeqCst);
-        Ok(0)
-    })
-    .await;
-    assert_eq!(code, Ok(0));
-    assert!(started.load(Ordering::SeqCst));
+fn installation(dir: &TempDir) -> Layout {
+    let layout = with_runner(dir);
+    std::fs::create_dir_all(layout.runner_dir("r2")).unwrap();
+    layout
+}
 
-    let started = AtomicBool::new(false);
-    let code = restart_with(&names(&["r1"]), async { Ok(1) }, async {
-        started.store(true, Ordering::SeqCst);
-        Ok(0)
+fn fake(services: &[(&str, Option<bool>)], answers: usize) -> FakeRoles {
+    let mut roles = FakeRoles::new(false, answers);
+    roles.service_runners = services.iter().map(|(n, s)| (n.to_string(), *s)).collect();
+    roles.link = LinkAnswer::Link {
+        connected: true,
+        version: None,
+        unset_secrets: Vec::new(),
+    };
+    roles
+}
+
+fn session(no_elevate: bool) -> Option<Session> {
+    Some(Session {
+        elevated: false,
+        child: false,
+        dry_run: false,
+        no_elevate,
     })
-    .await;
-    assert_eq!(code, Ok(1));
-    assert!(
-        !started.load(Ordering::SeqCst),
-        "a runner that did not stop is not started a second time"
+}
+
+async fn restart(
+    roles: &FakeRoles,
+    list: &[&str],
+    wait: Option<Duration>,
+    terminal: bool,
+) -> (i32, Vec<Vec<String>>) {
+    let dir = TempDir::new("restart");
+    let layout = installation(&dir);
+    let started = Mutex::new(Vec::new());
+    let mut input: &[u8] = b"y\n";
+    let mut out = Vec::new();
+    let mut console = Console {
+        terminal,
+        input: &mut input,
+        out: &mut out,
+    };
+    let code = restart_on(&layout, roles, names(list), wait, &mut console, |n| {
+        started.lock().unwrap().push(n);
+        async { Ok(0) }
+    })
+    .await
+    .unwrap();
+    (code, started.into_inner().unwrap())
+}
+
+fn events(roles: &FakeRoles) -> Vec<String> {
+    roles.events.lock().unwrap().clone()
+}
+
+fn command(name: &str) -> String {
+    let os = Os::current();
+    named_restart_command(os, &service_name(os, name))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_runner_is_started_through_the_service_manager() {
+    let roles = fake(&[("r1", Some(true))], 1);
+    let (code, started) = restart(&roles, &["r1"], None, true).await;
+    assert_eq!(code, 0, "{:?}", roles.said_err());
+    assert_eq!(
+        events(&roles),
+        [
+            "agree rights: runner restart-service",
+            "drain r1",
+            "start services r1"
+        ]
     );
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_service_is_started_without_a_drain() {
+    let roles = fake(&[("r1", Some(false))], 0);
+    let (code, _) = restart(&roles, &["r1"], None, true).await;
+    assert_eq!(code, 0, "{:?}", roles.said_err());
+    assert!(roles.told.lock().unwrap().is_empty());
+    assert_eq!(*roles.service_starts.lock().unwrap(), [names(&["r1"])]);
+}
+
+async fn refused(roles: &FakeRoles, terminal: bool) {
+    let (code, started) = restart(roles, &["r2", "r1"], None, terminal).await;
+    assert_ne!(code, 0);
+    assert!(roles.told.lock().unwrap().is_empty());
+    assert!(roles.service_starts.lock().unwrap().is_empty());
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_rights_nothing_is_stopped_and_the_command_is_named() {
+    let mut roles = fake(&[("r1", Some(true))], 1);
+    roles.session = session(true);
+    refused(&roles, true).await;
+    let service = service_name(Os::current(), "r1");
+    assert_eq!(
+        roles.said_err(),
+        [format!(
+            "runner r1: installed as the OS service {service}; restart needs administrator rights, nothing was stopped; run: {}",
+            command("r1")
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_terminal_nothing_is_stopped() {
+    let mut roles = fake(&[("r1", Some(true))], 1);
+    roles.session = session(false);
+    refused(&roles, false).await;
+    assert!(roles.said_err()[0].contains(&command("r1")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_service_state_refuses_before_stopping() {
+    let roles = fake(&[("r1", None)], 1);
+    refused(&roles, true).await;
+    let service = service_name(Os::current(), "r1");
+    assert_eq!(
+        roles.said_err(),
+        [format!(
+            "runner r1: the state of the OS service {service} cannot be read, nothing was stopped; run: {}",
+            command("r1")
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_whose_job_cannot_be_asked_refuses_before_stopping() {
+    let mut roles = fake(&[("r1", Some(true))], 1);
+    roles.closed_channels.insert("r1".into(), "closed".into());
+    refused(&roles, true).await;
+    assert!(roles.said_err()[0].contains("cannot be read"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mixed_list_restarts_both_kinds() {
+    let roles = fake(&[("r1", Some(true))], 2);
+    let (code, started) = restart(&roles, &["runner"], None, true).await;
+    assert_eq!(code, 0, "{:?}", roles.said_err());
+    assert_eq!(roles.told.lock().unwrap().len(), 2);
+    assert_eq!(*roles.service_starts.lock().unwrap(), [names(&["r1"])]);
+    assert_eq!(started, [names(&["r2"])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_does_not_start_does_not_skip_the_others() {
+    let mut roles = fake(&[("r1", Some(true))], 2);
+    roles.service_rights = false;
+    let (code, started) = restart(&roles, &["r1", "r2"], None, true).await;
+    assert_eq!(code, 1);
+    assert_eq!(started, [names(&["r2"])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_service_that_does_not_report_is_named() {
+    let mut roles = fake(&[("r1", Some(true))], 1);
+    roles.link = LinkAnswer::Silent;
+    let (code, _) = restart(&roles, &["r1"], None, true).await;
+    assert_eq!(code, 1);
+    let service = service_name(Os::current(), "r1");
+    assert_eq!(
+        roles.said_err(),
+        [format!(
+            "runner r1: OS service {service} started but the runner has not reported to the broker; see: localrunner status"
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_that_did_not_stop_is_not_started_again() {
+    let roles = fake(&[], usize::MAX);
+    let (code, started) = restart(&roles, &["r1"], Some(Duration::from_secs(5)), true).await;
+    assert_eq!(code, 1);
+    assert!(started.is_empty(), "{started:?}");
 }

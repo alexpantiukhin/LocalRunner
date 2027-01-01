@@ -155,6 +155,8 @@ struct Case {
     wait_timeout: Option<std::time::Duration>,
     no_elevate: bool,
     copy_fails: bool,
+    exe: &'static str,
+    missing: Vec<PathBuf>,
     pool: Vec<PoolRunner>,
     after_restart: Vec<PoolRunner>,
     service_runners: BTreeMap<String, Option<bool>>,
@@ -320,6 +322,7 @@ async fn run(case: Case) -> Outcome {
         .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.missing = case.missing.clone();
     roles.service_old = case.service_old;
     roles.service_needs_repair = case.service_needs_repair;
     roles.runner_needs_limit = case.runner_needs_limit;
@@ -403,7 +406,7 @@ async fn run(case: Case) -> Outcome {
     let job = Job {
         layout: &layout,
         dir: &case.dir,
-        exe: Path::new("new/localrunner"),
+        exe: Path::new(case.exe),
         old: old.as_ref(),
         new: &new,
         running: &now,
@@ -526,6 +529,8 @@ fn case(old: &'static str, new: &'static str) -> Case {
         wait_timeout: None,
         no_elevate: false,
         copy_fails: false,
+        exe: "new/localrunner",
+        missing: Vec::new(),
         pool: Vec::new(),
         after_restart: Vec::new(),
         service_runners: BTreeMap::new(),
@@ -4756,5 +4761,42 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
         }
         let o = run(dry).await;
         assert_eq!(raised(&o), None, "{:?}", o.events);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renamed_binary_is_the_source_of_the_upgrade() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.exe = "new/lr-new";
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said_err);
+    assert!(
+        o.copies.iter().any(|a| a.contains("lr-new")),
+        "{:?}",
+        o.copies
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_source_stops_no_role() {
+    for dry_run in [false, true] {
+        let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+        c.running = running(true, true, &["r1"]);
+        c.exe = "new/lr-new";
+        c.missing = vec![PathBuf::from("new/lr-new")];
+        c.dry_run = dry_run;
+        let target = c.dir.join(lr_cli::commands::setup::binary_name());
+        let o = run(c).await;
+        assert_eq!(
+            o.result,
+            Err(format!(
+                "upgrade cannot replace {}: {} does not exist; nothing was stopped",
+                target.display(),
+                Path::new("new/lr-new").display()
+            ))
+        );
+        assert!(o.told.is_empty(), "{:?}", o.told);
+        assert_eq!((o.hub_stops, o.broker_stops), (0, 0));
+        assert!(o.copies.is_empty(), "{:?}", o.copies);
     }
 }

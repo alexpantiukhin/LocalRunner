@@ -372,7 +372,7 @@ fn history_notice(job: &JobId) -> String {
 }
 
 /// `place` with the runner and the broker read from the history when the events did not tell.
-async fn placed(layout: &Layout, job: &JobId, ended: &Ended, mut place: Place) -> Place {
+pub async fn placed(layout: &Layout, job: &JobId, ended: &Ended, mut place: Place) -> Place {
     if ended.finished() && place.runner.is_none() {
         if let Some((broker, s, os)) = recorded(layout, job).await {
             place.fill(&broker, &s);

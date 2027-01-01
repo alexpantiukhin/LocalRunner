@@ -703,6 +703,10 @@ pub trait Roles: Send + Sync {
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
+    /// Whether `path`, a binary `upgrade` would copy, is there.
+    fn binary_source_exists(&self, path: &Path) -> bool {
+        path.is_file()
+    }
     /// Whether the broker OS service is on another version than this binary.
     fn broker_service_is_old(&self) -> bool {
         false
