@@ -10,6 +10,7 @@ async fn refused(verb: &str) {
     let broker = start_broker(&layout, false).await.expect("broker starts");
     let hub_role = start_hub(&layout, false).await.expect("hub starts");
     let repo = repo(&dir, PROFILES);
+    until_hub(&layout, "the broker", || broker_available(&layout)).await;
     let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
         .args(["--state-dir"])
         .arg(&layout.root)
