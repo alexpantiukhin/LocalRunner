@@ -182,7 +182,11 @@ async fn a_project_is_forgotten_only_by_a_post_with_the_header_that_names_it() {
     assert_eq!(source.forgotten(), ["o/r"]);
 }
 
-async fn speed_post(uri: &str, csrf_given: bool, body: serde_json::Value) -> (StatusCode, Vec<String>) {
+async fn speed_post(
+    uri: &str,
+    csrf_given: bool,
+    body: serde_json::Value,
+) -> (StatusCode, Vec<String>) {
     let source = common::source();
     source.set_speeds(serde_json::json!({"rows": []}));
     let dash = dashboard(source.clone());

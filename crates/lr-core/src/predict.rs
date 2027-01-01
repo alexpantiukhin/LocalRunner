@@ -167,10 +167,7 @@ impl<'a> Planner<'a> {
         let mut refused = None;
         let mut kept = Vec::with_capacity(candidates.len());
         for (runner, zone) in candidates {
-            let req = entry
-                .order
-                .requirements
-                .for_runner(&runner.name);
+            let req = entry.order.requirements.for_runner(&runner.name);
             let Some(load) = runner.load else {
                 kept.push((runner, zone));
                 continue;

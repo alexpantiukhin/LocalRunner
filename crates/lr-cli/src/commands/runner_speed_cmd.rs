@@ -60,7 +60,13 @@ impl Table {
                 ]
             }))
             .collect();
-        let width = |i: usize| cells.iter().map(|c| c[i].chars().count()).max().unwrap_or(0);
+        let width = |i: usize| {
+            cells
+                .iter()
+                .map(|c| c[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        };
         let widths = [width(0), width(1), width(2)];
         cells
             .iter()
@@ -206,9 +212,8 @@ async fn ask_brokers(client: &IpcClient) -> Result<Answers, String> {
         if name == LOCAL_BROKER {
             let status = ReadRequest::Status(StatusFilter::default());
             if let Ok(ReadReply::Status(view)) = read(client, &name, status).await {
-                answers.local_busy = view.pool.used_cpu > 0
-                    || view.pool.used_mem_mb > 0
-                    || !view.slots.is_empty();
+                answers.local_busy =
+                    view.pool.used_cpu > 0 || view.pool.used_mem_mb > 0 || !view.slots.is_empty();
             }
         } else {
             match read(client, &name, ReadRequest::MeasureSpeeds).await {
@@ -348,12 +353,10 @@ pub async fn speed(
                 }
                 vec![told.line]
             }),
-        None => measure_on(&layout.root, &client, bench)
-            .await
-            .map(|table| {
-                table.warnings.iter().for_each(|w| eprintln!("{w}"));
-                table.lines()
-            }),
+        None => measure_on(&layout.root, &client, bench).await.map(|table| {
+            table.warnings.iter().for_each(|w| eprintln!("{w}"));
+            table.lines()
+        }),
     };
     client.close().await;
     done?.iter().for_each(|line| println!("{line}"));

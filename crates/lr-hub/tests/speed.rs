@@ -102,10 +102,12 @@ async fn an_order_carries_the_speeds_of_the_runners_of_its_broker() {
 #[tokio::test]
 async fn a_runner_is_judged_by_the_values_of_its_speed() {
     let mut rig = rig();
-    let _far = rig.broker("far", Zone::Shared, capped(Script::linux(Zone::Shared), 800));
-    let text = format!(
-        "[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n"
+    let _far = rig.broker(
+        "far",
+        Zone::Shared,
+        capped(Script::linux(Zone::Shared), 800),
     );
+    let text = format!("[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n");
     speeds_are(&rig, &text).await;
     rig.join("far").await;
     rig.start();

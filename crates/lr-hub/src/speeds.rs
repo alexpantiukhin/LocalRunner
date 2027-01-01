@@ -112,9 +112,7 @@ pub fn parse_speeds(text: &str) -> Result<Speeds, String> {
         match section.as_str() {
             "own" => {
                 for (key, value) in entries {
-                    speeds
-                        .own
-                        .insert(key.clone(), factor_of(key, Some(value))?);
+                    speeds.own.insert(key.clone(), factor_of(key, Some(value))?);
                 }
             }
             "measured" => {

@@ -1,12 +1,12 @@
 use crate::common::TempDir;
 use lr_abstractions::fakes::{channel_pair, FixedBench, ManualClock};
-use lr_abstractions::{BENCH_VERSION, Frame, Peer, PeerAccess, Transport};
+use lr_abstractions::{Frame, Peer, PeerAccess, Transport, BENCH_VERSION};
 use lr_cli::commands::runner_speed_cmd::{measure_on, speed_on};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
-    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasuredRunner, ReadReply,
-    ReadRequest, RunnerInfo, PROTOCOL_VERSION,
+    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasuredRunner,
+    ReadReply, ReadRequest, RunnerInfo, PROTOCOL_VERSION,
 };
 use std::sync::Arc;
 

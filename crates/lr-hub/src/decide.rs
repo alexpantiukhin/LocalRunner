@@ -3,6 +3,7 @@ use crate::limits::{Overflow, RECENT_MAX};
 use crate::orders::order_payload;
 use crate::rank::queue_entry;
 use crate::select::{allowed_zones, broker_zone, Attempt, Candidate, Choice, Decision};
+use crate::speeds::Speeds;
 use crate::track::{Finished, Stage};
 use crate::turns::Turn;
 use lr_abstractions::{Level, OutboxKind, StoreError};
@@ -11,7 +12,6 @@ use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
     TriedRunner,
 };
-use crate::speeds::Speeds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;

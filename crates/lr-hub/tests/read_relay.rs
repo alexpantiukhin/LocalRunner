@@ -1,9 +1,9 @@
 mod common;
 
-use lr_abstractions::BENCH_VERSION;
 use common::broker::{FakeBroker, Script};
 use common::*;
 use lr_abstractions::Files;
+use lr_abstractions::BENCH_VERSION;
 use lr_core::JobId;
 use lr_proto::{
     BrokerToHub, CliRead, CliReply, CliRequest, HubToBroker, LogChunk, ProtocolErrorCode,
@@ -425,7 +425,8 @@ async fn relayed_speeds(rig: &mut Rig, runners: Vec<RunnerInfo>) -> Vec<(Option<
 #[tokio::test]
 async fn the_runners_of_this_machine_are_always_of_speed_one() {
     let mut rig = Rig::new();
-    let text = "[own]\n\"local:r2\" = 0.25\n[measured]\n\"local:r1\" = { speed = 0.5, bench = 1 }\n";
+    let text =
+        "[own]\n\"local:r2\" = 0.25\n[measured]\n\"local:r1\" = { speed = 0.5, bench = 1 }\n";
     rig.files
         .write(&speeds_file(), text.as_bytes())
         .await

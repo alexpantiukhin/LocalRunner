@@ -9,7 +9,13 @@ fn an_own_speed_is_written_replaced_and_removed_beside_the_measured_ones() {
         "[measured]\n\"far:r1\" = { speed = 0.5, bench = 1, loaded = true }\n",
     )
     .unwrap();
-    let own = || read(dir.path()).unwrap().own.into_iter().collect::<Vec<_>>();
+    let own = || {
+        read(dir.path())
+            .unwrap()
+            .own
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     set(dir.path(), "far:r1", Some(2.0)).unwrap();
     set(dir.path(), "far:r1", Some(0.25)).unwrap();
     assert_eq!(own(), [("far:r1".to_string(), 250)]);

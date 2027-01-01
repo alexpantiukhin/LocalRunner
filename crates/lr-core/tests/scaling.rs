@@ -102,9 +102,7 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
     let scaling = r.scaling.as_mut().unwrap();
     scaling.limit_cpu = Some(3);
     scaling.limit_timeout_s = Some(900);
-    let why = satisfies(&caps(), &r, "slow")
-        .unwrap_err()
-        .to_string();
+    let why = satisfies(&caps(), &r, "slow").unwrap_err().to_string();
     assert!(
         why.contains("needs 4 CPU, the pool maximum is 3 (speed 0.50)"),
         "{why}"
