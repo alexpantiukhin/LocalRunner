@@ -144,7 +144,7 @@ impl Engine {
         };
         let origin = self.policy.policy().priority_origin(&self.queue[i].entry);
         let rule = origin.rule.map(|r| r.name);
-        let own = self.runners.get(&a.runner).map(|slot| {
+        let own = self.runners.contains_key(&a.runner).then(|| {
             self.queue[i]
                 .entry
                 .order

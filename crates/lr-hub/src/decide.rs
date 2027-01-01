@@ -110,7 +110,7 @@ impl Engine {
         mut warnings: Vec<String>,
         reply: mpsc::Sender<CliReply>,
     ) {
-        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &Speeds::default());
+        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
         choice.patient = true;
         let older = self.older_brokers();
         let plain: BTreeSet<String> = self
