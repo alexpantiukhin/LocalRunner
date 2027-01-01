@@ -67,7 +67,7 @@ async fn a_requeued_order_is_recomputed() {
     assert_eq!(slow.assign().await.spec.requirements.timeout_s, 1000);
     let mut fast = h.member_runner("r2", "10.0.0.8", measured(2000)).await;
     slow.send(&RunnerToBroker::Drain {
-        reason: DrainReason::Upgrade,
+        reason: Some(DrainReason::Upgrade),
     })
     .await;
     slow.send(&RunnerToBroker::JobResult(JobResult {
