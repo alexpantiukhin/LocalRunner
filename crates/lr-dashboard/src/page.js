@@ -249,17 +249,22 @@
     if (PF_RESOURCES.indexOf(col) >= 0) return row[col].value == null ? -1 : row[col].value;
     return Array.isArray(row[col]) ? row[col].join(", ") : row[col];
   }
+  function drawProfileNotes() {
+    var pf = S.pf, page = pf.page || { orphans: [] };
+    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].concat(pfFilter().wrong).filter(Boolean);
+    $("pf-note").hidden = !notes.length;
+    $("pf-note").textContent = notes.join(" · ");
+  }
   function drawProfiles() {
     var pf = S.pf, page = pf.page || { projects: [], rows: [], orphans: [] }, filter = pfFilter();
     pf.editing = false;
+    pf.refused = false;
     var select = $("pf-project");
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
     $("pf-root").textContent = page.loading ? "loading…" : page.caption || "";
     $("pf-forget").hidden = !page.project || !page.forget;
-    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].concat(filter.wrong).filter(Boolean);
-    $("pf-note").hidden = !notes.length;
-    $("pf-note").textContent = notes.join(" · ");
+    drawProfileNotes();
     var head = $("pf-head");
     head.replaceChildren.apply(head, PF_COLS.map(function (c) {
       var th = el("th", { "data-psort": c[0], text: c[1], tabindex: "0" });
@@ -316,6 +321,7 @@
     var pf = S.pf;
     if (pf.editing !== td) return;
     pf.editing = false;
+    if (pf.refused) { pf.refused = false; pf.error = ""; drawProfileNotes(); }
     if (pf.page !== pf.editedPage) { drawProfiles(); return; }
     td.replaceChildren();
     fillResource(td, row, key);
@@ -361,7 +367,11 @@
     S.pf.swapping = false;
   }
   function setProfileValue(profile, key, value) {
-    var failed = function (text) { S.pf.error = text; drawProfiles(); };
+    var failed = function (text) {
+      S.pf.error = text;
+      S.pf.refused = !!S.pf.editing;
+      if (S.pf.editing) drawProfileNotes(); else drawProfiles();
+    };
     post("/api/profiles", { project: S.pf.page.project, profile: profile, key: key, value: value }).then(function (r) {
       if (r.ok) { S.pf.editing = false; askProfiles(); return null; }
       return r.text().then(function (t) { failed(r.status + " " + t); });
