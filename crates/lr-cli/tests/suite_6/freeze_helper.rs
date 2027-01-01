@@ -1409,10 +1409,20 @@ fn a_failed_setup_removes_the_copy() {
     let files = HelperFiles::in_dir(dir.path());
     let closed = Starts::new(&files, true);
     turn_on_as_root(&files, &closed, &|_| false, None, HANG).unwrap_err();
-    assert_eq!(copy_removals(&closed), 1, "{:?}", closed.done.lock().unwrap());
+    assert_eq!(
+        copy_removals(&closed),
+        1,
+        "{:?}",
+        closed.done.lock().unwrap()
+    );
     let silent = Starts::new(&files, false);
     turn_on_as_root(&files, &silent, &|_| true, None, Duration::ZERO).unwrap_err();
-    assert_eq!(copy_removals(&silent), 1, "{:?}", silent.done.lock().unwrap());
+    assert_eq!(
+        copy_removals(&silent),
+        1,
+        "{:?}",
+        silent.done.lock().unwrap()
+    );
 }
 
 #[test]

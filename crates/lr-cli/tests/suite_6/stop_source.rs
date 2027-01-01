@@ -54,7 +54,10 @@ fn every_stop_has_its_line() {
         (StopCause::CtrlC, "stopped by Ctrl+C"),
         (StopCause::ConsoleClosed, "stopped: the console was closed"),
         (StopCause::Logoff, "stopped: the user logs off"),
-        (StopCause::WindowsShutdown, "stopped: Windows is shutting down"),
+        (
+            StopCause::WindowsShutdown,
+            "stopped: Windows is shutting down",
+        ),
         (StopCause::ServiceManager, "stopped by the service manager"),
     ];
     for (cause, line) in causes {
@@ -125,9 +128,7 @@ async fn a_runner_is_told_the_command_that_stops_it() {
         serde_json::from_slice::<RunnerControl>(asked.as_bytes()).unwrap()
     };
     let stopping = roles(&layout, "runner delete");
-    let both = async {
-        tokio::join!(served, stopping.stop_runner("r1", DownMode::Drain, None))
-    };
+    let both = async { tokio::join!(served, stopping.stop_runner("r1", DownMode::Drain, None)) };
     let (asked, told) = tokio::time::timeout(HANG, both).await.expect("answered");
     assert_eq!(told, Ok(true));
     assert_eq!(

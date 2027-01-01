@@ -32,7 +32,10 @@ async fn admin_shutdown_stops_a_broker_that_is_not_a_service() {
     let dir = TempDir::new("shutdown");
     let layout = layout(&dir);
     let broker = start_broker(&layout, false).await.expect("broker starts");
-    assert_eq!(simple(&layout, AdminRequest::Shutdown { source: None }).await, Ok(0));
+    assert_eq!(
+        simple(&layout, AdminRequest::Shutdown { source: None }).await,
+        Ok(0)
+    );
     tokio::time::timeout(Duration::from_secs(10), broker.wait())
         .await
         .expect("the broker stops after shutdown");
@@ -60,7 +63,10 @@ async fn a_service_managed_broker_answers_shutdown_with_a_warning_and_keeps_runn
         access: PeerAccess::Local,
     };
     let stop = parts.admin.stop.clone();
-    let reply = parts.admin.handle(&peer, AdminRequest::Shutdown { source: None }).await;
+    let reply = parts
+        .admin
+        .handle(&peer, AdminRequest::Shutdown { source: None })
+        .await;
     assert_eq!(
         reply,
         AdminReply::Ok {
@@ -181,7 +187,10 @@ async fn admin_shutdown_answers_and_closes_the_other_admin_connections() {
     let broker = start_broker(&layout, false).await.expect("broker starts");
     let idle = admin_client(&layout).await;
     let waiting = tokio::spawn(broker.wait());
-    assert_eq!(simple(&layout, AdminRequest::Shutdown { source: None }).await, Ok(0));
+    assert_eq!(
+        simple(&layout, AdminRequest::Shutdown { source: None }).await,
+        Ok(0)
+    );
     tokio::time::timeout(HANG, waiting)
         .await
         .expect("the broker stops after shutdown")

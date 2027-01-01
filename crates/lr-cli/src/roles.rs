@@ -2,13 +2,13 @@
 //! each start builds the role through [`crate::build`] and spawns it.
 
 use crate::broker_admin::TlsListening;
-use crate::run_mark::{self, Marked, RunMark};
 use crate::paths::Layout;
+use crate::run_mark::{self, Marked, RunMark};
 use crate::runner_config::{instance_names, RunnerConfig};
 use crate::{admin, build, control};
 use lr_abstractions::{Clock, Level, Listener, LogSink, Record, Role};
-use lr_exec::SystemClock;
 use lr_broker::{BusEvent, BusEvents};
+use lr_exec::SystemClock;
 use lr_hub::reaper::Timing;
 use lr_net::IpcListener;
 use lr_obs::{Logger, Metrics};
@@ -73,7 +73,11 @@ fn mark(layout: &Layout, marked: Marked, role: Role, logger: &Logger) -> Option<
     if let Some(line) = ended {
         record(logger, role, Level::Warn, &line);
     }
-    match run_mark::write(layout, &marked, &RunMark::of_this_process(SystemClock.now())) {
+    match run_mark::write(
+        layout,
+        &marked,
+        &RunMark::of_this_process(SystemClock.now()),
+    ) {
         Ok(path) => Some(path),
         Err(why) => {
             record(logger, role, Level::Warn, &why);

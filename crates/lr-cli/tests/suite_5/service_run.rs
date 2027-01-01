@@ -55,7 +55,10 @@ async fn a_service_stopped_by_its_manager_ends_cleanly_and_logs_nothing() {
     let user = lr_net::current_os_user().unwrap();
     let layout = layout(&dir, &format!("[[local_user]]\nname = {user:?}\n"));
     let started = Cell::new(false);
-    let end = serve(&layout, || started.set(true), async { StopCause::ServiceManager }).await;
+    let end = serve(&layout, || started.set(true), async {
+        StopCause::ServiceManager
+    })
+    .await;
     assert_eq!(end, ServiceEnd::Stopped);
     assert!(started.get());
     assert!(log_lines(&layout).is_empty());

@@ -358,10 +358,7 @@ async fn hub(layout: &Layout, principal: &str, source: StopSource) -> Result<boo
 /// when no broker answers; otherwise the broker's warnings (a broker run as an OS service
 /// keeps running and says so). A broker that stops before its answer leaves counts as
 /// stopping.
-pub async fn stop_broker(
-    layout: &Layout,
-    command: &str,
-) -> Result<Option<Vec<String>>, String> {
+pub async fn stop_broker(layout: &Layout, command: &str) -> Result<Option<Vec<String>>, String> {
     let address = layout.admin_ipc();
     let c = match IpcClient::connect_broker_admin(&address).await {
         Ok(c) => c,

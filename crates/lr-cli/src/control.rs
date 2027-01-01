@@ -5,8 +5,8 @@ use crate::admin::open;
 use crate::runner_reload::RunnerReloader;
 use lr_abstractions::{Clock, Frame, Level, Listener, LogSink, Record, Role, Transport};
 use lr_exec::SystemClock;
-use lr_obs::Logger;
 use lr_hub::ReloadLogging;
+use lr_obs::Logger;
 use lr_proto::{
     receive, stopped_by, ControlReply, DownMode, IpcChannel, PeerKind, Received, RunnerControl,
 };
@@ -25,9 +25,9 @@ pub async fn serve(
     while let Ok(t) = listener.accept().await {
         let (control, reload, settings) = (control.clone(), reload.clone(), settings.clone());
         let logger = logger.clone();
-        tokio::spawn(async move {
-            connection(Arc::from(t), control, reload, settings, logger).await
-        });
+        tokio::spawn(
+            async move { connection(Arc::from(t), control, reload, settings, logger).await },
+        );
     }
 }
 

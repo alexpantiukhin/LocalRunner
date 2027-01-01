@@ -128,13 +128,6 @@ pub fn unexpected_here(layout: &Layout) -> Vec<String> {
     [Marked::Hub, Marked::Broker]
         .into_iter()
         .chain(runners)
-        .filter_map(|role| {
-            unexpected(
-                layout,
-                &role,
-                &lr_exec::OsProcessInspector,
-                boot.as_deref(),
-            )
-        })
+        .filter_map(|role| unexpected(layout, &role, &lr_exec::OsProcessInspector, boot.as_deref()))
         .collect()
 }
