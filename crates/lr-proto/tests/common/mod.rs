@@ -392,6 +392,10 @@ pub fn runner_to_broker() -> Vec<RunnerToBroker> {
         RunnerToBroker::Ack(ack(3)),
         RunnerToBroker::Heartbeat { load: None },
         RunnerToBroker::Drain { reason: None },
+        RunnerToBroker::Measured {
+            score: 1200,
+            bench: 1,
+        },
         RunnerToBroker::Bye(Bye {
             reason: Some("down".into()),
         }),
@@ -417,6 +421,7 @@ pub fn broker_to_runner() -> Vec<BrokerToRunner> {
         BrokerToRunner::Ack(ack(3)),
         BrokerToRunner::Heartbeat,
         BrokerToRunner::Bye(Bye { reason: None }),
+        BrokerToRunner::Measure,
         BrokerToRunner::Assign(Assign {
             job: job(1),
             seq: 1,

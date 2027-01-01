@@ -30,8 +30,12 @@ async fn sent(rig: &Rig, broker: &FakeBroker, req: SubmitRequest) -> Requirement
 }
 
 async fn dry_run(rig: &Rig) -> (DryRunVerdict, Vec<String>) {
+    dry_run_on(rig, None).await
+}
+
+async fn dry_run_on(rig: &Rig, platform: Option<&str>) -> (DryRunVerdict, Vec<String>) {
     let cli = rig.cli().await;
-    let mut req = submit("unit", None);
+    let mut req = submit("unit", platform);
     req.dry_run = true;
     cli.send(CliRequest::Submit(req)).await;
     match cli.reply().await {
@@ -111,7 +115,7 @@ async fn a_runner_is_judged_by_the_values_of_its_speed() {
     speeds_are(&rig, &text).await;
     rig.join("far").await;
     rig.start();
-    let (verdict, _) = dry_run(&rig).await;
+    let (verdict, _) = dry_run_on(&rig, Some("linux")).await;
     let DryRunVerdict::Refused { detail, .. } = verdict else {
         panic!("{verdict:?}")
     };

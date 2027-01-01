@@ -5271,6 +5271,7 @@ fn the_nodes_table_shows_the_speeds_measures_and_takes_an_own_value() {
   routes["/api/speeds/measure"] = { body: table("0.80") };
   routes["/api/speeds"] = { body: table("-") };
   sources[0].onopen(); await tick();
+  var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
   press("g"); press("n"); await tick();
   var one = function (pred) { return find($("tab-nodes"), pred)[0]; };
   one(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; }).fire("click"); await tick();

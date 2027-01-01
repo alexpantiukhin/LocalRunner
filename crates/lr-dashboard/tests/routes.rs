@@ -23,6 +23,7 @@ const READ: &[&str] = &[
     "/app.js",
     "/app.css",
     "/api/snapshot",
+    "/api/speeds",
     "/api/log/{job}",
     "/api/explain/{job}",
     "/api/moves/{job}",
@@ -33,7 +34,7 @@ const READ: &[&str] = &[
     "/api/events",
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
-const EDIT: &[&str] = &["/api/profiles"];
+const EDIT: &[&str] = &["/api/profiles", "/api/speeds", "/api/speeds/measure"];
 const FORGET: &[&str] = &["/api/forget-project"];
 const METHODS: &[&str] = &[
     "get", "post", "put", "delete", "patch", "head", "options", "trace", "connect", "any", "on",

@@ -1194,7 +1194,7 @@
       if (typeof x === "number" || typeof y === "number") return ((x === "" ? -1 : x) - (y === "" ? -1 : y)) * sort.dir;
       return String(x).localeCompare(String(y)) * sort.dir;
     });
-    var cols = config.live ? NODE_COLS.concat([["measured", "Speed measured"], ["own", "Own speed"]]) : NODE_COLS;
+    var cols = ((S.speed.table || {}).rows || []).length ? NODE_COLS.concat([["measured", "Speed measured"], ["own", "Own speed"]]) : NODE_COLS;
     var head = el("tr", {}, cols.map(function (c) {
       var th = el("th", { "data-nsort": c[0], text: c[1], tabindex: "0" });
       if (sort.col === c[0]) th.classList.add(sort.dir > 0 ? "asc" : "desc");
