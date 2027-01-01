@@ -1073,7 +1073,7 @@ pub async fn run(cli: Cli) -> i32 {
         Command::Restart {
             names,
             wait_timeout,
-        } => restart_cmd::restart(&layout, names, wait_timeout).await,
+        } => restart_cmd::restart(&layout, names, wait_timeout, no_elevate, elevated_child).await,
         Command::Brokers { json } => view::brokers(&layout, json).await,
         Command::Dashboard {
             foreground,

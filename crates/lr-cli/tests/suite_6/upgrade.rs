@@ -4785,7 +4785,10 @@ async fn a_missing_source_stops_no_role() {
         c.exe = "new/lr-new";
         c.missing = vec![PathBuf::from("new/lr-new")];
         c.dry_run = dry_run;
-        let target = c.dir.join(lr_cli::commands::setup::binary_name());
+        let target = c.dir.join(match cfg!(windows) {
+            true => "localrunner.exe",
+            false => "localrunner",
+        });
         let o = run(c).await;
         assert_eq!(
             o.result,

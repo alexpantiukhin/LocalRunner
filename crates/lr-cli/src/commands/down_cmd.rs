@@ -113,6 +113,12 @@ pub const RESTART_SERVICES: super::rights::Need<'static> = super::rights::Need {
     why: "start the OS services of the runners again after the binary was replaced",
 };
 
+/// The elevated step of `restart` that starts the services of the runners it drained.
+pub const RESTART_SERVICE_AGAIN: super::rights::Need<'static> = super::rights::Need {
+    what: "runner restart-service",
+    why: "start the runner service again",
+};
+
 /// Runs `work` on its own thread and waits at most `limit` for its result; `None` when it did
 /// not finish (the thread is left to end on its own, the process does not wait for it).
 pub async fn within<T: Send + 'static>(
@@ -703,6 +709,37 @@ pub trait Roles: Send + Sync {
     async fn start_runner_services(&self, _names: &[String], _exe: &Path) -> Vec<String> {
         Vec::new()
     }
+    /// [`Roles::start_runner_services`] as `restart` asks for it.
+    async fn start_runner_services_again(&self, names: &[String], exe: &Path) -> Vec<String> {
+        self.start_runner_services(names, exe).await
+    }
+    /// Whether runner `name`, started again, is connected to its broker within `within`.
+    async fn runner_reported(&self, name: &str, within: Duration) -> bool {
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            let asked = tokio::time::timeout_at(until, async {
+                matches!(
+                    self.runner_link(name).await,
+                    LinkAnswer::Link {
+                        connected: true,
+                        ..
+                    }
+                ) || self
+                    .pool_after_restart()
+                    .await
+                    .iter()
+                    .any(|r| r.online && super::upgrade_pool::is_own(r, name))
+            })
+            .await;
+            if asked == Ok(true) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
     /// Whether `path`, a binary `upgrade` would copy, is there.
     fn binary_source_exists(&self, path: &Path) -> bool {
         path.is_file()
@@ -861,6 +898,51 @@ pub struct IpcRoles<'a> {
 }
 
 impl IpcRoles<'_> {
+    async fn start_services_for(
+        &self,
+        need: &'static super::rights::Need<'static>,
+        names: &[String],
+        exe: &Path,
+    ) -> Vec<String> {
+        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
+        let mut args = super::rights::layout_args(self.layout);
+        args.extend(["runner".into(), "restart-service".into()]);
+        args.extend(names.iter().cloned());
+        let names = names.to_vec();
+        let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
+        let exe = exe.to_path_buf();
+        let restarted = names.clone();
+        let done = within(SERVICES_WITHIN, move || {
+            super::rights::run_with_rights_from(
+                &exe,
+                need,
+                &session,
+                &args,
+                true,
+                || {
+                    Ok(super::service_cmd::restart_runner_services_on(
+                        &crate::os_service::OsSystem,
+                        Os::current(),
+                        &names,
+                        &|line| println!("{line}"),
+                    ))
+                },
+            )
+        })
+        .await;
+        match done {
+            Some(Ok(0)) => restarted,
+            Some(_) => Vec::new(),
+            None => {
+                eprintln!(
+                    "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
+                    SERVICES_WITHIN.as_secs()
+                );
+                Vec::new()
+            }
+        }
+    }
+
     async fn open_runner(&self, name: &str) -> Result<IpcClient, String> {
         let account = async {
             match self.services {
@@ -1122,43 +1204,12 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn start_runner_services(&self, names: &[String], exe: &Path) -> Vec<String> {
-        let session = super::rights::session(false, self.no_elevate, self.elevated_child);
-        let mut args = super::rights::layout_args(self.layout);
-        args.extend(["runner".into(), "restart-service".into()]);
-        args.extend(names.iter().cloned());
-        let names = names.to_vec();
-        let by_hand = crate::config_edit::elevated_command_line_as(Os::current(), exe, &args, None);
-        let exe = exe.to_path_buf();
-        let restarted = names.clone();
-        let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_from(
-                &exe,
-                &RESTART_SERVICES,
-                &session,
-                &args,
-                true,
-                || {
-                    Ok(super::service_cmd::restart_runner_services_on(
-                        &crate::os_service::OsSystem,
-                        Os::current(),
-                        &names,
-                        &|line| println!("{line}"),
-                    ))
-                },
-            )
-        })
-        .await;
-        match done {
-            Some(Ok(0)) => restarted,
-            Some(_) => Vec::new(),
-            None => {
-                eprintln!(
-                    "runner services: no answer within {} s from the rights prompt or the service manager; the services of the runners are not started: run as an administrator: {by_hand}",
-                    SERVICES_WITHIN.as_secs()
-                );
-                Vec::new()
-            }
-        }
+        self.start_services_for(&RESTART_SERVICES, names, exe).await
+    }
+
+    async fn start_runner_services_again(&self, names: &[String], exe: &Path) -> Vec<String> {
+        self.start_services_for(&RESTART_SERVICE_AGAIN, names, exe)
+            .await
     }
 
     fn broker_service_is_old(&self) -> bool {
@@ -1364,7 +1415,7 @@ pub async fn down_with(
 
 /// The names as `down` takes them: a runner printed as `local:<name>` by `runners` is `<name>`,
 /// and `all` (as in `up all`) is every running role, the same as no name.
-fn normalized(names: Vec<String>) -> Vec<String> {
+pub(crate) fn normalized(names: Vec<String>) -> Vec<String> {
     if names.iter().any(|n| n == "all") {
         return Vec::new();
     }
@@ -1414,7 +1465,7 @@ pub async fn runners_still_answering(
     exits(roles, names, &[], within).await.0
 }
 
-async fn exits(
+pub(crate) async fn exits(
     roles: &dyn Roles,
     names: &[String],
     services: &[ServiceRunner],
@@ -1487,13 +1538,19 @@ pub async fn wait_for_exit(
     if left.is_empty() {
         return code;
     }
+    say_still_there(roles, &left, within).await;
+    1
+}
+
+/// Names the runners `left` that did not exit within `within`, with the jobs they hold.
+pub(crate) async fn say_still_there(roles: &dyn Roles, left: &[String], within: Duration) {
     roles.say_err(&format!(
         "did not exit within {} s: {}",
         within.as_secs(),
         left.join(", ")
     ));
     let jobs = roles.running_jobs().await.unwrap_or_default();
-    for name in &left {
+    for name in left {
         let on = format!(" on {name} (");
         let local = format!(" on local:{name} (");
         for line in jobs
@@ -1506,7 +1563,6 @@ pub async fn wait_for_exit(
     roles.say_err(
         "the runners are draining their jobs: raise --wait-timeout to wait longer, or use --cancel to cancel the jobs",
     );
-    1
 }
 
 /// [`down_with`] whose drain tells the runners why (`upgrade` says [`DrainReason::Upgrade`]).
@@ -1517,6 +1573,28 @@ pub async fn down_for(
     reason: Option<DrainReason>,
     roles: &dyn Roles,
     interrupt: impl Future<Output = ()>,
+) -> Result<i32, String> {
+    down_checked(layout, names, cancel, reason, roles, interrupt, false).await
+}
+
+/// The drain of `restart`: what `down` says of a service that stays stopped is left out,
+/// because `restart` starts it again.
+pub(crate) async fn drain_to_restart(
+    layout: &Layout,
+    names: Vec<String>,
+    roles: &dyn Roles,
+) -> Result<i32, String> {
+    down_checked(layout, names, false, None, roles, ctrl_c(), true).await
+}
+
+async fn down_checked(
+    layout: &Layout,
+    names: Vec<String>,
+    cancel: bool,
+    reason: Option<DrainReason>,
+    roles: &dyn Roles,
+    interrupt: impl Future<Output = ()>,
+    come_back: bool,
 ) -> Result<i32, String> {
     let names = normalized(names);
     let explicit = !names.is_empty();
@@ -1546,7 +1624,10 @@ pub async fn down_for(
     if targets.is_empty() {
         return Err("nothing to stop".into());
     }
-    stop_targets(targets, explicit, cancel, reason, roles, interrupt).await
+    stop_marked(
+        targets, explicit, cancel, reason, roles, interrupt, come_back,
+    )
+    .await
 }
 
 /// Stops exactly `target`, typed, so a runner named `runner`, `hub` or `broker` is that runner
@@ -1602,6 +1683,18 @@ pub async fn stop_targets(
     roles: &dyn Roles,
     interrupt: impl Future<Output = ()>,
 ) -> Result<i32, String> {
+    stop_marked(targets, explicit, cancel, reason, roles, interrupt, false).await
+}
+
+async fn stop_marked(
+    targets: Vec<Target>,
+    explicit: bool,
+    cancel: bool,
+    reason: Option<DrainReason>,
+    roles: &dyn Roles,
+    interrupt: impl Future<Output = ()>,
+    come_back: bool,
+) -> Result<i32, String> {
     let mode = down_mode(cancel);
     let service = targets.contains(&Target::Broker) && roles.broker_is_service();
     let mut interrupt = Some(interrupt);
@@ -1627,8 +1720,8 @@ pub async fn stop_targets(
         match t {
             Target::Runner(name) => {
                 let service_before = match reason {
-                    None => service_runner(roles, name).await,
-                    Some(_) => None,
+                    None if !come_back => service_runner(roles, name).await,
+                    _ => None,
                 };
                 match roles.stop_runner(name, mode, reason).await {
                     Ok(true) => {
