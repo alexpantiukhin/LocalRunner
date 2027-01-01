@@ -51,6 +51,7 @@ impl Engine {
         let now = self.now();
         let mut requirements = req.clone();
         self.limit_scaling(&mut requirements);
+        self.drop_own_speeds(&mut requirements, &client.endpoint);
         let entry = QueueEntry {
             order: Order {
                 job: JobId("#probe".into()),
@@ -80,6 +81,7 @@ impl Engine {
     ) -> Vec<RunnerFit> {
         let mut limited = req.clone();
         self.limit_scaling(&mut limited);
+        self.drop_own_speeds(&mut limited, &client.endpoint);
         let mut fits = self.fit_list(&client_view(client), &limited);
         if let Some(r) = self.intake_refusal_of(client, req) {
             let repeats_runners = r.code == ReasonCode::Rejected(RejectReason::NoMatchingRunner);

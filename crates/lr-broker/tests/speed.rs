@@ -198,6 +198,17 @@ async fn the_fit_list_names_speed_and_values() {
     );
 }
 
+#[tokio::test]
+async fn a_runner_of_the_hubs_machine_ignores_a_stored_speed() {
+    let h = Harness::start("");
+    let mut r = h.local_runner("alex", "r1", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    hub.accepted().await;
+    let needs = r.assign().await.spec.requirements;
+    assert_eq!((needs.timeout_s, needs.cpu), (600, 2));
+}
+
 async fn asked(r: &mut Conn) {
     loop {
         match r.runner().await {
