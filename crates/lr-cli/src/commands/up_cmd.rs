@@ -521,6 +521,9 @@ where
             started: false,
         });
     }
+    for line in crate::run_mark::unexpected_here(layout) {
+        println!("{line}");
+    }
     if let Ok(me) = std::env::current_exe() {
         crate::os_service::remove_leftover(&me);
     }

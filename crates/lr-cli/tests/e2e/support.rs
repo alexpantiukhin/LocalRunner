@@ -342,3 +342,8 @@ pub async fn remove_after_processes(dir: TempDir) {
 pub async fn remove(dir: TempDir) {
     remove_after_processes(dir).await;
 }
+
+/// How many lines of the role logs under `dir` hold `text`.
+pub fn lines_with(dir: &Path, text: &str) -> usize {
+    crate::common::log_lines_with(dir, text)
+}

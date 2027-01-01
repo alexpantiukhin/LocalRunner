@@ -486,6 +486,7 @@ pub async fn upgrade(
         no_elevate,
         elevated_child,
         services: true,
+        command: "upgrade",
     };
     let looking = step("asking the runners that run as OS services");
     let unasked = ask_services(layout, &mut running, &roles).await;

@@ -216,6 +216,7 @@ pub async fn restart(
         no_elevate,
         elevated_child,
         services: true,
+        command: "restart",
         ..down_cmd::down_roles(layout, principal)
     };
     let mut stdio = Stdio::new();

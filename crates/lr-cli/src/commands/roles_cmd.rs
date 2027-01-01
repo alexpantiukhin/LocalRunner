@@ -3,6 +3,7 @@
 use crate::os_service::service_run::{self, ServiceEnd};
 use crate::paths::Layout;
 use crate::roles::{self, Running};
+use crate::stop_events;
 use lr_runner::AgentExit;
 use std::path::PathBuf;
 
@@ -24,14 +25,15 @@ async fn terminated() {
 
 async fn until_interrupted(mut running: Running) -> Result<i32, String> {
     let request = running.stop_request();
+    let log = running.stop_log();
     let ended = tokio::select! {
         exits = running.wait() => Some(exits),
-        _ = tokio::signal::ctrl_c() => None,
-        _ = terminated() => None,
+        _ = async { log.note(stop_events::signalled().await.line()) } => None,
     };
     match ended {
         None => {
             request.received().await;
+            stop_events::finished();
             Ok(0)
         }
         Some(exits) => {
@@ -89,12 +91,7 @@ pub async fn broker_run(layout: &Layout, background: bool, service: bool) -> Res
         crate::os_service::background_console();
     }
     if service {
-        let stop = async {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminated() => {}
-            }
-        };
+        let stop = stop_events::signalled();
         return Ok(match service_run::serve(layout, || {}, stop).await {
             ServiceEnd::Stopped => 0,
             ServiceEnd::NotStarted | ServiceEnd::Ended => 1,
@@ -147,12 +144,7 @@ pub async fn runner_run(
         #[cfg(not(windows))]
         {
             crate::os_service::background_console();
-            let stop = async {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = terminated() => {}
-                }
-            };
+            let stop = stop_events::signalled();
             return Ok(
                 match service_run::serve_runner(layout, &name, || {}, stop).await {
                     ServiceEnd::Stopped => 0,

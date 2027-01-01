@@ -61,6 +61,7 @@ async fn a_runner_counts_as_asked_only_when_it_answers_the_status_request() {
             no_elevate: true,
             elevated_child: false,
             services: false,
+            command: "upgrade",
         };
         let answer = roles.runner_channel("r1").await;
         assert_eq!(answer.is_ok(), asked, "{reply:?}: {answer:?}");
@@ -162,6 +163,7 @@ async fn a_file_changed_after_load_is_reported_until_reload() {
         no_elevate: true,
         elevated_child: false,
         services: true,
+        command: "upgrade",
     };
     let me = roles.principal.clone();
     let reached = |principal: &'static str, service: Option<String>| {

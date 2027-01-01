@@ -381,7 +381,7 @@ pub async fn uninstall(
     let found = helper_daemons();
     let by_daemon = serves(&found, &layout.root);
     let stop = async {
-        let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
+        let stopped = super::down_cmd::down_as(layout, Vec::new(), true, "uninstall").await;
         if stopped == Ok(0) && !by_daemon {
             for line in OsHelper.turn_off(layout)? {
                 println!("{line}");

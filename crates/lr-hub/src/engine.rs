@@ -563,7 +563,11 @@ impl Engine {
 
     async fn handle(&mut self, ev: Event) -> bool {
         match ev {
-            Event::Cli(e) if e.req == CliRequest::Shutdown => {
+            Event::Cli(e) if matches!(e.req, CliRequest::Shutdown { .. }) => {
+                if let CliRequest::Shutdown { source } = &e.req {
+                    let line = lr_proto::stopped_by(source.as_ref(), None);
+                    self.s.diag(Level::Info, &line, &[]);
+                }
                 let _ = e.reply.try_send(CliReply::Stopping);
                 return false;
             }
@@ -604,7 +608,11 @@ impl Engine {
                 found,
             } => self.on_order_elsewhere(&job, gen, &from, found).await,
             Event::Tick => self.on_tick().await,
-            Event::Shutdown => return false,
+            Event::Shutdown => {
+                self.s
+                    .diag(Level::Info, "stopped: the IPC listener closed", &[]);
+                return false;
+            }
         }
         true
     }

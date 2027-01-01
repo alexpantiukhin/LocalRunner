@@ -281,7 +281,7 @@ async fn shutdown_stops_the_hub() {
     let mut rig = Rig::new();
     let (_local, hub) = started(&mut rig).await;
     let cli = rig.cli().await;
-    cli.send(CliRequest::Shutdown).await;
+    cli.send(CliRequest::Shutdown { source: None }).await;
     assert_eq!(cli.reply().await, CliReply::Stopping);
     tokio::time::timeout(HANG, hub)
         .await

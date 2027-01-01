@@ -2,17 +2,19 @@
 //! each start builds the role through [`crate::build`] and spawns it.
 
 use crate::broker_admin::TlsListening;
+use crate::run_mark::{self, Marked, RunMark};
 use crate::paths::Layout;
 use crate::runner_config::{instance_names, RunnerConfig};
 use crate::{admin, build, control};
-use lr_abstractions::Listener;
+use lr_abstractions::{Clock, Level, Listener, LogSink, Record, Role};
+use lr_exec::SystemClock;
 use lr_broker::{BusEvent, BusEvents};
 use lr_hub::reaper::Timing;
 use lr_net::IpcListener;
 use lr_obs::{Logger, Metrics};
 use lr_runner::AgentExit;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -34,6 +36,50 @@ pub struct Running {
     events: Option<BusEvents>,
     graceful: bool,
     released: Vec<build::Released>,
+    role: Role,
+    marks: Vec<PathBuf>,
+}
+
+/// Where the roles of a [`Running`] write why they stop.
+#[derive(Clone)]
+pub struct StopLog {
+    role: Role,
+    loggers: Vec<Arc<Logger>>,
+}
+
+impl StopLog {
+    /// Writes `line` to the log of each role, at once.
+    pub fn note(&self, line: &str) {
+        for logger in &self.loggers {
+            record(logger, self.role, Level::Info, line);
+            logger.flush();
+        }
+    }
+}
+
+fn record(logger: &Logger, role: Role, level: Level, line: &str) {
+    logger.write(&Record::new(SystemClock.now(), level, role, "stop", line));
+}
+
+/// Says in the role's log when its previous run ended unexpectedly, then marks it as running.
+fn mark(layout: &Layout, marked: Marked, role: Role, logger: &Logger) -> Option<PathBuf> {
+    let boot = lr_exec::boot_id();
+    let ended = run_mark::unexpected(
+        layout,
+        &marked,
+        &lr_exec::OsProcessInspector,
+        boot.as_deref(),
+    );
+    if let Some(line) = ended {
+        record(logger, role, Level::Warn, &line);
+    }
+    match run_mark::write(layout, &marked, &RunMark::of_this_process(SystemClock.now())) {
+        Ok(path) => Some(path),
+        Err(why) => {
+            record(logger, role, Level::Warn, &why);
+            None
+        }
+    }
 }
 
 /// The runners of a [`Running`], kept apart from it for when its process is asked to stop.
@@ -64,6 +110,14 @@ impl Running {
         }
     }
 
+    /// The log of these roles for the cause of their stop, to take before waiting on them.
+    pub fn stop_log(&self) -> StopLog {
+        StopLog {
+            role: self.role,
+            loggers: self.loggers.clone(),
+        }
+    }
+
     /// Subscribes to the broker's bus events (an order queued, a runner online after its hello)
     /// from now on, for callers that wait on what the broker did: subscribe before the action.
     /// `None` for a hub or runners.
@@ -90,16 +144,18 @@ impl Running {
     /// broker told to stop by `down`).
     pub async fn wait(mut self) -> Vec<AgentExit> {
         let mut out = Vec::new();
+        let mut panicked = false;
         for e in std::mem::take(&mut self.exits) {
-            if let Ok(exit) = e.await {
-                out.push(exit);
+            match e.await {
+                Ok(exit) => out.push(exit),
+                Err(e) => panicked |= e.is_panic(),
             }
         }
         if out.is_empty() {
             let tasks = self.tasks.iter_mut().chain(self.admin.iter_mut());
             let all = async {
                 for t in tasks {
-                    let _ = t.await;
+                    panicked |= t.await.is_err_and(|e| e.is_panic());
                 }
             };
             match self.stop_signal.clone() {
@@ -109,6 +165,9 @@ impl Running {
                 },
                 None => all.await,
             }
+        }
+        if panicked {
+            self.marks.clear();
         }
         let admin = self.admin.take();
         self.stop();
@@ -169,6 +228,9 @@ impl Running {
     }
 
     fn halt(&mut self) {
+        for path in self.marks.drain(..) {
+            run_mark::remove(&path, std::process::id());
+        }
         for t in self.tasks.drain(..) {
             t.abort();
         }
@@ -196,6 +258,7 @@ impl Drop for Running {
 /// Starts the broker with its admin channel.
 pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, String> {
     let parts = build::broker(layout, foreground).await?;
+    let marks = mark(layout, Marked::Broker, Role::Broker, &parts.logger);
     let events = parts.broker.events();
     let broker_task = tokio::spawn(parts.broker.run());
     let listeners = vec![parts.admin_ipc.clone(), parts.admin.ipc.clone()];
@@ -216,6 +279,8 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
         events: Some(events),
         graceful: false,
         released: vec![parts.released],
+        role: Role::Broker,
+        marks: marks.into_iter().collect(),
     })
 }
 
@@ -232,6 +297,7 @@ pub async fn start_hub_timed(
     timing: Timing,
 ) -> Result<Running, String> {
     let parts = build::hub(layout, foreground).await?;
+    let marks = mark(layout, Marked::Hub, Role::Hub, &parts.logger);
     let task = tokio::spawn(parts.hub.with_reaper_timing(timing).run());
     Ok(Running {
         tasks: vec![task],
@@ -246,6 +312,8 @@ pub async fn start_hub_timed(
         events: None,
         graceful: true,
         released: vec![parts.released],
+        role: Role::Hub,
+        marks: marks.into_iter().collect(),
     })
 }
 
@@ -305,6 +373,8 @@ pub async fn start_runners(
         events: None,
         graceful: false,
         released: Vec::new(),
+        role: Role::Runner,
+        marks: Vec::new(),
     };
     for n in instance_names(&base, count)? {
         let parts = build::runner(layout, &n, config, foreground).await?;
@@ -327,9 +397,16 @@ pub async fn start_runners(
             control,
             reload,
             parts.reload.clone(),
+            parts.logger.clone(),
         )));
         running.agents.push(parts.agent.control());
         running.exits.push(tokio::spawn(parts.agent.run()));
+        running.marks.extend(mark(
+            layout,
+            Marked::Runner(n.clone()),
+            Role::Runner,
+            &parts.logger,
+        ));
         running.loggers.push(parts.logger);
         running.runners.push(n);
     }

@@ -1178,6 +1178,25 @@ async fn status_of_hub(
 
 /// `status`.
 pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result<i32, String> {
+    let ended = crate::run_mark::unexpected_here(layout);
+    if !json_out {
+        for line in &ended {
+            println!("{line}");
+        }
+    }
+    let shown = status_read(layout, args, json_out, &ended).await;
+    if shown.is_err() && json_out && !ended.is_empty() {
+        println!("{}", json!({ "unexpected_end": ended }));
+    }
+    shown
+}
+
+async fn status_read(
+    layout: &Layout,
+    args: StatusArgs,
+    json_out: bool,
+    ended: &[String],
+) -> Result<i32, String> {
     let StatusArgs {
         project,
         source,
@@ -1218,6 +1237,9 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
         out["config_drift"] = json!(drift);
         if let Some(lock) = crate::upgrade_lock::live_here(layout) {
             out["upgrade"] = json!(crate::upgrade_lock::describe(&lock));
+        }
+        if !ended.is_empty() {
+            out["unexpected_end"] = json!(ended);
         }
         out["problems"] = json!(problems);
         out["unknown_queues"] = json!(down

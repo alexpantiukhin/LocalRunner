@@ -51,7 +51,7 @@ pub fn cli_requests() -> Vec<CliRequest> {
             active: true,
         },
         CliRequest::Orders,
-        CliRequest::Shutdown,
+        CliRequest::Shutdown { source: None },
         CliRequest::LoggingReload,
         CliRequest::PolicyReload,
         CliRequest::Events,
@@ -167,7 +167,7 @@ pub fn admin_requests() -> Vec<AdminRequest> {
         AdminRequest::ClientRemove { name: "ci".into() },
         AdminRequest::RunnerList,
         AdminRequest::ClientList,
-        AdminRequest::Shutdown,
+        AdminRequest::Shutdown { source: None },
     ]
 }
 
@@ -203,14 +203,17 @@ pub fn controls() -> Vec<RunnerControl> {
         RunnerControl::Down {
             mode: DownMode::Drain,
             reason: None,
+            source: None,
         },
         RunnerControl::Down {
             mode: DownMode::Drain,
             reason: Some(lr_proto::DrainReason::Upgrade),
+            source: None,
         },
         RunnerControl::Down {
             mode: DownMode::Cancel,
             reason: None,
+            source: None,
         },
         RunnerControl::LoggingReload,
         RunnerControl::Reload,

@@ -13,12 +13,13 @@ use crate::ipc_client::IpcClient;
 use crate::os_service::state::{ask_manager, restart_command, service_running, status_command};
 use crate::os_service::{service_binary, service_installed, Os};
 use crate::paths::Layout;
+use crate::stop_events;
 use async_trait::async_trait;
 use lr_abstractions::Clock;
 use lr_proto::{
     AdminReply, AdminRequest, CliReply, CliRequest, ControlReply, DownMode, DrainReason, JobSummary,
 };
-use lr_proto::{IpcChannel, RunnerControl};
+use lr_proto::{IpcChannel, RunnerControl, StopSource};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -286,13 +287,18 @@ async fn runner(
     opened: Result<IpcClient, String>,
     mode: DownMode,
     reason: Option<DrainReason>,
+    source: StopSource,
 ) -> Result<bool, String> {
     let c = match opened {
         Ok(c) => c,
         Err(e) => return not_reached(&e),
     };
     match c
-        .call::<_, ControlReply>(&RunnerControl::Down { mode, reason })
+        .call::<_, ControlReply>(&RunnerControl::Down {
+            mode,
+            reason,
+            source: Some(source),
+        })
         .await?
     {
         ControlReply::Ok => Ok(true),
@@ -327,13 +333,16 @@ async fn link_of(opened: Result<IpcClient, String>) -> LinkAnswer {
     }
 }
 
-async fn hub(layout: &Layout, principal: &str) -> Result<bool, String> {
+async fn hub(layout: &Layout, principal: &str, source: StopSource) -> Result<bool, String> {
     let address = layout.hub_ipc(principal);
     let c = match IpcClient::connect(&address, IpcChannel::Cli).await {
         Ok(c) => c,
         Err(e) => return not_reached(&e),
     };
-    match c.call::<_, CliReply>(&CliRequest::Shutdown).await {
+    let stop = CliRequest::Shutdown {
+        source: Some(source),
+    };
+    match c.call::<_, CliReply>(&stop).await {
         Ok(CliReply::Stopping) | Err(_) => {}
         Ok(other) => return Err(format!("unexpected answer: {other:?}")),
     }
@@ -349,13 +358,19 @@ async fn hub(layout: &Layout, principal: &str) -> Result<bool, String> {
 /// when no broker answers; otherwise the broker's warnings (a broker run as an OS service
 /// keeps running and says so). A broker that stops before its answer leaves counts as
 /// stopping.
-pub async fn stop_broker(layout: &Layout) -> Result<Option<Vec<String>>, String> {
+pub async fn stop_broker(
+    layout: &Layout,
+    command: &str,
+) -> Result<Option<Vec<String>>, String> {
     let address = layout.admin_ipc();
     let c = match IpcClient::connect_broker_admin(&address).await {
         Ok(c) => c,
         Err(e) => return not_reached(&e).map(|_| None),
     };
-    let warnings = match c.call::<_, AdminReply>(&AdminRequest::Shutdown).await {
+    let stop = AdminRequest::Shutdown {
+        source: Some(stop_events::source(command)),
+    };
+    let warnings = match c.call::<_, AdminReply>(&stop).await {
         Ok(AdminReply::Ok { warnings }) => warnings,
         Ok(AdminReply::Failed { message }) => return Err(message),
         Ok(other) => return Err(format!("unexpected answer: {other:?}")),
@@ -851,6 +866,7 @@ pub fn down_roles(layout: &Layout, principal: String) -> IpcRoles<'_> {
         no_elevate: false,
         elevated_child: false,
         services: true,
+        command: "down",
     }
 }
 
@@ -899,6 +915,8 @@ pub struct IpcRoles<'a> {
     /// Whether a runner that runs as an OS service under another account is asked and told to
     /// stop too, over the channel of that account; only `upgrade`, which starts it again, does.
     pub services: bool,
+    /// The command the stopped roles name in their logs.
+    pub command: &'static str,
 }
 
 impl IpcRoles<'_> {
@@ -976,7 +994,8 @@ impl Roles for IpcRoles<'_> {
         reason: Option<DrainReason>,
     ) -> Result<bool, String> {
         crate::runner_config::check_runner_name(name)?;
-        runner(self.open_runner(name).await, mode, reason).await
+        let source = stop_events::source(self.command);
+        runner(self.open_runner(name).await, mode, reason, source).await
     }
 
     async fn running_jobs(&self) -> Option<Vec<String>> {
@@ -1027,7 +1046,8 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn stop_hub(&self) -> Result<bool, String> {
-        hub(self.layout, &self.principal).await
+        let source = stop_events::source(self.command);
+        hub(self.layout, &self.principal, source).await
     }
 
     async fn stop_dashboard(&self) -> bool {
@@ -1053,7 +1073,7 @@ impl Roles for IpcRoles<'_> {
     }
 
     async fn stop_broker(&self) -> Result<Option<Vec<String>>, String> {
-        stop_broker(self.layout).await
+        stop_broker(self.layout, self.command).await
     }
 
     fn broker_is_service(&self) -> bool {
@@ -1307,6 +1327,16 @@ impl Roles for IpcRoles<'_> {
 /// `down [names] [--drain | --cancel]`; the exit code is 1 when a named role does not run, a
 /// role refused to stop or the wait for draining runners was interrupted.
 pub async fn down(layout: &Layout, names: Vec<String>, cancel: bool) -> Result<i32, String> {
+    down_as(layout, names, cancel, "down").await
+}
+
+/// [`down`] for `command`, which the stopped roles name in their logs.
+pub async fn down_as(
+    layout: &Layout,
+    names: Vec<String>,
+    cancel: bool,
+    command: &'static str,
+) -> Result<i32, String> {
     let principal = lr_net::current_os_principal().map_err(|e| e.to_string())?;
     let roles = IpcRoles {
         layout,
@@ -1314,6 +1344,7 @@ pub async fn down(layout: &Layout, names: Vec<String>, cancel: bool) -> Result<i
         no_elevate: false,
         elevated_child: false,
         services: false,
+        command,
     };
     down_with(layout, names, cancel, &roles, ctrl_c()).await
 }
@@ -1654,6 +1685,7 @@ pub async fn stop_one(layout: &Layout, target: Target, within: Duration) -> Resu
         no_elevate: false,
         elevated_child: false,
         services: false,
+        command: "down",
     };
     stop_one_with(target, within, &roles).await
 }

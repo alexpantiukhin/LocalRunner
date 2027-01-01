@@ -87,6 +87,26 @@ pub enum IpcOpenReply {
     Refused(ProtocolError),
 }
 
+/// The command that asks a role to stop, as the role writes it to its log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopSource {
+    /// `down`, `restart`, `upgrade`, `uninstall` or `runner delete`.
+    pub command: String,
+    /// The OS user who runs it.
+    pub user: String,
+    /// Its process.
+    pub pid: u32,
+    /// The directory it was run in.
+    pub dir: String,
+}
+
+/// The line a role writes when a command stops it; `source` is absent from older commands, of
+/// which `older` names the command when the request tells it.
+pub fn stopped_by(source: Option<&StopSource>, older: Option<&str>) -> String {
+    let _ = (source, older);
+    String::new()
+}
+
 /// The CLI places an order through its hub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitRequest {
@@ -310,7 +330,11 @@ pub enum CliRequest {
     Orders,
     /// `down`: stop the hub. Only its owner reaches the CLI channel; answered with
     /// [`CliReply::Stopping`] before the hub ends.
-    Shutdown,
+    Shutdown {
+        /// Who asks; absent from older commands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<StopSource>,
+    },
     /// `logging reload`: reread the hub's `logging.toml`; answered with
     /// [`CliReply::Reloaded`] or an error naming why the file was refused.
     LoggingReload,
@@ -482,7 +506,11 @@ pub enum AdminRequest {
     ClientList,
     /// `down`: stop a broker started by hand; a broker under the OS service manager stays and
     /// says so in a warning.
-    Shutdown,
+    Shutdown {
+        /// Who asks; absent from older commands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<StopSource>,
+    },
 }
 
 /// Answers to administrative commands.
@@ -555,6 +583,9 @@ pub enum RunnerControl {
         /// Why a drain is asked; absent means a plain `down`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<DrainReason>,
+        /// Who asks; absent from older commands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<StopSource>,
     },
     /// Reread the runner's `logging.toml`.
     LoggingReload,

@@ -568,6 +568,7 @@ fn the_root_command_keeps_the_configuration_directory() {
         &system,
         &|_| true,
         None,
+        &[],
         None,
         VERSION,
         false,
@@ -600,6 +601,7 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
         &system,
         &|_| true,
         None,
+        &[],
         None,
         VERSION,
         false,
@@ -642,6 +644,7 @@ fn root_sets_up_a_daemon_helper_that_runs_as_the_user_and_removes_it() {
         &system,
         &|_| true,
         None,
+        &[],
         None,
         VERSION,
         true,
@@ -702,6 +705,7 @@ fn a_daemon_helper_that_does_not_start_is_removed_again() {
         &system,
         &|_| true,
         None,
+        &[],
         None,
         VERSION,
         true,
@@ -1303,6 +1307,7 @@ fn turn_on_as_root(
         system,
         runs,
         definition,
+        &[],
         None,
         VERSION,
         true,
@@ -1385,6 +1390,52 @@ fn a_user_who_cannot_run_the_copy_gets_no_daemon() {
     );
     let done = system.done.lock().unwrap();
     assert!(!done.iter().any(|a| a.contains("launchctl")), "{done:?}");
+}
+
+fn copy_removals(system: &Starts) -> usize {
+    let copy = helper_binary(Os::MacOs);
+    let needle = format!("remove directory {}", copy.parent().unwrap().display());
+    let done = system.done.lock().unwrap();
+    done.iter().filter(|a| a.contains(&needle)).count()
+}
+
+#[test]
+fn a_failed_setup_removes_the_copy() {
+    let dir = TempDir::new("helper-copy-failed");
+    let files = HelperFiles::in_dir(dir.path());
+    let closed = Starts::new(&files, true);
+    turn_on_as_root(&files, &closed, &|_| false, None, HANG).unwrap_err();
+    assert_eq!(copy_removals(&closed), 1, "{:?}", closed.done.lock().unwrap());
+    let silent = Starts::new(&files, false);
+    turn_on_as_root(&files, &silent, &|_| true, None, Duration::ZERO).unwrap_err();
+    assert_eq!(copy_removals(&silent), 1, "{:?}", silent.done.lock().unwrap());
+}
+
+#[test]
+fn a_failed_setup_keeps_a_copy_that_a_daemon_runs() {
+    let dir = TempDir::new("helper-copy-shared");
+    let files = HelperFiles::in_dir(dir.path());
+    let system = Starts::new(&files, false);
+    let others = [other_daemon("other", dir.path())];
+    turn_on_daemon(
+        &files,
+        &mac_daemon(dir.path()),
+        &system,
+        &|_| true,
+        None,
+        &others,
+        None,
+        VERSION,
+        true,
+        os_freeze(),
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert_eq!(copy_removals(&system), 0);
+    let own = Starts::new(&files, true);
+    let definition = copy_plist(&mac_daemon(dir.path()));
+    turn_on_as_root(&files, &own, &|_| false, Some(&definition), HANG).unwrap_err();
+    assert_eq!(copy_removals(&own), 0);
 }
 
 #[test]

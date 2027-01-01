@@ -58,7 +58,7 @@ impl Engine {
             CliRequest::Brokers => Some(self.brokers().await),
             CliRequest::Jobs { label, active } => Some(self.jobs(&e.os_user, &label, active)),
             CliRequest::Orders => Some(self.orders(&e.os_user)),
-            CliRequest::Shutdown => None,
+            CliRequest::Shutdown { .. } => None,
             CliRequest::LoggingReload => Some(self.reload_logging()),
             CliRequest::PolicyReload => Some(self.reload_policy().await),
             CliRequest::Events if !self.watching.insert(e.conn) => Some(CliReply::Watching),

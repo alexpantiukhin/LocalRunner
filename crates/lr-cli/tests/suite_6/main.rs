@@ -8,6 +8,7 @@ mod freeze_helper;
 mod job_card_zones;
 mod runner_add_delete;
 mod slot_cmd;
+mod stop_source;
 mod unmanaged_cmd;
 mod up_processes;
 mod upgrade;

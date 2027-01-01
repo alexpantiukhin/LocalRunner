@@ -134,6 +134,7 @@ pub fn turn_on_daemon(
     system: &dyn System,
     runs: &dyn Fn(&Path) -> bool,
     definition: Option<&str>,
+    others: &[HelperDaemon],
     agent: Option<&AutostartInputs>,
     version: &str,
     elevated: bool,
@@ -149,6 +150,7 @@ pub fn turn_on_daemon(
     if definition.is_some_and(|definition| !points_at(definition, inputs)) {
         return Err(ANOTHER.into());
     }
+    let _ = others;
     let mut daemon = inputs.clone();
     daemon.exe = helper_binary(inputs.os);
     apply_all(system, &copy_binary(&inputs.exe, &daemon.exe))?;
@@ -585,6 +587,7 @@ impl HelperHost for OsHelper {
             &OsSystem,
             &|copy| crate::unmanaged_hooks::user_runs(inputs.uid, copy),
             definition.as_deref(),
+            &helper_daemons(),
             agent,
             env!("CARGO_PKG_VERSION"),
             elevated,

@@ -3430,6 +3430,7 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
         no_elevate: true,
         elevated_child: false,
         services: true,
+        command: "upgrade",
     };
     let answer = roles.runner_link("r1").await;
     assert!(
@@ -4063,6 +4064,7 @@ fn the_real_roles_read_the_environment_of_this_shell() {
         no_elevate: true,
         elevated_child: false,
         services: true,
+        command: "upgrade",
     };
     assert!(std::env::var("PATH").is_ok());
     assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());

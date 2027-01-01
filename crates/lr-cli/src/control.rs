@@ -3,9 +3,13 @@
 
 use crate::admin::open;
 use crate::runner_reload::RunnerReloader;
-use lr_abstractions::{Frame, Listener, Transport};
+use lr_abstractions::{Clock, Frame, Level, Listener, LogSink, Record, Role, Transport};
+use lr_exec::SystemClock;
+use lr_obs::Logger;
 use lr_hub::ReloadLogging;
-use lr_proto::{receive, ControlReply, DownMode, IpcChannel, PeerKind, Received, RunnerControl};
+use lr_proto::{
+    receive, stopped_by, ControlReply, DownMode, IpcChannel, PeerKind, Received, RunnerControl,
+};
 use lr_runner::AgentControl;
 use std::sync::Arc;
 
@@ -16,11 +20,26 @@ pub async fn serve(
     control: AgentControl,
     reload: ReloadLogging,
     settings: Arc<RunnerReloader>,
+    logger: Arc<Logger>,
 ) {
     while let Ok(t) = listener.accept().await {
         let (control, reload, settings) = (control.clone(), reload.clone(), settings.clone());
-        tokio::spawn(async move { connection(Arc::from(t), control, reload, settings).await });
+        let logger = logger.clone();
+        tokio::spawn(async move {
+            connection(Arc::from(t), control, reload, settings, logger).await
+        });
     }
+}
+
+fn note(logger: &Logger, line: &str) {
+    logger.write(&Record::new(
+        SystemClock.now(),
+        Level::Info,
+        Role::Runner,
+        "stop",
+        line,
+    ));
+    logger.flush();
 }
 
 async fn connection(
@@ -28,13 +47,23 @@ async fn connection(
     control: AgentControl,
     reload: ReloadLogging,
     settings: Arc<RunnerReloader>,
+    logger: Arc<Logger>,
 ) {
     if !open(t.as_ref(), IpcChannel::RunnerControl).await {
         return;
     }
     while let Ok(frame) = t.recv().await {
         let reply = match receive::<RunnerControl>(frame.as_bytes(), PeerKind::Ipc) {
-            Ok(Received::Message(RunnerControl::Down { mode, reason })) => {
+            Ok(Received::Message(RunnerControl::Down {
+                mode,
+                reason,
+                source,
+            })) => {
+                let older = match reason {
+                    Some(lr_proto::DrainReason::Upgrade) => "upgrade",
+                    _ => "down",
+                };
+                note(&logger, &stopped_by(source.as_ref(), Some(older)));
                 match mode {
                     DownMode::Drain => {
                         control

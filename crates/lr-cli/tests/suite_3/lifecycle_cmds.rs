@@ -59,7 +59,7 @@ async fn a_broker_that_stops_before_answering_counts_as_stopped() {
         asked.notified().await;
         server.abort();
     });
-    let stopped = tokio::time::timeout(Duration::from_secs(20), stop_broker(&layout))
+    let stopped = tokio::time::timeout(Duration::from_secs(20), stop_broker(&layout, "down"))
         .await
         .expect("down ends");
     assert_eq!(stopped, Ok(Some(Vec::new())));

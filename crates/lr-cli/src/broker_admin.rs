@@ -6,7 +6,7 @@ use crate::admin::AdminApi;
 use crate::net::MergedListener;
 use async_trait::async_trait;
 use lr_abstractions::metric::{POLICY_RELOAD_TOTAL, RESULT};
-use lr_abstractions::{Clock, Listener, MachineKind, MachineRow, Meter, Peer};
+use lr_abstractions::{Clock, Listener, LogSink, MachineKind, MachineRow, Meter, Peer};
 use lr_broker::policy::{
     accepted_risk_lines, check, explain_rules, load, HostResources, ListenValue, LocalUserEntry,
 };
@@ -453,12 +453,19 @@ impl BrokerAdmin {
         }
     }
 
-    fn shutdown(&self) -> AdminReply {
+    fn shutdown(&self, source: Option<&lr_proto::StopSource>) -> AdminReply {
         if self.service {
             return AdminReply::Ok {
                 warnings: vec![SERVICE_STAYS.to_string()],
             };
         }
+        self.logger.write(&lr_abstractions::Record::new(
+            self.clock.now(),
+            lr_abstractions::Level::Info,
+            lr_abstractions::Role::Broker,
+            "stop",
+            &lr_proto::stopped_by(source, None),
+        ));
         self.stop.notify_one();
         AdminReply::Ok {
             warnings: Vec::new(),
@@ -509,7 +516,7 @@ impl AdminApi for BrokerAdmin {
             AdminRequest::ClientRemove { name } => self.remove(&name, MachineKind::Hub).await,
             AdminRequest::RunnerList => self.names(MachineKind::Runner).await,
             AdminRequest::ClientList => self.names(MachineKind::Hub).await,
-            AdminRequest::Shutdown => self.shutdown(),
+            AdminRequest::Shutdown { source } => self.shutdown(source.as_ref()),
         }
     }
 }
