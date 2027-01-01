@@ -2103,8 +2103,8 @@ const NAV: &str = r##"
   };
   var verdicts = function () {
     return find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (tr) {
-      return [tr.children[0].children[0].textContent, tr.children[0].children[2].textContent, tr.children[1].textContent, tr.children[2].textContent, tr.children[2].className,
-        tr.children[3].children.map(function (d) { return d.textContent; })];
+      return [tr.children[0].children[0].textContent, tr.children[0].children[2].textContent, tr.children[1].textContent, tr.children[5].textContent, tr.children[5].className,
+        tr.children[6].children.map(function (d) { return d.textContent; })];
     });
   };
   var graphRow = function (name) { return find($("tab-nodes"), function (n) { return n.attrs && n.attrs["data-runner"] === name; })[0]; };
@@ -5109,7 +5109,7 @@ fn the_save_button_posts_the_value() {
   out.posts = posts.map(function (p) { return p.body.value; });
 "#,
     );
-    assert_eq!(out["posts"], serde_json::json!([4]), "{out}");
+    assert_eq!(out["posts"], serde_json::json!(["4"]), "{out}");
 }
 
 #[test]

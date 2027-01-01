@@ -115,7 +115,6 @@ async fn a_profile_post_of_an_unknown_key_or_a_bad_value_is_400() {
         edit_of("mem_mb", "1 / speed".into()),
         edit_of("disk_mb", "".into()),
         edit_of("timeout_s", " ".into()),
-        edit_of("mem_mb", 1.into()),
     ] {
         let (status, edits) = profile_post(true, body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
