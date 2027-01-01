@@ -80,7 +80,10 @@ impl Engine {
         let mut queue = std::mem::take(&mut self.queue);
         for job in &mut queue {
             self.limit_scaling(&mut job.entry.order.requirements);
-            self.drop_own_speeds(&mut job.entry.order.requirements, &job.entry.client.endpoint);
+            self.drop_own_speeds(
+                &mut job.entry.order.requirements,
+                &job.entry.client.endpoint,
+            );
         }
         self.queue = queue;
         let plan = self.plan_pass(now);

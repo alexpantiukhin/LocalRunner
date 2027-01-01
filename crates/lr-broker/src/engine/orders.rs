@@ -9,8 +9,8 @@ use lr_abstractions::{
     SourceKind, StepRow, StoreError, Transition,
 };
 use lr_core::{
-    ClientView, Declared, Endpoint, JobId, JobState, PoolLimits, QueueEntry, Reject, Requirements, Source,
-    StepState,
+    ClientView, Declared, Endpoint, JobId, JobState, PoolLimits, QueueEntry, Reject, Requirements,
+    Source, StepState,
 };
 use lr_proto::{
     receive, Accepted, BrokerToHub, HubToBroker, Order, OrderSpec, ProtocolErrorCode, QueueEvent,
