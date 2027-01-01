@@ -191,6 +191,7 @@ fn status_json_carries_peaks_of_recent_jobs() {
 #[test]
 fn runners_list_shows_enforcement() {
     let caps = |enforcement: Option<&str>| WireCapabilities {
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -218,6 +219,9 @@ fn runners_list_shows_enforcement() {
         program_versions: Default::default(),
     };
     let runner = |name: &str, enforcement: Option<&str>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
@@ -235,6 +239,7 @@ fn runners_list_shows_enforcement() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let mut current = runner("r3", Some("os"));
     current.caps.enforce_limit = true;

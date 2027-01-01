@@ -1,6 +1,7 @@
 use super::assign::with_seq;
 use super::conn::ConnId;
 use super::hello::peer_kind;
+use super::local::LOCAL_RUNNER_PREFIX;
 use super::{Client, Engine, Job};
 use crate::policy::TimeoutAboveMax;
 use lr_abstractions::{
@@ -8,8 +9,8 @@ use lr_abstractions::{
     SourceKind, StepRow, StoreError, Transition,
 };
 use lr_core::{
-    ClientView, Declared, JobId, JobState, PoolLimits, QueueEntry, Reject, Requirements, Source,
-    StepState,
+    ClientView, Declared, Endpoint, JobId, JobState, PoolLimits, QueueEntry, Reject, Requirements,
+    Source, StepState,
 };
 use lr_proto::{
     receive, Accepted, BrokerToHub, HubToBroker, Order, OrderSpec, ProtocolErrorCode, QueueEvent,
@@ -163,6 +164,7 @@ fn intake(key: &JobKey, client: &Client, spec: &OrderSpec, entry: &QueueEntry) -
             priority: None,
             rule: None,
             runner_os: None,
+            ran_with: None,
         },
         steps: spec
             .steps
@@ -288,7 +290,7 @@ impl Engine {
             HubToBroker::Read(call)
                 if matches!(
                     call.request,
-                    ReadRequest::Status(_) | ReadRequest::Runners
+                    ReadRequest::Status(_) | ReadRequest::Runners | ReadRequest::MeasureSpeeds
                 ) =>
             {
                 match self.rate_limited(&client.key) {
@@ -471,12 +473,43 @@ impl Engine {
         ))
     }
 
+    /// Gives the formulas of `requirements` the limits of this broker as they are now.
+    pub(crate) fn limit_scaling(&self, requirements: &mut Requirements) {
+        let Some(scaling) = &mut requirements.scaling else {
+            return;
+        };
+        let limits = &self.policy.file().limits;
+        scaling.limit_timeout_s = limits.max_job_timeout_s.map(|max| max.get());
+        scaling.limit_trim = limits.timeout_above_max == TimeoutAboveMax::Trim;
+        scaling.limit_cpu = Some(self.policy.policy().pool().cpu);
+    }
+
+    /// Takes the speeds of the runners of this machine out of an order of the hub of this
+    /// machine, which is the one that comes over the local channel: they are the unit of speed.
+    pub(crate) fn drop_own_speeds(&self, requirements: &mut Requirements, from: &Endpoint) {
+        let Some(scaling) = &mut requirements.scaling else {
+            return;
+        };
+        if !matches!(from, Endpoint::Ipc { .. }) {
+            return;
+        }
+        for (name, slot) in &self.runners {
+            if slot.elsewhere == Some(false) {
+                let bare = name.strip_prefix(LOCAL_RUNNER_PREFIX).unwrap_or(name);
+                scaling.speeds_milli.remove(bare);
+            }
+        }
+    }
+
     /// The order as the planner reads it; `spec.requirements.commands` is already filled.
     pub(crate) fn queue_entry(&self, client: &Client, spec: &OrderSpec, id: JobId) -> QueueEntry {
+        let mut requirements = spec.requirements.clone();
+        self.limit_scaling(&mut requirements);
+        self.drop_own_speeds(&mut requirements, &client.endpoint);
         QueueEntry {
             order: lr_core::Order {
                 job: id,
-                requirements: spec.requirements.clone(),
+                requirements,
                 enqueued_at: spec.enqueued_at,
                 declared: Declared::from_spec(&spec.identity, &spec.profile, &spec.labels),
                 wanted_priority: spec.wanted_priority,
@@ -548,6 +581,14 @@ impl Engine {
             return None;
         }
         spec.requirements.timeout_s = max;
+        if spec
+            .requirements
+            .scaling
+            .as_ref()
+            .is_some_and(|s| s.timeout.is_some())
+        {
+            return Some(max);
+        }
         for step in spec
             .steps
             .iter_mut()

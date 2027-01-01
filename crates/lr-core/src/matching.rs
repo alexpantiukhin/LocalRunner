@@ -1,6 +1,7 @@
 use crate::model::Zone;
 use crate::program::unmet;
 use crate::requirements::{MachineRef, Requirements};
+use crate::scaling::{speed_text, Scaling, SPEED_ONE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -60,6 +61,8 @@ pub struct Capabilities {
     /// Names the runner provides to a job through `[job_env]` or `inherit`; `None` when the
     /// runner does not report them.
     pub job_env: Option<BTreeSet<String>>,
+    /// Version of the benchmark the runner measures with when asked; `None` when it cannot.
+    pub bench: Option<u16>,
 }
 
 /// One reason a runner does not suit an order.
@@ -169,6 +172,27 @@ pub enum MismatchReason {
     },
     /// The runner already had this order and ran out of disk for it (`avoid` of the order).
     OutOfDiskBefore,
+    /// A value computed for the speed of the runner does not suit it.
+    Scaled {
+        /// Speed of the runner in thousandths.
+        speed_milli: u32,
+        /// What does not suit.
+        reason: Box<MismatchReason>,
+    },
+    /// A value computed for the runner is above the pool of the broker.
+    PoolCpu {
+        /// Needed CPU.
+        needed: u32,
+        /// Pool CPU.
+        limit: u32,
+    },
+    /// A timeout computed for the runner is above the maximum of the broker.
+    BrokerTimeout {
+        /// Needed seconds.
+        needed: u64,
+        /// Maximum seconds.
+        ceiling: u64,
+    },
 }
 
 impl fmt::Display for MismatchReason {
@@ -242,6 +266,16 @@ impl fmt::Display for MismatchReason {
                 write!(f, "the slot runs only on its own runner {runner}")
             }
             Self::OutOfDiskBefore => write!(f, "ran out of disk for this order before"),
+            Self::Scaled {
+                speed_milli,
+                reason,
+            } => write!(f, "{reason} (speed {})", speed_text(*speed_milli)),
+            Self::PoolCpu { needed, limit } => {
+                write!(f, "needs {needed} CPU, the pool maximum is {limit}")
+            }
+            Self::BrokerTimeout { needed, ceiling } => {
+                write!(f, "the timeout ceiling is {ceiling} s, {needed} needed")
+            }
         }
     }
 }
@@ -279,6 +313,17 @@ impl Mismatch {
 /// Memory and CPU are compared with the runner capacity; the free pool budget is
 /// the scheduler's concern.
 pub fn satisfies(caps: &Capabilities, req: &Requirements, runner: &str) -> Result<(), Mismatch> {
+    let req = req.for_runner(runner);
+    let req = req.as_ref();
+    let scaled = |key: fn(&Scaling) -> &Option<String>, reason: MismatchReason| match &req.scaling {
+        Some(s) if key(s).is_some() => MismatchReason::Scaled {
+            speed_milli: s.applied_milli.unwrap_or(SPEED_ONE),
+            reason: Box::new(reason),
+        },
+        _ => reason,
+    };
+    let timeout_key: fn(&Scaling) -> &Option<String> = |s| &s.timeout;
+    let cpu_key: fn(&Scaling) -> &Option<String> = |s| &s.cpu;
     let mut reasons = Vec::new();
     if let Some(platform) = &req.platform {
         if !caps.platforms.contains(platform) {
@@ -294,10 +339,20 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements, runner: &str) -> Resul
         });
     }
     if req.cpu > caps.cpu {
-        reasons.push(MismatchReason::Cpu {
+        let reason = MismatchReason::Cpu {
             needed: req.cpu,
             available: caps.cpu,
-        });
+        };
+        reasons.push(scaled(cpu_key, reason));
+    }
+    if let Some(limit) = req.scaling.as_ref().and_then(|s| s.limit_cpu) {
+        if req.cpu > limit && req.scaling.as_ref().is_some_and(|s| s.cpu.is_some()) {
+            let reason = MismatchReason::PoolCpu {
+                needed: req.cpu,
+                limit,
+            };
+            reasons.push(scaled(cpu_key, reason));
+        }
     }
     if req.disk_mb > caps.disk_mb {
         reasons.push(MismatchReason::Disk {
@@ -319,10 +374,20 @@ pub fn satisfies(caps: &Capabilities, req: &Requirements, runner: &str) -> Resul
     }
     if let Some(ceiling) = caps.max_job_timeout_s {
         if req.timeout_s > ceiling {
-            reasons.push(MismatchReason::Timeout {
+            let reason = MismatchReason::Timeout {
                 needed: req.timeout_s,
                 ceiling,
-            });
+            };
+            reasons.push(scaled(timeout_key, reason));
+        }
+    }
+    if let Some(s) = req.scaling.as_ref().filter(|s| s.timeout.is_some()) {
+        if let Some(ceiling) = s.limit_timeout_s.filter(|max| req.timeout_s > *max) {
+            let reason = MismatchReason::BrokerTimeout {
+                needed: req.timeout_s,
+                ceiling,
+            };
+            reasons.push(scaled(timeout_key, reason));
         }
     }
     for service in &req.services {

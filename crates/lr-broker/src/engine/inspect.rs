@@ -12,6 +12,10 @@ use lr_proto::{
 };
 use std::collections::BTreeSet;
 
+/// For how long after its start a broker waits for a restored runner that has a job before it
+/// shows it as offline.
+const RECONNECT_GRACE_S: u64 = 60;
+
 /// The capabilities of a runner as the hub matches them: a runner restored from the database
 /// that has not reconnected reads as one that has not reported its secrets, as the broker
 /// reads it.
@@ -64,6 +68,7 @@ fn least_order() -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 
@@ -147,6 +152,12 @@ impl Engine {
                     slot.wire.accept_min_free_disk_mb,
                 );
                 RunnerInfo {
+                    speed_milli: None,
+                    speed_manual: false,
+                    other_machine: slot.persisted
+                        && slot
+                            .elsewhere
+                            .unwrap_or_else(|| self.gate.as_ref().is_some_and(|g| g.allows(name))),
                     name: name.clone(),
                     online: liveness != RunnerLiveness::Offline,
                     caps: {
@@ -189,6 +200,11 @@ impl Engine {
                         name,
                     )),
                     unmanaged: None,
+                    reconnecting: busy
+                        && slot.conn.is_none()
+                        && slot.restored
+                        && !slot.connected_once
+                        && now < self.booted_at.plus_secs(RECONNECT_GRACE_S),
                 }
             })
             .chain(self.unmanaged_infos(client))
@@ -308,7 +324,13 @@ impl Engine {
             .iter()
             .filter(|e| plan.assignments.iter().any(|a| a.job == e.order.job));
         for order in assigned.map(|e| &e.order) {
-            sched.insert_running(&order.job, &order.requirements);
+            let on = plan.assignments.iter().find(|a| a.job == order.job);
+            match on.filter(|a| self.runners.contains_key(&a.runner)) {
+                Some(a) => {
+                    sched.insert_running(&order.job, &order.requirements.for_runner(&a.runner))
+                }
+                None => sched.insert_running(&order.job, &order.requirements),
+            }
         }
         for job in self.planned_running() {
             sched.insert_running(&job.entry.order.job, &job.entry.order.requirements);
@@ -341,8 +363,8 @@ impl Engine {
     fn leftover(&self, runner: &str, entry: &QueueEntry, free: Free) -> Option<Leftover> {
         let caps = &self.runners.get(runner)?.caps;
         let pool = self.policy.policy().pool();
-        let req = &entry.order.requirements;
-        let mem_mb = self.mem_with_services_mb(runner, req);
+        let req = entry.order.requirements.for_runner(runner);
+        let mem_mb = self.mem_with_services_mb(runner, &req);
         Some(Leftover::on(caps, pool, free, mem_mb, req.cpu))
     }
 

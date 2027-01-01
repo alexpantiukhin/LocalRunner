@@ -371,10 +371,14 @@ fn history_notice(job: &JobId) -> String {
     format!("job {job} finished earlier and is no longer held by the hub; the result is read from the history (log: localrunner log {job}, record: localrunner history show {job})")
 }
 
-/// `place` with the runner and the broker read from the history when the events did not tell.
-async fn placed(layout: &Layout, job: &JobId, ended: &Ended, mut place: Place) -> Place {
-    if ended.finished() && place.runner.is_none() {
-        if let Some((broker, s, os)) = recorded(layout, job).await {
+/// `place` completed from the record of the broker that ran the order; what the events told stays
+/// when there is no such record.
+pub async fn placed(layout: &Layout, job: &JobId, ended: &Ended, mut place: Place) -> Place {
+    if ended.finished() && place.broker.is_none() {
+        if let Some((broker, s, os)) = recorded(layout, job)
+            .await
+            .filter(|(_, s, _)| !super::history_cmd::is_moved(s))
+        {
             place.fill(&broker, &s);
             place.runner_os = os;
         }

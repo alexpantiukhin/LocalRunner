@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::down_cmd::{Roles, ServiceState};
-use lr_cli::commands::rights::Need;
+use lr_cli::commands::rights::{agree, Need, Session};
 use lr_cli::commands::service_cmd::restart_runner_services_on;
 use lr_cli::commands::slow::{Step, Ticker};
 use lr_cli::commands::up_cmd::RunningRoles;
@@ -120,6 +120,10 @@ pub struct FakeRoles {
     /// The runners whose systemd unit has `Restart=always`.
     pub restart_always: std::collections::BTreeSet<String>,
     pub service_unreachable: bool,
+    /// The runners that refuse the request to stop.
+    pub refuses: std::collections::BTreeSet<String>,
+    /// The runners that keep answering whatever `answers_left` says.
+    pub stays: std::collections::BTreeSet<String>,
     /// The broker service of this machine and the version of its binary.
     pub machine_broker: Option<Option<String>>,
     pub pool_hangs: bool,
@@ -160,6 +164,12 @@ pub struct FakeRoles {
     /// What the roles were told, in order; shared with the other fakes of a test.
     pub events: Arc<Mutex<Vec<String>>>,
     pub agrees: bool,
+    /// The rights are asked for as this session would, instead of `agrees`.
+    pub session: Option<Session>,
+    /// The binaries that do not exist.
+    pub missing: Vec<PathBuf>,
+    /// The programs the runner services start; a runner without one cannot be read.
+    pub service_programs: BTreeMap<String, PathBuf>,
     pub service_old: bool,
     pub service_needs_repair: bool,
     pub runner_needs_limit: bool,
@@ -216,6 +226,8 @@ impl FakeRoles {
             late_job: None,
             restart_always: Default::default(),
             service_unreachable: false,
+            refuses: Default::default(),
+            stays: Default::default(),
             machine_broker: None,
             pool_hangs: false,
             back_after: None,
@@ -241,6 +253,9 @@ impl FakeRoles {
             watch: Watch::default(),
             events: Arc::default(),
             agrees: true,
+            session: None,
+            missing: Vec::new(),
+            service_programs: BTreeMap::new(),
             service_old: true,
             service_needs_repair: false,
             runner_needs_limit: false,
@@ -311,6 +326,9 @@ impl Roles for FakeRoles {
         if let Some(path) = self.lock_file.lock().unwrap().as_ref() {
             self.lock_seen.lock().unwrap().push(path.exists());
         }
+        if self.refuses.contains(name) {
+            return Err("refused".into());
+        }
         Ok(!self.service_unreachable)
     }
 
@@ -328,6 +346,10 @@ impl Roles for FakeRoles {
 
     fn machine_broker_service(&self) -> Option<Option<String>> {
         self.machine_broker.clone()
+    }
+
+    async fn runner_service_program(&self, name: &str) -> Option<PathBuf> {
+        self.service_programs.get(name).cloned()
     }
 
     async fn runner_service_doubt(&self, name: &str) -> Option<String> {
@@ -542,7 +564,10 @@ impl Roles for FakeRoles {
         self.lived.lock().unwrap().push(LIVE_END.to_string());
     }
 
-    async fn runner_answers(&self, _name: &str) -> bool {
+    async fn runner_answers(&self, name: &str) -> bool {
+        if self.stays.contains(name) {
+            return true;
+        }
         if let Some(job) = &self.held_job {
             job.probed.0.add_permits(1);
             return !job.channel_lost && (job.restarts || !job.ended.load(Ordering::SeqCst));
@@ -599,10 +624,17 @@ impl Roles for FakeRoles {
         self.runner_needs_limit
     }
 
-    fn agree_rights(&self, steps: &[Need<'_>], _yes: bool, _console: &mut Console<'_>) -> bool {
+    fn agree_rights(&self, steps: &[Need<'_>], yes: bool, console: &mut Console<'_>) -> bool {
         let named: Vec<&str> = steps.iter().map(|s| s.what).collect();
         self.event(format!("agree rights: {}", named.join(", ")));
-        self.agrees
+        match &self.session {
+            Some(session) => agree(steps, session, Os::current(), yes, console),
+            None => self.agrees,
+        }
+    }
+
+    fn binary_source_exists(&self, path: &Path) -> bool {
+        !self.missing.iter().any(|m| m == path)
     }
 
     async fn update_broker_service(&self, _exe: &Path) -> Result<(), String> {

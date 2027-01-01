@@ -318,6 +318,8 @@ struct Feed<S, E, F> {
     runs_asked: Vec<(String, String, u64, Option<u64>)>,
     edits: Vec<ProfileEdit>,
     forgotten: Vec<String>,
+    speeds: Option<serde_json::Value>,
+    speed_calls: Vec<String>,
 }
 
 /// A data source serving a settable snapshot, published events, logs, runner verdicts of type
@@ -350,6 +352,8 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
                 runs_asked: Vec::new(),
                 edits: Vec::new(),
                 forgotten: Vec::new(),
+                speeds: None,
+                speed_calls: Vec::new(),
             })),
         }
     }
@@ -363,6 +367,17 @@ impl<S: Clone + Send + 'static, E: Clone + Send + 'static, F: Clone + Send + 'st
     /// Makes `profiles` answer `page` and accepts edits.
     pub fn set_profiles(&self, page: serde_json::Value) {
         self.feed.lock().unwrap().profiles = Some(page);
+    }
+
+    /// Makes `speeds` and `measure_speeds` answer `table` and accepts values.
+    pub fn set_speeds(&self, table: serde_json::Value) {
+        self.feed.lock().unwrap().speeds = Some(table);
+    }
+
+    /// The measurements and values asked for so far: `measure`, `set <runner> <value>` or
+    /// `clear <runner>`.
+    pub fn speed_calls(&self) -> Vec<String> {
+        self.feed.lock().unwrap().speed_calls.clone()
     }
 
     /// Makes `profile_fits` answer `verdicts` for `profile` of `project`.
@@ -528,6 +543,33 @@ where
         feed.runs_asked
             .push((project.into(), profile.into(), offset, limit));
         Ok(feed.snapshot.clone())
+    }
+
+    async fn speeds(&self) -> Result<serde_json::Value, DataError> {
+        self.check()?;
+        let feed = self.feed.lock().unwrap();
+        feed.speeds
+            .clone()
+            .ok_or_else(|| DataError::Unavailable("no speeds".into()))
+    }
+
+    async fn measure_speeds(&self) -> Result<serde_json::Value, DataError> {
+        self.check()?;
+        let mut feed = self.feed.lock().unwrap();
+        feed.speed_calls.push("measure".into());
+        feed.speeds
+            .clone()
+            .ok_or_else(|| DataError::Unavailable("no speeds".into()))
+    }
+
+    async fn set_speed(&self, runner: &str, value: Option<f64>) -> Result<(), DataError> {
+        self.check()?;
+        let call = match value {
+            Some(value) => format!("set {runner} {value}"),
+            None => format!("clear {runner}"),
+        };
+        self.feed.lock().unwrap().speed_calls.push(call);
+        Ok(())
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

@@ -2103,8 +2103,8 @@ const NAV: &str = r##"
   };
   var verdicts = function () {
     return find($("card-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (tr) {
-      return [tr.children[0].children[0].textContent, tr.children[0].children[2].textContent, tr.children[1].textContent, tr.children[2].textContent, tr.children[2].className,
-        tr.children[3].children.map(function (d) { return d.textContent; })];
+      return [tr.children[0].children[0].textContent, tr.children[0].children[2].textContent, tr.children[1].textContent, tr.children[5].textContent, tr.children[5].className,
+        tr.children[6].children.map(function (d) { return d.textContent; })];
     });
   };
   var graphRow = function (name) { return find($("tab-nodes"), function (n) { return n.attrs && n.attrs["data-runner"] === name; })[0]; };
@@ -3100,7 +3100,15 @@ fn every_cell_names_its_column() {
     assert_eq!(out["nodes"][0][0], "Name", "{out}");
     assert_eq!(
         out["fits"][0],
-        serde_json::json!(["Runner", "Zone", "Verdict", "Why not"]),
+        serde_json::json!([
+            "Runner",
+            "Zone",
+            "Speed",
+            "timeout_s",
+            "cpu",
+            "Verdict",
+            "Why not"
+        ]),
         "{out}"
     );
 }
@@ -4979,7 +4987,7 @@ fn enter_posts_the_value_and_reset_posts_null() {
     assert_eq!(
         out["posts"],
         serde_json::json!([
-            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "cpu", "value": 4}},
+            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "cpu", "value": "4"}},
             {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "mem_mb", "value": null}},
         ])
     );
@@ -5109,7 +5117,7 @@ fn the_save_button_posts_the_value() {
   out.posts = posts.map(function (p) { return p.body.value; });
 "#,
     );
-    assert_eq!(out["posts"], serde_json::json!([4]), "{out}");
+    assert_eq!(out["posts"], serde_json::json!(["4"]), "{out}");
 }
 
 #[test]
@@ -5168,4 +5176,166 @@ fn a_click_on_a_focused_value_opens_the_input_and_keeps_it() {
     );
     assert_eq!(out["tag"], "INPUT", "{out}");
     assert_eq!(out["left"], "2", "the edit was still open: {out}");
+}
+
+#[test]
+fn profile_runners_show_speed_and_values() {
+    let out = profiles(
+        "profile_runners_show_speed_and_values",
+        r#"
+  routes["/api/profiles/fits"] = { body: { fits: [
+    { broker: "home", runner: "local:box-1", fits: true, state: "online", speed_milli: 500, timeout_s: 1000, cpu: 4 },
+    { broker: "home", runner: "local:box-2", fits: true, state: "online" },
+    { broker: "home", runner: "local:box-3", fits: true, state: "online", speed_milli: 125 },
+    { broker: "home", runner: "local:box-4", fits: true, state: "online", speed_milli: 1000 }] } };
+  await open("build");
+  openCard();
+  $("profile-tab-runners").fire("click"); await tick();
+  out.rows = find($("profile-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (tr) {
+    return tr.children.slice(2, 5).map(function (td) { return td.text(); });
+  });
+"#,
+    );
+    assert_eq!(
+        out["rows"],
+        serde_json::json!([
+            ["0.5", "1000", "4"],
+            ["-", "-", "-"],
+            ["0.125", "-", "-"],
+            ["1.0", "-", "-"]
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_formula_is_shown_and_a_cell_accepts_one() {
+    let out = profiles(
+        "a_formula_is_shown_and_a_cell_accepts_one",
+        r#"
+  var formula = function (name) {
+    var page = profiles(name);
+    page.rows[0].timeout_s = { value: 600, repo: 600, hub: true, formula: "200 + 400 / speed" };
+    return page;
+  };
+  routes["/api/profiles"] = { body: formula("build") };
+  sources[0].onopen(); await tick();
+  press("g"); press("p"); await tick();
+  var at = cells().findIndex(function (td) { return td.text().indexOf("speed") >= 0; });
+  out.shown = cells()[at].text();
+  cells()[at].fire("click");
+  out.edited = cells()[at].children[0].value;
+  var input = cells()[at].children[0];
+  input.value = "300 / speed";
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.posts = posts;
+"#,
+    );
+    let shown = out["shown"].as_str().unwrap();
+    assert!(shown.contains("200 + 400 / speed = 600"), "{out}");
+    assert_eq!(out["edited"], "200 + 400 / speed", "{out}");
+    assert_eq!(out["posts"][0]["body"]["value"], "300 / speed", "{out}");
+}
+
+#[test]
+fn a_refused_value_keeps_the_editor_open_with_the_typed_text() {
+    let out = profiles(
+        "a_refused_value_keeps_the_editor_open_with_the_typed_text",
+        r#"
+  await open("build");
+  var td = cells()[2];
+  td.fire("click");
+  var input = td.children[0];
+  input.value = "3 /";
+  routes["/api/profiles"] = { ok: false, body: "not a formula" };
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.kept = cells()[2] === td && td.children[0] === input;
+  out.value = input.value;
+  out.note = $("pf-note").text();
+  out.hidden = $("pf-note").hidden;
+  td.children[2].fire("click"); await tick();
+  out.after = cells()[2].text();
+  out.cleared = $("pf-note").hidden;
+"#,
+    );
+    assert_eq!(out["kept"], true, "{out}");
+    assert_eq!(out["value"], "3 /", "{out}");
+    assert!(
+        out["note"].as_str().unwrap().contains("not a formula"),
+        "{out}"
+    );
+    assert_eq!(out["hidden"], false, "{out}");
+    assert_eq!(out["after"], "2", "{out}");
+    assert_eq!(out["cleared"], true, "{out}");
+}
+
+#[test]
+fn the_nodes_table_shows_the_speeds_measures_and_takes_an_own_value() {
+    let out = run(
+        r#"
+  var table = function (speed) { return { warnings: [], rows: [
+    { runner: "home:box-1", measured: speed, own: null, speed: speed, fixed: false }] }; };
+  routes["/api/speeds/measure"] = { body: table("0.80") };
+  routes["/api/speeds"] = { body: table("-") };
+  sources[0].onopen(); await tick();
+  var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  press("g"); press("n"); await tick();
+  var one = function (pred) { return find($("tab-nodes"), pred)[0]; };
+  one(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; }).fire("click"); await tick();
+  var line = function () { return one(function (n) { return n.attrs && n.attrs["data-speed"] === "home:box-1"; }); };
+  var cells = function () { return line().children.slice(-2).map(function (td) { return td.text(); }); };
+  out.before = cells();
+  one(function (n) { return n.attrs && n.attrs.id === "speed-measure"; }).fire("click"); await tick();
+  out.after = cells();
+  var own = line().children[line().children.length - 1];
+  own.fire("click");
+  var input = own.children[0];
+  input.value = "1.1";
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.posts = posts;
+"#,
+        "the_nodes_table_shows_the_speeds",
+    );
+    assert_eq!(out["before"], serde_json::json!(["-", "-"]), "{out}");
+    assert_eq!(out["after"], serde_json::json!(["0.80", "-"]), "{out}");
+    assert_eq!(out["posts"][0]["url"], "/api/speeds/measure", "{out}");
+    assert_eq!(
+        out["posts"][1]["body"],
+        serde_json::json!({"runner": "home:box-1", "value": "1.1"}),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_nodes_table_names_the_broker_of_runners_that_share_a_name() {
+    let first = running(StepState::Running, StepState::Queued, JobState::Running);
+    let mut v: Value = serde_json::from_str(&first).unwrap();
+    let mut far = v["brokers"][0].clone();
+    far["name"] = "far".into();
+    v["brokers"].as_array_mut().unwrap().push(far);
+    let mut listed = v["runners"][0].clone();
+    listed["broker"] = "far".into();
+    let mut alone = listed["runners"][0].clone();
+    alone["name"] = "box-2".into();
+    listed["runners"].as_array_mut().unwrap().push(alone);
+    v["runners"].as_array_mut().unwrap().push(listed);
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        r#"
+  sources[0].onopen(); await tick();
+  var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  press("g"); press("n"); await tick();
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click"); await tick();
+  out.names = find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0 && n.children[1].text() === "runner"; }).map(function (n) { return n.children[0].text(); }).sort();
+"#,
+        "the_nodes_table_names_the_broker",
+    );
+    assert_eq!(
+        out["names"],
+        serde_json::json!(["box-2", "far:box-1", "home:box-1"]),
+        "{out}"
+    );
 }

@@ -43,6 +43,7 @@ impl Engine {
                 broker_version: self.version.clone(),
                 exclusive_dir: true,
                 variant_programs: true,
+                speed_formulas: true,
             }),
         );
     }

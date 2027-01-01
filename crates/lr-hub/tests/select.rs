@@ -1011,6 +1011,7 @@ fn needs(secret: &str) -> lr_core::Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 

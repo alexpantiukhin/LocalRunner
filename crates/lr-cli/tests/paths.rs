@@ -272,6 +272,7 @@ fn runner_agent(
         disk: std::sync::Arc::new(FakeDiskSpace::new()),
         awake: std::sync::Arc::new(FakeKeepAwake::new()),
         load: None,
+        bench: std::sync::Arc::new(lr_abstractions::fakes::FixedBench::new(1000)),
         upgrade_live: None,
     })
 }

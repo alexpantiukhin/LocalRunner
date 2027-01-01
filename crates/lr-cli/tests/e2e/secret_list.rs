@@ -1,9 +1,12 @@
+use crate::common::hub_events::HubEvents;
 use crate::common::TempDir;
 use crate::kit::*;
 use crate::support::*;
 use lr_cli::commands::join_cmd::hub_join;
+use lr_cli::commands::secret_cmd::list_lines;
 use lr_cli::paths::Layout;
 use lr_cli::roles::start_hub;
+use lr_proto::QueueEvent;
 
 const OWN_SECRET: &str = "laptop_secret";
 
@@ -26,10 +29,12 @@ async fn cli(layout: &Layout, dir: &TempDir, args: &[&str]) -> (bool, String) {
     (out.status.success(), text)
 }
 
-async fn listed_until(layout: &Layout, dir: &TempDir, args: &[&str], wanted: &[&str]) -> String {
+async fn listed_until(layout: &Layout, wanted: &[&str]) -> String {
     until_hub(layout, &format!("secret list shows {wanted:?}"), || async {
-        let (ok, text) = cli(layout, dir, args).await;
-        (ok && wanted.iter().all(|w| text.contains(w))).then_some(text)
+        let listed = list_lines(layout, None, None).await;
+        eprintln!("secret list: {listed:?}");
+        let text = listed.ok()?.join("\n");
+        wanted.iter().all(|w| text.contains(w)).then_some(text)
     })
     .await
 }
@@ -63,13 +68,7 @@ async fn secret_list_shows_the_secrets_a_remote_runner_reports_and_filters_by_br
     })
     .await;
 
-    let both = listed_until(
-        &laptop,
-        &dir,
-        &["secret", "list"],
-        &[SECRET_NAME, OWN_SECRET],
-    )
-    .await;
+    let both = listed_until(&laptop, &[SECRET_NAME, OWN_SECRET]).await;
     assert!(both.contains("r1 (local)  laptop_secret"), "{both}");
     assert!(both.contains("r1 (main)  e2e_token"), "{both}");
 
@@ -102,9 +101,16 @@ async fn secret_list_shows_the_secrets_a_remote_runner_reports_and_filters_by_br
 async fn secret_list_marks_a_runner_that_stopped_answering() {
     let dir = TempDir::new("e2e-secret-silent");
     let (layout, mut roles) = machine(&dir, "machine", "", &["r1"], &runner_toml()).await;
-    listed_until(&layout, &dir, &["secret", "list"], &["r1  e2e_token"]).await;
+    listed_until(&layout, &["r1  e2e_token"]).await;
+    let mut events = HubEvents::open(&layout).await;
     roles.take_last().stopped().await;
-    let text = listed_until(&layout, &dir, &["secret", "list"], &["r1  not responding"]).await;
+    let offline =
+        async { while !matches!(events.next().await.event, QueueEvent::RunnerOffline { .. }) {} };
+    tokio::time::timeout(HANG, offline)
+        .await
+        .expect("the broker reports the runner offline");
+    events.close().await;
+    let text = listed_until(&layout, &["r1  not responding"]).await;
     assert!(!text.contains("e2e_token"), "{text}");
     roles.stopped().await;
     remove(dir).await;

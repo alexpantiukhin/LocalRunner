@@ -43,10 +43,12 @@ fn card(zones_default: bool, zones: &[Zone]) -> String {
                 exclusive_dir: None,
                 env: Default::default(),
                 hub_values: Vec::new(),
+                scaling: None,
             },
             args: BTreeMap::new(),
             bound_args: Vec::new(),
             zones_default,
+            ran_with: None,
         }),
     };
     show_lines("office", &detail).join("\n")

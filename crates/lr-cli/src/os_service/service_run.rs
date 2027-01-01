@@ -4,6 +4,7 @@
 //! directory for a runner, the only part of the state directory its service account may write).
 
 use crate::paths::Layout;
+use crate::stop_events::StopCause;
 use std::future::Future;
 
 /// How the broker of a service ended.
@@ -60,7 +61,7 @@ pub async fn serve_runner(
     layout: &Layout,
     name: &str,
     started: impl FnOnce(),
-    stop: impl Future<Output = ()>,
+    stop: impl Future<Output = StopCause>,
 ) -> ServiceEnd {
     let mut running = match crate::roles::start_runners(layout, Some(name), 1, None, false).await {
         Ok(r) => r,
@@ -73,9 +74,10 @@ pub async fn serve_runner(
         }
     };
     let request = running.stop_request();
+    let log = running.stop_log();
     started();
     tokio::select! {
-        _ = stop => {
+        _ = async { log.note(stop.await.line()) } => {
             request.received().await;
             ServiceEnd::Stopped
         }
@@ -97,7 +99,7 @@ pub async fn serve_runner(
 pub async fn serve(
     layout: &Layout,
     started: impl FnOnce(),
-    stop: impl Future<Output = ()>,
+    stop: impl Future<Output = StopCause>,
 ) -> ServiceEnd {
     let running = match crate::roles::start_broker(layout, false).await {
         Ok(r) => r,
@@ -106,9 +108,10 @@ pub async fn serve(
             return ServiceEnd::NotStarted;
         }
     };
+    let log = running.stop_log();
     started();
     tokio::select! {
-        _ = stop => ServiceEnd::Stopped,
+        _ = async { log.note(stop.await.line()) } => ServiceEnd::Stopped,
         _ = running.wait() => {
             service_log(layout, "the broker ended on its own");
             ServiceEnd::Ended

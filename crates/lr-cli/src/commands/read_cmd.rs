@@ -157,10 +157,12 @@ pub fn other_broker_lines(holder: &str, rows: &[crate::dashboard::FitRow]) -> Ve
     rows.iter()
         .filter(|r| r.broker != holder)
         .map(|r| {
+            let values = super::profile_summary::scaled_text(&r.fit)
+                .map_or_else(String::new, |v| format!(", {v}"));
             let verdict = if r.fit.fits {
-                "fits".to_string()
+                format!("fits{values}")
             } else {
-                format!("does not fit: {}", r.fit.reasons.join("; "))
+                format!("does not fit{values}: {}", r.fit.reasons.join("; "))
             };
             format!("broker {}, runner {}: {verdict}", r.broker, r.fit.runner)
         })
@@ -552,6 +554,9 @@ pub fn behind_text(runner: Option<&str>, current: &str) -> String {
 }
 
 pub(crate) fn liveness_text(r: &RunnerInfo) -> String {
+    if r.reconnecting && !r.online {
+        return "busy".into();
+    }
     match (r.liveness, r.online) {
         (Some(RunnerLiveness::Stale), _) => match r.silent_for_s {
             Some(s) => format!("stale (silent {s} s)"),
@@ -611,6 +616,7 @@ fn state_cell(r: &RunnerInfo) -> Cell {
     let tone = match (r.liveness, r.online) {
         (Some(RunnerLiveness::Stale), _) => Tone::Warn,
         (Some(RunnerLiveness::Online), _) | (None, true) => Tone::Ok,
+        _ if r.reconnecting => Tone::Plain,
         _ => Tone::Bad,
     };
     Cell::new(liveness_text(r), tone)
@@ -638,6 +644,16 @@ fn has_details(r: &RunnerInfo) -> bool {
         || !r.caps.programs_missing.is_empty()
 }
 
+/// The speed of a runner as it is shown: `1.0`, or `0.5 set` for one set by hand; `None`
+/// when it is not known.
+pub fn speed_text_of(r: &RunnerInfo) -> Option<String> {
+    let speed = lr_core::speed_text(r.speed_milli?);
+    Some(match r.speed_manual {
+        true => format!("{speed} set"),
+        false => speed,
+    })
+}
+
 fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
     let held = u.state == UnmanagedState::Held;
     let share = |text: String| {
@@ -660,6 +676,7 @@ fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
         Cell::dim("-"),
         Cell::dim("-"),
         Cell::dim("-"),
+        Cell::dim("-"),
     ];
     if wide {
         row.extend([Cell::dim("-"), Cell::dim("-"), Cell::dim("-")]);
@@ -671,8 +688,8 @@ fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
 pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
     let mine = env!("CARGO_PKG_VERSION");
     let mut headers = vec![
-        "NAME", "STATE", "KIND", "ZONE", "VERSION", "PLATFORM", "MEMORY", "CPU", "DISK", "TAGS",
-        "READY",
+        "NAME", "STATE", "KIND", "ZONE", "VERSION", "PLATFORM", "MEMORY", "CPU", "SPEED", "DISK",
+        "TAGS", "READY",
     ];
     if wide {
         headers.extend(["PROGRAMS", "ENFORCEMENT", "CACHE"]);
@@ -686,7 +703,8 @@ pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
         .fixed(6)
         .fixed(7)
         .fixed(8)
-        .fixed(10);
+        .fixed(9)
+        .fixed(11);
     for r in runners {
         let c = &r.caps;
         if let Some(u) = r.unmanaged.as_ref().filter(|_| is_unmanaged(r)) {
@@ -703,6 +721,7 @@ pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
             Cell::plain(listed(c.platforms.iter())),
             Cell::plain(memory_pair(r.free_mem_mb, c.mem_mb)),
             Cell::plain(format!("{}/{}", r.free_cpu, c.cpu)),
+            speed_text_of(r).map_or_else(|| Cell::dim("-"), Cell::plain),
             Cell::plain(lr_core::scheduler::disk_text(c.disk_mb, false)),
             Cell::plain(listed(c.tags.iter())),
             ready_cell(r),
@@ -1022,15 +1041,48 @@ pub fn starting_runners(
     per: &[RunnerView],
     alive: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
+    starting_among(per.iter().flat_map(|(_, runners, _)| runners), alive)
+}
+
+/// The names of `alive` that none of `rows` shows as connected or as having a job.
+pub(crate) fn starting_among<'a>(
+    rows: impl Iterator<Item = &'a RunnerInfo> + Clone,
+    alive: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
     alive
         .iter()
         .filter(|name| {
-            !per.iter()
-                .flat_map(|(_, runners, _)| runners)
-                .any(|r| r.online && same_runner(&r.name, name))
+            !rows.clone().any(|r| {
+                (r.online || r.reconnecting || r.busy == Some(true)) && same_runner(&r.name, name)
+            })
         })
         .cloned()
         .collect()
+}
+
+/// Rewrites the rows of runners whose process runs on this machine (`alive`) and that a broker
+/// does not see connected, for the text views: one with a job is shown as reconnecting, another
+/// one is left out, since it is shown as starting. A process that runs is never shown offline.
+pub fn settle_runners(
+    lists: Vec<&mut Vec<RunnerInfo>>,
+    alive: &std::collections::BTreeSet<String>,
+) {
+    let online: Vec<String> = lists
+        .iter()
+        .flat_map(|runners| runners.iter())
+        .filter(|r| r.online)
+        .map(|r| r.name.clone())
+        .collect();
+    for runners in lists {
+        runners.retain_mut(|r| {
+            let runs = !r.online && alive.iter().any(|name| same_runner(&r.name, name));
+            if !runs {
+                return true;
+            }
+            r.reconnecting |= r.busy == Some(true);
+            r.reconnecting && !online.iter().any(|name| same_runner(name, &r.name))
+        });
+    }
 }
 
 /// The line about a runner that is `starting`.
@@ -1065,6 +1117,13 @@ pub async fn runners(layout: &Layout, a: RunnersArgs) -> Result<i32, String> {
     let (per, problems) = fetched?;
     let alive = super::up_cmd::running_roles(layout).await.runners;
     let starting = starting_runners(&per, &alive);
+    let mut per = per;
+    if !a.json {
+        settle_runners(
+            per.iter_mut().map(|(_, runners, _)| runners).collect(),
+            &alive,
+        );
+    }
     let (per, hidden) = if a.all || a.name.is_some() {
         (per, Vec::new())
     } else {

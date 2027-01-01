@@ -2,6 +2,7 @@
 //! the invariants its trait documents, so a role that passes on the fakes relies only on what
 //! the real implementations guarantee.
 
+mod bench;
 mod broker_jobs;
 mod broker_store;
 mod clock;
@@ -14,6 +15,7 @@ mod outbox;
 mod process;
 mod transport;
 
+pub use bench::FixedBench;
 pub use broker_store::MemoryBrokerStore;
 pub use clock::ManualClock;
 pub use files::MemoryFiles;

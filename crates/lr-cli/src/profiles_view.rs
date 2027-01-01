@@ -1,7 +1,7 @@
 //! The profiles of a project as a table, with the values the hub sets over them.
 
 use crate::commands::profile_summary::ArgSummary;
-use lr_core::{LayerFile, Profile, ProfileFile, ResourceLayer};
+use lr_core::{Amount, LayerFile, Profile, ProfileFile, ResourceLayer};
 
 /// One resource of one profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -12,6 +12,9 @@ pub struct Cell {
     pub repo: Option<u64>,
     /// Whether the hub sets the value.
     pub hub: bool,
+    /// The formula of `speed` the hub sets; `value` is its result at speed 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
 }
 
 /// Whether the runners of the hub can take a profile.
@@ -173,6 +176,14 @@ fn cell(repo: Option<u64>, hub: Option<u64>) -> Cell {
         value: hub.or(repo),
         repo,
         hub: hub.is_some(),
+        formula: None,
+    }
+}
+
+fn amount_cell(repo: Option<u64>, set: Option<&Amount>) -> Cell {
+    Cell {
+        formula: set.and_then(Amount::formula).map(str::to_string),
+        ..cell(repo, set.and_then(Amount::base))
     }
 }
 
@@ -186,9 +197,9 @@ fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
             (true, true) => "command".into(),
             (true, false) => format!("{} steps", p.steps.len()),
         },
-        timeout_s: cell(declared, set.timeout_s),
+        timeout_s: amount_cell(declared, set.timeout_s.as_ref()),
         mem_mb: cell(p.mem_mb, set.mem_mb),
-        cpu: cell(p.cpu.map(u64::from), set.cpu.map(u64::from)),
+        cpu: amount_cell(p.cpu.map(u64::from), set.cpu.as_ref()),
         disk_mb: cell(p.disk_mb, set.disk_mb),
         zones: lr_core::effective_zones(p)
             .iter()
@@ -203,9 +214,14 @@ fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
 
 fn shown(cell: &Cell) -> String {
     let number = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
-    match cell.hub {
-        true => format!("{} hub ({})", number(cell.value), number(cell.repo)),
-        false => number(cell.value),
+    match (cell.hub, &cell.formula) {
+        (true, Some(formula)) => format!(
+            "{formula} = {} hub ({})",
+            number(cell.value),
+            number(cell.repo)
+        ),
+        (true, None) => format!("{} hub ({})", number(cell.value), number(cell.repo)),
+        (false, _) => number(cell.value),
     }
 }
 
@@ -218,9 +234,9 @@ pub fn layer_rows(layer: &LayerFile) -> Vec<ProfileRow> {
         .map(|(name, set)| ProfileRow {
             name: name.clone(),
             runs: String::new(),
-            timeout_s: alone(set.timeout_s),
+            timeout_s: amount_cell(None, set.timeout_s.as_ref()),
             mem_mb: alone(set.mem_mb),
-            cpu: alone(set.cpu.map(u64::from)),
+            cpu: amount_cell(None, set.cpu.as_ref()),
             disk_mb: alone(set.disk_mb),
             zones: Vec::new(),
             tags: Vec::new(),

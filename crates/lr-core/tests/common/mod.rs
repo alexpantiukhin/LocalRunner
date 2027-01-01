@@ -33,6 +33,7 @@ pub fn req(mem_mb: u64, cpu: u32, timeout_s: u64) -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 
@@ -108,6 +109,7 @@ pub fn entry(job: &str, label: &str, enqueued_ms: u64) -> QueueEntry {
 
 pub fn caps() -> Capabilities {
     Capabilities {
+        bench: None,
         platforms: set(&["linux"]),
         mem_mb: 16384,
         cpu: 8,
@@ -162,6 +164,7 @@ pub fn ipc_runner(name: &str, os_user: &str) -> RunnerView {
     RunnerView {
         name: name.into(),
         caps: Capabilities {
+            bench: None,
             machine: Some(MachineRef(os_user.into())),
             ..caps()
         },

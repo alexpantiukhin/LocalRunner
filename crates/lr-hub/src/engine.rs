@@ -20,7 +20,7 @@ use lr_proto::{
     ProtocolErrorCode, ReasonCode, RejectReason,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
@@ -56,6 +56,7 @@ pub(crate) struct Shared {
     pub(crate) log: Arc<dyn LogSink>,
     pub(crate) meter: Arc<dyn Meter>,
     pub(crate) name: String,
+    pub(crate) speeds_file: std::path::PathBuf,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
     pub(crate) ranker: Arc<dyn BrokerRanker>,
@@ -85,6 +86,50 @@ impl Shared {
         }
         self.log.write(&r);
     }
+
+    /// Gives every runner of a relayed list its speed; the file is read each time, so a value
+    /// set by hand counts at once.
+    pub(crate) async fn fill_speeds(&self, broker: &str, reply: &mut lr_proto::ReadReply) {
+        let lr_proto::ReadReply::Runners { runners, .. } = reply else {
+            return;
+        };
+        let speeds = self.speeds().await;
+        crate::speeds::fill(runners, broker, &speeds);
+    }
+
+    /// Gives the formulas of requirements asked about `broker` what the hub knows.
+    pub(crate) async fn aim_needs(
+        &self,
+        needs: &mut lr_core::Requirements,
+        broker: &str,
+        knows_formulas: bool,
+    ) {
+        if needs.scaling.is_none() {
+            return;
+        }
+        let speeds = self.speeds().await;
+        crate::speeds::aim(needs, broker, &speeds, knows_formulas);
+    }
+
+    /// The speeds of runners as they are now.
+    pub(crate) async fn speeds(&self) -> crate::speeds::Speeds {
+        match self.files.read(&self.speeds_file).await {
+            Ok(None) => Ok(Default::default()),
+            Ok(Some(bytes)) => String::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| crate::speeds::parse_speeds(&text)),
+            Err(e) => Err(e.to_string()),
+        }
+        .unwrap_or_else(|why| {
+            let path = self.speeds_file.display().to_string();
+            self.diag(
+                Level::Warn,
+                "speeds of runners are not used: the file cannot be read",
+                &[("path", &path), ("error", &why)],
+            );
+            Default::default()
+        })
+    }
 }
 
 pub(crate) fn refusal(code: ProtocolErrorCode, message: impl Into<String>) -> ProtocolError {
@@ -111,6 +156,7 @@ pub(crate) enum BrokerEvent {
         version: Option<String>,
         exclusive_dir: bool,
         variant_programs: bool,
+        speed_formulas: bool,
         out: mpsc::Sender<Frame>,
         kill: Arc<Notify>,
     },
@@ -186,6 +232,7 @@ pub struct Hub {
     reload_policy: Option<ReloadPolicy>,
     timing: Timing,
     ranker: Arc<dyn BrokerRanker>,
+    stop_asked: Arc<AtomicBool>,
 }
 
 impl Hub {
@@ -197,6 +244,7 @@ impl Hub {
             reload_policy: None,
             timing: Timing::default(),
             ranker: Arc::new(PolicyRanker),
+            stop_asked: Default::default(),
         }
     }
 
@@ -209,6 +257,12 @@ impl Hub {
     /// Runs the dead-submitter rule on the given schedule instead of the production one.
     pub fn with_reaper_timing(mut self, timing: Timing) -> Hub {
         self.timing = timing;
+        self
+    }
+
+    /// Sets `asked` when the hub stops because a command asked it to, and not by itself.
+    pub fn with_stop_flag(mut self, asked: Arc<AtomicBool>) -> Hub {
+        self.stop_asked = asked;
         self
     }
 
@@ -233,8 +287,10 @@ impl Hub {
         let reload_logging = self.reload_logging;
         let reload_policy = self.reload_policy;
         let timing = self.timing;
+        let stop_asked = self.stop_asked;
         let ranker = self.ranker;
         let shared = Arc::new(Shared {
+            speeds_file: d.speeds_file,
             reload_logging,
             reload_policy,
             ranker,
@@ -312,6 +368,9 @@ impl Hub {
             engine.start_selection(&job);
         }
         while let Some(ev) = rx.recv().await {
+            if matches!(&ev, Event::Cli(e) if matches!(e.req, CliRequest::Shutdown { .. })) {
+                stop_asked.store(true, Ordering::SeqCst);
+            }
             if !engine.handle(ev).await {
                 break;
             }
@@ -563,7 +622,11 @@ impl Engine {
 
     async fn handle(&mut self, ev: Event) -> bool {
         match ev {
-            Event::Cli(e) if e.req == CliRequest::Shutdown => {
+            Event::Cli(e) if matches!(e.req, CliRequest::Shutdown { .. }) => {
+                if let CliRequest::Shutdown { source } = &e.req {
+                    let line = lr_proto::stopped_by(source.as_ref(), None);
+                    self.s.diag(Level::Info, &line, &[]);
+                }
                 let _ = e.reply.try_send(CliReply::Stopping);
                 return false;
             }
@@ -604,7 +667,11 @@ impl Engine {
                 found,
             } => self.on_order_elsewhere(&job, gen, &from, found).await,
             Event::Tick => self.on_tick().await,
-            Event::Shutdown => return false,
+            Event::Shutdown => {
+                self.s
+                    .diag(Level::Info, "stopped: the IPC listener closed", &[]);
+                return false;
+            }
         }
         true
     }
@@ -791,6 +858,7 @@ mod tests {
                 variant_programs: Vec::new(),
                 exclusive_dir: None,
                 hub_values: Vec::new(),
+                scaling: None,
             },
             steps: Vec::new(),
             zone_steps: Default::default(),
@@ -827,6 +895,7 @@ mod tests {
             online: true,
             zone: Zone::Lan,
             caps: WireCapabilities {
+                bench: None,
                 platforms: Default::default(),
                 mem_mb: 8192,
                 cpu: 8,
@@ -883,6 +952,7 @@ mod tests {
                 log: Arc::new(MemoryLogSink::new()),
                 meter: Arc::new(MemoryMeter::new()),
                 name: "laptop".into(),
+                speeds_file: Default::default(),
                 reload_logging: None,
                 reload_policy: None,
                 ranker: Arc::new(PolicyRanker),
@@ -1045,7 +1115,7 @@ mod tests {
             let id = JobId(String::new());
             let poll = bench
                 .engine
-                .choice(id, None, spec.clone(), &BTreeMap::new());
+                .choice(id, None, spec.clone(), &Default::default());
             let poll = tokio::spawn(async move { poll.survey(&spec).await });
             let asked = bench.queries().await;
             bench.answer(&asked, "lan-a", later);

@@ -16,7 +16,8 @@ pub(crate) fn probe(pid: u32) -> Probe {
     os::probe(pid)
 }
 
-pub(crate) fn boot_id() -> Option<String> {
+/// An identifier of the current boot of this machine; `None` when the system gives none.
+pub fn boot_id() -> Option<String> {
     os::boot_id()
 }
 

@@ -23,6 +23,7 @@ const READ: &[&str] = &[
     "/app.js",
     "/app.css",
     "/api/snapshot",
+    "/api/speeds",
     "/api/log/{job}",
     "/api/explain/{job}",
     "/api/moves/{job}",
@@ -33,7 +34,7 @@ const READ: &[&str] = &[
     "/api/events",
 ];
 const CANCEL: &[&str] = &["/api/cancel"];
-const EDIT: &[&str] = &["/api/profiles"];
+const EDIT: &[&str] = &["/api/profiles", "/api/speeds", "/api/speeds/measure"];
 const FORGET: &[&str] = &["/api/forget-project"];
 const METHODS: &[&str] = &[
     "get", "post", "put", "delete", "patch", "head", "options", "trace", "connect", "any", "on",
@@ -281,6 +282,9 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             },
             RunnerFit {
                 runner: "mac-1".into(),
@@ -288,6 +292,9 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
                 reasons: vec!["tag gradle is not declared".into()],
                 state: RunnerLiveness::Offline,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             },
         ]),
     );
@@ -526,6 +533,9 @@ async fn the_fits_of_a_profile_are_asked_by_project_and_name() {
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             }]),
             pending: vec!["office".into()],
             unanswered: vec!["vps".into()],

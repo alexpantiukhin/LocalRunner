@@ -670,6 +670,33 @@ fn has_access_list(_path: &Path) -> bool {
     false
 }
 
+/// Whether the user `uid` can certainly run the binary at `exe`, by the file and every directory
+/// above it. `true` on Windows.
+#[cfg(unix)]
+pub fn user_runs(uid: u32, exe: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let chain: Option<Vec<Access>> = exe
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            let m = std::fs::metadata(path).ok()?;
+            Some(Access {
+                owner: m.uid(),
+                mode: m.mode(),
+                acl: has_access_list(path),
+            })
+        })
+        .collect();
+    chain.is_some_and(|chain| certainly_runs(uid, &chain))
+}
+
+/// Whether the user `uid` can certainly run the binary at `exe`, by the file and every directory
+/// above it. `true` on Windows.
+#[cfg(not(unix))]
+pub fn user_runs(_uid: u32, _exe: &Path) -> bool {
+    true
+}
+
 /// The user, other than the one of this process, that owns the hook files of the runner
 /// directory `dir`, with their own copy of `localrunner` unless they certainly run `exe`: the one the
 /// hooks call (`hooks_exe`), else the one in their home. `None` on Windows.
@@ -688,19 +715,7 @@ pub fn other_owner(dir: &Path, exe: &Path, hooks_exe: Option<&Path>) -> Option<O
         return None;
     }
     let account = lr_net::account_of_uid(uid);
-    let chain: Option<Vec<Access>> = exe
-        .ancestors()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| {
-            let m = std::fs::metadata(path).ok()?;
-            Some(Access {
-                owner: m.uid(),
-                mode: m.mode(),
-                acl: has_access_list(path),
-            })
-        })
-        .collect();
-    let runs = chain.is_some_and(|chain| certainly_runs(uid, &chain));
+    let runs = user_runs(uid, exe);
     Some(hook_owner(uid, account, exe, runs, hooks_exe))
 }
 

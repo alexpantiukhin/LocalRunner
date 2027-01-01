@@ -9,6 +9,7 @@
 //! begins with a [`header_line`].
 
 mod awake;
+mod bench;
 mod boot;
 mod clock;
 mod console;
@@ -43,11 +44,12 @@ mod watch;
 #[cfg(windows)]
 pub use awake::HOLD_FLAGS;
 pub use awake::{caffeinate_command, system_keep_awake, Holder, Inhibitor, SystemKeepAwake};
+pub use bench::BuiltinBench;
 pub use clock::SystemClock;
 pub use console::ensure_console;
 pub use log::{cancel_line, header_line, LogWriter, MAX_LINE, SOFT_STOP_NOT_DELIVERED};
 pub use mask::Masker;
-pub use probe::{kill_descendants, process_start, OsProcessInspector};
+pub use probe::{boot_id, kill_descendants, process_start, OsProcessInspector};
 pub use runner::ExecRunner;
 pub use spawn::{os_env, windows_env, MAX_CHUNK};
 pub use suspend::{

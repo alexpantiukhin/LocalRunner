@@ -1,7 +1,9 @@
 //! The hub layer files as the CLI and the dashboard read and change them.
 
 use crate::paths::Layout;
-use lr_core::{parse_layer_file, pick_layer, same_project, LayerFile, ResourceLayer};
+use lr_core::{
+    parse_layer_file, pick_layer, same_project, Amount, Formula, LayerFile, ResourceLayer,
+};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -120,6 +122,31 @@ pub fn project_values(dir: &Path, project: &str) -> Result<ProjectValues, String
     Ok(out)
 }
 
+/// The value of `--timeout` or `--cpu` (`key`) as a person types it: a whole number of at
+/// least 1, or a formula of `speed`.
+pub fn parse_amount(key: &str, text: &str) -> Result<Amount, String> {
+    let refused = |why: &str| {
+        format!(
+            "--{key}: \"{text}\" is not a number or a formula ({why}); a formula has numbers, + - * /, parentheses and speed"
+        )
+    };
+    let trimmed = text.trim();
+    let amount = match trimmed.parse::<u64>() {
+        Ok(0) => return Err(refused("it must be at least 1")),
+        Ok(n) => Amount::Number(n),
+        Err(_) => {
+            Formula::parse(trimmed).map_err(|e| refused(&e.to_string()))?;
+            Amount::Formula(trimmed.to_string())
+        }
+    };
+    match amount {
+        Amount::Number(n) if key == "cpu" && n > u64::from(u32::MAX) => {
+            Err(refused("cpu is too large"))
+        }
+        amount => Ok(amount),
+    }
+}
+
 const ASIDE: &str = ".forgotten";
 
 fn is_free(path: &Path) -> bool {
@@ -217,12 +244,12 @@ pub fn set_aside(dir: &Path, project: &str) -> Result<SetAside, String> {
     Ok(out)
 }
 
-fn pairs(values: &ResourceLayer) -> [(&'static str, Option<u64>); 4] {
+fn pairs(values: &ResourceLayer) -> [(&'static str, Option<Amount>); 4] {
     [
-        ("timeout_s", values.timeout_s),
-        ("mem_mb", values.mem_mb),
-        ("cpu", values.cpu.map(u64::from)),
-        ("disk_mb", values.disk_mb),
+        ("timeout_s", values.timeout_s.clone()),
+        ("mem_mb", values.mem_mb.map(Amount::Number)),
+        ("cpu", values.cpu.clone()),
+        ("disk_mb", values.disk_mb.map(Amount::Number)),
     ]
 }
 
@@ -274,8 +301,11 @@ fn change(
     Ok(path)
 }
 
-fn put(table: &mut dyn TableLike, key: &str, value: u64) {
-    let mut new = Value::from(i64::try_from(value).unwrap_or(i64::MAX));
+fn put(table: &mut dyn TableLike, key: &str, value: Amount) {
+    let mut new = match value {
+        Amount::Number(n) => Value::from(i64::try_from(n).unwrap_or(i64::MAX)),
+        Amount::Formula(text) => Value::from(text),
+    };
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(old) => {
             *new.decor_mut() = old.decor().clone();

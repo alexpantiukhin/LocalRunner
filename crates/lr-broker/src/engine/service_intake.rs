@@ -27,7 +27,7 @@ impl Engine {
             }
         };
         let policy = self.policy.policy();
-        let raised = with_extra(entry.clone(), extra);
+        let raised = with_extra(self.cheapest_runner_values(entry), extra);
         policy.admit(&raised.order, &raised.client).map_err(|r| {
             overridden(&r, overrides, req, policy.pool())
                 .unwrap_or_else(|| (reject_reason(&r), with_services(r.to_string())))
@@ -42,6 +42,33 @@ impl Engine {
             };
             (reject_reason(&r), detail)
         })
+    }
+
+    /// An order with formulas as the pool, the reserves and the quotas judge it at intake: with
+    /// the smallest timeout and CPU count any registered runner gives it. Each runner is judged
+    /// by its own values afterwards.
+    fn cheapest_runner_values(&self, entry: &QueueEntry) -> QueueEntry {
+        let mut out = entry.clone();
+        let req = &entry.order.requirements;
+        if req.scaling.is_none() {
+            return out;
+        }
+        let views = self.runner_views();
+        let values: Vec<(u64, u32)> = views
+            .iter()
+            .filter(|view| !view.slots_only)
+            .map(|view| {
+                let own = req.for_runner(&view.name);
+                (own.timeout_s, own.cpu)
+            })
+            .collect();
+        if let Some(timeout_s) = values.iter().map(|v| v.0).min() {
+            out.order.requirements.timeout_s = timeout_s;
+        }
+        if let Some(cpu) = values.iter().map(|v| v.1).min() {
+            out.order.requirements.cpu = cpu;
+        }
+        out
     }
 
     fn fits_a_runner(&self, entry: &QueueEntry) -> Result<(), Reject> {

@@ -33,6 +33,7 @@ fn needs_of(job: &super::Job) -> JobNeeds {
         args: job.spec.args.iter().cloned().collect(),
         bound_args: job.spec.bound_args.clone(),
         zones_default: job.spec.zones_default,
+        ran_with: job.entry.order.requirements.ran_with(),
     }
 }
 
@@ -235,6 +236,7 @@ impl Engine {
                 self.load(&viewer, &super::fits::client_view(client), f)
                     .await
             }
+            ReadRequest::MeasureSpeeds => return self.measure(conn, call.req),
             ReadRequest::Unknown => ReadReply::Unknown,
         };
         self.answer(
@@ -288,11 +290,9 @@ impl Engine {
             }
             let rec = self.store.job(&job.key).await.ok().flatten();
             let steps = match (&rec, a.sees_fields()) {
-                (Some(r), true) => crate::api::live_steps(
-                    r.steps.iter().map(crate::api::step_view).collect(),
-                    summary.state,
-                    job.started_at,
-                ),
+                (Some(r), true) => {
+                    crate::api::live_steps(crate::api::step_views(r), summary.state, job.started_at)
+                }
                 _ => Vec::new(),
             };
             let last_output_ago_ms = a

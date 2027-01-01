@@ -3,7 +3,8 @@ use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
     apply_layer, bind_args, bound_values, dropped_zones_warning, listed_platforms,
     parse_profile_file, pick_layer, project_key, resolve_for_platform, validate_label,
-    BrokenProfile, Identity, JobId, Profile, ProfileFile, Requirements, StepSpec, Timestamp, Zone,
+    BrokenProfile, Identity, JobId, Profile, ProfileFile, Requirements, ResourceLayer, Scaling,
+    StepSpec, Timestamp, Zone,
 };
 use lr_proto::{
     DiskRetry, HubToBroker, Order, OrderSpec, ResourceOverride, SubmitRequest, WireCode,
@@ -472,17 +473,18 @@ async fn layered(
     root: &Path,
     files: &dyn Files,
     layers: &Path,
-) -> Result<Vec<String>, Refusal> {
+) -> Result<(Vec<String>, ResourceLayer), Refusal> {
     let found = read_layers(files, layers).await.map_err(invalid)?;
     let key = project_key(identity, root);
     let picked = pick_layer(&found, &key).map_err(|e| invalid(e.to_string()))?;
     let Some(values) = picked.and_then(|(_, f)| f.profiles.get(&profile.name).cloned()) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
-    Ok(apply_layer(profile, &values)
+    let keys = apply_layer(profile, &values)
         .into_iter()
         .map(str::to_string)
-        .collect())
+        .collect();
+    Ok((keys, values))
 }
 
 pub(crate) async fn build(
@@ -513,8 +515,8 @@ pub(crate) async fn build(
             ))
         })?;
     let mut tree_profile = pick(parse(&bytes, &origin)?, req.profile.as_deref(), &origin)?;
-    let mut hub_values = match req.repo_only {
-        true => Vec::new(),
+    let (mut hub_values, mut layer) = match req.repo_only {
+        true => Default::default(),
         false => layered(&mut tree_profile, id, &root, files, layers).await?,
     };
     let warnings = dropped_zones_warning(&tree_profile)
@@ -573,6 +575,13 @@ pub(crate) async fn build(
     };
     lower_timeout(&mut spec, job_timeout_s, run.timeout_s)?;
     override_resources(&mut spec, run)?;
+    if run.timeout_s.is_some() {
+        layer.timeout_s = None;
+    }
+    if run.cpu.is_some() {
+        layer.cpu = None;
+    }
+    spec.requirements.scaling = Scaling::of(&layer, &spec.requirements);
     let probe = order_payload(&JobId("probe".into()), &spec);
     if Frame::json(&probe).map_or(true, |f| f.len() > MAX_FRAME_BYTES / 2) {
         return Err(invalid("the order is too large for one protocol frame"));

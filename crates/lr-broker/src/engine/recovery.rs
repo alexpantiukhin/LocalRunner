@@ -51,6 +51,7 @@ impl Engine {
     fn wire_of(&self, row: &RunnerRow) -> WireCapabilities {
         let pool = self.policy.policy().pool();
         WireCapabilities {
+            bench: None,
             environment: row.environment.as_deref().map(environment_of),
             os: row.os.clone(),
             secrets: Default::default(),
@@ -193,7 +194,11 @@ impl Engine {
             return None;
         };
         let key = rec.job.key.clone();
-        let requirements = spec.requirements.clone();
+        let mut requirements = spec.requirements.clone();
+        self.limit_scaling(&mut requirements);
+        if let Some(ran) = rec.job.ran_with {
+            requirements.restore(ran);
+        }
         let now = self.now();
         let entry = QueueEntry {
             order: lr_core::Order {

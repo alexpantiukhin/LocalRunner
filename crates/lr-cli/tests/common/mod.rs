@@ -94,3 +94,26 @@ pub fn session(
 ) -> Result<lr_core::Identity, lr_core::IdentityError> {
     lr_cli::facts::collect_session(label, note, cwd)
 }
+
+/// How many lines of the files of `dir/logs` hold `text`.
+#[allow(dead_code)]
+pub fn log_lines_with(dir: &Path, text: &str) -> usize {
+    fn count(dir: &Path, text: &str) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .map(|path| match path.is_dir() {
+                true => count(&path, text),
+                false => std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| l.contains(text))
+                    .count(),
+            })
+            .sum()
+    }
+    count(&dir.join("logs"), text)
+}

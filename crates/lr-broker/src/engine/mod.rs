@@ -19,6 +19,7 @@ mod journal;
 mod load;
 mod local;
 mod lost;
+mod measure;
 mod metrics;
 mod offline_wait;
 mod orders;
@@ -178,6 +179,7 @@ impl Broker {
                 client_seen: HashMap::new(),
                 rate: rate::Rate::default(),
                 follows: Vec::new(),
+                measures: Vec::new(),
                 retries: Vec::new(),
                 retry_at: Timestamp(0),
                 retry_round: false,
@@ -418,6 +420,7 @@ pub(crate) struct Engine {
     pub(crate) client_seen: HashMap<String, Timestamp>,
     pub(crate) rate: rate::Rate,
     pub(crate) follows: Vec<follow::Follow>,
+    pub(crate) measures: Vec<measure::Measure>,
     pub(crate) retries: Vec<retry::Retry>,
     pub(crate) retry_at: Timestamp,
     pub(crate) retry_round: bool,
@@ -470,6 +473,7 @@ impl Engine {
             Command::Drained { conn } => self.pump(conn),
             Command::Admin(cmd) => self.admin(cmd).await,
         }
+        self.answer_measures();
     }
 
     async fn closed(&mut self, conn: ConnId) {

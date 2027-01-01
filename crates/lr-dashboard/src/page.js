@@ -7,6 +7,7 @@
   var S = {
     data: JSON.parse($("lr-data").textContent), tab: "queue", sort: { col: "", dir: 1 },
     sel: -1, hp: { offset: 0, limit: 20 }, snapN: 0, shownN: 0, shownQuery: "", shownFilters: "", failedQuery: "", brokerKey: "", open: null, nodeQuery: "", nodeBrokers: [], nodeZone: "", nodeState: "", openUnmanaged: {}, closedInSearch: {}, toggles: {}, awaiting: [], view: null, full: false, graph: null, log: "", logGen: 0, stick: false, pf: { page: null, project: "", error: "", editing: false, editedPage: null, swapping: false, n: 0, sort: { col: "name", dir: 1 }, filters: {} }, step: "", stepAuto: true, as: params.get("as") || "", showOld: false,
+    speed: { table: null, asked: false, busy: false, editing: "", typed: "", error: "" },
     load: { report: null, error: "", asking: false, again: [], n: 0, v: 1, drawn: 0, open: {}, seen: { broker: [], runner: [], client: [] } }
   };
   var FILTERS = ["text", "project", "source", "label", "runner", "zone", "broker", "period", "result"];
@@ -249,17 +250,22 @@
     if (PF_RESOURCES.indexOf(col) >= 0) return row[col].value == null ? -1 : row[col].value;
     return Array.isArray(row[col]) ? row[col].join(", ") : row[col];
   }
+  function drawProfileNotes() {
+    var pf = S.pf, page = pf.page || { orphans: [] };
+    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].concat(pfFilter().wrong).filter(Boolean);
+    $("pf-note").hidden = !notes.length;
+    $("pf-note").textContent = notes.join(" · ");
+  }
   function drawProfiles() {
     var pf = S.pf, page = pf.page || { projects: [], rows: [], orphans: [] }, filter = pfFilter();
     pf.editing = false;
+    pf.refused = false;
     var select = $("pf-project");
     select.replaceChildren.apply(select, page.projects.map(function (p) { return el("option", { value: p.project, text: p.project }); }));
     select.value = page.project || "";
     $("pf-root").textContent = page.loading ? "loading…" : page.caption || "";
     $("pf-forget").hidden = !page.project || !page.forget;
-    var notes = [pf.error, page.error, (page.orphans || []).length ? "hub values of no profile: " + page.orphans.join(", ") : "", pf.page && !page.project ? "no project seen yet: submit an order or run a profile command in it" : ""].concat(filter.wrong).filter(Boolean);
-    $("pf-note").hidden = !notes.length;
-    $("pf-note").textContent = notes.join(" · ");
+    drawProfileNotes();
     var head = $("pf-head");
     head.replaceChildren.apply(head, PF_COLS.map(function (c) {
       var th = el("th", { "data-psort": c[0], text: c[1], tabindex: "0" });
@@ -316,12 +322,14 @@
     var pf = S.pf;
     if (pf.editing !== td) return;
     pf.editing = false;
+    if (pf.refused) { pf.refused = false; pf.error = ""; drawProfileNotes(); }
     if (pf.page !== pf.editedPage) { drawProfiles(); return; }
     td.replaceChildren();
     fillResource(td, row, key);
   }
   function fillResource(td, row, key) {
     var cell = row[key], text = cell.value == null ? "-" : String(cell.value);
+    if (cell.formula) text = cell.formula + " = " + text;
     var value = el("button", { type: "button", cls: "val", title: "Click to change", "aria-label": "Change " + key + " of " + row.name, text: text });
     td.appendChild(value);
     if (cell.hub) {
@@ -333,12 +341,14 @@
   function editCell(td, row, key) {
     S.pf.editing = td;
     S.pf.editedPage = S.pf.page;
-    var input = el("input", { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
-    input.value = row[key].value == null ? "" : String(row[key].value);
+    var typed = key === "timeout_s" || key === "cpu";
+    var input = el("input", typed ? { type: "text", "aria-label": key + " of " + row.name } : { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
+    var now = row[key].formula || row[key].value;
+    input.value = now == null ? "" : String(now);
     var cancel = function () { leaveCell(td, row, key); };
     var save = function () {
-      var value = Number(input.value);
-      if (Number.isInteger(value) && value > 0) setProfileValue(row.name, key, value);
+      var value = input.value.trim(), number = Number(value);
+      if (value && (typed || Number.isInteger(number) && number > 0)) setProfileValue(row.name, key, value);
     };
     var button = function (text, title, run) {
       var b = el("button", { type: "button", title: title, "aria-label": title, text: text });
@@ -358,7 +368,11 @@
     S.pf.swapping = false;
   }
   function setProfileValue(profile, key, value) {
-    var failed = function (text) { S.pf.error = text; drawProfiles(); };
+    var failed = function (text) {
+      S.pf.error = text;
+      S.pf.refused = !!S.pf.editing;
+      if (S.pf.editing) drawProfileNotes(); else drawProfiles();
+    };
     post("/api/profiles", { project: S.pf.page.project, profile: profile, key: key, value: value }).then(function (r) {
       if (r.ok) { S.pf.editing = false; askProfiles(); return null; }
       return r.text().then(function (t) { failed(r.status + " " + t); });
@@ -701,6 +715,7 @@
     Object.keys(attrs).forEach(function (k) { if (k === "text") { n.textContent = attrs[k]; } else { n.setAttribute(k, attrs[k]); } });
     return n;
   }
+  function speedText(milli) { var t = String(milli / 1000); return t.indexOf(".") < 0 ? t + ".0" : t; }
   function gb(mb) { return mb == null ? "—" : (Math.round(mb / 102.4) / 10) + " GB"; }
   function capacity(r) { return (r.cpu == null ? "?" : r.cpu) + " cores · " + gb(r.memMb); }
   function poolText(p) { return p ? "pool free " + p.freeCpu + "/" + p.totalCpu + " cores · " + gb(p.freeMemMb) + "/" + gb(p.totalMemMb) : "pool unknown"; }
@@ -935,7 +950,8 @@
       return g.broker === broker && (g.runners || []).some(function (x) { return x.name === name && x.kind === "unmanaged"; });
     });
   }
-  var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
+  var FIT_COLS = ["Runner", "Zone", "Speed", "timeout_s", "cpu", "Verdict", "Why not"];
+  var known = function (value) { return value == null ? "-" : String(value); };
   function renderFits(c) {
     var profile = c.type === "profile", pane = $(profile ? "profile-runners" : "card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
     var note = el("div", { cls: "bar" }, [el("span", { cls: "rn-warn", text: "The runners of every broker, as they are now." }), mark]);
@@ -953,8 +969,11 @@
       return el("tr", { "data-runner": f.runner }, [
         el("td", { "data-label": FIT_COLS[0] }, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
         el("td", { "data-label": FIT_COLS[1], text: zoneOf(broker, f.runner) }),
-        el("td", { "data-label": FIT_COLS[2], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
-        el("td", { "data-label": FIT_COLS[3] }, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
+        el("td", { "data-label": FIT_COLS[2], text: f.speed_milli == null ? "-" : speedText(f.speed_milli) }),
+        el("td", { "data-label": FIT_COLS[3], text: known(f.timeout_s) }),
+        el("td", { "data-label": FIT_COLS[4], text: known(f.cpu) }),
+        el("td", { "data-label": FIT_COLS[5], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
+        el("td", { "data-label": FIT_COLS[6] }, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
       ]);
     });
     var table = el("table", { cls: "fits" }, [
@@ -1064,12 +1083,85 @@
     S.nodeSearch = box;
     return box;
   }
+  function showSpeeds(request) {
+    return request.then(function (r) {
+      if (r.ok) return r.json().then(function (t) { S.speed.table = t; S.speed.error = ""; renderNodes(); });
+      return r.text().then(function (t) { S.speed.error = r.status + " " + t; renderNodes(); });
+    }).catch(function (e) { S.speed.error = String(e); renderNodes(); });
+  }
+  function askSpeeds() {
+    S.speed.asked = true;
+    return showSpeeds(fetch("/api/speeds", { credentials: "same-origin" }));
+  }
+  function measureSpeeds() {
+    S.speed.busy = true;
+    renderNodes();
+    var done = function () { S.speed.busy = false; renderNodes(); };
+    showSpeeds(post("/api/speeds/measure", {})).then(done);
+  }
+  function setSpeed(key) {
+    var value = S.speed.typed.trim() || null;
+    post("/api/speeds", { runner: key, value: value }).then(function (r) {
+      if (r.ok) { S.speed.editing = ""; return askSpeeds(); }
+      return r.text().then(function (t) { S.speed.error = r.status + " " + t; renderNodes(); });
+    }).catch(function (e) { S.speed.error = String(e); renderNodes(); });
+  }
+  function speedInput(key) {
+    var input = el("input", { type: "text", "aria-label": "Own speed of " + key });
+    input.value = S.speed.typed;
+    input.addEventListener("input", function () { S.speed.typed = input.value; });
+    input.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") { S.speed.editing = ""; S.speed.error = ""; renderNodes(); }
+      else if (e.key === "Enter") { S.speed.typed = input.value; setSpeed(key); }
+    });
+    return input;
+  }
+  function ownCell(entry) {
+    var td = el("td", { "data-label": "Own speed" });
+    if (entry.fixed) { td.textContent = "-"; return td; }
+    var key = entry.runner;
+    td.appendChild(S.speed.editing === key ? speedInput(key) : el("button", { type: "button", cls: "val", title: "Click to set; empty removes it", "aria-label": "Change the own speed of " + key, text: entry.own || "-" }));
+    td.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (S.speed.editing === key) return;
+      S.speed.editing = key;
+      S.speed.typed = entry.own || "";
+      var input = speedInput(key);
+      td.replaceChildren(input);
+      input.focus();
+    });
+    return td;
+  }
+  function speedBar() {
+    var button = el("button", { type: "button", id: "speed-measure", title: "Measure one core of this machine and of every runner", text: S.speed.busy ? "Measuring…" : "Measure" });
+    button.disabled = S.speed.busy;
+    button.addEventListener("click", measureSpeeds);
+    var warnings = (S.speed.table && S.speed.table.warnings) || [];
+    return el("div", { cls: "bar speed-bar" }, [button].concat(
+      S.speed.error ? [el("span", { cls: "error", text: " " + S.speed.error })] : [],
+      warnings.map(function (w) { return el("span", { cls: "note", text: " " + w }); })));
+  }
+  function sharedNames() {
+    var owner = {}, shared = {};
+    (S.data.runners || []).forEach(function (b) {
+      b.runners.forEach(function (r) {
+        var name = r.name.replace(/^local:/, "");
+        if (owner[name] !== undefined && owner[name] !== b.broker) shared[name] = true;
+        owner[name] = b.broker;
+      });
+    });
+    return shared;
+  }
   function nodeRows(model) {
-    var rows = [];
+    var rows = [], shared = sharedNames();
     model.machines.forEach(function (m) {
-      if (m.matched) rows.push({ name: m.broker, kind: m.roles.join("+"), zone: m.zone || "", state: m.state, version: m.version || "", tags: "", free: m.pool ? m.pool.freeCpu + "/" + m.pool.totalCpu + " cores · " + gb(m.pool.freeMemMb) + "/" + gb(m.pool.totalMemMb) : "", queue: m.queue, open: function () { openMachine(m, false); } });
+      if (m.matched) rows.push({ speed: null, measured: "", own: "", name: m.broker, kind: m.roles.join("+"), zone: m.zone || "", state: m.state, version: m.version || "", tags: "", free: m.pool ? m.pool.freeCpu + "/" + m.pool.totalCpu + " cores · " + gb(m.pool.freeMemMb) + "/" + gb(m.pool.totalMemMb) : "", queue: m.queue, open: function () { openMachine(m, false); } });
       m.host.concat(m.container).forEach(function (r) {
-        rows.push({ name: r.name, kind: r.unmanaged ? "unmanaged runner" : "runner", zone: r.zone || m.zone || "", state: r.state, version: r.version || "", tags: r.tags.join(", "), free: r.unmanaged ? "" : capacity(r), queue: "", open: function () { openRunner(m.broker, r.name, false); } });
+        var bare = r.name.replace(/^local:/, "");
+        var key = m.broker + ":" + bare;
+        var speed = !r.unmanaged && S.speed.table && (S.speed.table.rows || []).filter(function (s) { return s.runner === key; })[0];
+        rows.push({ speed: speed || null, measured: speed ? speed.measured : "", own: speed ? speed.own || "-" : "", name: shared[bare] ? key : r.name, kind: r.unmanaged ? "unmanaged runner" : "runner", zone: r.zone || m.zone || "", state: r.state, version: r.version || "", tags: r.tags.join(", "), free: r.unmanaged ? "" : capacity(r), queue: "", open: function () { openRunner(m.broker, r.name, false); } });
       });
     });
     return rows;
@@ -1115,7 +1207,8 @@
       if (typeof x === "number" || typeof y === "number") return ((x === "" ? -1 : x) - (y === "" ? -1 : y)) * sort.dir;
       return String(x).localeCompare(String(y)) * sort.dir;
     });
-    var head = el("tr", {}, NODE_COLS.map(function (c) {
+    var cols = ((S.speed.table || {}).rows || []).length ? NODE_COLS.concat([["measured", "Speed measured"], ["own", "Own speed"]]) : NODE_COLS;
+    var head = el("tr", {}, cols.map(function (c) {
       var th = el("th", { "data-nsort": c[0], text: c[1], tabindex: "0" });
       if (sort.col === c[0]) th.classList.add(sort.dir > 0 ? "asc" : "desc");
       var flip = function () { sortBy(c[0], sort.col === c[0] ? -sort.dir : 1); };
@@ -1124,7 +1217,8 @@
       return th;
     }));
     var body = rows.map(function (r) {
-      var tr = el("tr", { cls: "node-row " + r.state, tabindex: "0", role: "button" }, NODE_COLS.map(function (c) { return el("td", { "data-label": c[1], text: String(r[c[0]]) }); }));
+      var tr = el("tr", { cls: "node-row " + r.state, tabindex: "0", role: "button" }, cols.map(function (c) { return c[0] === "own" && r.speed ? ownCell(r.speed) : el("td", { "data-label": c[1], text: String(r[c[0]]) }); }));
+      if (r.speed) tr.setAttribute("data-speed", r.speed.runner);
       tr.addEventListener("click", r.open);
       tr.addEventListener("keydown", function (e) { if (e.key === "Enter") r.open(); });
       return tr;
@@ -1133,7 +1227,7 @@
   }
   function nodeSwitch() {
     var view = nodeViewName();
-    var pick = function (v) { S.nodeView = v; store("nodeView", v); renderNodes(); };
+    var pick = function (v) { S.nodeView = v; S.speed.asked = false; store("nodeView", v); renderNodes(); };
     var mk = function (v, text) {
       var b = el("button", { type: "button", cls: "lnk", text: text, "aria-pressed": String(view === v) });
       b.addEventListener("click", function () { pick(v); });
@@ -1298,6 +1392,7 @@
     if (toggle) parts.push(toggle);
     if (model.centre === null) parts.push(el("p", { cls: "note", text: "No local broker: machines are placed by their zone." }));
     if (tableView) {
+      if (config.live) parts.push(speedBar());
       parts.push(el("div", { cls: "scroll" }, [nodeTable(model)]));
     } else {
       var view = graphBox();
@@ -1308,6 +1403,7 @@
       parts.push(view.box);
     }
     root.replaceChildren.apply(root, parts);
+    if (tableView && config.live && !S.speed.asked) askSpeeds();
     if (!tableView) applyView();
     if (!tableView && focused && S.toggles[focused]) S.toggles[focused].focus({ preventScroll: true });
     if (typing) {

@@ -155,10 +155,13 @@ struct Case {
     wait_timeout: Option<std::time::Duration>,
     no_elevate: bool,
     copy_fails: bool,
+    exe: &'static str,
+    missing: Vec<PathBuf>,
     pool: Vec<PoolRunner>,
     after_restart: Vec<PoolRunner>,
     service_runners: BTreeMap<String, Option<bool>>,
     service_doubts: BTreeMap<String, String>,
+    service_programs: BTreeMap<String, PathBuf>,
     closed_channels: BTreeMap<String, String>,
     held_job: Option<Arc<HeldJob>>,
     late_job: Option<Arc<HeldJob>>,
@@ -320,6 +323,7 @@ async fn run(case: Case) -> Outcome {
         .then(|| Locked::new(&layout.config_file("hub-policy.toml")));
     let mut roles = FakeRoles::new(case.broker_service, case.answers);
     roles.agrees = case.agrees;
+    roles.missing = case.missing.clone();
     roles.service_old = case.service_old;
     roles.service_needs_repair = case.service_needs_repair;
     roles.runner_needs_limit = case.runner_needs_limit;
@@ -348,6 +352,7 @@ async fn run(case: Case) -> Outcome {
     roles.update_fails = case.update_fails;
     roles.service_runners = case.service_runners.clone();
     roles.service_doubts = case.service_doubts.clone();
+    roles.service_programs = case.service_programs.clone();
     roles.closed_channels = case.closed_channels.clone();
     roles.held_job = case.held_job.clone();
     roles.late_job = case.late_job.clone();
@@ -403,7 +408,7 @@ async fn run(case: Case) -> Outcome {
     let job = Job {
         layout: &layout,
         dir: &case.dir,
-        exe: Path::new("new/localrunner"),
+        exe: Path::new(case.exe),
         old: old.as_ref(),
         new: &new,
         running: &now,
@@ -526,10 +531,13 @@ fn case(old: &'static str, new: &'static str) -> Case {
         wait_timeout: None,
         no_elevate: false,
         copy_fails: false,
+        exe: "new/localrunner",
+        missing: Vec::new(),
         pool: Vec::new(),
         after_restart: Vec::new(),
         service_runners: BTreeMap::new(),
         service_doubts: BTreeMap::new(),
+        service_programs: BTreeMap::new(),
         closed_channels: BTreeMap::new(),
         held_job: None,
         late_job: None,
@@ -1392,7 +1400,11 @@ fn the_upgrade_plan_replaces_the_binary_and_never_copies_over_it() {
     assert!(plan
         .iter()
         .all(|a| matches!(a, Action::ReplaceBinary { .. })));
-    assert!(upgrade_plan(PathBuf::from("/bin/localrunner"), PathBuf::from("/bin")).is_empty());
+    let installed = PathBuf::from("/bin").join(match cfg!(windows) {
+        true => "localrunner.exe",
+        false => "localrunner",
+    });
+    assert!(upgrade_plan(installed, PathBuf::from("/bin")).is_empty());
 }
 
 fn peer(name: &str, machine: &str, version: Option<&str>, online: bool) -> PoolRunner {
@@ -2387,6 +2399,7 @@ fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
 
 fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::RunnerInfo {
     let caps = lr_proto::WireCapabilities {
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -2414,6 +2427,9 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         program_versions: Default::default(),
     };
     lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
@@ -2431,6 +2447,7 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     }
 }
 
@@ -2473,6 +2490,9 @@ fn only_joined_runners_the_owner_did_not_allow_may_be_refused() {
     use lr_cli::commands::upgrade_pool::joined_runners;
     use lr_proto::RunnerKind;
     let info = |name, kind| lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         kind,
         ..runner_info(name, "m", Some("0.39.0"))
     };
@@ -2497,6 +2517,9 @@ fn a_runner_its_broker_refuses_is_named_by_doctor_and_stays_listed() {
     refused.liveness = Some(lr_proto::RunnerLiveness::Offline);
     refused.silent_for_s = Some(lr_proto::LONG_OFFLINE_S * 2);
     let gone = lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         name: "gone".into(),
         ..refused.clone()
     };
@@ -3421,6 +3444,7 @@ async fn a_control_socket_this_user_may_not_open_is_not_taken_for_a_starting_run
         no_elevate: true,
         elevated_child: false,
         services: true,
+        command: "upgrade",
     };
     let answer = roles.runner_link("r1").await;
     assert!(
@@ -4054,6 +4078,7 @@ fn the_real_roles_read_the_environment_of_this_shell() {
         no_elevate: true,
         elevated_child: false,
         services: true,
+        command: "upgrade",
     };
     assert!(std::env::var("PATH").is_ok());
     assert_eq!(roles.env("PATH"), std::env::var("PATH").ok());
@@ -4757,4 +4782,135 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
         let o = run(dry).await;
         assert_eq!(raised(&o), None, "{:?}", o.events);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renamed_binary_is_the_source_of_the_upgrade() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.exe = "new/lr-new";
+    c.starts_answer = true;
+    let o = run(c).await;
+    assert_eq!(o.result, Ok(0), "{:?} {:?}", o.report, o.said_err);
+    assert!(
+        o.copies.iter().any(|a| a.contains("lr-new")),
+        "{:?}",
+        o.copies
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_source_stops_no_role() {
+    for dry_run in [false, true] {
+        let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+        c.running = running(true, true, &["r1"]);
+        c.exe = "new/lr-new";
+        c.missing = vec![PathBuf::from("new/lr-new")];
+        c.dry_run = dry_run;
+        let target = c.dir.join(match cfg!(windows) {
+            true => "localrunner.exe",
+            false => "localrunner",
+        });
+        let o = run(c).await;
+        assert_eq!(
+            o.result,
+            Err(format!(
+                "upgrade cannot replace {}: {} does not exist; nothing was stopped",
+                target.display(),
+                Path::new("new/lr-new").display()
+            ))
+        );
+        assert!(o.told.is_empty(), "{:?}", o.told);
+        assert_eq!((o.hub_stops, o.broker_stops), (0, 0));
+        assert!(o.copies.is_empty(), "{:?}", o.copies);
+    }
+}
+
+fn service_running(program: PathBuf) -> Case {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.service_runners = service("r1", true);
+    c.service_programs = [("r1".to_string(), program)].into();
+    c
+}
+
+fn nothing_of_the_service_was_touched(o: &Outcome) {
+    assert!(o.told.is_empty(), "{:?}", o.told);
+    assert!(o.service_starts.is_empty(), "{:?}", o.service_starts);
+    assert!(!o.copies.is_empty(), "the node itself is upgraded");
+    let said = o.said.join("\n");
+    for absent in [
+        "restart it as administrator",
+        "starts it again",
+        "start it as administrator",
+    ] {
+        assert!(!said.contains(absent), "{absent}: {said}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_with_another_binary_is_left_running_with_its_path() {
+    let program = PathBuf::from("/opt/other/localrunner");
+    let o = run(service_running(program.clone())).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    nothing_of_the_service_was_touched(&o);
+    let line = format!(
+        "runner r1: OS service {} runs {path}, which this upgrade does not replace: it keeps the old version until {path} is updated by whatever installed the service",
+        lr_cli::os_service::runner_service::service_name(Os::current(), "r1"),
+        path = program.display()
+    );
+    let plan = &o.said[..o.said.len() - o.report.len()];
+    assert!(plan.contains(&line), "{:?}", o.said);
+    assert!(report_of(&o).contains(&line), "{}", report_of(&o));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_broker_copy_points_to_update_service() {
+    let program = lr_cli::os_service::service_binary(Os::current());
+    let o = run(service_running(program)).await;
+    assert_eq!(o.result, Ok(2), "{:?}", o.said);
+    nothing_of_the_service_was_touched(&o);
+    let report = report_of(&o);
+    assert!(
+        report.contains("is updated by `localrunner broker update-service`"),
+        "{report}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_service_with_another_binary_gets_no_start_command() {
+    let mut c = service_running(PathBuf::from("/opt/other/localrunner"));
+    c.service_runners = service("r1", false);
+    c.running = running(false, false, &[]);
+    let o = run(c).await;
+    nothing_of_the_service_was_touched(&o);
+    assert!(
+        report_of(&o).contains("which this upgrade does not replace"),
+        "{}",
+        report_of(&o)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_with_the_replaced_binary_is_restarted() {
+    let name = if cfg!(windows) {
+        "localrunner.exe"
+    } else {
+        "localrunner"
+    };
+    let o = run(service_running(PathBuf::from("bin").join(name))).await;
+    assert_eq!(o.result, Ok(0), "{:?}", o.said);
+    assert_eq!(o.service_starts, [vec!["r1".to_string()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_service_program_keeps_the_old_advice() {
+    let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
+    c.service_runners = service("r1", true);
+    c.no_elevate = true;
+    c.agrees = false;
+    let o = run(c).await;
+    let report = report_of(&o);
+    assert!(
+        report.contains("restart it as administrator") && !report.contains("does not replace"),
+        "{report}"
+    );
 }

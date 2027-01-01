@@ -8,6 +8,7 @@ use crate::commands::history_cmd::moves_of;
 use crate::commands::jobs::hub;
 use crate::commands::log_cmd::cli_redactor;
 use crate::commands::profile_summary::on_any_platform;
+use crate::commands::runner_speed_cmd;
 use crate::commands::view::{known_brokers, read, read_all};
 use crate::dashboard_history::{history_slice, retain_history};
 pub use crate::dashboard_model::{
@@ -449,12 +450,14 @@ impl DataSource for HubSource {
         let profile = profile_of(&self.layout, &client, project, profile).await;
         let brokers = known_brokers(&client).await;
         client.close().await;
-        let needs = lr_hub::profile_needs(&profile?).map_err(DataError::Refused)?;
+        let (profile, values) = profile?;
+        let needs = lr_hub::profile_needs(&profile).map_err(DataError::Refused)?;
         let brokers = brokers.map_err(unavailable)?;
         let names = available(&brokers);
         let by = Instant::now() + ANSWER_WITHIN;
         let judged = join_all(needs.platforms.into_iter().map(|r| {
-            let (platform, needs, names) = (r.platform.clone(), needs_of(r), &names);
+            let (platform, mut needs, names) = (r.platform.clone(), needs_of(r), &names);
+            needs.requirements.scaling = lr_core::Scaling::of(&values, &needs.requirements);
             async move { (platform, self.desk.fits(names, &needs, by).await) }
         }))
         .await;
@@ -523,6 +526,29 @@ impl DataSource for HubSource {
         let redactor = cli_redactor(&self.layout);
         let runs = Some((window, slice));
         Ok(assemble(taken_at, brokers, Vec::new(), runs, &redactor))
+    }
+
+    async fn speeds(&self) -> Result<serde_json::Value, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let table = runner_speed_cmd::table_on(&self.layout.root, &client).await;
+        client.close().await;
+        serde_json::to_value(table.map_err(unavailable)?).map_err(|e| unavailable(e.to_string()))
+    }
+
+    async fn measure_speeds(&self) -> Result<serde_json::Value, DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let bench = lr_exec::BuiltinBench::default();
+        let table = runner_speed_cmd::measure_on(&self.layout.root, &client, &bench).await;
+        client.close().await;
+        serde_json::to_value(table.map_err(DataError::Refused)?)
+            .map_err(|e| unavailable(e.to_string()))
+    }
+
+    async fn set_speed(&self, runner: &str, value: Option<f64>) -> Result<(), DataError> {
+        let client = self.hub.open().await.map_err(unavailable)?;
+        let done = runner_speed_cmd::speed_on(&self.layout.root, &client, runner, value).await;
+        client.close().await;
+        done.map(|_| ()).map_err(DataError::Refused)
     }
 
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {

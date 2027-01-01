@@ -5,6 +5,7 @@
 use super::service_run::{self, ServiceEnd};
 use super::{runner_service, service_name, Os};
 use crate::paths::Layout;
+use crate::stop_events::StopCause;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -45,7 +46,7 @@ static LAYOUT: OnceLock<Layout> = OnceLock::new();
 static HOSTED: OnceLock<Hosted> = OnceLock::new();
 static STATUS: AtomicUsize = AtomicUsize::new(0);
 static CHECKPOINT: AtomicU32 = AtomicU32::new(0);
-static STOP: OnceLock<watch::Sender<bool>> = OnceLock::new();
+static STOP: OnceLock<watch::Sender<Option<StopCause>>> = OnceLock::new();
 const BROKER_ENDED: u32 = 2;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -89,8 +90,12 @@ unsafe extern "system" fn handler(control: u32, _: u32, _: *mut c_void, _: *mut 
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             report(SERVICE_STOP_PENDING, 0, 15_000);
+            let cause = match control {
+                SERVICE_CONTROL_SHUTDOWN => StopCause::WindowsShutdown,
+                _ => StopCause::ServiceManager,
+            };
             if let Some(tx) = STOP.get() {
-                tx.send_replace(true);
+                tx.send_replace(Some(cause));
             }
             NO_ERROR
         }
@@ -99,9 +104,10 @@ unsafe extern "system" fn handler(control: u32, _: u32, _: *mut c_void, _: *mut 
     }
 }
 
-async fn serve(layout: &Layout, mut stop: watch::Receiver<bool>) -> u32 {
+async fn serve(layout: &Layout, mut stop: watch::Receiver<Option<StopCause>>) -> u32 {
     let stopped = async move {
-        let _ = stop.wait_for(|s| *s).await;
+        let cause = stop.wait_for(Option::is_some).await.ok().and_then(|c| *c);
+        cause.unwrap_or(StopCause::ServiceManager)
     };
     let running = || report(SERVICE_RUNNING, 0, 0);
     let end = match HOSTED.get() {
@@ -129,7 +135,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     STATUS.store(handle as usize, Ordering::SeqCst);
     report(SERVICE_START_PENDING, 0, 15_000);
     let _ = lr_exec::ensure_console();
-    let (tx, rx) = watch::channel(false);
+    let (tx, rx) = watch::channel(None);
     let _ = STOP.set(tx);
     let layout = LAYOUT.get();
     let runtime = tokio::runtime::Builder::new_multi_thread()

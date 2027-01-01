@@ -38,4 +38,6 @@ pub struct HubDeps {
     /// order becomes detached, because the restart ended the commands that waited on it.
     /// `None`: the orders stay tied to their senders.
     pub upgrade_live: Option<UpgradeLive>,
+    /// The file of the speeds of runners, set by hand and measured; it may be missing.
+    pub speeds_file: std::path::PathBuf,
 }

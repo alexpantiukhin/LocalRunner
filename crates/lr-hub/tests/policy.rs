@@ -173,6 +173,7 @@ fn entry(mem_mb: u64) -> QueueEntry {
                 exclusive_dir: None,
                 env: Default::default(),
                 hub_values: Vec::new(),
+                scaling: None,
             },
             enqueued_at: Timestamp(0),
             declared: Declared::default(),

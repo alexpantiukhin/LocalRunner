@@ -6,6 +6,7 @@ use lr_cli::commands::view::find_job;
 use lr_cli::os_service::service_run::{serve_runner, ServiceEnd};
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners};
+use lr_cli::stop_events::StopCause;
 use lr_core::JobState;
 use lr_proto::{QueueEvent, ReasonCode};
 
@@ -239,6 +240,7 @@ async fn a_runner_stopped_by_its_service_manager_names_the_stop_as_the_cause() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let service = serve_runner(&layout, "r1", || {}, async {
         let _ = stopped.await;
+        StopCause::ServiceManager
     });
     let (end, (client, job)) = tokio::join!(service, async {
         runner_online(&layout, "r1").await;
@@ -248,6 +250,10 @@ async fn a_runner_stopped_by_its_service_manager_names_the_stop_as_the_cause() {
         submitted
     });
     assert_eq!(end, ServiceEnd::Stopped);
+    assert_eq!(
+        crate::support::lines_with(&layout.runner_dir("r1"), "stopped by the service manager"),
+        1
+    );
     let runner = start_runners(&layout, Some("r1"), 1, None, false)
         .await
         .expect("r1 starts again");

@@ -5,7 +5,7 @@ pub mod wrap;
 
 use lr_abstractions::fakes::{
     FakeDiskSpace, FakeHostLoad, FakeKeepAwake, FakeListener, FakeNetwork, FakeProcessRunner,
-    JobScript, ManualClock, MemoryFiles, MemoryLogSink, MemoryMeter, MemoryRunnerStore,
+    FixedBench, JobScript, ManualClock, MemoryFiles, MemoryLogSink, MemoryMeter, MemoryRunnerStore,
     MemorySecrets,
 };
 use lr_abstractions::{
@@ -52,6 +52,7 @@ pub struct Rig {
     pub disk: FakeDiskSpace,
     pub awake: FakeKeepAwake,
     pub load: FakeHostLoad,
+    pub bench: FixedBench,
     pub upgrade_live: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -93,6 +94,7 @@ impl Rig {
             disk: FakeDiskSpace::new(),
             awake: FakeKeepAwake::new(),
             load: FakeHostLoad::new(),
+            bench: FixedBench::new(3000),
             upgrade_live: None,
         }
     }
@@ -136,6 +138,7 @@ impl Rig {
             disk: Arc::new(self.disk.clone()),
             awake: Arc::new(self.awake.clone()),
             load: Some(Arc::new(self.load.clone())),
+            bench: Arc::new(self.bench.clone()),
             upgrade_live: self.upgrade_live.clone().map(|flag| {
                 let live: lr_runner::UpgradeLive =
                     Arc::new(move || flag.load(std::sync::atomic::Ordering::SeqCst));
@@ -212,6 +215,7 @@ impl Broker {
             broker_version: None,
             exclusive_dir: false,
             variant_programs: false,
+            speed_formulas: false,
         }))
         .await;
         b
@@ -353,6 +357,7 @@ pub fn requirements(timeout_s: u64) -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 

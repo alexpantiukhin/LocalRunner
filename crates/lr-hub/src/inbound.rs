@@ -73,6 +73,7 @@ impl Engine {
                 version,
                 exclusive_dir,
                 variant_programs,
+                speed_formulas,
                 out,
                 kill,
             } => {
@@ -86,6 +87,7 @@ impl Engine {
                 link.version = version;
                 link.exclusive_dir = exclusive_dir;
                 link.variant_programs = variant_programs;
+                link.speed_formulas = speed_formulas;
                 if let Some(z) = zone {
                     link.zone = Some(z);
                     if name != LOCAL_BROKER {

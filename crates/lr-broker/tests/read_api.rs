@@ -1535,6 +1535,9 @@ fn fit(runner: &str, reasons: &[&str], state: RunnerLiveness) -> RunnerFit {
         reasons: reasons.iter().map(|r| r.to_string()).collect(),
         state,
         unmanaged: false,
+        speed_milli: None,
+        timeout_s: None,
+        cpu: None,
     }
 }
 
@@ -1567,6 +1570,7 @@ fn fits_query(requirements: lr_core::Requirements) -> ReadRequest {
             args: Default::default(),
             bound_args: Vec::new(),
             zones_default: false,
+            ran_with: None,
         },
     }
 }

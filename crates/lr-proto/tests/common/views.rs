@@ -86,6 +86,7 @@ pub fn read_requests() -> Vec<ReadRequest> {
                 args: [("ref".to_string(), "main".to_string())].into(),
                 bound_args: Vec::new(),
                 zones_default: false,
+                ran_with: None,
             },
         },
     ]
@@ -176,6 +177,9 @@ pub fn read_replies() -> Vec<ReadReply> {
                 reasons: vec!["adb not found".into()],
                 state: RunnerLiveness::Offline,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             }]),
             wait: Some(Box::new(lr_proto::WaitParts {
                 reason: "the runner is busy".into(),
@@ -190,6 +194,9 @@ pub fn read_replies() -> Vec<ReadReply> {
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             }],
         },
         ReadReply::Stats(stats()),

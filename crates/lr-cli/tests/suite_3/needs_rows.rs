@@ -41,10 +41,12 @@ fn needs() -> JobNeeds {
             variant_programs: Vec::new(),
             exclusive_dir: Some("/work/repo".into()),
             hub_values: Vec::new(),
+            scaling: None,
         },
         args: BTreeMap::from([("ref".to_string(), "feat/android".to_string())]),
         bound_args: Vec::new(),
         zones_default: false,
+        ran_with: None,
     }
 }
 
@@ -176,4 +178,17 @@ fn the_own_programs_of_a_variant_follow_the_programs_of_the_profile() {
     );
     n.requirements.programs.clear();
     assert_eq!(shown(&n).0, "on platform macos: python3");
+}
+
+#[test]
+fn a_run_with_formulas_names_the_values_it_ran_with() {
+    let mut n = needs();
+    n.ran_with = Some(lr_core::RanWith {
+        timeout_s: 3600,
+        cpu: 2,
+        speed_milli: 500,
+    });
+    let rows = needs_rows(&n);
+    let ran = rows.iter().find(|r| r.label == "ran with").expect("a row");
+    assert_eq!(ran.value, "timeout 3600 s, cpu 2, speed 0.5");
 }

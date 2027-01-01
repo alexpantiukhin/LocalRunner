@@ -128,6 +128,7 @@ impl BrokerState {
         job.priority = placement.priority;
         job.rule = placement.rule;
         job.runner_os = placement.runner_os;
+        job.ran_with = placement.ran_with;
         self.orders.remove(key);
         Ok(())
     }
@@ -154,6 +155,7 @@ impl BrokerState {
         job.priority = None;
         job.rule = None;
         job.runner_os = None;
+        job.ran_with = None;
         run.received.remove(&Inbound::Runner);
         run.to_runner = 0;
         self.orders.insert(key, order);

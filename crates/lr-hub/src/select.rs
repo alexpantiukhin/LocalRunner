@@ -15,6 +15,7 @@ use lr_proto::{
     BrokerLoad, BrokerToHub, CapabilitiesQuery, DryRunRunner, HubToBroker, OrderSpec, ReasonCode,
     RejectReason, RunnerCaps,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,6 +155,8 @@ pub(crate) struct Candidate {
     pub(crate) out: Option<mpsc::Sender<Frame>>,
     /// Whether the broker knows the programs of a profile variant.
     pub(crate) variant_programs: bool,
+    /// Whether the broker computes the formulas of an order for each runner.
+    pub(crate) speed_formulas: bool,
 }
 
 fn too_old_for_variants(broker: &str) -> Answer {
@@ -193,6 +196,8 @@ pub(crate) struct Choice {
     /// Waits for every broker, also one that left an earlier query unanswered: for a question
     /// that holds no turn.
     pub(crate) patient: bool,
+    /// The speeds set by hand, read before the first question about an order with formulas.
+    pub(crate) speeds: std::sync::OnceLock<crate::speeds::Speeds>,
 }
 
 enum Pass {
@@ -250,8 +255,29 @@ impl Choice {
             .map_or_else(Vec::new, |r| r.tried_at(broker))
     }
 
+    /// The requirements of the order as `broker` judges its runners by them.
+    fn req_for(&self, broker: &str) -> Cow<'_, Requirements> {
+        if self.req.scaling.is_none() {
+            return Cow::Borrowed(&self.req);
+        }
+        let mut req = self.req.clone();
+        self.aim(&mut req, broker);
+        Cow::Owned(req)
+    }
+
+    fn aim(&self, req: &mut Requirements, broker: &str) {
+        let knows = self
+            .candidates
+            .iter()
+            .any(|c| c.name == broker && c.speed_formulas);
+        let none = crate::speeds::Speeds::default();
+        let speeds = self.speeds.get().unwrap_or(&none);
+        crate::speeds::aim(req, broker, speeds, knows);
+    }
+
     fn probe_for(&self, broker: &str) -> Option<Box<OrderSpec>> {
         let mut probe = self.probe.clone()?;
+        self.aim(&mut probe.requirements, broker);
         if let Some(retry) = &mut probe.disk_retry {
             retry.avoid = retry.tried_at(broker);
         }
@@ -260,6 +286,10 @@ impl Choice {
 
     async fn query(&self, brokers: &[Candidate]) -> BTreeMap<String, Answer> {
         let s = &self.shared;
+        if self.req.scaling.is_some() && self.speeds.get().is_none() {
+            let speeds = s.speeds().await;
+            let _ = self.speeds.set(speeds);
+        }
         let windows = self.windows();
         let asked_at = s.clock.now();
         let mut waits = Vec::new();
@@ -386,8 +416,8 @@ impl Choice {
                 };
                 let count = match fit {
                     Fit::Now if *now != Some(true) => None,
-                    Fit::Now | Fit::Later => suitable(runners, &self.req).ok(),
-                    Fit::WhenBack => fits_when_back(runners, &self.req).then_some(0),
+                    Fit::Now | Fit::Later => suitable(runners, &self.req_for(&c.name)).ok(),
+                    Fit::WhenBack => fits_when_back(runners, &self.req_for(&c.name)).then_some(0),
                 }?;
                 let in_work = figures.loads.values().next().map(|l| {
                     l.running
@@ -442,7 +472,8 @@ impl Choice {
             let busy = group.iter().any(|c| {
                 matches!(
                     answers.get(&c.name),
-                    Some(Answer::Runners(r, Some(false), _)) if suitable(r, &self.req).is_ok()
+                    Some(Answer::Runners(r, Some(false), _))
+                        if suitable(r, &self.req_for(&c.name)).is_ok()
                 )
             });
             if busy && self.policy.zone_query == ZoneQuery::Sequential && !rest.is_empty() {
@@ -522,7 +553,9 @@ impl Choice {
         let figures: Vec<String> = answers
             .iter()
             .filter_map(|(n, a)| match a {
-                Answer::Runners(r, ..) => suitable(r, &self.req).err().map(|w| format!("{n}: {w}")),
+                Answer::Runners(r, ..) => suitable(r, &self.req_for(n))
+                    .err()
+                    .map(|w| format!("{n}: {w}")),
                 Answer::Refused(_, detail) => {
                     Some(format!("{n}: the broker would refuse the order: {detail}"))
                 }
@@ -546,7 +579,11 @@ impl Choice {
                     for r in runners {
                         let (fits, note) = match (
                             r.online,
-                            satisfies(&r.clone().into_capabilities(), &self.req, &r.name),
+                            satisfies(
+                                &r.clone().into_capabilities(),
+                                &self.req_for(&c.name),
+                                &r.name,
+                            ),
                         ) {
                             (false, _) => (false, "not connected".to_string()),
                             (true, Ok(())) => (true, "fits".to_string()),
@@ -623,16 +660,18 @@ impl Choice {
 
     fn why_not(&self, broker: &str, answer: Option<&Answer>) -> Why {
         match answer {
-            Some(Answer::Runners(runners, now, figures)) => match suitable(runners, &self.req) {
-                Err(_) => Why::unfit(broker, "", &self.unfit_runners(runners)),
-                Ok(_) if now.is_none() => {
-                    Why::said(broker, "does not say whether it would start it")
+            Some(Answer::Runners(runners, now, figures)) => {
+                match suitable(runners, &self.req_for(broker)) {
+                    Err(_) => Why::unfit(broker, "", &self.unfit_runners(broker, runners)),
+                    Ok(_) if now.is_none() => {
+                        Why::said(broker, "does not say whether it would start it")
+                    }
+                    Ok(_) => match &figures.wait {
+                        Some(wait) => Why::said(broker, &format!("would wait ({wait})")),
+                        None => Why::said(broker, "would wait"),
+                    },
                 }
-                Ok(_) => match &figures.wait {
-                    Some(wait) => Why::said(broker, &format!("would wait ({wait})")),
-                    None => Why::said(broker, "would wait"),
-                },
-            },
+            }
             Some(Answer::Refused(code, detail)) => {
                 let listed = (*code == ReasonCode::Rejected(RejectReason::NoMatchingRunner))
                     .then(|| not_moved::refused_runners(detail))
@@ -646,11 +685,12 @@ impl Choice {
         }
     }
 
-    fn unfit_runners(&self, runners: &[RunnerCaps]) -> Vec<(String, Vec<String>)> {
+    fn unfit_runners(&self, broker: &str, runners: &[RunnerCaps]) -> Vec<(String, Vec<String>)> {
         runners
             .iter()
             .map(|r| {
-                let reasons = match satisfies(&r.clone().into_capabilities(), &self.req, &r.name) {
+                let req = self.req_for(broker);
+                let reasons = match satisfies(&r.clone().into_capabilities(), &req, &r.name) {
                     _ if !r.online => vec!["not connected".to_string()],
                     Err(m) => m.reasons.iter().map(ToString::to_string).collect(),
                     Ok(()) => Vec::new(),

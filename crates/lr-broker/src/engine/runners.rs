@@ -31,6 +31,9 @@ pub(crate) struct RunnerSlot {
     pub(crate) load: Option<WireLoad>,
     /// Why its last `hello` was refused, though its key is valid.
     pub(crate) refused: Option<String>,
+    /// Whether it connected from another machine; `None` when that was not judged: it has not
+    /// connected to this process yet, or the broker has no gate.
+    pub(crate) elsewhere: Option<bool>,
 }
 
 impl RunnerSlot {
@@ -56,6 +59,7 @@ impl RunnerSlot {
             restored: true,
             load: None,
             refused: None,
+            elsewhere: None,
         }
     }
 
@@ -214,6 +218,11 @@ impl Engine {
             .unwrap_or(Endpoint::Ipc {
                 os_user: String::new(),
             });
+        let elsewhere = match (&endpoint, &self.gate) {
+            (Endpoint::Addr(from), Some(gate)) if persisted => Some(!gate.here(*from)),
+            _ if persisted => None,
+            _ => Some(false),
+        };
         self.runners.insert(
             name.to_string(),
             RunnerSlot {
@@ -235,6 +244,7 @@ impl Engine {
                 restored: false,
                 load: None,
                 refused: None,
+                elsewhere,
             },
         );
         if let Some(c) = self.conns.get_mut(&conn) {

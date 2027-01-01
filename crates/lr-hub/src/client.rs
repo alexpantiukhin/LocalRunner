@@ -301,6 +301,7 @@ async fn session(
         version: welcome.broker_version,
         exclusive_dir: welcome.exclusive_dir,
         variant_programs: welcome.variant_programs,
+        speed_formulas: welcome.speed_formulas,
         out: out_tx,
         kill: kill.clone(),
     };

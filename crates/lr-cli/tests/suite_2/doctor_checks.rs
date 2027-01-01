@@ -450,10 +450,14 @@ fn runners_on_another_version_are_named_per_broker() {
     use lr_core::Timestamp;
     use lr_proto::{RunnerInfo, WireCapabilities};
     let runner = |name: &str, version: Option<&str>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
         caps: WireCapabilities {
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -493,6 +497,7 @@ fn runners_on_another_version_are_named_per_broker() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let per = vec![
         ("a".to_string(), vec![runner("r1", Some("1.2.0"))]),
@@ -518,10 +523,14 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
     use lr_core::Timestamp;
     use lr_proto::{RunnerInfo, WireCapabilities};
     let runner = |name: &str, missing: &[&str]| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: true,
         caps: WireCapabilities {
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -561,6 +570,7 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let per = vec![(
         "office".to_string(),
@@ -763,10 +773,14 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
     assert!(cache_fit_note(0, 50_000, 153_600).is_none());
 
     let runner = |online: bool, kind: Option<RunnerKind>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: "r".into(),
         online,
         caps: WireCapabilities {
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -806,6 +820,7 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let checks = runner_disk_checks(&[("b".to_string(), vec![runner(true, None)])], &[]);
     let found = find(&checks, "broker b runner r cache");
@@ -971,10 +986,14 @@ mod unmanaged_doctor {
 
     fn runner(seen: Option<u64>) -> RunnerInfo {
         RunnerInfo {
+            speed_milli: None,
+            speed_manual: false,
+            other_machine: false,
             zone: Some(Zone::Local),
             name: "gh".into(),
             online: true,
             caps: WireCapabilities {
+                bench: None,
                 environment: None,
                 os: None,
                 secrets: Default::default(),
@@ -1024,6 +1043,7 @@ mod unmanaged_doctor {
                 label: None,
                 freeze: None,
             }),
+            reconnecting: false,
         }
     }
 

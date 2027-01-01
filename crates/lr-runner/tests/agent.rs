@@ -852,3 +852,24 @@ async fn the_disk_is_reported_without_a_load_sample() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn the_runner_measures_only_when_asked() {
+    let rig = Rig::new();
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    assert_eq!(b.hello.capabilities.clone().unwrap().bench, Some(1));
+    assert_eq!(rig.bench.calls(), 0);
+    b.send(BrokerToRunner::Measure).await;
+    let answer = b
+        .until(|m| matches!(m, RunnerToBroker::Measured { .. }))
+        .await;
+    assert_eq!(
+        answer,
+        RunnerToBroker::Measured {
+            score: 3000,
+            bench: 1
+        }
+    );
+    assert_eq!(rig.bench.calls(), 1);
+}

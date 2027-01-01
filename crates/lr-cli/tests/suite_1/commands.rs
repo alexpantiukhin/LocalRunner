@@ -1084,8 +1084,8 @@ fn a_finished_record_of_the_history_gives_the_end_and_the_place_of_a_forgotten_o
     place.fill("local", &s);
     assert_eq!(
         place.runner.as_deref(),
-        Some("local:kept"),
-        "what the events told stays"
+        Some("local:r1"),
+        "the record of the broker that ran the order wins"
     );
 }
 
@@ -1171,6 +1171,8 @@ impl WaitHub {
             return missing;
         };
         let mut summary = summary(&job.0, *state);
+        summary.platform = Some("linux".into());
+        summary.runner = Some(format!("{broker}:r1"));
         summary.reason = moved.then_some(lr_proto::ReasonCode::Moved);
         ReadReply::Job(Box::new(JobDetail {
             runner_os: Some("linux".into()),
@@ -1190,9 +1192,13 @@ impl WaitHub {
     }
 }
 
-async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
-    use clap::Parser;
-    use lr_cli::commands::Cli;
+async fn served(
+    hub: WaitHub,
+) -> (
+    crate::common::TempDir,
+    lr_cli::paths::Layout,
+    tokio::task::JoinHandle<()>,
+) {
     let dir = crate::common::TempDir::new("wait-hub");
     let state = dir.path().join("state");
     let config = dir.path().join("config");
@@ -1208,12 +1214,19 @@ async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
             tokio::spawn(hub.clone().answer(t));
         }
     });
+    (dir, layout, serve)
+}
+
+async fn waited(hub: WaitHub, jobs: &[&str]) -> i32 {
+    use clap::Parser;
+    use lr_cli::commands::Cli;
+    let (_dir, layout, serve) = served(hub).await;
     let mut args = vec![
         "localrunner",
         "--state-dir",
-        state.to_str().unwrap(),
+        layout.root.to_str().unwrap(),
         "--config-dir",
-        config.to_str().unwrap(),
+        layout.config.to_str().unwrap(),
         "wait",
         "--json",
     ];
@@ -1246,4 +1259,55 @@ async fn a_forgotten_order_is_not_over_at_the_record_that_was_moved() {
     assert_eq!(waited(wait_hub(vec![moved, running]), &["j1"]).await, 5);
     let passed = ("vps", "j1", JobState::Passed, false);
     assert_eq!(waited(wait_hub(vec![moved, passed]), &["j1"]).await, 0);
+}
+
+async fn placed_by(
+    records: Vec<(&'static str, &'static str, JobState, bool)>,
+    events: lr_cli::commands::wait_events::Place,
+) -> serde_json::Value {
+    use lr_cli::commands::jobs::{ended_json_at, placed, Ended};
+    let (_dir, layout, serve) = served(wait_hub(records)).await;
+    let job = JobId("j1".into());
+    let ended = Ended::Exit {
+        state: JobState::Passed,
+        exit_code: Some(0),
+        reason: None,
+        cpu_held: None,
+    };
+    let place = placed(&layout, &job, &ended, events).await;
+    serve.abort();
+    ended_json_at(&job, &ended, &place)
+}
+
+fn told_by_events(moved: bool) -> lr_cli::commands::wait_events::Place {
+    lr_cli::commands::wait_events::Place {
+        runner: Some("local:first".into()),
+        moved,
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_json_of_a_moved_order_names_broker_os_and_platform() {
+    let records = vec![
+        ("local", "j1", JobState::Failed, true),
+        ("vps", "j1", JobState::Passed, false),
+    ];
+    let line = placed_by(records, told_by_events(true)).await;
+    assert_eq!(line["broker"], "vps", "{line}");
+    assert_eq!(line["runner"], "vps:r1", "{line}");
+    assert_eq!(line["platform"], "linux", "{line}");
+    assert_eq!(line["runner_os"], "linux", "{line}");
+    assert_eq!(line["moved"], true, "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_json_followed_live_has_the_record_fields() {
+    let records = vec![("vps", "j1", JobState::Passed, false)];
+    let line = placed_by(records, told_by_events(false)).await;
+    assert_eq!(line["broker"], "vps", "{line}");
+    assert_eq!(line["runner"], "vps:r1", "{line}");
+    assert_eq!(line["platform"], "linux", "{line}");
+    assert_eq!(line["runner_os"], "linux", "{line}");
+    assert_eq!(line["moved"], false, "{line}");
 }

@@ -15,7 +15,7 @@ use super::slow::{step, Ticker};
 use super::up_cmd::{
     proot_warning, running_roles, starter, up_with, up_with_services, RunningRoles, Spawn,
 };
-use super::upgrade_copies::{need, Binaries, Finished, Found, Machine, OsMachine};
+use super::upgrade_copies::{need, Binaries, Finished, Found, Keeper, Machine, OsMachine};
 use super::upgrade_hooks::Registrations;
 use super::upgrade_jobs::{
     activity, after_wait_line, choose, spinner_line, Activity, Mode, RunningJob, WaitProgress,
@@ -486,6 +486,7 @@ pub async fn upgrade(
         no_elevate,
         elevated_child,
         services: true,
+        command: "upgrade",
     };
     let looking = step("asking the runners that run as OS services");
     let unasked = ask_services(layout, &mut running, &roles).await;
@@ -913,7 +914,17 @@ impl Job<'_> {
             }
         }
         let os = crate::os_service::Os::current();
+        let found = self.look_for_copies(roles, &installed).await;
+        let foreign = self
+            .foreign_services(roles, &installed, &found, services.iter().chain(&asleep))
+            .await;
         let mut kept = self.kept_services(&services, &unsure);
+        kept.extend(
+            foreign
+                .iter()
+                .filter(|(name, _)| services.contains(*name))
+                .map(|(name, line)| (name.clone(), line.clone())),
+        );
         let running = without(self.running, kept.keys());
         let this = Job {
             running: &running,
@@ -931,16 +942,20 @@ impl Job<'_> {
             }
         }
         for name in &services {
-            roles.say(&match kept.get(name) {
-                Some(why) => runner_service::kept_line(os, name, why),
-                None => runner_service::upgrade_line(os, name, self.no_elevate),
+            roles.say(&match (foreign.get(name), kept.get(name)) {
+                (Some(line), _) => line.clone(),
+                (None, Some(why)) => runner_service::kept_line(os, name, why),
+                (None, None) => runner_service::upgrade_line(os, name, self.no_elevate),
             });
         }
         for name in &asleep {
-            roles.say(&runner_service::stays_stopped_line(os, name));
+            roles.say(&match foreign.get(name) {
+                Some(line) => line.clone(),
+                None => runner_service::stays_stopped_line(os, name),
+            });
         }
         drop(looking);
-        let found = self.other_copies(roles, &installed).await;
+        self.say_copies(roles, &installed, &found);
         println!("directory: {}", self.dir.display());
         let blocking = self.activity.blocking(&this.running.runners);
         for line in blocking.lines(self.cancel, self.yes, self.wait_timeout.is_some()) {
@@ -1000,6 +1015,7 @@ impl Job<'_> {
             ),
         }
         let copies = upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf());
+        sources_exist(roles, &copies)?;
         println!("{KEEP_OLD_NOTE}");
         if self.dry_run {
             for a in &copies {
@@ -1345,10 +1361,17 @@ impl Job<'_> {
             summary.line(Level::Warn, not_started(name));
         }
         for (name, why) in &kept {
-            summary.line(Level::Warn, runner_service::kept_line(os, name, why));
+            let line = match foreign.get(name) {
+                Some(line) => line.clone(),
+                None => runner_service::kept_line(os, name, why),
+            };
+            summary.line(Level::Warn, line);
         }
         for name in &asleep {
-            summary.line(Level::Info, runner_service::stays_stopped_line(os, name));
+            match foreign.get(name) {
+                Some(line) => summary.line(Level::Warn, line.clone()),
+                None => summary.line(Level::Info, runner_service::stays_stopped_line(os, name)),
+            }
         }
         Ok(Ended::current(code, summary))
     }
@@ -1439,14 +1462,72 @@ impl Job<'_> {
 
     /// Looks for the binaries of other installations the job hooks call and prints them.
     async fn other_copies(&self, roles: &dyn Roles, installed: &Path) -> Found {
-        let looking = roles.step(Ticker::new("looking for other localrunner binaries"));
+        let found = self.look_for_copies(roles, installed).await;
+        self.say_copies(roles, installed, &found);
+        found
+    }
+
+    async fn look_for_copies(&self, roles: &dyn Roles, installed: &Path) -> Found {
+        let _step = roles.step(Ticker::new("looking for other localrunner binaries"));
         let binaries = self.binaries(installed, self.exe);
-        let found = roles.other_copies(&binaries, self.running.hub).await;
-        drop(looking);
+        roles.other_copies(&binaries, self.running.hub).await
+    }
+
+    fn say_copies(&self, roles: &dyn Roles, installed: &Path, found: &Found) {
         for line in found.plan(&self.new.text, installed, self.no_elevate) {
             roles.say(&line);
         }
-        found
+    }
+
+    /// The runner services of `names` that start a binary this upgrade does not replace, each
+    /// with the line said of it. One whose program cannot be read is not among them.
+    async fn foreign_services(
+        &self,
+        roles: &dyn Roles,
+        installed: &Path,
+        found: &Found,
+        names: impl Iterator<Item = &String>,
+    ) -> BTreeMap<String, String> {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let os = crate::os_service::Os::current();
+        let broker = crate::os_service::service_binary(os);
+        let mut replaced: Vec<PathBuf> =
+            upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf())
+                .iter()
+                .filter_map(|a| match a {
+                    Action::ReplaceBinary { to, .. } => Some(real(to)),
+                    _ => None,
+                })
+                .collect();
+        replaced.push(real(installed));
+        replaced.extend(
+            found
+                .copies
+                .iter()
+                .filter(|c| matches!(c.keeper, Keeper::Runner(_)))
+                .map(|c| real(&c.path)),
+        );
+        if self.service_update_due(roles) {
+            replaced.push(real(&broker));
+        }
+        let mut foreign = BTreeMap::new();
+        for name in names {
+            let Some(program) = roles.runner_service_program(name).await else {
+                continue;
+            };
+            if replaced.contains(&real(&program)) {
+                continue;
+            }
+            let how = match real(&program) == real(&broker) {
+                true => "`localrunner broker update-service`",
+                false => "whatever installed the service",
+            };
+            foreign.insert(
+                name.clone(),
+                runner_service::foreign_line(os, name, &program, how),
+            );
+        }
+        foreign
     }
 
     async fn finish_copies(
@@ -1936,6 +2017,22 @@ impl Job<'_> {
         }
         Ok(true)
     }
+}
+
+/// An error when a file `copies` would copy is missing.
+fn sources_exist(roles: &dyn Roles, copies: &[Action]) -> Result<(), String> {
+    for action in copies {
+        if let Action::ReplaceBinary { from, to } = action {
+            if !roles.binary_source_exists(from) {
+                return Err(format!(
+                    "upgrade cannot replace {}: {} does not exist; nothing was stopped",
+                    to.display(),
+                    from.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stopped_line(name: &str) -> String {

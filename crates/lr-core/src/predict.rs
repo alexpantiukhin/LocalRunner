@@ -44,6 +44,17 @@ impl Slot<'_> {
     }
 }
 
+/// `entry` with the values `runner` gets for it.
+fn on_runner(entry: &QueueEntry, runner: &RunnerView) -> QueueEntry {
+    let mut own = entry.clone();
+    own.order.requirements = entry
+        .order
+        .requirements
+        .for_runner(&runner.name)
+        .into_owned();
+    own
+}
+
 struct Planner<'a> {
     policy: &'a dyn Policy,
     site: &'a Site,
@@ -114,9 +125,24 @@ impl<'a> Planner<'a> {
         for s in slots {
             sched.insert_running(&s.entry.order.job, &s.entry.order.requirements);
         }
-        sched.can_grant(&entry.order.job, &entry.order.requirements)?;
         let running: Vec<&QueueEntry> = slots.iter().map(|s| s.entry).collect();
-        self.policy.gate(entry, &running)?;
+        let allowed = |own: &QueueEntry| {
+            sched.can_grant(&own.order.job, &own.order.requirements)?;
+            self.policy.gate(own, &running)
+        };
+        if entry.order.requirements.scaling.is_none() {
+            allowed(entry)?;
+        } else {
+            let mut refused = None;
+            free.retain(|(runner, _)| {
+                allowed(&on_runner(entry, runner))
+                    .map_err(|wait| refused.get_or_insert(wait).clone())
+                    .is_ok()
+            });
+            if let Some(wait) = refused.filter(|_| free.is_empty()) {
+                return Err(wait);
+            }
+        }
         let mem_on = |runner: &RunnerView| self.policy.order_mem_mb(entry, runner);
         Ok(self
             .policy
@@ -138,10 +164,10 @@ impl<'a> Planner<'a> {
         if admission.foreign_load == ForeignLoadMode::Off {
             return Ok(candidates);
         }
-        let req = &entry.order.requirements;
         let mut refused = None;
         let mut kept = Vec::with_capacity(candidates.len());
         for (runner, zone) in candidates {
+            let req = entry.order.requirements.for_runner(&runner.name);
             let Some(load) = runner.load else {
                 kept.push((runner, zone));
                 continue;
@@ -162,7 +188,7 @@ impl<'a> Planner<'a> {
                     fresh_mem = fresh_mem.saturating_add(req.mem_mb);
                 }
             }
-            match admission.check(&load, req, own_cpu, fresh_mem) {
+            match admission.check(&load, &req, own_cpu, fresh_mem) {
                 Ok(()) => kept.push((runner, zone)),
                 Err(w) => {
                     refused.get_or_insert(w);
@@ -272,12 +298,25 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
     };
     let mut slots: Vec<Slot<'_>> = state.running.iter().map(slot_of).collect();
     let running = slots.len();
+    let scaled: Vec<Vec<QueueEntry>> = state
+        .queue
+        .iter()
+        .map(|entry| match entry.order.requirements.scaling {
+            Some(_) => state.runners.iter().map(|r| on_runner(entry, r)).collect(),
+            None => Vec::new(),
+        })
+        .collect();
     let mut plan = Plan::default();
     let mut head: Option<(&QueueEntry, Timestamp)> = None;
     for i in policy.order(state.queue, state.served, now) {
         let entry = &state.queue[i];
         let job = &entry.order.job;
-        let end = now.plus_secs(entry.order.requirements.timeout_s);
+        let on = |name: &str| {
+            let at = state.runners.iter().position(|r| r.name == name);
+            at.and_then(|at| scaled[i].get(at))
+                .unwrap_or(&state.queue[i])
+        };
+        let ends = |own: &QueueEntry| now.plus_secs(own.order.requirements.timeout_s);
         let startable = planner
             .start_now(entry, &slots)
             .and_then(|c| planner.admit_load(entry, c, &slots, running));
@@ -288,11 +327,12 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
                     .into_iter()
                     .find(|(runner, zone)| {
                         let mut with = slots.clone();
+                        let own = on(&runner.name);
                         with.push(Slot {
-                            entry,
+                            entry: own,
                             runner: &runner.name,
                             zone: Some(*zone),
-                            end,
+                            end: ends(own),
                         });
                         planner.earliest(h, &with).is_some_and(|t| t <= at)
                     })
@@ -317,11 +357,12 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
         };
         match chosen {
             Ok((runner, zone)) => {
+                let own = on(&runner.name);
                 slots.push(Slot {
-                    entry,
+                    entry: own,
                     runner: &runner.name,
                     zone: Some(zone),
-                    end,
+                    end: ends(own),
                 });
                 plan.assignments.push(Assignment {
                     job: job.clone(),

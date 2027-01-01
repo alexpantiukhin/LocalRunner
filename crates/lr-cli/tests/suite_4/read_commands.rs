@@ -675,10 +675,14 @@ fn stats_and_runners_print_per_broker() {
         assert!(text.contains(needed), "{needed}:\n{text}");
     }
     let runner = RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: "r1".into(),
         online: true,
         caps: WireCapabilities {
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -718,6 +722,7 @@ fn stats_and_runners_print_per_broker() {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     };
     let text = runner_card(&runner).lines(&Out::plain()).join("\n");
     for needed in [
@@ -971,10 +976,14 @@ fn runner_outbox_drop_takes_a_job_and_an_optional_runner() {
 
 fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: name.into(),
         online: liveness != RunnerLiveness::Offline,
         caps: WireCapabilities {
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -1014,6 +1023,7 @@ fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo 
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     }
 }
 
@@ -1887,6 +1897,9 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
             reasons: reasons.iter().map(|r| r.to_string()).collect(),
             state: RunnerLiveness::Online,
             unmanaged: false,
+            speed_milli: None,
+            timeout_s: None,
+            cpu: None,
         },
     };
     let rows = vec![
@@ -1958,6 +1971,9 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
             reasons: if fits { vec![] } else { vec!["busy".into()] },
             state: RunnerLiveness::Online,
             unmanaged: false,
+            speed_milli: None,
+            timeout_s: None,
+            cpu: None,
         },
     };
     vec![
@@ -2432,6 +2448,7 @@ fn requirements() -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 
@@ -2460,6 +2477,7 @@ fn record(given: &[(&str, &str)], bound: &[(&str, &str)]) -> JobDetail {
             args: pairs(given).into_iter().collect(),
             bound_args: pairs(bound),
             zones_default: false,
+            ran_with: None,
         }),
     }
 }
@@ -2967,4 +2985,108 @@ fn stats_json_carries_the_own_only_mark_and_the_others() {
         old.get("own_only").is_none() && old.get("others").is_none(),
         "{doc}"
     );
+}
+
+fn reconnecting(name: &str) -> RunnerInfo {
+    let mut r = runner_info(name, RunnerLiveness::Offline, 5);
+    r.busy = Some(true);
+    r.reconnecting = true;
+    r
+}
+
+fn settled(runners: Vec<RunnerInfo>, alive: &[&str]) -> (Vec<RunnerInfo>, Vec<String>) {
+    use lr_cli::commands::read_cmd::{settle_runners, starting_runners};
+    let alive: BTreeSet<String> = alive.iter().map(|n| n.to_string()).collect();
+    let per = vec![("local".to_string(), runners, Vec::new())];
+    let starting = starting_runners(&per, &alive);
+    let mut runners = per.into_iter().next().unwrap().1;
+    settle_runners(vec![&mut runners], &alive);
+    (runners, starting)
+}
+
+fn shown(runners: &[RunnerInfo]) -> String {
+    let per = vec![("local".to_string(), runners.to_vec())];
+    let mut lines = runner_lines(&per);
+    lines.extend(not_serving_lines(&per));
+    lines.join("\n")
+}
+
+#[test]
+fn runners_shows_busy_not_offline_for_a_reconnecting_runner() {
+    let (runners, starting) = settled(vec![reconnecting("local:r1")], &["r1"]);
+    assert!(starting.is_empty(), "{starting:?}");
+    let text = shown(&runners);
+    assert!(text.contains("busy") && !text.contains("offline"), "{text}");
+    let card = runner_card(&runners[0]).lines(&Out::plain()).join("\n");
+    assert!(card.contains("busy") && !card.contains("offline"), "{card}");
+    let up = runners_up_lines(&[("local".to_string(), runners)]).join("\n");
+    assert!(!up.contains("warn"), "{up}");
+}
+
+#[test]
+fn a_busy_runner_whose_process_runs_is_not_shown_offline() {
+    let mut r = runner_info("local:r1", RunnerLiveness::Offline, 100);
+    r.busy = Some(true);
+    let (runners, starting) = settled(vec![r.clone()], &["r1"]);
+    assert!(starting.is_empty(), "{starting:?}");
+    let text = shown(&runners);
+    assert!(text.contains("busy") && !text.contains("offline"), "{text}");
+    let (runners, _) = settled(vec![r], &[]);
+    assert!(
+        shown(&runners).contains("offline"),
+        "a dead process stays offline"
+    );
+}
+
+#[test]
+fn status_shows_starting_not_offline() {
+    let row = runner_info("local:r1", RunnerLiveness::Offline, 5);
+    let (runners, starting) = settled(vec![row], &["r1"]);
+    assert_eq!(starting, ["r1".to_string()]);
+    assert!(runners.is_empty(), "{runners:?}");
+}
+
+#[test]
+fn a_runner_drained_under_the_upgrade_lock_is_never_shown_offline() {
+    let offline = || {
+        let mut r = runner_info("local:r1", RunnerLiveness::Offline, 1);
+        r.busy = Some(false);
+        r
+    };
+    let online = || runner_info("local:r1", RunnerLiveness::Online, 0);
+    for rows in [vec![], vec![online()], vec![offline()], vec![online()]] {
+        let (runners, starting) = settled(rows, &["r1"]);
+        let text = shown(&runners);
+        assert!(!text.contains("offline"), "{text}");
+        assert!(
+            starting.len() == 1 || text.contains("online"),
+            "{text} {starting:?}"
+        );
+    }
+}
+
+#[test]
+fn the_runner_table_shows_the_speed_of_each_runner() {
+    let with = |name: &str, speed_milli: Option<u32>, speed_manual: bool| RunnerInfo {
+        speed_milli,
+        speed_manual,
+        other_machine: false,
+        ..runner_info(name, RunnerLiveness::Online, 0)
+    };
+    let view = vec![(
+        "office".to_string(),
+        vec![
+            with("measured", Some(1250), false),
+            with("by-hand", Some(500), true),
+            with("old", None, false),
+        ],
+        vec![default_pool()],
+    )];
+    let text = pool_runner_lines(&view).join("\n");
+    assert!(has_cells(&text, &["CPU", "SPEED", "DISK"]), "{text}");
+    let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
+    assert!(line("measured").contains(" 1.25 "), "{text}");
+    assert!(line("by-hand").contains(" 0.5 set "), "{text}");
+    let at = line("SPEED").find("SPEED").unwrap();
+    assert!(line("old")[at..].starts_with("- "), "{text}");
 }

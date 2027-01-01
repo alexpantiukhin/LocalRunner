@@ -153,10 +153,15 @@ impl RunnerGate {
             .contains(name)
     }
 
+    /// Whether a peer that connects from `from` runs on the machine of this broker.
+    pub fn here(&self, from: IpAddr) -> bool {
+        on_this_machine(from, &(self.interfaces)(), self.in_container)
+    }
+
     /// Why runner `name` that connects from `from` is refused, with the way out; `None` when it
     /// may work here.
     pub fn refusal(&self, name: &str, from: IpAddr) -> Option<String> {
-        if self.allows(name) || on_this_machine(from, &(self.interfaces)(), self.in_container) {
+        if self.allows(name) || self.here(from) {
             return None;
         }
         Some(format!(

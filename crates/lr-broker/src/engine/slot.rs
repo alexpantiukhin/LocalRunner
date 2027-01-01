@@ -219,6 +219,7 @@ fn virtual_endpoint() -> Endpoint {
 
 fn virtual_caps(mem_mb: u64, cpu: u32) -> WireCapabilities {
     WireCapabilities {
+        bench: None,
         platforms: BTreeSet::new(),
         mem_mb,
         cpu,
@@ -518,6 +519,7 @@ impl Engine {
             priority,
             rule: None,
             runner_os: None,
+            ran_with: None,
         };
         let resolved = serde_json::json!({
             "requirements": {
@@ -1221,6 +1223,9 @@ impl Engine {
                     UnmanagedState::Idle
                 };
                 RunnerInfo {
+                    speed_milli: None,
+                    speed_manual: false,
+                    other_machine: false,
                     name: row.name.clone(),
                     online: true,
                     caps: virtual_caps(pool.mem_mb, pool.cpu),
@@ -1248,6 +1253,7 @@ impl Engine {
                         label: row.label.clone(),
                         freeze: Some(self.freeze_state(row)),
                     }),
+                    reconnecting: false,
                 }
             })
             .collect()

@@ -15,6 +15,7 @@ fn names(list: &[&str]) -> BTreeSet<String> {
 
 fn naming(list: &[&str]) -> WireCapabilities {
     WireCapabilities {
+        bench: None,
         commands: names(list),
         ..linux()
     }
@@ -319,6 +320,7 @@ fn step_commands(list: &[&str]) -> ReadRequest {
             args: Default::default(),
             bound_args: Vec::new(),
             zones_default: false,
+            ran_with: None,
         },
     }
 }

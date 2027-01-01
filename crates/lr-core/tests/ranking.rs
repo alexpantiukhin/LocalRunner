@@ -8,6 +8,7 @@ use lr_core::{
 fn sized(name: &str, mem_mb: u64, cpu: u32) -> RunnerView {
     RunnerView {
         caps: Capabilities {
+            bench: None,
             mem_mb,
             cpu,
             ..caps()

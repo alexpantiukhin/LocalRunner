@@ -7,6 +7,7 @@ mod condition_toml;
 mod cpu_held;
 pub mod dist;
 pub mod error;
+mod formula;
 mod hub_layer;
 pub mod identity;
 mod key_order;
@@ -23,6 +24,7 @@ pub mod queue;
 pub mod ranking;
 pub mod requirements;
 pub mod routing;
+mod scaling;
 pub mod scheduler;
 pub mod source_github;
 pub mod stage;
@@ -39,8 +41,9 @@ pub use condition_toml::RawWhen;
 pub use cpu_held::CpuHeld;
 pub use dist::{Dist, Summary};
 pub use error::ProfileError;
+pub use formula::{Formula, FormulaError};
 pub use hub_layer::{
-    apply_layer, parse_layer_file, pick_layer, project_key, recorded_project, same_project,
+    apply_layer, parse_layer_file, pick_layer, project_key, recorded_project, same_project, Amount,
     LayerError, LayerFile, ResourceLayer, SeenProject,
 };
 pub use identity::{
@@ -72,6 +75,7 @@ pub use queue::{
 pub use ranking::Ranked;
 pub use requirements::{cache_env_var, MachineRef, Requirements, VariantPrograms};
 pub use routing::{check_runners, sort_by_preference, sort_by_stages, suitable, suitable_for};
+pub use scaling::{speed_milli_of, speed_text, RanWith, Scaling, SPEED_ONE};
 pub use scheduler::{Free, PoolLimits, Reject, Scheduler, Wait};
 pub use source_github::identity_from_github;
 pub use stage::{bucket_key, Leftover, Measure, Prefer, ResourceStage, RunnerStage, ZoneRanking};

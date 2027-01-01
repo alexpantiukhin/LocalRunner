@@ -8,6 +8,7 @@ mod service_run;
 mod setup;
 mod small_cli_fixes;
 mod source_github;
+mod speed_store;
 mod status_filters;
 mod submit_args;
 mod submit_detach_hint;

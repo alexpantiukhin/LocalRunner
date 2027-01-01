@@ -32,6 +32,7 @@ pub mod reaper;
 mod relay;
 pub mod removed;
 pub mod select;
+mod speeds;
 pub mod stage;
 mod track;
 mod turns;
@@ -45,4 +46,5 @@ pub use policy::{
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};
 pub use removed::{Replacement, REMOVED_BROKER_KEYS};
+pub use speeds::{of_this_machine, parse_speeds, speed_milli, Measurement, Speeds};
 pub use stage::{LoadMetric, LoadStage, Stage};

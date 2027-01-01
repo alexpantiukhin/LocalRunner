@@ -134,6 +134,7 @@ impl Machine for ThisMachine<'_> {
             no_elevate: false,
             elevated_child: false,
             services: false,
+            command: "runner delete",
         };
         roles.stop_runner(name, DownMode::Drain, None).await?;
         let within = lr_runner::STOP_BOUND + Duration::from_secs(5);

@@ -136,5 +136,17 @@ pub fn needs_rows(n: &JobNeeds) -> Vec<CardRow> {
         );
     }
     push(&mut rows, "hub values", listed(&r.hub_values));
+    if let Some(ran) = &n.ran_with {
+        push(
+            &mut rows,
+            "ran with",
+            format!(
+                "timeout {} s, cpu {}, speed {}",
+                ran.timeout_s,
+                ran.cpu,
+                lr_core::speed_text(ran.speed_milli)
+            ),
+        );
+    }
     rows
 }

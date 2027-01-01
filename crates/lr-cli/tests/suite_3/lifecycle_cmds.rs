@@ -30,7 +30,7 @@ struct ExitsBeforeAnswering {
 #[async_trait]
 impl AdminApi for ExitsBeforeAnswering {
     async fn handle(&self, _peer: &Peer, req: AdminRequest) -> AdminReply {
-        if matches!(req, AdminRequest::Shutdown) {
+        if matches!(req, AdminRequest::Shutdown { .. }) {
             self.asked.notify_one();
             panic!("the broker process ends before its answer leaves");
         }
@@ -59,7 +59,7 @@ async fn a_broker_that_stops_before_answering_counts_as_stopped() {
         asked.notified().await;
         server.abort();
     });
-    let stopped = tokio::time::timeout(Duration::from_secs(20), stop_broker(&layout))
+    let stopped = tokio::time::timeout(Duration::from_secs(20), stop_broker(&layout, "down"))
         .await
         .expect("down ends");
     assert_eq!(stopped, Ok(Some(Vec::new())));

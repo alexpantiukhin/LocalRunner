@@ -1,4 +1,4 @@
-use lr_core::{JobId, JobState, StepState, Timestamp};
+use lr_core::{JobId, JobState, RanWith, StepState, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Mark appended once to a job log cut at its size limit (spec 8: 256 MB per job by default).
@@ -103,6 +103,8 @@ pub struct JobRow {
     /// Operating system the runner reported when the run was granted to it; `None` for a run
     /// granted before the broker kept it, while it waits, and when the runner reported none.
     pub runner_os: Option<String>,
+    /// The values the run was granted with, for an order with formulas.
+    pub ran_with: Option<RanWith>,
 }
 
 /// The code in `cancel_reason` of a run the broker gave back to its hub.
@@ -157,6 +159,8 @@ pub struct Placement {
     pub rule: Option<String>,
     /// Operating system the runner reported.
     pub runner_os: Option<String>,
+    /// The values computed for the speed of the runner, for an order with formulas.
+    pub ran_with: Option<RanWith>,
 }
 
 /// Row of `step`.

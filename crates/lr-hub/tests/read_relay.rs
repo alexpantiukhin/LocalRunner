@@ -2,10 +2,12 @@ mod common;
 
 use common::broker::{FakeBroker, Script};
 use common::*;
+use lr_abstractions::Files;
+use lr_abstractions::BENCH_VERSION;
 use lr_core::JobId;
 use lr_proto::{
     BrokerToHub, CliRead, CliReply, CliRequest, HubToBroker, LogChunk, ProtocolErrorCode,
-    ReadAnswer, ReadReply, ReadRequest, Topic,
+    ReadAnswer, ReadReply, ReadRequest, RunnerInfo, Topic,
 };
 
 fn log(follow: bool) -> CliRequest {
@@ -281,7 +283,7 @@ async fn shutdown_stops_the_hub() {
     let mut rig = Rig::new();
     let (_local, hub) = started(&mut rig).await;
     let cli = rig.cli().await;
-    cli.send(CliRequest::Shutdown).await;
+    cli.send(CliRequest::Shutdown { source: None }).await;
     assert_eq!(cli.reply().await, CliReply::Stopping);
     tokio::time::timeout(HANG, hub)
         .await
@@ -362,4 +364,108 @@ async fn another_brokers_log_chunks_never_reach_the_stream() {
             end: true
         }
     );
+}
+
+fn listed(name: &str) -> RunnerInfo {
+    let caps = common::broker::caps(&["linux"], None);
+    RunnerInfo {
+        name: name.into(),
+        online: true,
+        caps,
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind: None,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        zone: None,
+        unmanaged: None,
+        reconnecting: false,
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
+    }
+}
+
+async fn relayed_speeds(rig: &mut Rig, runners: Vec<RunnerInfo>) -> Vec<(Option<u32>, bool)> {
+    let local = connected(rig).await;
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Read(CliRead {
+        broker: Some("local".into()),
+        request: ReadRequest::Runners,
+    }))
+    .await;
+    let req = asked(&local).await;
+    local
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req,
+            reply: ReadReply::Runners {
+                runners,
+                pools: Vec::new(),
+            },
+        }))
+        .await;
+    match cli.reply().await {
+        CliReply::Read {
+            reply: ReadReply::Runners { runners, .. },
+            ..
+        } => runners
+            .into_iter()
+            .map(|r| (r.speed_milli, r.speed_manual))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_runners_of_this_machine_are_always_of_speed_one() {
+    let mut rig = Rig::new();
+    let text =
+        "[own]\n\"local:r2\" = 0.25\n[measured]\n\"local:r1\" = { speed = 0.5, bench = 1 }\n";
+    rig.files
+        .write(&speeds_file(), text.as_bytes())
+        .await
+        .unwrap();
+    let speeds = relayed_speeds(&mut rig, vec![listed("local:r1"), listed("r2")]).await;
+    assert_eq!(speeds, [(Some(1000), false), (Some(1000), false)]);
+}
+
+#[tokio::test]
+async fn a_runner_of_another_machine_on_the_local_broker_has_its_speed() {
+    let mut rig = Rig::new();
+    let text = "[own]\n\"local:vm\" = 0.25\n";
+    rig.files
+        .write(&speeds_file(), text.as_bytes())
+        .await
+        .unwrap();
+    let away = |name: &str| RunnerInfo {
+        other_machine: true,
+        ..listed(name)
+    };
+    let speeds = relayed_speeds(&mut rig, vec![away("vm"), away("vm2"), listed("r2")]).await;
+    assert_eq!(
+        speeds,
+        [(Some(250), true), (None, false), (Some(1000), false)]
+    );
+}
+
+#[test]
+fn an_own_value_replaces_the_measured_one_and_an_old_test_is_not_applied() {
+    let text = format!(
+        "[own]\n\"far:r1\" = 9.0\n[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n\"far:r2\" = {{ speed = 0.8, bench = {BENCH_VERSION}, loaded = true }}\n\"far:r3\" = {{ speed = 0.5, bench = {} }}\n",
+        BENCH_VERSION + 1
+    );
+    let speeds = lr_hub::parse_speeds(&text).unwrap();
+    assert_eq!(speeds.applied("far", "r1"), Some(9000));
+    assert_eq!(speeds.applied("far", "local:r2"), Some(800));
+    assert_eq!(speeds.applied("far", "r3"), None);
+    assert_eq!(speeds.applied("far", "r4"), None);
+    assert_eq!(speeds.applied("local", "r1"), None);
+    assert_eq!(lr_hub::parse_speeds(&speeds.render()).unwrap(), speeds);
 }

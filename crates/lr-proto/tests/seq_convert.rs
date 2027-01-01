@@ -118,6 +118,7 @@ fn messages_without_seq_have_no_dedup_key() {
 #[test]
 fn capabilities_convert_without_loss() {
     let caps = Capabilities {
+        bench: None,
         platforms: set(["linux".to_string()]),
         mem_mb: 8192,
         cpu: 4,

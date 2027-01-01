@@ -117,8 +117,9 @@ pub struct ProfileEdit {
     pub profile: String,
     /// `timeout_s`, `mem_mb`, `cpu` or `disk_mb`.
     pub key: String,
-    /// The new value; `None` returns the repository one.
-    pub value: Option<u64>,
+    /// The new value as typed, a number or for `timeout_s` and `cpu` a formula of `speed`;
+    /// `None` returns the repository one.
+    pub value: Option<String>,
 }
 
 /// Why the data source could not answer.
@@ -236,6 +237,28 @@ pub trait DataSource: Send + Sync {
         let _ = project;
         Err(DataError::Unavailable(
             "profiles are not served by this source".into(),
+        ))
+    }
+
+    /// The speeds of the runners, measured and set by hand.
+    async fn speeds(&self) -> Result<serde_json::Value, DataError> {
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
+        ))
+    }
+
+    /// Measures every runner and this machine and returns the speeds.
+    async fn measure_speeds(&self) -> Result<serde_json::Value, DataError> {
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
+        ))
+    }
+
+    /// Sets the speed of `runner` (`broker:runner`) by hand, or with `None` removes it.
+    async fn set_speed(&self, runner: &str, value: Option<f64>) -> Result<(), DataError> {
+        let _ = (runner, value);
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
         ))
     }
 

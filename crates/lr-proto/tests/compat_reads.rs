@@ -120,10 +120,10 @@ fn unfollow_is_unknown_to_an_older_broker_and_new_cli_messages_to_an_older_hub()
         serde_json::from_value::<ReadRequest>(older).unwrap(),
         ReadRequest::Unknown
     );
-    let shutdown = encode(&CliRequest::Shutdown).unwrap();
+    let shutdown = encode(&CliRequest::Shutdown { source: None }).unwrap();
     assert_eq!(
         decode_for_peer::<CliRequest>(&shutdown, PeerKind::Ipc).unwrap(),
-        CliRequest::Shutdown
+        CliRequest::Shutdown { source: None }
     );
     assert!(decode_for_peer::<CliRequest>(&shutdown, PeerKind::Network).is_err());
     let err = decode::<HubToBroker>(br#"{"type":"shutdown"}"#).unwrap_err();
@@ -283,4 +283,43 @@ fn the_search_of_the_history_and_its_echo_are_optional_on_the_wire() {
         *selected = true;
         assert_eq!(serde_json::to_value(&reply).unwrap()["selected"], true);
     }
+}
+
+#[test]
+fn a_stop_request_without_a_source_is_the_old_one_and_a_new_one_parses_as_old() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Old {
+        Shutdown,
+        Down { mode: DownMode },
+    }
+    let none: CliRequest = serde_json::from_value(json!({"type": "shutdown"})).unwrap();
+    assert_eq!(none, CliRequest::Shutdown { source: None });
+    assert_eq!(
+        serde_json::to_value(AdminRequest::Shutdown { source: None }).unwrap(),
+        json!({"type": "shutdown"})
+    );
+    let source = StopSource {
+        command: "restart".into(),
+        user: "ci".into(),
+        pid: 7,
+        dir: "/x".into(),
+    };
+    let sent = serde_json::to_value(CliRequest::Shutdown {
+        source: Some(source.clone()),
+    })
+    .unwrap();
+    assert_eq!(serde_json::from_value::<Old>(sent).unwrap(), Old::Shutdown);
+    let sent = serde_json::to_value(RunnerControl::Down {
+        mode: DownMode::Drain,
+        reason: None,
+        source: Some(source),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<Old>(sent).unwrap(),
+        Old::Down {
+            mode: DownMode::Drain
+        }
+    );
 }

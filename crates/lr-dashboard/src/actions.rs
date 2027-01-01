@@ -65,16 +65,23 @@ pub(crate) struct ProfileBody {
     project: String,
     profile: String,
     key: String,
-    value: Option<u64>,
+    value: Option<String>,
 }
+
+/// The longest value of a cell of the profiles tab.
+const VALUE_LEN: usize = 200;
 
 impl ProfileBody {
     fn edit(self) -> Option<ProfileEdit> {
-        let fits = |v: u64| v > 0 && (self.key != "cpu" || v <= u64::from(u32::MAX));
+        let formula = matches!(self.key.as_str(), "timeout_s" | "cpu");
+        let fits = |v: &String| match formula {
+            true => !v.trim().is_empty() && v.len() <= VALUE_LEN,
+            false => v.parse::<u64>().is_ok_and(|v| v > 0),
+        };
         let good = PROFILE_KEYS.contains(&self.key.as_str())
             && !self.project.is_empty()
             && !self.profile.is_empty()
-            && self.value.is_none_or(fits);
+            && self.value.as_ref().is_none_or(fits);
         good.then_some(ProfileEdit {
             project: self.project,
             profile: self.profile,
@@ -100,6 +107,55 @@ where
         return (StatusCode::BAD_REQUEST, "unknown value or bad number").into_response();
     };
     match state.source.set_profile_value(edit).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SpeedBody {
+    runner: String,
+    value: Option<String>,
+}
+
+/// Measures every runner and this machine: `POST` with the anti-forgery header.
+pub(crate) async fn measure_speeds<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    match state.source.measure_speeds().await {
+        Ok(table) => Json(table).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+/// Sets or removes the speed of one runner set by hand: `POST` with the anti-forgery header.
+pub(crate) async fn set_speed<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+    Json(body): Json<SpeedBody>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    let value = match body.value.as_deref().map(|v| v.trim().parse::<f64>()) {
+        None => None,
+        Some(Ok(value)) if value.is_finite() => Some(value),
+        Some(_) => return (StatusCode::BAD_REQUEST, "a speed is a number").into_response(),
+    };
+    if body.runner.is_empty() || body.runner.len() > VALUE_LEN {
+        return (StatusCode::BAD_REQUEST, "no runner is named").into_response();
+    }
+    match state.source.set_speed(&body.runner, value).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => data_error(&e),
     }

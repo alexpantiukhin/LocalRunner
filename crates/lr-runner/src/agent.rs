@@ -8,9 +8,9 @@ use crate::services::Services;
 use crate::settings::{RunnerSettings, MAX_LOST_KILL_S};
 use crate::source::WorkspaceLayout;
 use lr_abstractions::{
-    CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample, LogSink,
-    Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
-    TransportError,
+    CacheKey, Clock, CoreBench, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample,
+    LogSink, Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
+    TransportError, BENCH_VERSION,
 };
 use lr_core::{JobId, Timestamp};
 use lr_proto::{
@@ -101,6 +101,8 @@ pub struct RunnerDeps {
     pub awake: Arc<dyn KeepAwake>,
     /// Reads the load of this machine for the heartbeat; `None` sends none.
     pub load: Option<Arc<dyn HostLoad>>,
+    /// Measures one core of this machine, once, before the runner registers.
+    pub bench: Arc<dyn CoreBench>,
 }
 
 /// How [`RunnerAgent::run`] ended.
@@ -275,6 +277,8 @@ pub(crate) struct State {
     pub(crate) next_outbox_sample: Timestamp,
     pub(crate) services: Book,
     pub(crate) services_down: Option<bool>,
+    pub(crate) measuring: bool,
+    pub(crate) measured: Option<u64>,
 }
 
 pub(crate) struct Shared {
@@ -401,6 +405,23 @@ impl Shared {
         }
     }
 
+    /// Measures one core in its own task, once at a time; the session sends the score.
+    pub(crate) fn measure_detached(self: &Arc<Self>) {
+        if std::mem::replace(&mut self.state().measuring, true) {
+            return;
+        }
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let score = shared.deps.bench.score().await;
+            {
+                let mut st = shared.state();
+                st.measuring = false;
+                st.measured = Some(score);
+            }
+            shared.wake.notify_one();
+        });
+    }
+
     pub(crate) fn follow_disk_floor(&self) {
         if self.disk_floor() != self.state().advertised_floor {
             self.state().caps_dirty = true;
@@ -410,6 +431,7 @@ impl Shared {
     pub(crate) async fn capabilities(&self) -> WireCapabilities {
         let used = self.caches().used_mb().await;
         let mut caps = self.deps.settings.get().capabilities(used);
+        caps.bench = Some(BENCH_VERSION);
         caps.disk_mb = self.free_disk_mb().await;
         caps.cache_free_mb = self.caches().free_mb();
         caps.accept_min_free_disk_mb = self.disk_floor();
@@ -563,6 +585,8 @@ impl RunnerAgent {
                     next_outbox_sample: Timestamp(0),
                     services: Book::default(),
                     services_down: None,
+                    measuring: false,
+                    measured: None,
                 }),
             }),
             control_tx,

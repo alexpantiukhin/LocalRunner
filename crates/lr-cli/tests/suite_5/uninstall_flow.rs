@@ -2,7 +2,7 @@ use crate::common::fake_roles::{with_runner, FakeRoles};
 use crate::common::TempDir;
 use lr_abstractions::{BrokerStore, Frame, Listener, ReserveRow, Transport};
 use lr_cli::actions_runner::helper_control::{
-    daemons_refusal, uninstall_daemons, HelperDaemon, HelperDaemons,
+    daemons_refusal, helper_binary, uninstall_daemons, HelperDaemon, HelperDaemons,
 };
 use lr_cli::commands::down_cmd::down_with;
 use lr_cli::commands::service_cmd::uninstall_service_plan;
@@ -48,6 +48,7 @@ fn welcome() -> BrokerToHub {
         broker_version: None,
         exclusive_dir: false,
         variant_programs: false,
+        speed_formulas: false,
     })
 }
 
@@ -727,4 +728,78 @@ async fn uninstall_as_root_removes_every_daemon_of_its_state_directory() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn uninstall_removes_the_daemon_that_runs_the_copy() {
+    let dir = TempDir::new("uninstall-daemon-copy");
+    let layout = with_runner(&dir);
+    let exe = installed(dir.path());
+    let bin = exe.parent().unwrap().to_path_buf();
+    let copy = helper_binary(Os::MacOs);
+    let found = vec![daemon("ci", &copy, &dir.path().join("ci-state"))];
+    assert_eq!(uninstall_daemons(&found, &layout.root, &exe).len(), 1);
+    let system = Recorder::default();
+    let daemons = HelperDaemons {
+        found,
+        elevated: true,
+    };
+    let stop = async { Ok(0) };
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        none(),
+        daemons,
+        stop,
+        &system,
+    )
+    .await;
+    assert_eq!(code, Ok(0));
+    let applied = system.0.lock().unwrap().clone();
+    let removed = Action::RemoveDirAll(copy.parent().unwrap().to_path_buf());
+    assert!(applied.contains(&removed), "{applied:?}");
+}
+
+struct RefusesToRemove(Recorder, PathBuf);
+
+impl System for RefusesToRemove {
+    fn apply(&self, action: &Action) -> Result<(), String> {
+        if *action == Action::RemoveFile(self.1.clone()) {
+            return Err("denied".into());
+        }
+        self.0.apply(action)
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_that_stays_keeps_the_copy() {
+    let dir = TempDir::new("uninstall-daemon-stays");
+    let layout = with_runner(&dir);
+    let bin = installed(dir.path()).parent().unwrap().to_path_buf();
+    let copy = helper_binary(Os::MacOs);
+    let found = vec![
+        daemon("first", &copy, &dir.path().join("first-state")),
+        daemon("second", &copy, &dir.path().join("second-state")),
+    ];
+    let system = RefusesToRemove(Recorder::default(), daemon_path("first"));
+    let daemons = HelperDaemons {
+        found,
+        elevated: true,
+    };
+    let stop = async { Ok(0) };
+    let code = uninstall_with(
+        &layout,
+        flags(bin),
+        NO_SERVICE,
+        none(),
+        daemons,
+        stop,
+        &system,
+    )
+    .await;
+    assert_eq!(code, Ok(1));
+    let applied = system.0 .0.lock().unwrap().clone();
+    let removed = Action::RemoveDirAll(copy.parent().unwrap().to_path_buf());
+    assert!(!applied.contains(&removed), "{applied:?}");
 }

@@ -14,9 +14,13 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 
 fn runner() -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         name: "dev-win".into(),
         online: true,
         caps: WireCapabilities {
+            bench: None,
             platforms: set(&["windows"]),
             mem_mb: 32768,
             cpu: 16,
@@ -77,6 +81,7 @@ fn runner() -> RunnerInfo {
         can_start_now: Some(true),
         busy: Some(false),
         unmanaged: None,
+        reconnecting: false,
         zone: Some(Zone::Local),
     }
 }

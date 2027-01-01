@@ -31,6 +31,7 @@ pub mod runner_cache_cmd;
 pub mod runner_config_cmd;
 pub mod runner_dir_cmd;
 pub mod runner_outbox_cmd;
+pub mod runner_speed_cmd;
 pub mod secret_cmd;
 pub mod service_cmd;
 pub mod setup;
@@ -909,6 +910,10 @@ pub fn step_name(command: &Command) -> Option<&'static str> {
         },
         Command::Runner { action } => match action {
             RunnerAction::Join { .. } => "runner join: joining the broker",
+            RunnerAction::Speed { measure: true, .. } => {
+                "runner speed: measuring one core of this machine and of the runners"
+            }
+            RunnerAction::Speed { .. } => "runner speed: writing the speed of the runner",
             RunnerAction::Config { .. } => "runner config: reading the settings of the runner",
             RunnerAction::Outbox { .. } => "runner outbox drop: closing the entries of the job",
             RunnerAction::Cache { .. } => "runner cache clean: removing the caches",
@@ -1073,7 +1078,7 @@ pub async fn run(cli: Cli) -> i32 {
         Command::Restart {
             names,
             wait_timeout,
-        } => restart_cmd::restart(&layout, names, wait_timeout).await,
+        } => restart_cmd::restart(&layout, names, wait_timeout, no_elevate, elevated_child).await,
         Command::Brokers { json } => view::brokers(&layout, json).await,
         Command::Dashboard {
             foreground,
@@ -1297,6 +1302,10 @@ pub async fn run(cli: Cli) -> i32 {
             } => runner_cache_cmd::clean(&layout, name, older_than, dry_run).await,
             RunnerAction::RestartService { names } => {
                 service_cmd::restart_runner_services(&names, crate::host::is_elevated())
+            }
+            RunnerAction::Speed { runner, value, .. } => {
+                let bench = lr_exec::BuiltinBench::default();
+                runner_speed_cmd::speed(&layout, runner.as_deref(), value, &bench).await
             }
             RunnerAction::Add { name } => runner_dir_cmd::add(&layout, &name),
             RunnerAction::Delete { name, yes } => runner_dir_cmd::delete(&layout, &name, yes).await,

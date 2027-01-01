@@ -22,6 +22,9 @@ pub(crate) struct CancelBy<'a> {
     pub(crate) reason: Option<&'a str>,
 }
 
+/// How long a broker may take to answer a measurement: it waits for its runners.
+const MEASURE_REPLY_WAIT: Duration = Duration::from_secs(30);
+
 fn error(code: ProtocolErrorCode, text: impl Into<String>) -> CliReply {
     CliReply::Error(refusal(code, text))
 }
@@ -58,7 +61,7 @@ impl Engine {
             CliRequest::Brokers => Some(self.brokers().await),
             CliRequest::Jobs { label, active } => Some(self.jobs(&e.os_user, &label, active)),
             CliRequest::Orders => Some(self.orders(&e.os_user)),
-            CliRequest::Shutdown => None,
+            CliRequest::Shutdown { .. } => None,
             CliRequest::LoggingReload => Some(self.reload_logging()),
             CliRequest::PolicyReload => Some(self.reload_policy().await),
             CliRequest::Events if !self.watching.insert(e.conn) => Some(CliReply::Watching),
@@ -520,7 +523,10 @@ impl Engine {
                 "no such broker is connected",
             ));
         }
-        let wait = Duration::from_secs(self.policy.brokers.query_timeout_s);
+        let wait = match r.request {
+            ReadRequest::MeasureSpeeds => MEASURE_REPLY_WAIT,
+            _ => Duration::from_secs(self.policy.brokers.query_timeout_s),
+        };
         let mut request = r.request.clone();
         if let ReadRequest::Log {
             follow,
@@ -544,8 +550,12 @@ impl Engine {
         }
         for (name, out) in targets {
             let s = self.s.clone();
-            let (reply, request) = (reply.clone(), r.request.clone());
+            let (reply, mut request) = (reply.clone(), r.request.clone());
+            let knows = self.links.get(&name).is_some_and(|l| l.speed_formulas);
             tokio::spawn(async move {
+                if let ReadRequest::Fits { needs } = &mut request {
+                    s.aim_needs(&mut needs.requirements, &name, knows).await;
+                }
                 let req = s.next_req();
                 let rx = s.pending.register(req, &name);
                 let sent =
@@ -562,10 +572,13 @@ impl Engine {
                 };
                 s.pending.forget(req, &name);
                 let msg = match answer {
-                    Some(lr_proto::BrokerToHub::ReadReply(a)) => CliReply::Read {
-                        reply: with_routing(&s, &name, a.reply),
-                        broker: name,
-                    },
+                    Some(lr_proto::BrokerToHub::ReadReply(mut a)) => {
+                        s.fill_speeds(&name, &mut a.reply).await;
+                        CliReply::Read {
+                            reply: with_routing(&s, &name, a.reply),
+                            broker: name,
+                        }
+                    }
                     _ => error(
                         ProtocolErrorCode::Unavailable,
                         format!("broker {name} did not answer"),

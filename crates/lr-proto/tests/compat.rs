@@ -858,3 +858,20 @@ fn the_wait_of_a_probe_is_absent_from_older_brokers() {
         BrokerToHub::CapabilitiesReply(CapabilitiesReply { wait: None, .. })
     ));
 }
+
+#[test]
+fn runner_info_of_an_older_broker_is_not_reconnecting() {
+    let mut value = serde_json::to_value(runner_info()).unwrap();
+    assert!(value.get("reconnecting").is_none());
+    assert!(
+        !serde_json::from_value::<RunnerInfo>(value.clone())
+            .unwrap()
+            .reconnecting
+    );
+    value["reconnecting"] = json!(true);
+    assert!(
+        serde_json::from_value::<RunnerInfo>(value)
+            .unwrap()
+            .reconnecting
+    );
+}

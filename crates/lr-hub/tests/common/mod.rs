@@ -133,6 +133,10 @@ pub fn layers_dir() -> PathBuf {
     repo_root().with_file_name("layers")
 }
 
+pub fn speeds_file() -> PathBuf {
+    layers_dir().with_file_name("runner-speeds.toml")
+}
+
 pub fn repo_root() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(r"C:\work\repo")
@@ -352,6 +356,7 @@ impl Rig {
                 Arc::new(move || flag.load(Ordering::SeqCst))
             }),
             profiles_dir: layers_dir(),
+            speeds_file: speeds_file(),
         }
     }
 

@@ -556,6 +556,23 @@ pub enum BrokerAction {
 /// `runner ...`.
 #[derive(Subcommand, Debug)]
 pub enum RunnerAction {
+    /// How fast one core of each runner is compared with this machine, for the formulas of hub
+    /// values: measure it, set it by hand or remove the value set by hand.
+    #[command(group(clap::ArgGroup::new("speed").required(true).args(["value", "clear", "measure"])))]
+    Speed {
+        /// The runner, as `broker:runner`.
+        #[arg(required_unless_present = "measure", conflicts_with = "measure")]
+        runner: Option<String>,
+        /// The speed, from 0.01 to 100: 0.5 is half as fast as a core of this machine. It
+        /// replaces the measured one.
+        value: Option<f64>,
+        /// Remove the value set by hand, so the measured one is used.
+        #[arg(long)]
+        clear: bool,
+        /// Measure every runner of every broker and this machine now.
+        #[arg(long)]
+        measure: bool,
+    },
     /// Run runners in the foreground.
     Run {
         /// Runner name.
@@ -837,12 +854,13 @@ pub enum ProfileAction {
         /// Memory: MB (`6144`) or with a unit (`6g`, `512m`).
         #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
         mem: Option<u64>,
-        /// CPU cores.
-        #[arg(long, value_name = "CORES", value_parser = clap::value_parser!(u32).range(1..))]
-        cpu: Option<u32>,
-        /// Job timeout in seconds.
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        timeout: Option<u64>,
+        /// CPU cores: a number, or a formula of `speed` such as `2 / speed`.
+        #[arg(long, value_name = "CORES", allow_hyphen_values = true)]
+        cpu: Option<String>,
+        /// Job timeout in seconds: a number, or a formula of `speed` such as
+        /// `200 + 400 / speed`; `speed` is 1 for a core as fast as one of this machine.
+        #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
+        timeout: Option<String>,
         /// Disk: MB or with a unit.
         #[arg(long, value_name = "SIZE", value_parser = parse_mem_mb)]
         disk: Option<u64>,

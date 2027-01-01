@@ -4,7 +4,7 @@ use crate::history_select::HistorySelect;
 use crate::load_view::{LoadFilter, LoadView};
 use crate::reason::ReasonCode;
 use crate::stats_view::StatsView;
-use lr_core::{JobId, JobState, Requirements, StepState, Timestamp};
+use lr_core::{JobId, JobState, RanWith, Requirements, StepState, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -210,6 +210,7 @@ pub enum Topic {
 /// its `Unknown` variant instead of failing the whole message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ReadRequest {
     /// Queue and running jobs with steps and wait reasons.
     Status(StatusFilter),
@@ -291,6 +292,10 @@ pub enum ReadRequest {
         /// The `req` of the following `log` call.
         req: u64,
     },
+    /// Measure one core of every runner of the broker now; answered with
+    /// [`ReadReply::Speeds`] once all have answered or the wait has passed, by an older broker
+    /// with [`ReadReply::Unknown`].
+    MeasureSpeeds,
     /// A request of a newer minor version; answered with [`ReadReply::Unknown`].
     #[serde(other)]
     Unknown,
@@ -474,6 +479,10 @@ pub struct JobNeeds {
     /// broker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zones_default: bool,
+    /// The values the run was granted with, for an order with formulas; absent before the grant
+    /// and from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_with: Option<RanWith>,
 }
 
 /// What an order asks for.
@@ -973,6 +982,15 @@ pub struct RunnerFit {
     /// false also from a broker that does not say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmanaged: bool,
+    /// Speed of the runner in thousandths, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_milli: Option<u32>,
+    /// The job timeout the runner would get, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
+    /// The CPU count the runner would get, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u32>,
 }
 
 /// A runner on the runners page.
@@ -1022,6 +1040,22 @@ pub struct RunnerInfo {
     /// Details of an unmanaged runner; absent for the other kinds and from an older broker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmanaged: Option<UnmanagedInfo>,
+    /// The broker restarted a moment ago and this runner, which has a job, has not connected to
+    /// it yet; absent from an older broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconnecting: bool,
+    /// Speed of one core of the runner in thousandths of the speed of the machine of the hub
+    /// that relays the answer, or the value set by hand there; absent for a runner without a
+    /// measurement and in an answer that did not pass a hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_milli: Option<u32>,
+    /// `speed_milli` was set by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub speed_manual: bool,
+    /// The runner connects from another machine than that of its broker; absent for a runner
+    /// of that machine and from an older broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_machine: bool,
 }
 
 /// A pool: the budget its runners share.
@@ -1070,10 +1104,30 @@ pub struct ReserveView {
     pub expires_at: Timestamp,
 }
 
+/// What one runner answered to a measurement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasuredRunner {
+    /// Runner name as the broker lists it.
+    pub name: String,
+    /// Score of one core; absent when the runner did not answer or cannot measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u64>,
+    /// Version of the benchmark that gave the score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench: Option<u16>,
+}
+
 /// Answers to read requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReadReply {
+    /// Answer to `measure_speeds`.
+    Speeds {
+        /// Every runner of the broker.
+        runners: Vec<MeasuredRunner>,
+        /// Whether a job ran on the broker, so the machine was measured under load.
+        busy: bool,
+    },
     /// Answer to `secret_access`.
     SecretAccess {
         /// The label of the asking client, which the policy compares with.

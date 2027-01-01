@@ -391,3 +391,46 @@ async fn a_runner_that_resumes_without_the_job_gives_it_back_at_once() {
     let a = back.assign().await;
     assert_eq!(a.job, JobId("j1".into()));
 }
+
+async fn runner_row(h: &Harness, name: &str) -> RunnerInfo {
+    let mut alex = h.local_hub("alex").await;
+    let ReadReply::Runners { runners, .. } = alex.read(ReadRequest::Runners).await else {
+        panic!("runners")
+    };
+    runners
+        .into_iter()
+        .find(|r| r.name == name)
+        .expect("listed")
+}
+
+async fn restarted_with_a_job() -> Harness {
+    let h = Harness::start(GRACE);
+    let mut r = h.member_runner("r1", "10.0.0.7", linux()).await;
+    let _idle = h.member_runner("r2", "10.0.0.8", linux()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&order("j1", req(16384, 1, 600))).await;
+    hub.accepted().await;
+    r.assign().await;
+    r.send(&started("j1", 1)).await;
+    hub.started_notice().await;
+    h.restart().await
+}
+
+#[tokio::test]
+async fn a_restored_runner_with_a_job_is_reconnecting() {
+    let h = restarted_with_a_job().await;
+    let busy = runner_row(&h, "r1").await;
+    assert!(busy.reconnecting && !busy.online, "{busy:?}");
+    assert!(!runner_row(&h, "r2").await.reconnecting, "no job");
+    let _back = rejoin(&h, "r1").await;
+    assert!(!runner_row(&h, "r1").await.reconnecting);
+}
+
+#[tokio::test]
+async fn a_restored_runner_is_offline_after_the_grace() {
+    let h = restarted_with_a_job().await;
+    h.clock.advance(Duration::from_millis(59_999));
+    assert!(runner_row(&h, "r1").await.reconnecting);
+    h.clock.advance(Duration::from_millis(1));
+    assert!(!runner_row(&h, "r1").await.reconnecting);
+}

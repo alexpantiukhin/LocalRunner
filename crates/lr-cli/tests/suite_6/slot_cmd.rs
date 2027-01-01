@@ -130,6 +130,7 @@ impl Conn {
             broker_version: None,
             exclusive_dir: false,
             variant_programs: false,
+            speed_formulas: false,
         }))
         .await;
     }

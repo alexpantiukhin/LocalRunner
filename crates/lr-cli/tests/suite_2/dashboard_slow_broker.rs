@@ -379,6 +379,9 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
                 unmanaged: false,
+                speed_milli: None,
+                timeout_s: None,
+                cpu: None,
             }]),
             wait: None,
         },
@@ -400,6 +403,9 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                     reasons,
                     state: RunnerLiveness::Online,
                     unmanaged: false,
+                    speed_milli: None,
+                    timeout_s: None,
+                    cpu: None,
                 }],
             }
         }

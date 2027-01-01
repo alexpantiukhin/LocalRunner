@@ -58,6 +58,7 @@ pub fn requirements() -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 
@@ -77,6 +78,7 @@ pub fn steps() -> Vec<StepSpec> {
 
 pub fn caps() -> WireCapabilities {
     WireCapabilities {
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -204,6 +206,9 @@ pub fn step_view() -> StepView {
 
 pub fn runner_info() -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
+        other_machine: false,
         zone: None,
         name: "r-1".into(),
         online: true,
@@ -225,6 +230,7 @@ pub fn runner_info() -> RunnerInfo {
         can_start_now: None,
         busy: None,
         unmanaged: None,
+        reconnecting: false,
     }
 }
 
@@ -336,6 +342,7 @@ pub fn welcome() -> Welcome {
         broker_version: None,
         exclusive_dir: false,
         variant_programs: false,
+        speed_formulas: false,
     }
 }
 
@@ -386,6 +393,10 @@ pub fn runner_to_broker() -> Vec<RunnerToBroker> {
         RunnerToBroker::Ack(ack(3)),
         RunnerToBroker::Heartbeat { load: None },
         RunnerToBroker::Drain { reason: None },
+        RunnerToBroker::Measured {
+            score: 1200,
+            bench: 1,
+        },
         RunnerToBroker::Bye(Bye {
             reason: Some("down".into()),
         }),
@@ -411,6 +422,7 @@ pub fn broker_to_runner() -> Vec<BrokerToRunner> {
         BrokerToRunner::Ack(ack(3)),
         BrokerToRunner::Heartbeat,
         BrokerToRunner::Bye(Bye { reason: None }),
+        BrokerToRunner::Measure,
         BrokerToRunner::Assign(Assign {
             job: job(1),
             seq: 1,

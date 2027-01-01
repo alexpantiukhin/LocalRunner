@@ -209,6 +209,7 @@ async fn the_first_variant_whose_filter_the_runner_matches_gives_the_steps() {
 async fn a_variant_is_chosen_by_the_program_version_the_runner_declares() {
     let h = Harness::start(POLICY);
     let caps = WireCapabilities {
+        bench: None,
         programs: BTreeSet::from(["tool".to_string()]),
         program_versions: BTreeMap::from([("tool".to_string(), vec!["0.5.0".to_string()])]),
         ..linux()
@@ -268,6 +269,7 @@ fn order_with_own_programs(job: &str) -> HubToBroker {
 
 fn linux_with(programs: &[&str]) -> WireCapabilities {
     WireCapabilities {
+        bench: None,
         programs: programs.iter().map(|p| p.to_string()).collect(),
         program_versions: BTreeMap::from([("tool".to_string(), vec!["0.6.1".to_string()])]),
         ..linux()

@@ -152,12 +152,17 @@ pub fn install_plan(exe: PathBuf, dir: PathBuf) -> Vec<Action> {
 }
 
 /// The plan of `upgrade`: each binary of the new build replaces the installed one by renaming
-/// that aside, so a running client keeps its file.
+/// that aside, so a running client keeps its file. The main binary is copied from `exe` itself,
+/// whatever it is named; the others from the files beside it.
 pub fn upgrade_plan(exe: PathBuf, dir: PathBuf) -> Vec<Action> {
     binaries()
         .into_iter()
         .filter_map(|name| {
-            let (from, to) = (exe.with_file_name(name), dir.join(name));
+            let from = match name == binary_name() {
+                true => exe.clone(),
+                false => exe.with_file_name(name),
+            };
+            let to = dir.join(name);
             (from != to).then_some(Action::ReplaceBinary { from, to })
         })
         .collect()
@@ -376,7 +381,7 @@ pub async fn uninstall(
     let found = helper_daemons();
     let by_daemon = serves(&found, &layout.root);
     let stop = async {
-        let stopped = super::down_cmd::down(layout, Vec::new(), true).await;
+        let stopped = super::down_cmd::down_as(layout, Vec::new(), true, "uninstall").await;
         if stopped == Ok(0) && !by_daemon {
             for line in OsHelper.turn_off(layout)? {
                 println!("{line}");
@@ -610,8 +615,14 @@ pub async fn uninstall_with(
     if let Some(t) = target.as_ref().filter(|_| !dry_run) {
         println!("deleting the state directory {}", t.display());
     }
-    for daemon in &left {
-        match remove_daemon(layout, daemon, apply, dry_run) {
+    for (at, daemon) in left.iter().enumerate() {
+        let others: Vec<_> = daemons
+            .found
+            .iter()
+            .filter(|d| !left[..at].iter().any(|gone| gone.user == d.user))
+            .cloned()
+            .collect();
+        match remove_daemon(layout, daemon, &others, apply, dry_run) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(e) => {
                 eprintln!("the helper daemon of the OS user {}: {e}", daemon.user);

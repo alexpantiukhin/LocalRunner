@@ -86,14 +86,11 @@ impl Place {
         }
     }
 
-    /// Takes in the record the history of `broker` holds for the order: the runner it ran on and
-    /// the platform, without replacing what the events already told.
+    /// Takes in the record the history of `broker` holds for the order: its runner, which
+    /// replaces what the events told, and the platform.
     pub fn fill(&mut self, broker: &str, s: &lr_proto::JobSummary) {
-        if self.runner.is_none() {
-            self.runner = s
-                .runner
-                .is_some()
-                .then(|| super::history_cmd::runner_shown(broker, &s.runner));
+        if s.runner.is_some() {
+            self.runner = Some(super::history_cmd::runner_shown(broker, &s.runner));
         }
         self.broker.get_or_insert_with(|| broker.to_string());
         if self.platform.is_none() {
