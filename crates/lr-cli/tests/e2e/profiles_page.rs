@@ -1,6 +1,6 @@
 use crate::common::{self, TempDir};
 use crate::support::*;
-use lr_abstractions::{DataSource, ProfileEdit};
+use lr_abstractions::{DataError, DataSource, ProfileEdit};
 use lr_cli::commands::{args::ProfileAction, profile_cmd};
 use lr_cli::dashboard::HubSource;
 use lr_cli::paths::Layout;
@@ -34,13 +34,18 @@ fn row<'a>(page: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {name}: {page}"))
 }
 
-fn set_mem(page: &Value, value: Option<u64>) -> ProfileEdit {
+fn change(page: &Value, key: &str, value: Option<&str>) -> ProfileEdit {
     ProfileEdit {
         project: page["project"].as_str().unwrap().into(),
         profile: "quick".into(),
-        key: "mem_mb".into(),
-        value,
+        key: key.into(),
+        value: value.map(str::to_string),
     }
+}
+
+fn set_mem(page: &Value, value: Option<u64>) -> ProfileEdit {
+    let value = value.map(|v| v.to_string());
+    change(page, "mem_mb", value.as_deref())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -311,6 +316,57 @@ async fn a_forgotten_project_is_gone_with_its_values_until_the_next_call_from_it
     assert_eq!(page["projects"].as_array().unwrap().len(), 0, "{page}");
     assert!(repo.join(".localrunner").join("profiles.toml").is_file());
 
+    hub.stopped().await;
+    broker.stopped().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_runners_of_a_profile_show_the_values_a_formula_gives_each() {
+    let dir = TempDir::new("e2e-profile-speed");
+    let main = layout(&dir, "main", "");
+    add_runner(&main, "r1");
+    let repo = repo(&dir, PROFILES);
+    let broker = start_broker(&main, false).await.expect("broker starts");
+    let hub = start_hub(&main, false).await.expect("hub starts");
+    let runner = start_runners(&main, Some("r1"), 1, None, false)
+        .await
+        .expect("runner starts");
+    runner_online(&main, "r1").await;
+    let (client, job) = submit(&main, &repo, "quick", None).await;
+    until_exit(client, &job, HANG).await;
+
+    let source = HubSource::new(main.clone());
+    let page = source.profiles(None).await.expect("profiles");
+    let project = page["project"].as_str().unwrap();
+
+    let refused = source
+        .set_profile_value(change(&page, "timeout_s", Some("600 / sped")))
+        .await;
+    let Err(DataError::Refused(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("unknown name `sped`"), "{why}");
+
+    source
+        .set_profile_value(change(&page, "timeout_s", Some("200 + 400 / speed")))
+        .await
+        .expect("set");
+    let page = source.profiles(None).await.expect("profiles");
+    let cell = &row(&page, "quick")["timeout_s"];
+    assert_eq!(cell["value"], 600, "{page}");
+    assert_eq!(cell["formula"], "200 + 400 / speed", "{page}");
+
+    for (speed, timeout_s) in [(0.5, 1000), (2.0, 400)] {
+        lr_cli::speed_store::set(&main.root, "local:r1", Some(speed)).unwrap();
+        let told = source.profile_fits(project, "quick").await.expect("fits");
+        let rows = told.fits.expect("the broker answers");
+        let fit = &rows[0].fit;
+        assert_eq!(fit.speed_milli, Some((speed * 1000.0) as u32), "{rows:?}");
+        assert_eq!(fit.timeout_s, Some(timeout_s), "{rows:?}");
+        assert_eq!(fit.cpu, Some(1), "{rows:?}");
+    }
+
+    runner.stopped().await;
     hub.stopped().await;
     broker.stopped().await;
 }

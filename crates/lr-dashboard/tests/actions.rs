@@ -102,7 +102,7 @@ fn edit_of(key: &str, value: serde_json::Value) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_profile_post_without_the_header_is_refused() {
-    let (status, edits) = profile_post(false, edit_of("mem_mb", 1.into())).await;
+    let (status, edits) = profile_post(false, edit_of("mem_mb", "1".into())).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(edits.is_empty());
 }
@@ -110,9 +110,12 @@ async fn a_profile_post_without_the_header_is_refused() {
 #[tokio::test]
 async fn a_profile_post_of_an_unknown_key_or_a_bad_value_is_400() {
     for body in [
-        edit_of("command", 1.into()),
-        edit_of("mem_mb", 0.into()),
-        edit_of("cpu", (1u64 << 40).into()),
+        edit_of("command", "1".into()),
+        edit_of("mem_mb", "0".into()),
+        edit_of("mem_mb", "1 / speed".into()),
+        edit_of("disk_mb", "".into()),
+        edit_of("timeout_s", " ".into()),
+        edit_of("mem_mb", 1.into()),
     ] {
         let (status, edits) = profile_post(true, body.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -122,19 +125,20 @@ async fn a_profile_post_of_an_unknown_key_or_a_bad_value_is_400() {
 
 #[tokio::test]
 async fn a_profile_post_reaches_the_source() {
-    for (value, want) in [
-        (serde_json::json!(4096), Some(4096)),
-        (serde_json::Value::Null, None),
+    for (key, value, want) in [
+        ("mem_mb", serde_json::json!("4096"), Some("4096")),
+        ("cpu", serde_json::json!("2 / speed"), Some("2 / speed")),
+        ("mem_mb", serde_json::Value::Null, None),
     ] {
-        let (status, edits) = profile_post(true, edit_of("mem_mb", value)).await;
+        let (status, edits) = profile_post(true, edit_of(key, value)).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(
             edits,
             [ProfileEdit {
                 project: "o/r".into(),
                 profile: "build".into(),
-                key: "mem_mb".into(),
-                value: want,
+                key: key.into(),
+                value: want.map(str::to_string),
             }]
         );
     }

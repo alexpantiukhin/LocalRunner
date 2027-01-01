@@ -3100,7 +3100,7 @@ fn every_cell_names_its_column() {
     assert_eq!(out["nodes"][0][0], "Name", "{out}");
     assert_eq!(
         out["fits"][0],
-        serde_json::json!(["Runner", "Zone", "Verdict", "Why not"]),
+        serde_json::json!(["Runner", "Zone", "Speed", "timeout_s", "cpu", "Verdict", "Why not"]),
         "{out}"
     );
 }
@@ -4979,7 +4979,7 @@ fn enter_posts_the_value_and_reset_posts_null() {
     assert_eq!(
         out["posts"],
         serde_json::json!([
-            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "cpu", "value": 4}},
+            {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "cpu", "value": "4"}},
             {"url": "/api/profiles", "body": {"project": "o/r", "profile": "build", "key": "mem_mb", "value": null}},
         ])
     );
@@ -5168,4 +5168,56 @@ fn a_click_on_a_focused_value_opens_the_input_and_keeps_it() {
     );
     assert_eq!(out["tag"], "INPUT", "{out}");
     assert_eq!(out["left"], "2", "the edit was still open: {out}");
+}
+
+#[test]
+fn profile_runners_show_speed_and_values() {
+    let out = profiles(
+        "profile_runners_show_speed_and_values",
+        r#"
+  routes["/api/profiles/fits"] = { body: { fits: [
+    { broker: "home", runner: "local:box-1", fits: true, state: "online", speed_milli: 500, timeout_s: 1000, cpu: 4 },
+    { broker: "home", runner: "local:box-2", fits: true, state: "online" }] } };
+  await open("build");
+  openCard();
+  $("profile-tab-runners").fire("click"); await tick();
+  out.rows = find($("profile-runners"), function (n) { return n.tagName === "TR" && n.attrs["data-runner"]; }).map(function (tr) {
+    return tr.children.slice(2, 5).map(function (td) { return td.text(); });
+  });
+"#,
+    );
+    assert_eq!(
+        out["rows"],
+        serde_json::json!([["0.50", "1000", "4"], ["-", "-", "-"]]),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_formula_is_shown_and_a_cell_accepts_one() {
+    let out = profiles(
+        "a_formula_is_shown_and_a_cell_accepts_one",
+        r#"
+  var formula = function (name) {
+    var page = profiles(name);
+    page.rows[0].timeout_s = { value: 600, repo: 600, hub: true, formula: "200 + 400 / speed" };
+    return page;
+  };
+  routes["/api/profiles"] = { body: formula("build") };
+  sources[0].onopen(); await tick();
+  press("g"); press("p"); await tick();
+  var at = cells().findIndex(function (td) { return td.text().indexOf("speed") >= 0; });
+  out.shown = cells()[at].text();
+  cells()[at].fire("click");
+  out.edited = cells()[at].children[0].value;
+  var input = cells()[at].children[0];
+  input.value = "300 / speed";
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.posts = posts;
+"#,
+    );
+    let shown = out["shown"].as_str().unwrap();
+    assert!(shown.contains("200 + 400 / speed = 600"), "{out}");
+    assert_eq!(out["edited"], "200 + 400 / speed", "{out}");
+    assert_eq!(out["posts"][0]["body"]["value"], "300 / speed", "{out}");
 }
