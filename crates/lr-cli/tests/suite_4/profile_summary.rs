@@ -1107,7 +1107,12 @@ async fn the_fit_lines_of_a_scaled_profile_show_the_values_of_each_runner() {
         };
         vec![
             scaled("r1", 500, 1000, &[]),
-            scaled("r2", 100, 4200, &["the timeout ceiling is 3600 s, 4200 needed (speed 0.10)"]),
+            scaled(
+                "r2",
+                100,
+                4200,
+                &["the timeout ceiling is 3600 s, 4200 needed (speed 0.10)"],
+            ),
         ]
     });
     let (client, _) = fake_hub(&["home"], judge).await;

@@ -10,8 +10,8 @@ use crate::profile_card::{described, requested};
 use crate::profiles_view::{layer_rows, rows, Fits, ProfileRow};
 use lr_abstractions::{DataError, ProfileEdit};
 use lr_core::{
-    command_rows, parse_layer_file, same_project, Amount, CommandRow, LayerFile, Profile, ProfileFile,
-    ResourceLayer, SeenProject,
+    command_rows, parse_layer_file, same_project, Amount, CommandRow, LayerFile, Profile,
+    ProfileFile, ResourceLayer, SeenProject,
 };
 use lr_proto::{CardRow, CliReply, CliRequest};
 use serde::Serialize;

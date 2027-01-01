@@ -74,10 +74,18 @@ async fn a_speed_is_set_and_returned_to_the_measured_one() {
     assert_eq!(set.line, "speed of home:r1 set to 0.50");
     assert_eq!(
         set.warning.as_deref(),
-        Some("warning: broker home does not list a runner r1 now: the speed applies when it appears")
+        Some(
+            "warning: broker home does not list a runner r1 now: the speed applies when it appears"
+        )
     );
-    assert!(stored(&dir).contains("\"home:r1\" = 0.5"), "{}", stored(&dir));
-    let back = speed_on(dir.path(), &client, "home:r1", None).await.unwrap();
+    assert!(
+        stored(&dir).contains("\"home:r1\" = 0.5"),
+        "{}",
+        stored(&dir)
+    );
+    let back = speed_on(dir.path(), &client, "home:r1", None)
+        .await
+        .unwrap();
     assert_eq!(back.line, "speed of home:r1: the measured value is used");
     assert_eq!(stored(&dir), "");
 }
@@ -89,7 +97,11 @@ async fn an_unknown_broker_and_a_value_out_of_range_are_refused() {
     for (target, value, why) in [
         ("away:r1", 1.0, "broker away is not known to this hub"),
         ("r1", 1.0, "r1: name the runner as broker:runner"),
-        ("home:r1", 200.0, "200: a speed is a number from 0.01 to 100"),
+        (
+            "home:r1",
+            200.0,
+            "200: a speed is a number from 0.01 to 100",
+        ),
     ] {
         let refused = speed_on(dir.path(), &client, target, Some(value)).await;
         assert_eq!(refused.unwrap_err(), why);

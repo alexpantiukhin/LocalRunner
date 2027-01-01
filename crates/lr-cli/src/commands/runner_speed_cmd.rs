@@ -45,9 +45,11 @@ pub async fn speed_on(
         .ok_or_else(|| format!("broker {broker} is not known to this hub"))?;
     let listed = match status.available {
         true => match read(client, broker, ReadRequest::Runners).await {
-            Ok(ReadReply::Runners { runners, .. }) => Some(runners.iter().any(|r| {
-                r.name.strip_prefix("local:").unwrap_or(&r.name) == runner
-            })),
+            Ok(ReadReply::Runners { runners, .. }) => Some(
+                runners
+                    .iter()
+                    .any(|r| r.name.strip_prefix("local:").unwrap_or(&r.name) == runner),
+            ),
             _ => None,
         },
         false => None,

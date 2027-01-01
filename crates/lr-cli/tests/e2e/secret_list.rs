@@ -104,9 +104,8 @@ async fn secret_list_marks_a_runner_that_stopped_answering() {
     listed_until(&layout, &["r1  e2e_token"]).await;
     let mut events = HubEvents::open(&layout).await;
     roles.take_last().stopped().await;
-    let offline = async {
-        while !matches!(events.next().await.event, QueueEvent::RunnerOffline { .. }) {}
-    };
+    let offline =
+        async { while !matches!(events.next().await.event, QueueEvent::RunnerOffline { .. }) {} };
     tokio::time::timeout(HANG, offline)
         .await
         .expect("the broker reports the runner offline");

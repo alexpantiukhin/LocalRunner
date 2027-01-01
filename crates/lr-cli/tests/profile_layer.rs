@@ -1,5 +1,5 @@
-use lr_cli::commands::profile_cmd::profiles_file;
 use lr_cli::commands::args::{ProfileAction, RunnerAction};
+use lr_cli::commands::profile_cmd::profiles_file;
 use lr_cli::commands::{Cli, Command};
 use lr_cli::layer_store::{
     files, findings, layer_of, orphans, project_values, set_aside, set_values, unset_values,
@@ -434,7 +434,10 @@ fn set_writes_a_formula() {
     );
     assert_eq!(code, 0, "{text}");
     let written = hub_layer(&dir).expect("a layer file");
-    assert!(written.contains("timeout_s = \"200 + 400 / speed\""), "{written}");
+    assert!(
+        written.contains("timeout_s = \"200 + 400 / speed\""),
+        "{written}"
+    );
     assert!(written.contains("cpu = 3"), "{written}");
 }
 
@@ -443,12 +446,25 @@ fn set_refuses_a_bad_formula_and_writes_nothing() {
     let dir = Dir::new();
     dir.put("keep", "");
     for (flag, key, value, why) in [
-        ("--timeout", "timeout", "600 / sped", "unknown name `sped`: the only name is `speed`"),
+        (
+            "--timeout",
+            "timeout",
+            "600 / sped",
+            "unknown name `sped`: the only name is `speed`",
+        ),
         ("--cpu", "cpu", "0", "it must be at least 1"),
     ] {
         let (code, text) = cli(
             &dir,
-            &["profile", "set", "build", "--project", "acme/app", flag, value],
+            &[
+                "profile",
+                "set",
+                "build",
+                "--project",
+                "acme/app",
+                flag,
+                value,
+            ],
         );
         assert_ne!(code, 0, "{text}");
         let wanted = format!(
@@ -471,9 +487,15 @@ fn a_formula_is_shown_with_its_value_at_speed_one() {
     let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
     let table = rows(&file, Some(&layer));
     assert_eq!(table[0].timeout_s.value, Some(600));
-    assert_eq!(table[0].timeout_s.formula.as_deref(), Some("200 + 400 / speed"));
+    assert_eq!(
+        table[0].timeout_s.formula.as_deref(),
+        Some("200 + 400 / speed")
+    );
     let shown = text(&table);
-    assert!(shown.contains("200 + 400 / speed = 600 hub (600)"), "{shown}");
+    assert!(
+        shown.contains("200 + 400 / speed = 600 hub (600)"),
+        "{shown}"
+    );
 }
 
 #[test]

@@ -3100,7 +3100,15 @@ fn every_cell_names_its_column() {
     assert_eq!(out["nodes"][0][0], "Name", "{out}");
     assert_eq!(
         out["fits"][0],
-        serde_json::json!(["Runner", "Zone", "Speed", "timeout_s", "cpu", "Verdict", "Why not"]),
+        serde_json::json!([
+            "Runner",
+            "Zone",
+            "Speed",
+            "timeout_s",
+            "cpu",
+            "Verdict",
+            "Why not"
+        ]),
         "{out}"
     );
 }
