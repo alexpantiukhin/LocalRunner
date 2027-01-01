@@ -58,7 +58,7 @@ impl Engine {
             .iter()
             .filter(|view| !view.slots_only)
             .map(|view| {
-                let own = req.for_runner(&view.name, &view.caps);
+                let own = req.for_runner(&view.name);
                 (own.timeout_s, own.cpu)
             })
             .collect();

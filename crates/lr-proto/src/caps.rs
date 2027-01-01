@@ -152,12 +152,8 @@ pub struct WireCapabilities {
     /// from runners of an earlier minor version.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub job_env: BTreeSet<String>,
-    /// Speed of one core as the built-in benchmark of the runner measured it; absent from
-    /// runners of an earlier minor version and from unmanaged ones.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub core_score: Option<u64>,
-    /// Version of the benchmark that gave `core_score`; scores of different versions are not
-    /// compared.
+    /// Version of the built-in benchmark the runner measures one core with when its broker
+    /// asks; absent from runners of an earlier minor version and from unmanaged ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench: Option<u16>,
 }
@@ -165,7 +161,6 @@ pub struct WireCapabilities {
 impl From<&Capabilities> for WireCapabilities {
     fn from(c: &Capabilities) -> Self {
         WireCapabilities {
-            core_score: c.core_score,
             bench: c.bench,
             platforms: c.platforms.clone(),
             mem_mb: c.mem_mb,
@@ -211,7 +206,6 @@ impl WireCapabilities {
     pub fn into_capabilities(self, zone: Zone) -> Capabilities {
         let names_known = self.version.as_deref().is_some_and(reports_names);
         Capabilities {
-            core_score: self.core_score,
             bench: self.bench,
             platforms: self.platforms,
             mem_mb: self.mem_mb,

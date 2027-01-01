@@ -50,7 +50,7 @@ fn on_runner(entry: &QueueEntry, runner: &RunnerView) -> QueueEntry {
     own.order.requirements = entry
         .order
         .requirements
-        .for_runner(&runner.name, &runner.caps)
+        .for_runner(&runner.name)
         .into_owned();
     own
 }
@@ -170,7 +170,7 @@ impl<'a> Planner<'a> {
             let req = entry
                 .order
                 .requirements
-                .for_runner(&runner.name, &runner.caps);
+                .for_runner(&runner.name);
             let Some(load) = runner.load else {
                 kept.push((runner, zone));
                 continue;

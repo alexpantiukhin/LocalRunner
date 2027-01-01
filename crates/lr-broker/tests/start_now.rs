@@ -218,7 +218,6 @@ async fn a_query_without_a_window_has_no_load() {
 
 fn sized(mem_mb: u64, cpu: u32) -> WireCapabilities {
     WireCapabilities {
-        core_score: None,
         bench: None,
         mem_mb,
         cpu,

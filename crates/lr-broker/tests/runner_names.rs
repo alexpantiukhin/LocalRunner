@@ -10,7 +10,6 @@ async fn stored_runner(h: &Harness, name: &str) {
     h.seed(name, MachineKind::Runner, "").await;
     h.store
         .upsert_runner(RunnerRow {
-            core_score: None,
             bench: None,
             name: name.into(),
             machine_name: name.into(),

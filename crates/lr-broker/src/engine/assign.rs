@@ -149,7 +149,7 @@ impl Engine {
                 .entry
                 .order
                 .requirements
-                .for_runner(&a.runner, &slot.caps)
+                .for_runner(&a.runner)
                 .into_owned()
         });
         let placement = lr_abstractions::Placement {
@@ -553,6 +553,7 @@ impl Engine {
                 self.capabilities_update(&name, u.capabilities).await
             }
             RunnerToBroker::ServicesReport(r) => self.services_report(&name, r).await,
+            RunnerToBroker::Measured { score, bench } => self.measured(&name, score, bench),
             RunnerToBroker::Hello(_) | RunnerToBroker::Join(_) => self.send(
                 conn,
                 &BrokerToRunner::Error(ProtocolError {

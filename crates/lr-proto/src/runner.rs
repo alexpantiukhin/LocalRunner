@@ -60,6 +60,13 @@ pub enum RunnerToBroker {
     ServicesReport(ServicesReport),
     /// Changed capabilities or cache fill.
     CapabilitiesUpdate(CapabilitiesUpdate),
+    /// The speed of one core, answered to `measure`.
+    Measured {
+        /// Score of the built-in benchmark; a faster core scores more.
+        score: u64,
+        /// Version of that benchmark.
+        bench: u16,
+    },
     /// A refusal.
     Error(ProtocolError),
 }
@@ -88,6 +95,8 @@ pub enum BrokerToRunner {
     StopService(StopService),
     /// A changed `[grace]` for a connected runner.
     SettingsUpdate(SettingsUpdate),
+    /// Measure one core now; sent only to runners that name a benchmark version.
+    Measure,
     /// A refusal; an authorization failure is a command to kill the job tree.
     Error(ProtocolError),
 }
@@ -109,6 +118,7 @@ message!(
         "job_result",
         "services_report",
         "capabilities_update",
+        "measured",
         "error"
     ],
     check: |m: &RunnerToBroker| match m {
@@ -134,6 +144,7 @@ message!(
         "cancel",
         "stop_service",
         "settings_update",
+        "measure",
         "error"
     ],
     check: |m: &BrokerToRunner| match m {

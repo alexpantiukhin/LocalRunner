@@ -2399,7 +2399,6 @@ fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
 
 fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::RunnerInfo {
     let caps = lr_proto::WireCapabilities {
-        core_score: None,
         bench: None,
         environment: None,
         os: None,

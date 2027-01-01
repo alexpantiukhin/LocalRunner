@@ -197,7 +197,7 @@ pub(crate) struct Choice {
     /// that holds no turn.
     pub(crate) patient: bool,
     /// The speeds set by hand, read before the first question about an order with formulas.
-    pub(crate) manual: std::sync::OnceLock<BTreeMap<String, u32>>,
+    pub(crate) speeds: std::sync::OnceLock<crate::speeds::Speeds>,
 }
 
 enum Pass {
@@ -270,9 +270,9 @@ impl Choice {
             .candidates
             .iter()
             .any(|c| c.name == broker && c.speed_formulas);
-        let none = BTreeMap::new();
-        let manual = self.manual.get().unwrap_or(&none);
-        crate::speeds::aim(req, broker, manual, knows);
+        let none = crate::speeds::Speeds::default();
+        let speeds = self.speeds.get().unwrap_or(&none);
+        crate::speeds::aim(req, broker, speeds, knows);
     }
 
     fn probe_for(&self, broker: &str) -> Option<Box<OrderSpec>> {
@@ -286,9 +286,9 @@ impl Choice {
 
     async fn query(&self, brokers: &[Candidate]) -> BTreeMap<String, Answer> {
         let s = &self.shared;
-        if self.req.scaling.is_some() && self.manual.get().is_none() {
-            let manual = s.manual_speeds().await;
-            let _ = self.manual.set(manual);
+        if self.req.scaling.is_some() && self.speeds.get().is_none() {
+            let speeds = s.speeds().await;
+            let _ = self.speeds.set(speeds);
         }
         let windows = self.windows();
         let asked_at = s.clock.now();

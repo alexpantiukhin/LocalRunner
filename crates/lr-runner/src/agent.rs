@@ -17,7 +17,7 @@ use lr_proto::{
     DrainReason, ProtocolError, ProtocolErrorCode, ReasonCode, WireCapabilities, WireServiceStatus,
 };
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
@@ -277,6 +277,8 @@ pub(crate) struct State {
     pub(crate) next_outbox_sample: Timestamp,
     pub(crate) services: Book,
     pub(crate) services_down: Option<bool>,
+    pub(crate) measuring: bool,
+    pub(crate) measured: Option<u64>,
 }
 
 pub(crate) struct Shared {
@@ -289,7 +291,6 @@ pub(crate) struct Shared {
     pub(crate) services_changed: Notify,
     pub(crate) sweep_lock: tokio::sync::Mutex<()>,
     pub(crate) state: Mutex<State>,
-    pub(crate) core_score: OnceLock<u64>,
 }
 
 impl Shared {
@@ -404,6 +405,23 @@ impl Shared {
         }
     }
 
+    /// Measures one core in its own task, once at a time; the session sends the score.
+    pub(crate) fn measure_detached(self: &Arc<Self>) {
+        if std::mem::replace(&mut self.state().measuring, true) {
+            return;
+        }
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let score = shared.deps.bench.score().await;
+            {
+                let mut st = shared.state();
+                st.measuring = false;
+                st.measured = Some(score);
+            }
+            shared.wake.notify_one();
+        });
+    }
+
     pub(crate) fn follow_disk_floor(&self) {
         if self.disk_floor() != self.state().advertised_floor {
             self.state().caps_dirty = true;
@@ -413,10 +431,7 @@ impl Shared {
     pub(crate) async fn capabilities(&self) -> WireCapabilities {
         let used = self.caches().used_mb().await;
         let mut caps = self.deps.settings.get().capabilities(used);
-        if let Some(score) = self.core_score.get() {
-            caps.core_score = Some(*score);
-            caps.bench = Some(BENCH_VERSION);
-        }
+        caps.bench = Some(BENCH_VERSION);
         caps.disk_mb = self.free_disk_mb().await;
         caps.cache_free_mb = self.caches().free_mb();
         caps.accept_min_free_disk_mb = self.disk_floor();
@@ -548,7 +563,6 @@ impl RunnerAgent {
         let lost_since = Some(deps.clock.now());
         RunnerAgent {
             shared: Arc::new(Shared {
-                core_score: OnceLock::new(),
                 deps,
                 fixed,
                 diag,
@@ -571,6 +585,8 @@ impl RunnerAgent {
                     next_outbox_sample: Timestamp(0),
                     services: Book::default(),
                     services_down: None,
+                    measuring: false,
+                    measured: None,
                 }),
             }),
             control_tx,
@@ -593,8 +609,6 @@ impl RunnerAgent {
     pub async fn run(mut self) -> AgentExit {
         let shared = self.shared.clone();
         shared.diag.event(Level::Info, "runner started", &[]);
-        let score = shared.deps.bench.score().await;
-        let _ = shared.core_score.set(score);
         recover(&shared).await;
         let mut slot = JobSlot::default();
         let mut backoff = MIN_BACKOFF;

@@ -353,7 +353,6 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
             Arc::new(move || crate::upgrade_lock::live_here(&layout).is_some())
         }),
         profiles_dir: layout.root.join("profiles"),
-        bench: Arc::new(lr_exec::BuiltinBench::default()),
         speeds_file: layout.root.join(crate::speed_store::FILE),
     })
     .with_logging_reload(logging_reloader(layout, &logger))

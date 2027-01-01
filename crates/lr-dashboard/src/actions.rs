@@ -113,6 +113,55 @@ where
 }
 
 #[derive(Deserialize)]
+pub(crate) struct SpeedBody {
+    runner: String,
+    value: Option<String>,
+}
+
+/// Measures every runner and this machine: `POST` with the anti-forgery header.
+pub(crate) async fn measure_speeds<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    match state.source.measure_speeds().await {
+        Ok(table) => Json(table).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+/// Sets or removes the speed of one runner set by hand: `POST` with the anti-forgery header.
+pub(crate) async fn set_speed<D>(
+    State(state): State<Arc<AppState<D>>>,
+    headers: HeaderMap,
+    Json(body): Json<SpeedBody>,
+) -> Response
+where
+    D: DataSource + 'static,
+{
+    if !state.csrf_ok(&headers) {
+        return forged();
+    }
+    let value = match body.value.as_deref().map(|v| v.trim().parse::<f64>()) {
+        None => None,
+        Some(Ok(value)) if value.is_finite() => Some(value),
+        Some(_) => return (StatusCode::BAD_REQUEST, "a speed is a number").into_response(),
+    };
+    if body.runner.is_empty() || body.runner.len() > VALUE_LEN {
+        return (StatusCode::BAD_REQUEST, "no runner is named").into_response();
+    }
+    match state.source.set_speed(&body.runner, value).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+#[derive(Deserialize)]
 pub(crate) struct ForgetBody {
     project: String,
 }

@@ -681,7 +681,6 @@ fn stats_and_runners_print_per_broker() {
         name: "r1".into(),
         online: true,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,
@@ -982,7 +981,6 @@ fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo 
         name: name.into(),
         online: liveness != RunnerLiveness::Offline,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,

@@ -345,7 +345,6 @@ fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
         name: name.into(),
         online: true,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,

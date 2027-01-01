@@ -61,9 +61,7 @@ pub struct Capabilities {
     /// Names the runner provides to a job through `[job_env]` or `inherit`; `None` when the
     /// runner does not report them.
     pub job_env: Option<BTreeSet<String>>,
-    /// Speed of one core as the benchmark of the runner measured it.
-    pub core_score: Option<u64>,
-    /// Version of that benchmark.
+    /// Version of the benchmark the runner measures with when asked; `None` when it cannot.
     pub bench: Option<u16>,
 }
 
@@ -315,7 +313,7 @@ impl Mismatch {
 /// Memory and CPU are compared with the runner capacity; the free pool budget is
 /// the scheduler's concern.
 pub fn satisfies(caps: &Capabilities, req: &Requirements, runner: &str) -> Result<(), Mismatch> {
-    let req = req.for_runner(runner, caps);
+    let req = req.for_runner(runner);
     let req = req.as_ref();
     let scaled = |key: fn(&Scaling) -> &Option<String>, reason: MismatchReason| match &req.scaling {
         Some(s) if key(s).is_some() => MismatchReason::Scaled {

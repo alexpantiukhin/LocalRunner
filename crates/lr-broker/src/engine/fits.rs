@@ -124,7 +124,7 @@ impl Engine {
                 if avoid.contains(&view.name) {
                     reasons.push(MismatchReason::OutOfDiskBefore.to_string());
                 }
-                let own = req.for_runner(&view.name, &view.caps).ran_with();
+                let own = req.for_runner(&view.name).ran_with();
                 let fit = RunnerFit {
                     runner: view.name.clone(),
                     fits: reasons.is_empty(),

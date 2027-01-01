@@ -51,8 +51,7 @@ impl Engine {
     fn wire_of(&self, row: &RunnerRow) -> WireCapabilities {
         let pool = self.policy.policy().pool();
         WireCapabilities {
-            core_score: row.core_score,
-            bench: row.bench,
+            bench: None,
             environment: row.environment.as_deref().map(environment_of),
             os: row.os.clone(),
             secrets: Default::default(),

@@ -43,7 +43,6 @@ fn capabilities_and_requirements_of_older_senders_have_no_command_names() {
     let old: Requirements = serde_json::from_value(without(req, &["commands"])).unwrap();
     assert!(old.commands.is_empty());
     let named = WireCapabilities {
-        core_score: None,
         bench: None,
         commands: ["build".to_string()].into(),
         ..caps()

@@ -19,7 +19,6 @@ fn runner() -> RunnerInfo {
         name: "dev-win".into(),
         online: true,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             platforms: set(&["windows"]),
             mem_mb: 32768,

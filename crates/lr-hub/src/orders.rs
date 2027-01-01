@@ -1,5 +1,5 @@
 use crate::handles::checked_dir;
-use lr_abstractions::{Files, Frame, BENCH_VERSION, MAX_FRAME_BYTES};
+use lr_abstractions::{Files, Frame, MAX_FRAME_BYTES};
 use lr_core::{
     apply_layer, bind_args, bound_values, dropped_zones_warning, listed_platforms,
     parse_profile_file, pick_layer, project_key, resolve_for_platform, validate_label,
@@ -491,7 +491,6 @@ pub(crate) async fn build(
     req: &SubmitRequest,
     files: &dyn Files,
     layers: &Path,
-    hub_score: u64,
     now: Timestamp,
 ) -> Result<Built, Refusal> {
     let id = &req.identity;
@@ -582,11 +581,7 @@ pub(crate) async fn build(
     if run.cpu.is_some() {
         layer.cpu = None;
     }
-    spec.requirements.scaling = Scaling::of(&layer, &spec.requirements).map(|mut scaling| {
-        scaling.hub_score = hub_score;
-        scaling.bench = BENCH_VERSION;
-        scaling
-    });
+    spec.requirements.scaling = Scaling::of(&layer, &spec.requirements);
     let probe = order_payload(&JobId("probe".into()), &spec);
     if Frame::json(&probe).map_or(true, |f| f.len() > MAX_FRAME_BYTES / 2) {
         return Err(invalid("the order is too large for one protocol frame"));

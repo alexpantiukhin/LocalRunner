@@ -2,7 +2,7 @@ use crate::agent::{after, apply_control, Control, JobSlot, Shared};
 use crate::job::{on_assign, on_cancel};
 use crate::outbox::Replay;
 use crate::settings::MAX_HEARTBEAT_S;
-use lr_abstractions::{Frame, Level, Stop, Transport};
+use lr_abstractions::{Frame, Level, Stop, Transport, BENCH_VERSION};
 use lr_core::{Endpoint, JobId};
 use lr_proto::{
     receive, Ack, BrokerToRunner, Bye, CapabilitiesUpdate, DrainReason, Hello, PeerKind,
@@ -306,6 +306,16 @@ impl Session<'_> {
                 return false;
             }
         }
+        let measured = self.shared.state().measured.take();
+        if let Some(score) = measured {
+            let answer = RunnerToBroker::Measured {
+                score,
+                bench: BENCH_VERSION,
+            };
+            if !self.send_msg_reading(&answer, inbox).await {
+                return false;
+            }
+        }
         let dirty = std::mem::take(&mut self.shared.state().caps_dirty);
         if dirty {
             let capabilities = self.shared.capabilities().await;
@@ -401,6 +411,7 @@ impl Session<'_> {
             BrokerToRunner::Assign(a) => on_assign(self, a).await,
             BrokerToRunner::Cancel(c) => on_cancel(self, c).await,
             BrokerToRunner::StopService(s) => self.shared.stop_service_detached(s.name),
+            BrokerToRunner::Measure => self.shared.measure_detached(),
             BrokerToRunner::SettingsUpdate(u) => {
                 self.shared.set_broker_lost_kill(u.broker_lost_kill_s);
             }

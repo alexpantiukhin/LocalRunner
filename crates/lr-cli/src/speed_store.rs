@@ -1,49 +1,44 @@
-//! The speeds of runners set by hand, kept beside the hub layer.
+//! The speeds of runners, set by hand and measured on command, kept beside the hub layer.
 
-use lr_hub::{parse_speeds, speed_milli};
+use lr_hub::{parse_speeds, speed_milli, Speeds};
 use std::path::Path;
 
 /// The file in the state directory of the hub.
 pub const FILE: &str = "runner-speeds.toml";
 
-/// Sets the speed of `key` (`broker:runner`) in the state directory `root`, or with `None`
-/// removes it, so the measured value is used again.
+/// Sets the own speed of `key` (`broker:runner`) in the state directory `root`, or with `None`
+/// removes it.
 pub fn set(root: &Path, key: &str, value: Option<f64>) -> Result<(), String> {
-    let path = root.join(FILE);
-    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(shown(e)),
-    };
-    let mut speeds = parse_speeds(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut speeds = read(root)?;
     match value {
         Some(factor) => {
             let milli = speed_milli(factor)
                 .ok_or_else(|| format!("{factor}: a speed is a number from 0.01 to 100"))?;
-            speeds.insert(key.to_string(), milli);
+            speeds.own.insert(key.to_string(), milli);
         }
         None => {
-            speeds.remove(key);
+            speeds.own.remove(key);
         }
     }
-    let lines: String = speeds
-        .into_iter()
-        .map(|(key, milli)| {
-            let key = toml::Value::String(key);
-            format!("{key} = {}\n", f64::from(milli) / 1000.0)
-        })
-        .collect();
-    let next = path.with_extension("toml.new");
-    std::fs::write(&next, lines).map_err(shown)?;
-    std::fs::rename(&next, &path).map_err(shown)
+    write(root, &speeds)
 }
 
-/// The speeds set by hand in the state directory `root`, in thousandths by `broker:runner`; none
-/// when the file is missing or cannot be read.
-pub fn read(root: &Path) -> std::collections::BTreeMap<String, u32> {
-    std::fs::read_to_string(root.join(FILE))
-        .ok()
-        .and_then(|text| parse_speeds(&text).ok())
-        .unwrap_or_default()
+/// The speeds of the state directory `root`; none when the file is missing.
+pub fn read(root: &Path) -> Result<Speeds, String> {
+    let path = root.join(FILE);
+    let shown = |e: String| format!("{}: {e}", path.display());
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse_speeds(&text).map_err(shown),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Speeds::default()),
+        Err(e) => Err(shown(e.to_string())),
+    }
+}
+
+/// Replaces the speeds of the state directory `root`.
+pub fn write(root: &Path, speeds: &Speeds) -> Result<(), String> {
+    let path = root.join(FILE);
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    let next = path.with_extension("toml.new");
+    std::fs::write(&next, speeds.render()).map_err(shown)?;
+    std::fs::rename(&next, &path).map_err(shown)
 }

@@ -424,7 +424,6 @@ impl RunnerSettings {
     /// What the runner offers, with the timeout ceiling, the cache limit and `cache_used_mb`.
     pub fn capabilities(&self, cache_used_mb: Option<u64>) -> WireCapabilities {
         WireCapabilities {
-            core_score: None,
             bench: None,
             environment: self.environment,
             os: self.os.clone(),

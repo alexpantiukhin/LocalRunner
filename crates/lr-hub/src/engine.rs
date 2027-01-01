@@ -56,7 +56,6 @@ pub(crate) struct Shared {
     pub(crate) log: Arc<dyn LogSink>,
     pub(crate) meter: Arc<dyn Meter>,
     pub(crate) name: String,
-    pub(crate) core_score: u64,
     pub(crate) speeds_file: std::path::PathBuf,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
@@ -94,8 +93,8 @@ impl Shared {
         let lr_proto::ReadReply::Runners { runners, .. } = reply else {
             return;
         };
-        let manual = self.manual_speeds().await;
-        crate::speeds::fill(runners, broker, self.core_score, &manual);
+        let speeds = self.speeds().await;
+        crate::speeds::fill(runners, broker, &speeds);
     }
 
     /// Gives the formulas of requirements asked about `broker` what the hub knows.
@@ -105,17 +104,15 @@ impl Shared {
         broker: &str,
         knows_formulas: bool,
     ) {
-        let Some(scaling) = &mut needs.scaling else {
+        if needs.scaling.is_none() {
             return;
-        };
-        scaling.hub_score = self.core_score;
-        scaling.bench = lr_abstractions::BENCH_VERSION;
-        let manual = self.manual_speeds().await;
-        crate::speeds::aim(needs, broker, &manual, knows_formulas);
+        }
+        let speeds = self.speeds().await;
+        crate::speeds::aim(needs, broker, &speeds, knows_formulas);
     }
 
-    /// The speeds set by hand as they are now.
-    pub(crate) async fn manual_speeds(&self) -> std::collections::BTreeMap<String, u32> {
+    /// The speeds of runners as they are now.
+    pub(crate) async fn speeds(&self) -> crate::speeds::Speeds {
         match self.files.read(&self.speeds_file).await {
             Ok(None) => Ok(Default::default()),
             Ok(Some(bytes)) => String::from_utf8(bytes)
@@ -127,7 +124,7 @@ impl Shared {
             let path = self.speeds_file.display().to_string();
             self.diag(
                 Level::Warn,
-                "speeds set by hand are not used: the file cannot be read",
+                "speeds of runners are not used: the file cannot be read",
                 &[("path", &path), ("error", &why)],
             );
             Default::default()
@@ -292,9 +289,7 @@ impl Hub {
         let timing = self.timing;
         let stop_asked = self.stop_asked;
         let ranker = self.ranker;
-        let core_score = d.bench.score().await;
         let shared = Arc::new(Shared {
-            core_score,
             speeds_file: d.speeds_file,
             reload_logging,
             reload_policy,
@@ -900,7 +895,6 @@ mod tests {
             online: true,
             zone: Zone::Lan,
             caps: WireCapabilities {
-                core_score: None,
                 bench: None,
                 platforms: Default::default(),
                 mem_mb: 8192,
@@ -958,7 +952,6 @@ mod tests {
                 log: Arc::new(MemoryLogSink::new()),
                 meter: Arc::new(MemoryMeter::new()),
                 name: "laptop".into(),
-                core_score: 1,
                 speeds_file: Default::default(),
                 reload_logging: None,
                 reload_policy: None,
@@ -1122,7 +1115,7 @@ mod tests {
             let id = JobId(String::new());
             let poll = bench
                 .engine
-                .choice(id, None, spec.clone(), &BTreeMap::new());
+                .choice(id, None, spec.clone(), &Default::default());
             let poll = tokio::spawn(async move { poll.survey(&spec).await });
             let asked = bench.queries().await;
             bench.answer(&asked, "lan-a", later);

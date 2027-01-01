@@ -194,12 +194,6 @@ fn broker_v15(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 fn broker_v16(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    if !has_column(tx, "runner", "core_score")? {
-        tx.execute_batch(
-            "ALTER TABLE runner ADD COLUMN core_score INTEGER;
-             ALTER TABLE runner ADD COLUMN bench INTEGER;",
-        )?;
-    }
     if !has_column(tx, "job", "ran_speed_milli")? {
         tx.execute_batch(
             "ALTER TABLE job ADD COLUMN ran_timeout_s INTEGER;

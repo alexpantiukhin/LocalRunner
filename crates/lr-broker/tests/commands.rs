@@ -15,7 +15,6 @@ fn names(list: &[&str]) -> BTreeSet<String> {
 
 fn naming(list: &[&str]) -> WireCapabilities {
     WireCapabilities {
-        core_score: None,
         bench: None,
         commands: names(list),
         ..linux()

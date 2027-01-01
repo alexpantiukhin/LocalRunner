@@ -78,7 +78,6 @@ pub fn steps() -> Vec<StepSpec> {
 
 pub fn caps() -> WireCapabilities {
     WireCapabilities {
-        core_score: None,
         bench: None,
         environment: None,
         os: None,

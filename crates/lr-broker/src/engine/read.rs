@@ -236,6 +236,7 @@ impl Engine {
                 self.load(&viewer, &super::fits::client_view(client), f)
                     .await
             }
+            ReadRequest::MeasureSpeeds => return self.measure(conn, call.req),
             ReadRequest::Unknown => ReadReply::Unknown,
         };
         self.answer(

@@ -11,6 +11,7 @@ use lr_proto::{
     CliReply, DiskRetry, DryRunVerdict, OrderSpec, ProtocolErrorCode, ReasonCode, RejectReason,
     TriedRunner,
 };
+use crate::speeds::Speeds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;
@@ -68,14 +69,14 @@ fn aimed_at(
     job: &JobId,
     spec: &mut OrderSpec,
     broker: &str,
-    manual: &BTreeMap<String, u32>,
+    speeds: &Speeds,
     knows_formulas: bool,
 ) -> Option<String> {
     if let Some(retry) = &mut spec.disk_retry {
         retry.avoid = retry.tried_at(broker);
     }
     let mut sent = spec.clone();
-    crate::speeds::aim(&mut sent.requirements, broker, manual, knows_formulas);
+    crate::speeds::aim(&mut sent.requirements, broker, speeds, knows_formulas);
     serde_json::to_string(&order_payload(job, &sent)).ok()
 }
 
@@ -109,7 +110,7 @@ impl Engine {
         mut warnings: Vec<String>,
         reply: mpsc::Sender<CliReply>,
     ) {
-        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &BTreeMap::new());
+        let mut choice = self.choice(JobId(String::new()), None, spec.clone(), &Speeds::default());
         choice.patient = true;
         let older = self.older_brokers();
         let plain: BTreeSet<String> = self
@@ -229,7 +230,7 @@ impl Engine {
             candidates,
             shared: self.s.clone(),
             patient: false,
-            manual: Default::default(),
+            speeds: Default::default(),
         }
     }
 
@@ -392,9 +393,9 @@ impl Engine {
             .get(job)
             .and_then(|t| t.spec.as_ref())
             .is_some_and(|s| s.requirements.scaling.is_some());
-        let manual = match scaled {
-            true => self.s.manual_speeds().await,
-            false => BTreeMap::new(),
+        let speeds = match scaled {
+            true => self.s.speeds().await,
+            false => Speeds::default(),
         };
         if !self.selecting(job, gen) {
             return;
@@ -435,7 +436,7 @@ impl Engine {
                     let payload = track
                         .spec
                         .as_mut()
-                        .and_then(|s| aimed_at(job, s, &name, &manual, knows));
+                        .and_then(|s| aimed_at(job, s, &name, &speeds, knows));
                     if let Some(payload) = payload {
                         let now = self.s.clock.now();
                         let store = &self.s.store;

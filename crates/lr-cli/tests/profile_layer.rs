@@ -499,31 +499,37 @@ fn a_formula_is_shown_with_its_value_at_speed_one() {
 }
 
 #[test]
-fn runner_speed_takes_a_value_or_measured() {
+fn runner_speed_takes_a_value_a_clear_or_a_measurement() {
     use clap::Parser;
     let parse = |args: &[&str]| {
         Cli::try_parse_from([&["localrunner", "runner", "speed"], args].concat()).map(|c| c.command)
     };
-    assert!(matches!(
-        parse(&["home:r1", "0.5"]).unwrap(),
-        Command::Runner {
-            action: RunnerAction::Speed {
-                value: Some(_),
-                measured: false,
-                ..
-            }
-        }
-    ));
-    assert!(matches!(
-        parse(&["home:r1", "--measured"]).unwrap(),
-        Command::Runner {
-            action: RunnerAction::Speed {
-                value: None,
-                measured: true,
-                ..
-            }
-        }
-    ));
-    assert!(parse(&["home:r1"]).is_err());
-    assert!(parse(&["home:r1", "2", "--measured"]).is_err());
+    for (args, value, clear, measure) in [
+        (&["home:r1", "0.5"][..], Some(0.5), false, false),
+        (&["home:r1", "--clear"][..], None, true, false),
+        (&["--measure"][..], None, false, true),
+    ] {
+        let Command::Runner {
+            action:
+                RunnerAction::Speed {
+                    value: v,
+                    clear: c,
+                    measure: m,
+                    ..
+                },
+        } = parse(args).unwrap()
+        else {
+            panic!("{args:?}")
+        };
+        assert_eq!((v, c, m), (value, clear, measure), "{args:?}");
+    }
+    for args in [
+        &["home:r1"][..],
+        &["home:r1", "2", "--clear"],
+        &["home:r1", "--measure"],
+        &["--clear"],
+        &[],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
 }

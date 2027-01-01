@@ -159,7 +159,6 @@ fn zoned_runners() -> Vec<RunnerView> {
         runner_at("lan", "192.168.1.20"),
         RunnerView {
             caps: lr_core::Capabilities {
-                core_score: None,
                 bench: None,
                 machine: Some(MachineRef("alex".into())),
                 ..common::caps()

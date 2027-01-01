@@ -323,7 +323,7 @@ impl Engine {
             let on = plan.assignments.iter().find(|a| a.job == order.job);
             match on.and_then(|a| self.runners.get_key_value(&a.runner)) {
                 Some((name, slot)) => sched
-                    .insert_running(&order.job, &order.requirements.for_runner(name, &slot.caps)),
+                    .insert_running(&order.job, &order.requirements.for_runner(name)),
                 None => sched.insert_running(&order.job, &order.requirements),
             }
         }
@@ -358,7 +358,7 @@ impl Engine {
     fn leftover(&self, runner: &str, entry: &QueueEntry, free: Free) -> Option<Leftover> {
         let caps = &self.runners.get(runner)?.caps;
         let pool = self.policy.policy().pool();
-        let req = entry.order.requirements.for_runner(runner, caps);
+        let req = entry.order.requirements.for_runner(runner);
         let mem_mb = self.mem_with_services_mb(runner, &req);
         Some(Leftover::on(caps, pool, free, mem_mb, req.cpu))
     }

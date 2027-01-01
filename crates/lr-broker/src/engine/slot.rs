@@ -219,7 +219,6 @@ fn virtual_endpoint() -> Endpoint {
 
 fn virtual_caps(mem_mb: u64, cpu: u32) -> WireCapabilities {
     WireCapabilities {
-        core_score: None,
         bench: None,
         platforms: BTreeSet::new(),
         mem_mb,

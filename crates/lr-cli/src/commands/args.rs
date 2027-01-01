@@ -556,17 +556,22 @@ pub enum BrokerAction {
 /// `runner ...`.
 #[derive(Subcommand, Debug)]
 pub enum RunnerAction {
-    /// Set how fast one core of a runner is compared with this machine, for the formulas of
-    /// hub values, or return to the measured value.
-    #[command(group(clap::ArgGroup::new("speed").required(true).args(["value", "measured"])))]
+    /// How fast one core of each runner is compared with this machine, for the formulas of hub
+    /// values: measure it, set it by hand or remove the value set by hand.
+    #[command(group(clap::ArgGroup::new("speed").required(true).args(["value", "clear", "measure"])))]
     Speed {
         /// The runner, as `broker:runner`.
-        runner: String,
-        /// The speed, from 0.01 to 100: 0.5 is half as fast as a core of this machine.
+        #[arg(required_unless_present = "measure", conflicts_with = "measure")]
+        runner: Option<String>,
+        /// The speed, from 0.01 to 100: 0.5 is half as fast as a core of this machine. It
+        /// replaces the measured one.
         value: Option<f64>,
-        /// Use the measured value again.
+        /// Remove the value set by hand, so the measured one is used.
         #[arg(long)]
-        measured: bool,
+        clear: bool,
+        /// Measure every runner of every broker and this machine now.
+        #[arg(long)]
+        measure: bool,
     },
     /// Run runners in the foreground.
     Run {

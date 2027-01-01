@@ -22,6 +22,9 @@ pub(crate) struct CancelBy<'a> {
     pub(crate) reason: Option<&'a str>,
 }
 
+/// How long a broker may take to answer a measurement: it waits for its runners.
+const MEASURE_REPLY_WAIT: Duration = Duration::from_secs(30);
+
 fn error(code: ProtocolErrorCode, text: impl Into<String>) -> CliReply {
     CliReply::Error(refusal(code, text))
 }
@@ -108,7 +111,7 @@ impl Engine {
             .profiles_dir
             .as_ref()
             .unwrap_or(&self.s.profiles_dir);
-        let built = match build(&req, self.s.files.as_ref(), layers, self.s.core_score, now).await {
+        let built = match build(&req, self.s.files.as_ref(), layers, now).await {
             Ok(b) => b,
             Err(Refusal::Invalid(m)) => return Some(error(ProtocolErrorCode::Malformed, m)),
         };
@@ -520,7 +523,10 @@ impl Engine {
                 "no such broker is connected",
             ));
         }
-        let wait = Duration::from_secs(self.policy.brokers.query_timeout_s);
+        let wait = match r.request {
+            ReadRequest::MeasureSpeeds => MEASURE_REPLY_WAIT,
+            _ => Duration::from_secs(self.policy.brokers.query_timeout_s),
+        };
         let mut request = r.request.clone();
         if let ReadRequest::Log {
             follow,

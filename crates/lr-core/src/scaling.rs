@@ -2,13 +2,12 @@
 
 use crate::formula::Formula;
 use crate::hub_layer::{Amount, ResourceLayer};
-use crate::matching::Capabilities;
 use crate::requirements::Requirements;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-/// The speed, in thousandths, of a runner that has no measurement and no value set by hand.
+/// The speed, in thousandths, of a runner that has no measurement and no value of its own.
 pub const SPEED_ONE: u32 = 1000;
 
 /// The formulas of an order and what is needed to evaluate them for a runner.
@@ -25,13 +24,10 @@ pub struct Scaling {
     pub base_timeout_s: u64,
     /// The CPU count at speed 1.
     pub base_cpu: u32,
-    /// Score of one core of the machine of the hub.
-    pub hub_score: u64,
-    /// Version of the benchmark of that score.
-    pub bench: u16,
-    /// Speeds set by hand in thousandths, by runner name of the broker the order is sent to.
+    /// Speeds in thousandths, by runner name of the broker the order is sent to; a runner
+    /// without one has speed 1.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub manual_milli: BTreeMap<String, u32>,
+    pub speeds_milli: BTreeMap<String, u32>,
     /// `max_job_timeout_s` of the broker that holds the order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_timeout_s: Option<u64>,
@@ -70,22 +66,14 @@ pub fn speed_text(milli: u32) -> String {
 }
 
 impl Scaling {
-    /// The speed of the runner `runner` with `caps`.
-    pub fn speed_of(&self, runner: &str, caps: &Capabilities) -> u32 {
+    /// The speed of the runner `runner`.
+    pub fn speed_of(&self, runner: &str) -> u32 {
         let bare = runner.strip_prefix("local:").unwrap_or(runner);
-        if let Some(set) = self.manual_milli.get(bare) {
-            return *set;
-        }
-        match caps.core_score {
-            Some(score) if caps.bench == Some(self.bench) && self.hub_score > 0 => {
-                speed_milli_of(score, self.hub_score)
-            }
-            _ => SPEED_ONE,
-        }
+        self.speeds_milli.get(bare).copied().unwrap_or(SPEED_ONE)
     }
 
     /// The formulas of `values` for the order that needs `needs` at speed 1; `None` when they
-    /// have none. The hub adds its score and the version of its benchmark.
+    /// have none. The hub adds the speeds of the broker it sends them to.
     pub fn of(values: &ResourceLayer, needs: &Requirements) -> Option<Box<Scaling>> {
         let formula = |v: &Option<Amount>| v.as_ref()?.formula().map(str::to_string);
         let (timeout, cpu) = (formula(&values.timeout_s), formula(&values.cpu));
@@ -123,12 +111,12 @@ impl Scaling {
 }
 
 impl Requirements {
-    /// The requirements as the runner named `runner` with `caps` gets them.
-    pub fn for_runner(&self, runner: &str, caps: &Capabilities) -> Cow<'_, Requirements> {
+    /// The requirements as the runner named `runner` gets them.
+    pub fn for_runner(&self, runner: &str) -> Cow<'_, Requirements> {
         let Some(scaling) = &self.scaling else {
             return Cow::Borrowed(self);
         };
-        let speed = scaling.speed_of(runner, caps);
+        let speed = scaling.speed_of(runner);
         let mut out = self.clone();
         if scaling.timeout.is_some() {
             out.timeout_s = scaling.trimmed(scaling.timeout_at(speed));

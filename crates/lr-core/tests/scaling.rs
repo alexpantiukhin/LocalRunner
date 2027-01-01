@@ -6,14 +6,6 @@ use lr_core::{
     Requirements, Scaling,
 };
 
-fn measured(score: u64) -> Capabilities {
-    Capabilities {
-        core_score: Some(score),
-        bench: Some(1),
-        ..caps()
-    }
-}
-
 fn scaled() -> Requirements {
     let mut r = req(1024, 2, 600);
     r.scaling = Some(Box::new(Scaling {
@@ -21,8 +13,10 @@ fn scaled() -> Requirements {
         cpu: Some("2 / speed".into()),
         base_timeout_s: 600,
         base_cpu: 2,
-        hub_score: 1000,
-        bench: 1,
+        speeds_milli: [("slow", 500), ("fast", 2000), ("r", 250)]
+            .into_iter()
+            .map(|(r, s)| (r.to_string(), s))
+            .collect(),
         ..Scaling::default()
     }));
     r
@@ -31,47 +25,29 @@ fn scaled() -> Requirements {
 #[test]
 fn the_values_follow_the_speed_of_the_runner() {
     let r = scaled();
-    let slow = r.for_runner("slow", &measured(500));
+    let slow = r.for_runner("slow");
     assert_eq!((slow.timeout_s, slow.cpu), (1000, 4));
     let ran = slow.ran_with().unwrap();
     assert_eq!((ran.timeout_s, ran.cpu, ran.speed_milli), (1000, 4, 500));
-    let fast = r.for_runner("fast", &measured(2000));
+    let fast = r.for_runner("fast");
     assert_eq!((fast.timeout_s, fast.cpu), (400, 1));
-    let again = slow.for_runner("slow", &measured(500));
+    let again = slow.for_runner("slow");
     assert_eq!((again.timeout_s, again.cpu), (1000, 4));
     let back = slow.unscaled();
     assert_eq!(back, r);
 }
 
 #[test]
-fn a_runner_without_a_comparable_measurement_counts_as_speed_one() {
+fn a_runner_without_a_speed_counts_as_speed_one() {
     let r = scaled();
-    let other_bench = Capabilities {
-        bench: Some(2),
-        ..measured(500)
-    };
-    for caps in [caps(), other_bench] {
-        assert_eq!(r.for_runner("r", &caps).timeout_s, 600);
-    }
-}
-
-#[test]
-fn a_speed_set_by_hand_wins_over_the_measured_one() {
-    let mut r = scaled();
-    r.scaling
-        .as_mut()
-        .unwrap()
-        .manual_milli
-        .insert("r".into(), 250);
-    assert_eq!(r.for_runner("r", &measured(2000)).timeout_s, 1800);
-    assert_eq!(r.for_runner("local:r", &measured(2000)).timeout_s, 1800);
-    assert_eq!(r.for_runner("other", &measured(2000)).timeout_s, 400);
+    assert_eq!(r.for_runner("other").timeout_s, 600);
+    assert_eq!(r.for_runner("local:r").timeout_s, 1800);
 }
 
 #[test]
 fn step_timeouts_scale_in_the_proportion_of_the_job_timeout() {
     let r = scaled();
-    let slow = r.for_runner("slow", &measured(500));
+    let slow = r.for_runner("slow");
     assert_eq!(slow.step_timeout_s(600), 1000);
     assert_eq!(slow.step_timeout_s(60), 100);
     assert_eq!(slow.step_timeout_s(100), 167);
@@ -85,7 +61,7 @@ fn a_broker_that_trims_clamps_the_value_of_the_runner() {
     let scaling = r.scaling.as_mut().unwrap();
     scaling.limit_timeout_s = Some(900);
     scaling.limit_trim = true;
-    let slow = r.for_runner("slow", &measured(500));
+    let slow = r.for_runner("slow");
     assert_eq!(slow.timeout_s, 900);
     assert_eq!(slow.step_timeout_s(600), 900);
     assert_eq!(slow.step_timeout_s(60), 90);
@@ -97,13 +73,11 @@ fn a_step_follows_the_timeout_granted_after_the_trim() {
     r.scaling = Some(Box::new(Scaling {
         timeout: Some("200".into()),
         base_timeout_s: 100,
-        hub_score: 1000,
-        bench: 1,
         limit_timeout_s: Some(150),
         limit_trim: true,
         ..Scaling::default()
     }));
-    let granted = r.for_runner("r", &measured(1000));
+    let granted = r.for_runner("r");
     assert_eq!(granted.timeout_s, 150);
     assert_eq!(granted.step_timeout_s(40), 60);
 }
@@ -114,7 +88,7 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
     let small = Capabilities {
         cpu: 3,
         max_job_timeout_s: Some(800),
-        ..measured(500)
+        ..caps()
     };
     let why = satisfies(&small, &r, "slow").unwrap_err().to_string();
     assert!(
@@ -128,7 +102,7 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
     let scaling = r.scaling.as_mut().unwrap();
     scaling.limit_cpu = Some(3);
     scaling.limit_timeout_s = Some(900);
-    let why = satisfies(&measured(500), &r, "slow")
+    let why = satisfies(&caps(), &r, "slow")
         .unwrap_err()
         .to_string();
     assert!(
@@ -139,7 +113,7 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
         why.contains("the timeout ceiling is 900 s, 1000 needed (speed 0.50)"),
         "{why}"
     );
-    assert!(satisfies(&measured(2000), &r, "fast").is_ok());
+    assert!(satisfies(&caps(), &r, "fast").is_ok());
 }
 
 #[test]

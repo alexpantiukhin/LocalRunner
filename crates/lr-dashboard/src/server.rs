@@ -220,6 +220,11 @@ where
             .route("/api/profiles/fits", get(profile_fits::<D>))
             .route("/api/profiles/runs", get(profile_runs::<D>))
             .route("/api/forget-project", post(actions::forget_project::<D>))
+            .route(
+                "/api/speeds",
+                get(speeds::<D>).post(actions::set_speed::<D>),
+            )
+            .route("/api/speeds/measure", post(actions::measure_speeds::<D>))
             .route("/api/events", get(sse::events::<D>))
             .route("/api/cancel", post(actions::cancel::<D>))
             .layer(middleware::from_fn_with_state(state.clone(), guard::<D>))
@@ -466,6 +471,16 @@ where
 {
     match state.source.profiles(named(params.project)).await {
         Ok(page) => Json(page).into_response(),
+        Err(e) => data_error(&e),
+    }
+}
+
+async fn speeds<D>(State(state): State<Arc<AppState<D>>>) -> Response
+where
+    D: DataSource + 'static,
+{
+    match state.source.speeds().await {
+        Ok(table) => Json(table).into_response(),
         Err(e) => data_error(&e),
     }
 }

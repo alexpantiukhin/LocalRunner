@@ -292,6 +292,10 @@ pub enum ReadRequest {
         /// The `req` of the following `log` call.
         req: u64,
     },
+    /// Measure one core of every runner of the broker now; answered with
+    /// [`ReadReply::Speeds`] once all have answered or the wait has passed, by an older broker
+    /// with [`ReadReply::Unknown`].
+    MeasureSpeeds,
     /// A request of a newer minor version; answered with [`ReadReply::Unknown`].
     #[serde(other)]
     Unknown,
@@ -1096,10 +1100,30 @@ pub struct ReserveView {
     pub expires_at: Timestamp,
 }
 
+/// What one runner answered to a measurement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasuredRunner {
+    /// Runner name as the broker lists it.
+    pub name: String,
+    /// Score of one core; absent when the runner did not answer or cannot measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u64>,
+    /// Version of the benchmark that gave the score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench: Option<u16>,
+}
+
 /// Answers to read requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReadReply {
+    /// Answer to `measure_speeds`.
+    Speeds {
+        /// Every runner of the broker.
+        runners: Vec<MeasuredRunner>,
+        /// Whether a job ran on the broker, so the machine was measured under load.
+        busy: bool,
+    },
     /// Answer to `secret_access`.
     SecretAccess {
         /// The label of the asking client, which the policy compares with.

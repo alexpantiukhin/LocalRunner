@@ -456,7 +456,6 @@ fn runners_on_another_version_are_named_per_broker() {
         name: name.into(),
         online: true,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,
@@ -529,7 +528,6 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
         name: name.into(),
         online: true,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,
@@ -779,7 +777,6 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
         name: "r".into(),
         online,
         caps: WireCapabilities {
-            core_score: None,
             bench: None,
             environment: None,
             os: None,
@@ -992,7 +989,6 @@ mod unmanaged_doctor {
             name: "gh".into(),
             online: true,
             caps: WireCapabilities {
-                core_score: None,
                 bench: None,
                 environment: None,
                 os: None,

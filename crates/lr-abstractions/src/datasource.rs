@@ -240,6 +240,28 @@ pub trait DataSource: Send + Sync {
         ))
     }
 
+    /// The speeds of the runners, measured and set by hand.
+    async fn speeds(&self) -> Result<serde_json::Value, DataError> {
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
+        ))
+    }
+
+    /// Measures every runner and this machine and returns the speeds.
+    async fn measure_speeds(&self) -> Result<serde_json::Value, DataError> {
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
+        ))
+    }
+
+    /// Sets the speed of `runner` (`broker:runner`) by hand, or with `None` removes it.
+    async fn set_speed(&self, runner: &str, value: Option<f64>) -> Result<(), DataError> {
+        let _ = (runner, value);
+        Err(DataError::Unavailable(
+            "speeds are not served by this source".into(),
+        ))
+    }
+
     /// Sets or resets one hub value of a profile.
     async fn set_profile_value(&self, edit: ProfileEdit) -> Result<(), DataError> {
         let _ = edit;

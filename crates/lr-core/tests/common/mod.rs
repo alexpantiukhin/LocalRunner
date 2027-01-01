@@ -109,7 +109,6 @@ pub fn entry(job: &str, label: &str, enqueued_ms: u64) -> QueueEntry {
 
 pub fn caps() -> Capabilities {
     Capabilities {
-        core_score: None,
         bench: None,
         platforms: set(&["linux"]),
         mem_mb: 16384,
@@ -165,7 +164,6 @@ pub fn ipc_runner(name: &str, os_user: &str) -> RunnerView {
     RunnerView {
         name: name.into(),
         caps: Capabilities {
-            core_score: None,
             bench: None,
             machine: Some(MachineRef(os_user.into())),
             ..caps()
