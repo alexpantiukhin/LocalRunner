@@ -255,14 +255,14 @@ async fn a_measurement_stores_the_speeds_and_prints_the_table() {
     assert_eq!(
         table.lines(),
         [
-            "RUNNER    MEASURED      OWN   SPEED",
-            "far:r1    0.5           -     0.5",
-            "far:r2    -             1.1   1.1",
-            "gone:g1   -             -     1.0",
-            "gone:g2   -             2.0   2.0",
-            "local:pc  this machine  -     1.0",
-            "local:vm  2.0           -     2.0",
-            "old:r9    -             -     1.0",
+            "RUNNER    MEASURED      OWN  SPEED",
+            "far:r1    0.5           -    0.5",
+            "far:r2    -             1.1  1.1",
+            "gone:g1   -             -    1.0",
+            "gone:g2   -             2.0  2.0",
+            "local:pc  this machine  -    1.0",
+            "local:vm  2.0           -    2.0",
+            "old:r9    -             -    1.0",
         ]
     );
     assert_eq!(
