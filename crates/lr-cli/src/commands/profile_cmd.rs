@@ -258,6 +258,8 @@ pub struct Shape {
     /// The argument names the whole file declares, when every profile of it is checked: such an
     /// argument goes only to the profiles that declare it.
     pub declared: BTreeSet<String>,
+    /// The hub values of each profile, for those written as formulas of the speed of a runner.
+    pub formulas: BTreeMap<String, ResourceLayer>,
 }
 
 /// Pairs of a profile name and a line about it.
@@ -393,7 +395,12 @@ pub async fn hub_fits_awaiting(
                 shape.run,
             );
             match derived {
-                Ok(requirements) => needs.push((platform, requirements)),
+                Ok(mut requirements) => {
+                    if let Some(values) = shape.formulas.get(&p.name) {
+                        requirements.scaling = scaling_of(values, shape.run, &requirements);
+                    }
+                    needs.push((platform, requirements));
+                }
                 Err(NotDerived::Refused(e)) => {
                     found.error = Some(e);
                     break;
@@ -467,6 +474,22 @@ pub async fn hub_fits_awaiting(
     Ok(out)
 }
 
+/// The formulas of `values` for an order that needs `needs`, without those a run flag replaces.
+fn scaling_of(
+    values: &ResourceLayer,
+    run: lr_hub::RunResources,
+    needs: &lr_core::Requirements,
+) -> Option<Box<lr_core::Scaling>> {
+    let mut values = values.clone();
+    if run.timeout_s.is_some() {
+        values.timeout_s = None;
+    }
+    if run.cpu.is_some() {
+        values.cpu = None;
+    }
+    lr_core::Scaling::of(&values, needs)
+}
+
 /// Which hub values `profile check` takes.
 pub struct HubValues {
     /// The project named with `--project`.
@@ -518,11 +541,11 @@ fn apply_hub_values(
     project: Option<&str>,
     profiles: &mut [Profile],
     broken: Option<&[lr_core::BrokenProfile]>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, BTreeMap<String, ResourceLayer>), String> {
     let dir = layer_store::profiles_dir(layout)?;
     let (key, _) = target(project);
     let Some((file, layer)) = layer_store::layer_of(&dir, &key)? else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let lines = broken.map_or_else(Vec::new, |broken| {
         let known: Vec<String> = profiles
@@ -542,7 +565,7 @@ fn apply_hub_values(
             lr_core::apply_layer(p, values);
         }
     }
-    Ok(lines)
+    Ok((lines, layer.profiles))
 }
 
 struct Table {
@@ -735,7 +758,11 @@ fn show_origin(
             true => format!("hub (repository: {})", number(cell.repo)),
             false => "repo".to_string(),
         };
-        println!("{key:<10} {:<8} {source}", number(cell.value));
+        let value = match &cell.formula {
+            Some(formula) => format!("{formula} = {}", number(cell.value)),
+            None => number(cell.value),
+        };
+        println!("{key:<10} {value:<8} {source}");
     }
     show(profile, Some(&table.file), false)
 }
@@ -975,10 +1002,14 @@ pub async fn run(layout: &Layout, mut action: ProfileAction) -> Result<i32, Stri
             disk,
             project,
         } => {
+            let amount = |key: &str, text: Option<String>| {
+                text.map(|text| layer_store::parse_amount(key, &text))
+                    .transpose()
+            };
             let values = ResourceLayer {
-                timeout_s: timeout.map(Into::into),
+                timeout_s: amount("timeout", timeout)?,
                 mem_mb: mem,
-                cpu: cpu.map(|c| u64::from(c).into()),
+                cpu: amount("cpu", cpu)?,
                 disk_mb: disk,
             };
             set(layout, &profile, &values, project.as_deref())
@@ -1008,6 +1039,7 @@ pub async fn run(layout: &Layout, mut action: ProfileAction) -> Result<i32, Stri
             let hub = HubValues { project, repo_only };
             let shape = Shape {
                 declared: BTreeSet::new(),
+                formulas: BTreeMap::new(),
                 platform,
                 args,
                 zones: zones.or(max_zone.map(Zone::up_to)),
@@ -1086,8 +1118,8 @@ pub async fn check(
             return Err(format!("no profile {name} in {}", path.display()));
         }
     }
-    let hub_lines = match hub.repo_only {
-        true => Vec::new(),
+    let (hub_lines, formulas) = match hub.repo_only {
+        true => Default::default(),
         false => apply_hub_values(
             layout,
             hub.project.as_deref(),
@@ -1113,6 +1145,10 @@ pub async fn check(
         answered,
     };
     let (secret_lines, secret_problems) = report_checked(&profiles, &machine);
+    let shape = &Shape {
+        formulas,
+        ..shape.clone()
+    };
     let runners = runners_of_hub(layout, &profiles, shape).await;
     let facts = match &runners {
         Ok(_) => Vec::new(),

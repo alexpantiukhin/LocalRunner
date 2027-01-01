@@ -157,10 +157,12 @@ pub fn other_broker_lines(holder: &str, rows: &[crate::dashboard::FitRow]) -> Ve
     rows.iter()
         .filter(|r| r.broker != holder)
         .map(|r| {
+            let values = super::profile_summary::scaled_text(&r.fit)
+                .map_or_else(String::new, |v| format!(", {v}"));
             let verdict = if r.fit.fits {
-                "fits".to_string()
+                format!("fits{values}")
             } else {
-                format!("does not fit: {}", r.fit.reasons.join("; "))
+                format!("does not fit{values}: {}", r.fit.reasons.join("; "))
             };
             format!("broker {}, runner {}: {verdict}", r.broker, r.fit.runner)
         })
@@ -642,6 +644,16 @@ fn has_details(r: &RunnerInfo) -> bool {
         || !r.caps.programs_missing.is_empty()
 }
 
+/// The speed of a runner as it is shown: `1.00`, or `0.50 set` for one set by hand; `None`
+/// when it is not known.
+pub fn speed_text_of(r: &RunnerInfo) -> Option<String> {
+    let speed = lr_core::speed_text(r.speed_milli?);
+    Some(match r.speed_manual {
+        true => format!("{speed} set"),
+        false => speed,
+    })
+}
+
 fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
     let held = u.state == UnmanagedState::Held;
     let share = |text: String| {
@@ -664,6 +676,7 @@ fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
         Cell::dim("-"),
         Cell::dim("-"),
         Cell::dim("-"),
+        Cell::dim("-"),
     ];
     if wide {
         row.extend([Cell::dim("-"), Cell::dim("-"), Cell::dim("-")]);
@@ -675,8 +688,8 @@ fn unmanaged_row(r: &RunnerInfo, u: &UnmanagedInfo, wide: bool) -> Vec<Cell> {
 pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
     let mine = env!("CARGO_PKG_VERSION");
     let mut headers = vec![
-        "NAME", "STATE", "KIND", "ZONE", "VERSION", "PLATFORM", "MEMORY", "CPU", "DISK", "TAGS",
-        "READY",
+        "NAME", "STATE", "KIND", "ZONE", "VERSION", "PLATFORM", "MEMORY", "CPU", "SPEED", "DISK",
+        "TAGS", "READY",
     ];
     if wide {
         headers.extend(["PROGRAMS", "ENFORCEMENT", "CACHE"]);
@@ -690,7 +703,8 @@ pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
         .fixed(6)
         .fixed(7)
         .fixed(8)
-        .fixed(10);
+        .fixed(9)
+        .fixed(11);
     for r in runners {
         let c = &r.caps;
         if let Some(u) = r.unmanaged.as_ref().filter(|_| is_unmanaged(r)) {
@@ -707,6 +721,7 @@ pub fn runner_table(runners: &[&RunnerInfo], wide: bool) -> Table {
             Cell::plain(listed(c.platforms.iter())),
             Cell::plain(memory_pair(r.free_mem_mb, c.mem_mb)),
             Cell::plain(format!("{}/{}", r.free_cpu, c.cpu)),
+            speed_text_of(r).map_or_else(|| Cell::dim("-"), Cell::plain),
             Cell::plain(lr_core::scheduler::disk_text(c.disk_mb, false)),
             Cell::plain(listed(c.tags.iter())),
             ready_cell(r),

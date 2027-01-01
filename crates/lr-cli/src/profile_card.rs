@@ -48,6 +48,10 @@ fn sourced(cell: &Cell, asked: Option<u64>, flag: Option<&str>) -> Option<String
             (None, None) => None,
         };
     };
+    let shown = match &cell.formula {
+        Some(formula) => format!("{formula} = {value}"),
+        None => value.to_string(),
+    };
     let source = match (cell.hub, cell.repo) {
         (true, Some(repo)) => format!("hub; repository: {repo}"),
         (true, None) => "hub; the repository sets none".to_string(),
@@ -55,9 +59,9 @@ fn sourced(cell: &Cell, asked: Option<u64>, flag: Option<&str>) -> Option<String
     };
     Some(match asked.filter(|n| *n > value) {
         Some(asked) => {
-            format!("{asked} (the largest of the steps; the profile: {value}, {source})")
+            format!("{asked} (the largest of the steps; the profile: {shown}, {source})")
         }
-        None => format!("{value} ({source})"),
+        None => format!("{shown} ({source})"),
     })
 }
 

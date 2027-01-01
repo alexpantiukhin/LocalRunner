@@ -669,7 +669,11 @@ pub(crate) fn on_any_platform(
     for (platform, fits) in verdicts {
         for fit in fits {
             let reasons = (platform.clone(), fit.reasons.clone());
-            match out.iter_mut().find(|(known, _)| known.runner == fit.runner) {
+            let same = |known: &RunnerFit| {
+                (&known.runner, known.speed_milli, known.timeout_s, known.cpu)
+                    == (&fit.runner, fit.speed_milli, fit.timeout_s, fit.cpu)
+            };
+            match out.iter_mut().find(|(known, _)| same(known)) {
                 Some((known, all)) => {
                     known.fits |= fit.fits;
                     all.push(reasons);
@@ -727,6 +731,15 @@ pub fn zones_suffix(separator: &str, zones: &[String]) -> String {
     format!("{separator}zones {}", zones.join(", "))
 }
 
+/// `speed 0.50, timeout 1000 s, cpu 4`, for the verdict of an order with formulas.
+pub(crate) fn scaled_text(fit: &RunnerFit) -> Option<String> {
+    let speed = lr_core::speed_text(fit.speed_milli?);
+    let mut parts = vec![format!("speed {speed}")];
+    parts.extend(fit.timeout_s.map(|t| format!("timeout {t} s")));
+    parts.extend(fit.cpu.map(|c| format!("cpu {c}")));
+    Some(parts.join(", "))
+}
+
 fn state_word(state: RunnerLiveness) -> &'static str {
     match state {
         RunnerLiveness::Online => "online",
@@ -759,8 +772,9 @@ pub fn fit_lines(list: &[ProfileFits]) -> Vec<String> {
             out.push(format!("  broker {}:", b.broker));
             for f in managed(&b.fits) {
                 let verdict = if f.fits { "fits" } else { "does not fit" };
+                let values = scaled_text(f).map_or_else(String::new, |v| format!(", {v}"));
                 out.push(format!(
-                    "    {} ({}): {verdict}",
+                    "    {} ({}): {verdict}{values}",
                     f.runner,
                     state_word(f.state)
                 ));
@@ -805,9 +819,14 @@ pub fn compact_fit_lines(list: &[ProfileFits]) -> Vec<String> {
                     continue;
                 }
                 let shown = if several { full } else { f.runner.clone() };
-                fitting.push(match f.state {
-                    RunnerLiveness::Online => shown,
-                    state => format!("{shown} ({})", state_word(state)),
+                let mut about = Vec::new();
+                if f.state != RunnerLiveness::Online {
+                    about.push(state_word(f.state).to_string());
+                }
+                about.extend(scaled_text(f));
+                fitting.push(match about.is_empty() {
+                    true => shown,
+                    false => format!("{shown} ({})", about.join("; ")),
                 });
             }
         }

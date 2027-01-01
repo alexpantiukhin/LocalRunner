@@ -1,7 +1,9 @@
 //! The hub layer files as the CLI and the dashboard read and change them.
 
 use crate::paths::Layout;
-use lr_core::{parse_layer_file, pick_layer, same_project, Amount, LayerFile, ResourceLayer};
+use lr_core::{
+    parse_layer_file, pick_layer, same_project, Amount, Formula, LayerFile, ResourceLayer,
+};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -118,6 +120,31 @@ pub fn project_values(dir: &Path, project: &str) -> Result<ProjectValues, String
         }
     }
     Ok(out)
+}
+
+/// The value of `--timeout` or `--cpu` (`key`) as a person types it: a whole number of at
+/// least 1, or a formula of `speed`.
+pub fn parse_amount(key: &str, text: &str) -> Result<Amount, String> {
+    let refused = |why: &str| {
+        format!(
+            "--{key}: \"{text}\" is not a number or a formula ({why}); a formula has numbers, + - * /, parentheses and speed"
+        )
+    };
+    let trimmed = text.trim();
+    let amount = match trimmed.parse::<u64>() {
+        Ok(0) => return Err(refused("it must be at least 1")),
+        Ok(n) => Amount::Number(n),
+        Err(_) => {
+            Formula::parse(trimmed).map_err(|e| refused(&e.to_string()))?;
+            Amount::Formula(trimmed.to_string())
+        }
+    };
+    match amount {
+        Amount::Number(n) if key == "cpu" && n > u64::from(u32::MAX) => {
+            Err(refused("cpu is too large"))
+        }
+        amount => Ok(amount),
+    }
 }
 
 const ASIDE: &str = ".forgotten";

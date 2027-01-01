@@ -1,6 +1,7 @@
 //! The layout of `explain` for a waiting order: why it waits, the queue ahead and the other
 //! brokers, with the details behind `--verbose`.
 
+use super::profile_summary::scaled_text;
 use super::read_cmd::other_broker_lines;
 use super::ExplainArgs;
 use crate::dashboard::FitRow;
@@ -141,7 +142,7 @@ fn queue_lines(detail: &WaitDetail) -> Vec<String> {
 }
 
 fn broker_summaries(holder: &str, rows: &[FitRow]) -> Vec<String> {
-    let mut brokers: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut brokers: Vec<(&str, Vec<String>)> = Vec::new();
     for row in rows.iter().filter(|r| r.broker != holder) {
         let at = match brokers.iter().position(|(b, _)| *b == row.broker) {
             Some(at) => at,
@@ -151,7 +152,11 @@ fn broker_summaries(holder: &str, rows: &[FitRow]) -> Vec<String> {
             }
         };
         if row.fit.fits {
-            brokers[at].1.push(&row.fit.runner);
+            let runner = &row.fit.runner;
+            brokers[at].1.push(match scaled_text(&row.fit) {
+                Some(values) => format!("{runner} ({values})"),
+                None => runner.clone(),
+            });
         }
     }
     let width = brokers.iter().map(|(b, _)| chars(b)).max().unwrap_or(0);

@@ -10,7 +10,7 @@ use crate::profile_card::{described, requested};
 use crate::profiles_view::{layer_rows, rows, Fits, ProfileRow};
 use lr_abstractions::{DataError, ProfileEdit};
 use lr_core::{
-    command_rows, parse_layer_file, same_project, CommandRow, LayerFile, Profile, ProfileFile,
+    command_rows, parse_layer_file, same_project, Amount, CommandRow, LayerFile, Profile, ProfileFile,
     ResourceLayer, SeenProject,
 };
 use lr_proto::{CardRow, CliReply, CliRequest};
@@ -194,9 +194,24 @@ fn verdict(found: Option<&ProfileFits>) -> Fits {
 async fn fits(
     client: &IpcClient,
     profiles: &[Profile],
+    listed: &[ProfileRow],
     awaiting: Awaiting<'_>,
 ) -> Result<Vec<ProfileFits>, String> {
-    hub_fits_awaiting(client, profiles, &Shape::default(), awaiting).await
+    let shape = Shape {
+        formulas: listed.iter().map(formulas_of).collect(),
+        ..Shape::default()
+    };
+    hub_fits_awaiting(client, profiles, &shape, awaiting).await
+}
+
+fn formulas_of(row: &ProfileRow) -> (String, ResourceLayer) {
+    let amount = |formula: &Option<String>| formula.clone().map(Amount::Formula);
+    let values = ResourceLayer {
+        timeout_s: amount(&row.timeout_s.formula),
+        cpu: amount(&row.cpu.formula),
+        ..ResourceLayer::default()
+    };
+    (row.name.clone(), values)
 }
 
 fn layered_projects(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
@@ -219,7 +234,7 @@ pub async fn judge(
     awaiting: Awaiting<'_>,
 ) {
     let found = match client {
-        Ok(client) => fits(client, profiles, awaiting).await,
+        Ok(client) => fits(client, profiles, listed, awaiting).await,
         Err(e) => Err(e.to_string()),
     };
     for row in listed {

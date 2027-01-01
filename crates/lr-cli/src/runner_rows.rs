@@ -1,6 +1,6 @@
 use crate::commands::history_cmd::shown_state;
 use crate::commands::read_cmd::{
-    behind_text, is_unmanaged, kind_text, liveness_text, missing_programs_text,
+    behind_text, is_unmanaged, kind_text, liveness_text, missing_programs_text, speed_text_of,
     unmanaged_state_text, version_behind,
 };
 use crate::commands::timefmt::format_time;
@@ -337,6 +337,9 @@ pub fn runner_rows(r: &RunnerInfo, jobs: &[RunnerJob]) -> Vec<CardRow> {
         format!("{}, free in the pool {}", c.cpu, r.free_cpu),
         CardTone::Plain,
     );
+    if let Some(speed) = speed_text_of(r) {
+        add("speed", speed, CardTone::Plain);
+    }
     add(
         "disk",
         format!("{} MB free ({} GB)", c.disk_mb, gb(c.disk_mb)),
