@@ -1889,7 +1889,6 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
             reasons: reasons.iter().map(|r| r.to_string()).collect(),
             state: RunnerLiveness::Online,
             unmanaged: false,
-            reconnecting: false,
         },
     };
     let rows = vec![
@@ -1961,7 +1960,6 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
             reasons: if fits { vec![] } else { vec!["busy".into()] },
             state: RunnerLiveness::Online,
             unmanaged: false,
-            reconnecting: false,
         },
     };
     vec![
