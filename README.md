@@ -828,7 +828,7 @@ far:box-2       -                1.10 1.10
 local:laptop    this machine     -    1.00
 ```
 
-`MEASURED` is the measured value: `under load` when a job ran during the measurement, `stale` when another version of the test measured it (it is not applied), `-` when there is none (the runner did not answer or is older than the measurement; it counts as `1.00`). A broker that does not answer keeps its earlier values, with a warning. The runners of this machine are the unit: they are always `1.00` and take no value of their own. For any other runner you can set your own value, which replaces the measured one and is not reset by a later measurement:
+`MEASURED` is the measured value: `under load` when a job ran during the measurement, `stale` when another version of the test measured it (it is not applied), `-` when there is none (the runner did not answer or is older than the measurement; it counts as `1.00`). A measurement replaces all earlier measured values: a runner or a broker that does not answer it counts as `1.00` and shows `-` (a warning names the broker), and own values are kept. The runners of this machine are the unit: they are always `1.00` and take no value of their own. A runner is of this machine when it belongs to the broker of this machine and does not connect from another one; a runner allowed from another machine (`policy allow-remote-runner`) is measured and takes an own value like any other. For any other runner you can set your own value, which replaces the measured one and is not reset by a later measurement:
 
 ```sh
 localrunner runner speed main:box 0.5     # speed of main:box set to 0.50

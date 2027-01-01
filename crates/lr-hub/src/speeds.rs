@@ -40,12 +40,9 @@ fn bare(runner: &str) -> &str {
 }
 
 impl Speeds {
-    /// The speed in thousandths that applies to `runner` of `broker`: 1 for a runner of this
-    /// machine, else the value set by hand, else the measured one; `None` when it has none.
+    /// The speed in thousandths kept for `runner` of `broker`: the value set by hand, else the
+    /// measured one; `None` when it has none. The runners of this machine have none.
     pub fn applied(&self, broker: &str, runner: &str) -> Option<u32> {
-        if broker == LOCAL_BROKER {
-            return Some(SPEED_ONE);
-        }
         let key = format!("{broker}:{}", bare(runner));
         self.own.get(&key).copied().or_else(|| {
             let measured = self.measured.get(&key)?;
@@ -55,9 +52,6 @@ impl Speeds {
 
     /// The speeds of the runners of `broker` that are not 1 for want of a value, by name.
     fn of_broker(&self, broker: &str) -> BTreeMap<String, u32> {
-        if broker == LOCAL_BROKER {
-            return BTreeMap::new();
-        }
         self.own
             .keys()
             .chain(self.measured.keys())
@@ -158,15 +152,26 @@ pub(crate) fn aim(req: &mut Requirements, broker: &str, speeds: &Speeds, knows_f
     }
 }
 
+/// Whether `runner`, listed by `broker`, is on the machine of the hub: a runner of the broker
+/// of this machine that does not connect from another one.
+pub fn of_this_machine(broker: &str, runner: &RunnerInfo) -> bool {
+    broker == LOCAL_BROKER && !runner.other_machine
+}
+
 pub(crate) fn fill(runners: &mut [RunnerInfo], broker: &str, speeds: &Speeds) {
     for runner in runners {
         if runner.kind == Some(RunnerKind::Unmanaged) {
             continue;
         }
-        runner.speed_manual = broker != LOCAL_BROKER
+        let here = of_this_machine(broker, runner);
+        runner.speed_manual = !here
             && speeds
                 .own
                 .contains_key(&format!("{broker}:{}", bare(&runner.name)));
-        runner.speed_milli = speeds.applied(broker, &runner.name);
+        runner.speed_milli = if here {
+            Some(SPEED_ONE)
+        } else {
+            speeds.applied(broker, &runner.name)
+        };
     }
 }
