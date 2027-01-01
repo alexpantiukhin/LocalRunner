@@ -187,6 +187,9 @@ impl Running {
         for l in &self.listeners {
             l.close();
         }
+        if let Some(tls) = &self.tls {
+            tls.close();
+        }
     }
 
     /// Stops the role at once and flushes its diagnostics.
