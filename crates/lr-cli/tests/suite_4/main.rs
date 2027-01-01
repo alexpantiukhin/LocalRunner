@@ -19,5 +19,6 @@ mod rights;
 mod runner_cache_clean;
 mod runner_config_cmd;
 mod runner_rows;
+mod runner_speed;
 mod runner_under_lock;
 mod running_roles;

@@ -1,5 +1,6 @@
 use lr_cli::commands::profile_cmd::profiles_file;
-use lr_cli::commands::{args::ProfileAction, Cli, Command};
+use lr_cli::commands::args::{ProfileAction, RunnerAction};
+use lr_cli::commands::{Cli, Command};
 use lr_cli::layer_store::{
     files, findings, layer_of, orphans, project_values, set_aside, set_values, unset_values,
 };
@@ -131,7 +132,8 @@ fn rows_carry_the_repository_and_the_hub_values() {
         Cell {
             value: Some(4096),
             repo: Some(8192),
-            hub: true
+            hub: true,
+            formula: None,
         }
     );
     assert_eq!(
@@ -139,7 +141,8 @@ fn rows_carry_the_repository_and_the_hub_values() {
         Cell {
             value: Some(4),
             repo: Some(4),
-            hub: false
+            hub: false,
+            formula: None,
         }
     );
     assert_eq!(table[1].runs, "2 steps");
@@ -176,7 +179,7 @@ fn set_and_unset_parse() {
         Command::Profile {
             action: ProfileAction::Set {
                 mem: Some(6144),
-                timeout: Some(90),
+                timeout: Some(_),
                 ..
             }
         }
@@ -385,4 +388,120 @@ fn forget_needs_a_named_project() {
             action: ProfileAction::Forget { yes: false, .. }
         }
     ));
+}
+
+fn cli(dir: &Dir, args: &[&str]) -> (i32, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_localrunner"))
+        .arg("--state-dir")
+        .arg(dir.0.join("state"))
+        .arg("--config-dir")
+        .arg(dir.0.join("config"))
+        .args(args)
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code().unwrap_or(-1), text)
+}
+
+fn hub_layer(dir: &Dir) -> Option<String> {
+    let profiles = dir.0.join("state").join("profiles");
+    let found = files(&profiles).unwrap();
+    found.into_iter().next().map(|(_, text)| text)
+}
+
+#[test]
+fn set_writes_a_formula() {
+    let dir = Dir::new();
+    dir.put("keep", "");
+    let (code, text) = cli(
+        &dir,
+        &[
+            "profile",
+            "set",
+            "build",
+            "--project",
+            "acme/app",
+            "--timeout",
+            "200 + 400 / speed",
+            "--cpu",
+            "3",
+        ],
+    );
+    assert_eq!(code, 0, "{text}");
+    let written = hub_layer(&dir).expect("a layer file");
+    assert!(written.contains("timeout_s = \"200 + 400 / speed\""), "{written}");
+    assert!(written.contains("cpu = 3"), "{written}");
+}
+
+#[test]
+fn set_refuses_a_bad_formula_and_writes_nothing() {
+    let dir = Dir::new();
+    dir.put("keep", "");
+    for (flag, key, value, why) in [
+        ("--timeout", "timeout", "600 / sped", "unknown name `sped`: the only name is `speed`"),
+        ("--cpu", "cpu", "0", "it must be at least 1"),
+    ] {
+        let (code, text) = cli(
+            &dir,
+            &["profile", "set", "build", "--project", "acme/app", flag, value],
+        );
+        assert_ne!(code, 0, "{text}");
+        let wanted = format!(
+            "--{key}: \"{value}\" is not a number or a formula ({why}); a formula has numbers, + - * /, parentheses and speed"
+        );
+        assert!(text.contains(&wanted), "{text}");
+    }
+    assert_eq!(hub_layer(&dir), None);
+}
+
+#[test]
+fn a_formula_is_shown_with_its_value_at_speed_one() {
+    let file = parse_profile_file(PROFILES).unwrap();
+    let dir = Dir::new();
+    let formula = ResourceLayer {
+        timeout_s: Some(lr_core::Amount::Formula("200 + 400 / speed".into())),
+        ..ResourceLayer::default()
+    };
+    set_values(&dir.0, "acme/app", "build", &formula).unwrap();
+    let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
+    let table = rows(&file, Some(&layer));
+    assert_eq!(table[0].timeout_s.value, Some(600));
+    assert_eq!(table[0].timeout_s.formula.as_deref(), Some("200 + 400 / speed"));
+    let shown = text(&table);
+    assert!(shown.contains("200 + 400 / speed = 600 hub (600)"), "{shown}");
+}
+
+#[test]
+fn runner_speed_takes_a_value_or_measured() {
+    use clap::Parser;
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from([&["localrunner", "runner", "speed"], args].concat()).map(|c| c.command)
+    };
+    assert!(matches!(
+        parse(&["home:r1", "0.5"]).unwrap(),
+        Command::Runner {
+            action: RunnerAction::Speed {
+                value: Some(_),
+                measured: false,
+                ..
+            }
+        }
+    ));
+    assert!(matches!(
+        parse(&["home:r1", "--measured"]).unwrap(),
+        Command::Runner {
+            action: RunnerAction::Speed {
+                value: None,
+                measured: true,
+                ..
+            }
+        }
+    ));
+    assert!(parse(&["home:r1"]).is_err());
+    assert!(parse(&["home:r1", "2", "--measured"]).is_err());
 }

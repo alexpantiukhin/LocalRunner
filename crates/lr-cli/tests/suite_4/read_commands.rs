@@ -3064,3 +3064,28 @@ fn a_runner_drained_under_the_upgrade_lock_is_never_shown_offline() {
         );
     }
 }
+
+#[test]
+fn the_runner_table_shows_the_speed_of_each_runner() {
+    let with = |name: &str, speed_milli: Option<u32>, speed_manual: bool| RunnerInfo {
+        speed_milli,
+        speed_manual,
+        ..runner_info(name, RunnerLiveness::Online, 0)
+    };
+    let view = vec![(
+        "office".to_string(),
+        vec![
+            with("measured", Some(1250), false),
+            with("by-hand", Some(500), true),
+            with("old", None, false),
+        ],
+        vec![default_pool()],
+    )];
+    let text = pool_runner_lines(&view).join("\n");
+    assert!(has_cells(&text, &["CPU", "SPEED", "DISK"]), "{text}");
+    let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
+    assert!(line("measured").contains(" 1.25 "), "{text}");
+    assert!(line("by-hand").contains(" 0.50 set "), "{text}");
+    let at = line("SPEED").find("SPEED").unwrap();
+    assert!(line("old")[at..].starts_with("- "), "{text}");
+}

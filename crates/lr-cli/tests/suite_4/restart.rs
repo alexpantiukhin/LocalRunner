@@ -1,14 +1,20 @@
-use crate::common::fake_roles::{with_runner, FakeRoles};
+use crate::common::fake_roles::{with_runner, FakeRoles, HelperStart};
 use crate::common::TempDir;
 use lr_cli::commands::confirm::Console;
 use lr_cli::commands::restart_cmd::{restart_on, runner_names_only};
 use lr_cli::commands::rights::Session;
+use lr_cli::commands::rights_helper::{serve, CopiesStep, Signals, Work};
+use lr_cli::commands::upgrade_copies::Finished;
+use lr_cli::commands::{Cli, Command};
+use lr_cli::config_edit::{ElevatedOutput, Elevator, NotElevated};
 use lr_cli::commands::upgrade_pool::LinkAnswer;
 use lr_cli::os_service::runner_service::service_name;
 use lr_cli::os_service::state::named_restart_command;
 use lr_cli::os_service::Os;
 use lr_cli::paths::Layout;
-use std::sync::Mutex;
+use clap::Parser;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -253,4 +259,88 @@ async fn a_service_that_did_not_exit_does_not_keep_a_plain_runner_stopped() {
     assert_eq!(code, 1);
     assert!(service_starts(&roles).is_empty());
     assert_eq!(started, [names(&["r2"])]);
+}
+
+struct Recorder {
+    started: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+#[async_trait::async_trait]
+impl Work for Recorder {
+    fn unchanged(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn broker(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn runners(&self, names: &[String]) -> Result<(), String> {
+        self.started.lock().unwrap().push(names.to_vec());
+        Ok(())
+    }
+
+    async fn copies(&self, step: &CopiesStep) -> Finished {
+        Finished::untouched(step.found.registrations.clone())
+    }
+}
+
+#[derive(Default)]
+struct Granting {
+    started: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Elevator for Granting {
+    fn run_elevated(&self, _exe: &Path, args: &[String]) -> Result<i32, String> {
+        panic!("no step asks for the rights itself: {args:?}")
+    }
+
+    fn run_elevated_to(
+        &self,
+        _exe: &Path,
+        args: &[String],
+        mut output: ElevatedOutput,
+    ) -> Result<i32, NotElevated> {
+        let line = std::iter::once("localrunner".to_string()).chain(args.iter().cloned());
+        let Command::UpgradeHelper(args) = Cli::try_parse_from(line).unwrap().command else {
+            panic!("not the helper");
+        };
+        let work = Recorder {
+            started: self.started.clone(),
+        };
+        Ok(tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(serve(
+                &args.steps().unwrap(),
+                &Signals::at(args.signals),
+                &|| true,
+                &work,
+                &lr_exec::SystemClock,
+                &mut *output.out,
+            )))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_drain_starts_the_stopped_services_with_the_rights_already_agreed() {
+    let dir = TempDir::new("restart-partial");
+    let elevator = Arc::new(Granting::default());
+    let mut roles = fake(&[("r1", Some(true)), ("r2", Some(true))], 0);
+    roles.stays.insert("r2".into());
+    let root = dir.path().to_path_buf();
+    let exe = root.join("localrunner");
+    std::fs::write(&exe, "binary").unwrap();
+    roles.helper = Some(HelperStart {
+        elevator: elevator.clone(),
+        root,
+        exe,
+    });
+    let wait = Some(Duration::from_secs(5));
+    let (code, _) = restart(&roles, &["r1", "r2"], wait, true).await;
+    assert_eq!(code, 1);
+    assert_eq!(*elevator.started.lock().unwrap(), [names(&["r1"])]);
+    assert!(service_starts(&roles).is_empty(), "no second prompt");
 }

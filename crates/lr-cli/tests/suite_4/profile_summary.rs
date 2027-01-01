@@ -1095,3 +1095,69 @@ async fn profile_check_judges_every_platform_of_a_profile_as_the_runners_tab_doe
         ]
     );
 }
+
+#[tokio::test]
+async fn the_fit_lines_of_a_scaled_profile_show_the_values_of_each_runner() {
+    let judge: Judge = Box::new(|_, _| {
+        let scaled = |runner: &str, speed: u32, timeout_s: u64, reasons: &[&str]| RunnerFit {
+            speed_milli: Some(speed),
+            timeout_s: Some(timeout_s),
+            cpu: Some(4),
+            ..fit(runner, reasons, RunnerLiveness::Online)
+        };
+        vec![
+            scaled("r1", 500, 1000, &[]),
+            scaled("r2", 100, 4200, &["the timeout ceiling is 3600 s, 4200 needed (speed 0.10)"]),
+        ]
+    });
+    let (client, _) = fake_hub(&["home"], judge).await;
+    let list = hub_fits(&client, &parse_profiles(UNIT).unwrap(), &Shape::default())
+        .await
+        .unwrap();
+    let full = fit_lines(&list).join("\n");
+    assert!(
+        full.contains("r1 (online): fits, speed 0.50, timeout 1000 s, cpu 4"),
+        "{full}"
+    );
+    assert!(
+        full.contains("r2 (online): does not fit, speed 0.10, timeout 4200 s, cpu 4"),
+        "{full}"
+    );
+    let compact = compact_fit_lines(&list).join("\n");
+    assert!(
+        compact.contains("fits: r1 (speed 0.50, timeout 1000 s, cpu 4) (1 does not)"),
+        "{compact}"
+    );
+}
+
+#[tokio::test]
+async fn a_formula_of_the_hub_goes_with_the_question_about_the_runners() {
+    let (client, seen) = fake_hub(&["home"], two_brokers()).await;
+    let profiles = parse_profiles(UNIT).unwrap();
+    let shape = Shape {
+        formulas: profiles
+            .iter()
+            .map(|p| {
+                let values = lr_core::ResourceLayer {
+                    timeout_s: Some(lr_core::Amount::Formula("30 / speed".into())),
+                    ..Default::default()
+                };
+                (p.name.clone(), values)
+            })
+            .collect(),
+        ..Shape::default()
+    };
+    hub_fits(&client, &profiles, &shape).await.unwrap();
+    let asked = seen.lock().unwrap();
+    let formulas: Vec<_> = asked
+        .iter()
+        .filter_map(|r| match r {
+            CliRequest::Read(CliRead {
+                request: ReadRequest::Fits { needs },
+                ..
+            }) => needs.requirements.scaling.as_ref()?.timeout.clone(),
+            _ => None,
+        })
+        .collect();
+    assert!(!formulas.is_empty() && formulas.iter().all(|f| f == "30 / speed"));
+}

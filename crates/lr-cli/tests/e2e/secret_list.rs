@@ -1,3 +1,4 @@
+use crate::common::hub_events::HubEvents;
 use crate::common::TempDir;
 use crate::kit::*;
 use crate::support::*;
@@ -5,6 +6,7 @@ use lr_cli::commands::join_cmd::hub_join;
 use lr_cli::commands::secret_cmd::list_lines;
 use lr_cli::paths::Layout;
 use lr_cli::roles::start_hub;
+use lr_proto::QueueEvent;
 
 const OWN_SECRET: &str = "laptop_secret";
 
@@ -100,7 +102,15 @@ async fn secret_list_marks_a_runner_that_stopped_answering() {
     let dir = TempDir::new("e2e-secret-silent");
     let (layout, mut roles) = machine(&dir, "machine", "", &["r1"], &runner_toml()).await;
     listed_until(&layout, &["r1  e2e_token"]).await;
+    let mut events = HubEvents::open(&layout).await;
     roles.take_last().stopped().await;
+    let offline = async {
+        while !matches!(events.next().await.event, QueueEvent::RunnerOffline { .. }) {}
+    };
+    tokio::time::timeout(HANG, offline)
+        .await
+        .expect("the broker reports the runner offline");
+    events.close().await;
     let text = listed_until(&layout, &["r1  not responding"]).await;
     assert!(!text.contains("e2e_token"), "{text}");
     roles.stopped().await;
