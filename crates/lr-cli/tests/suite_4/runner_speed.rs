@@ -137,6 +137,16 @@ async fn this_machine_takes_no_value_of_its_own() {
     assert_eq!(stored(&dir), "");
 }
 
+fn idle() -> ReadReply {
+    ReadReply::Status(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "running": [], "queue": [], "recent": [], "next": null,
+            "pool": {"used_mem_mb": 0, "total_mem_mb": 1024, "used_cpu": 0, "total_cpu": 2}
+        }))
+        .expect("a status of the wire"),
+    ))
+}
+
 fn runner(name: &str) -> RunnerInfo {
     serde_json::from_value(serde_json::json!({
         "name": name, "online": true, "last_seen": null,
@@ -189,7 +199,7 @@ async fn fleet() -> IpcClient {
                     };
                     let reply = match (b.as_str(), request) {
                         ("local", ReadRequest::Runners) => listed(&["local:pc"]),
-                        ("local", ReadRequest::Status(_)) => ReadReply::Status(Default::default()),
+                        ("local", ReadRequest::Status(_)) => idle(),
                         ("old", ReadRequest::Runners) => listed(&["r9"]),
                         ("old", ReadRequest::MeasureSpeeds) => ReadReply::Unknown,
                         ("far", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
