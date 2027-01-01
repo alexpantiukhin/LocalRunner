@@ -79,7 +79,7 @@ async fn run_flags_replace_a_formula() {
 async fn an_order_carries_the_speeds_set_by_hand_for_its_broker() {
     let mut rig = rig();
     let local = rig.local_broker(slow(Script::local_runner(), Some(800)));
-    let far = rig.broker("far", Zone::Lan, slow(Script::linux(Zone::Lan), Some(800)));
+    let far = rig.broker("far", Zone::Shared, slow(Script::linux(Zone::Shared), Some(800)));
     let text = "\"local:r1\" = 0.25\n\"far:r1\" = 3\n";
     rig.files
         .write(&speeds_file(), text.as_bytes())

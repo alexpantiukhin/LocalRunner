@@ -46,7 +46,7 @@ fn broker_db_has_the_tables_and_columns_of_the_er_diagram() {
     let path = d.path().join("broker.db");
     SqliteBrokerStore::open(&path).unwrap();
     let want = expect(&[
-        ("job", "client_key, id, project, source, label, note, cwd, profile, platform, runner_name, client_machine, client_label, os_user, secrets, queued_at, started_at, finished_at, state, exit_code, cancelled_by, cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, cpu_held_ms, cpu_run_ms, cpu_quota, recv_seq_hub, recv_seq_runner, send_seq_runner"),
+        ("job", "client_key, id, project, source, label, note, cwd, profile, platform, runner_name, client_machine, client_label, os_user, secrets, queued_at, started_at, finished_at, state, exit_code, cancelled_by, cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, cpu_held_ms, cpu_run_ms, cpu_quota, ran_timeout_s, ran_cpu, ran_speed_milli, recv_seq_hub, recv_seq_runner, send_seq_runner"),
         ("step", "client_key, job_id, ord, name, command, state, exit_code, started_at, finished_at, timeout_s"),
         ("job_spec", "client_key, job_id, resolved_json, order_json"),
         ("github_run", "client_key, job_id, repository, workflow, job_name, run_id, attempt, ref, actor, run_url"),

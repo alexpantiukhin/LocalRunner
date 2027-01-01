@@ -66,10 +66,7 @@ async fn a_requeued_order_is_recomputed() {
     hub.accepted().await;
     assert_eq!(slow.assign().await.spec.requirements.timeout_s, 1000);
     let mut fast = h.member_runner("r2", "10.0.0.8", measured(2000)).await;
-    slow.send(&RunnerToBroker::Drain {
-        reason: Some(DrainReason::Upgrade),
-    })
-    .await;
+    slow.send(&RunnerToBroker::Drain { reason: None }).await;
     slow.send(&RunnerToBroker::JobResult(JobResult {
         job: JobId("j1".into()),
         seq: 1,
@@ -91,7 +88,7 @@ async fn a_requeued_order_is_recomputed() {
 
 #[tokio::test]
 async fn the_grant_counts_the_cpu_of_the_runner() {
-    let h = Harness::start("[pool]\ncpu = 6\n");
+    let h = Harness::start("");
     let mut first = h.member_runner("r1", "10.0.0.7", measured(500)).await;
     let mut hub = h.local_hub("alex").await;
     hub.send(&slow_order("j1")).await;
@@ -99,12 +96,16 @@ async fn the_grant_counts_the_cpu_of_the_runner() {
     first.assign().await;
     let mut second = h.member_runner("r2", "10.0.0.8", measured(500)).await;
     hub.send(&slow_order("j2")).await;
+    hub.accepted().await;
+    second.assign().await;
+    let mut third = h.member_runner("r3", "10.0.0.9", measured(500)).await;
+    hub.send(&slow_order("j3")).await;
     let accepted = hub.accepted().await;
     assert!(
         accepted.waiting.is_some(),
-        "4 of 6 cores are granted: {accepted:?}"
+        "all 8 cores of the pool are granted: {accepted:?}"
     );
-    second.quiet().await;
+    third.quiet().await;
 }
 
 #[tokio::test]
