@@ -159,14 +159,25 @@ where
         .collect();
     let started = match &mut helper {
         _ if wanted.is_empty() => Vec::new(),
-        Some(helper) if wanted == services => match helper.run(Phase::Runners).await {
-            Ok(_) => wanted.clone(),
-            Err(why) => {
-                roles.say_err(&format!("runner services not started: {why}"));
-                Vec::new()
+        Some(helper) => {
+            let left_out: Vec<String> = services
+                .iter()
+                .filter(|n| !wanted.contains(n))
+                .cloned()
+                .collect();
+            let ran = match helper.skip_runners(&left_out) {
+                Ok(()) => helper.run(Phase::Runners).await.map(|_| ()),
+                Err(why) => Err(why),
+            };
+            match ran {
+                Ok(()) => wanted.clone(),
+                Err(why) => {
+                    roles.say_err(&format!("runner services not started: {why}"));
+                    Vec::new()
+                }
             }
-        },
-        _ => roles.start_runner_services_again(&wanted, &exe).await,
+        }
+        None => roles.start_runner_services_again(&wanted, &exe).await,
     };
     if let Some(helper) = helper {
         helper.close().await;

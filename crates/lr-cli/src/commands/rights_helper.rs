@@ -30,6 +30,7 @@ pub const LOOK_EVERY: Duration = Duration::from_millis(200);
 const CLOSED_WITHIN: Duration = Duration::from_secs(10);
 const DIR_PREFIX: &str = "upgrade-helper-";
 const ABORT: &str = "abort";
+const SKIP_PREFIX: &str = "skip-runner-";
 const MARK: &str = "@localrunner-helper ";
 
 /// A step the helper runs when it is told to.
@@ -181,6 +182,13 @@ impl Signals {
             .map_err(|e| format!("{}: {e}", self.dir.display()))
     }
 
+    /// Tells the helper to leave the service of runner `name` as it is; it only narrows what the
+    /// helper was started for.
+    pub fn skip(&self, name: &str) -> Result<(), String> {
+        self.put(&format!("{SKIP_PREFIX}{name}"))
+            .map_err(|e| format!("{}: {e}", self.dir.display()))
+    }
+
     /// Tells the helper to leave, for good.
     pub fn abort(&self) {
         let _ = self.put(ABORT);
@@ -197,6 +205,10 @@ impl Signals {
 
     fn told(&self, phase: Phase) -> bool {
         std::fs::symlink_metadata(self.dir.join(phase.signal())).is_ok()
+    }
+
+    fn skipped(&self, name: &str) -> bool {
+        std::fs::symlink_metadata(self.dir.join(format!("{SKIP_PREFIX}{name}"))).is_ok()
     }
 
     fn aborted(&self) -> bool {
@@ -279,7 +291,15 @@ pub async fn serve(
                 tell(out, &Message::Began(phase));
                 match (phase, &steps.copies) {
                     (Phase::Broker, _) => work.broker().await,
-                    (Phase::Runners, _) => work.runners(&steps.runners).await,
+                    (Phase::Runners, _) => {
+                        let wanted: Vec<String> = steps
+                            .runners
+                            .iter()
+                            .filter(|name| !signals.skipped(name))
+                            .cloned()
+                            .collect();
+                        work.runners(&wanted).await
+                    }
                     (Phase::Copies, Some(step)) => {
                         copies = Some(work.copies(step).await);
                         Ok(())
@@ -635,6 +655,11 @@ pub async fn start(
 }
 
 impl Helper {
+    /// Leaves the services of `names` out of [`Phase::Runners`].
+    pub fn skip_runners(&self, names: &[String]) -> Result<(), String> {
+        names.iter().try_for_each(|name| self.signals.skip(name))
+    }
+
     /// Tells the helper to run `phase` and waits for its end; what it did to the binaries of other OS
     /// users is the value, why the step failed the error.
     pub async fn run(&mut self, phase: Phase) -> Result<Option<Finished>, String> {
