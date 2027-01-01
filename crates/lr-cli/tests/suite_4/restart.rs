@@ -208,3 +208,49 @@ async fn a_runner_that_did_not_stop_is_not_started_again() {
     assert_eq!(code, 1);
     assert!(started.is_empty(), "{started:?}");
 }
+
+fn service_starts(roles: &FakeRoles) -> Vec<Vec<String>> {
+    roles.service_starts.lock().unwrap().clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plain_runner_that_refused_does_not_keep_a_service_stopped() {
+    let mut roles = fake(&[("r1", Some(true))], 0);
+    roles.refuses.insert("r2".into());
+    let (code, started) = restart(&roles, &["r1", "r2"], None, true).await;
+    assert_eq!(code, 1);
+    assert_eq!(service_starts(&roles), [names(&["r1"])]);
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_refused_does_not_keep_a_plain_runner_stopped() {
+    let mut roles = fake(&[("r1", Some(true))], 0);
+    roles.refuses.insert("r1".into());
+    let (code, started) = restart(&roles, &["r1", "r2"], None, true).await;
+    assert_eq!(code, 1);
+    assert!(service_starts(&roles).is_empty());
+    assert_eq!(started, [names(&["r2"])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_runner_that_did_not_exit_does_not_keep_a_service_stopped() {
+    let mut roles = fake(&[("r1", Some(true))], 0);
+    roles.stays.insert("r2".into());
+    let wait = Some(Duration::from_secs(5));
+    let (code, started) = restart(&roles, &["r1", "r2"], wait, true).await;
+    assert_eq!(code, 1);
+    assert_eq!(service_starts(&roles), [names(&["r1"])]);
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_did_not_exit_does_not_keep_a_plain_runner_stopped() {
+    let mut roles = fake(&[("r1", Some(true))], 0);
+    roles.stays.insert("r1".into());
+    let wait = Some(Duration::from_secs(5));
+    let (code, started) = restart(&roles, &["r1", "r2"], wait, true).await;
+    assert_eq!(code, 1);
+    assert!(service_starts(&roles).is_empty());
+    assert_eq!(started, [names(&["r2"])]);
+}

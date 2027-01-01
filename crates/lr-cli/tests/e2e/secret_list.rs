@@ -28,7 +28,9 @@ async fn cli(layout: &Layout, dir: &TempDir, args: &[&str]) -> (bool, String) {
 
 async fn listed_until(layout: &Layout, dir: &TempDir, args: &[&str], wanted: &[&str]) -> String {
     until_hub(layout, &format!("secret list shows {wanted:?}"), || async {
+        let began = std::time::Instant::now();
         let (ok, text) = cli(layout, dir, args).await;
+        eprintln!("{args:?} ok={ok} after {:?}: {text}", began.elapsed());
         (ok && wanted.iter().all(|w| text.contains(w))).then_some(text)
     })
     .await

@@ -120,6 +120,10 @@ pub struct FakeRoles {
     /// The runners whose systemd unit has `Restart=always`.
     pub restart_always: std::collections::BTreeSet<String>,
     pub service_unreachable: bool,
+    /// The runners that refuse the request to stop.
+    pub refuses: std::collections::BTreeSet<String>,
+    /// The runners that keep answering whatever `answers_left` says.
+    pub stays: std::collections::BTreeSet<String>,
     /// The broker service of this machine and the version of its binary.
     pub machine_broker: Option<Option<String>>,
     pub pool_hangs: bool,
@@ -222,6 +226,8 @@ impl FakeRoles {
             late_job: None,
             restart_always: Default::default(),
             service_unreachable: false,
+            refuses: Default::default(),
+            stays: Default::default(),
             machine_broker: None,
             pool_hangs: false,
             back_after: None,
@@ -319,6 +325,9 @@ impl Roles for FakeRoles {
         self.reasons.lock().unwrap().push(reason);
         if let Some(path) = self.lock_file.lock().unwrap().as_ref() {
             self.lock_seen.lock().unwrap().push(path.exists());
+        }
+        if self.refuses.contains(name) {
+            return Err("refused".into());
         }
         Ok(!self.service_unreachable)
     }
@@ -555,7 +564,10 @@ impl Roles for FakeRoles {
         self.lived.lock().unwrap().push(LIVE_END.to_string());
     }
 
-    async fn runner_answers(&self, _name: &str) -> bool {
+    async fn runner_answers(&self, name: &str) -> bool {
+        if self.stays.contains(name) {
+            return true;
+        }
         if let Some(job) = &self.held_job {
             job.probed.0.add_permits(1);
             return !job.channel_lost && (job.restarts || !job.ended.load(Ordering::SeqCst));
