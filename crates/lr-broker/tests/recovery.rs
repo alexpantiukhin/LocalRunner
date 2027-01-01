@@ -434,3 +434,15 @@ async fn a_restored_runner_is_offline_after_the_grace() {
     h.clock.advance(Duration::from_millis(1));
     assert!(!runner_row(&h, "r1").await.reconnecting);
 }
+
+#[tokio::test]
+async fn the_score_survives_a_broker_restart() {
+    let h = Harness::start(GRACE);
+    let mut caps = linux();
+    caps.core_score = Some(1234);
+    caps.bench = Some(1);
+    let _r = h.member_runner("r1", "10.0.0.7", caps).await;
+    let h = h.restart().await;
+    let restored = runner_row(&h, "r1").await.caps;
+    assert_eq!((restored.core_score, restored.bench), (Some(1234), Some(1)));
+}

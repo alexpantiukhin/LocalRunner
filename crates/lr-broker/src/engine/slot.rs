@@ -219,6 +219,8 @@ fn virtual_endpoint() -> Endpoint {
 
 fn virtual_caps(mem_mb: u64, cpu: u32) -> WireCapabilities {
     WireCapabilities {
+        core_score: None,
+        bench: None,
         platforms: BTreeSet::new(),
         mem_mb,
         cpu,
@@ -1221,6 +1223,8 @@ impl Engine {
                     UnmanagedState::Idle
                 };
                 RunnerInfo {
+                    speed_milli: None,
+                    speed_manual: false,
                     name: row.name.clone(),
                     online: true,
                     caps: virtual_caps(pool.mem_mb, pool.cpu),

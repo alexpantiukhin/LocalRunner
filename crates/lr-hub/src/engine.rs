@@ -835,6 +835,8 @@ mod tests {
             online: true,
             zone: Zone::Lan,
             caps: WireCapabilities {
+                core_score: None,
+                bench: None,
                 platforms: Default::default(),
                 mem_mb: 8192,
                 cpu: 8,

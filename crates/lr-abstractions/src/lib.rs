@@ -42,7 +42,7 @@ pub use files::{Files, FilesError};
 pub use host::{DiskSpace, KeepAwake};
 pub use load::{HostLoad, LoadSample};
 pub use logsink::{Level, LogSink, Record, Role};
-pub use meter::{metric, Meter};
+pub use meter::{metric, CoreBench, Meter, BENCH_VERSION};
 pub use process::{
     ceiling_rule, mask_secrets, stop_signal, Enforce, Exceeded, JobEvent, JobOutcome, JobOutput,
     JobSpec, JobStep, LimitedResource, Liveness, OutputStream, ProcessError, ProcessInspector,

@@ -117,6 +117,8 @@ pub fn join(hash: &str, machine: MachineRow, when: Timestamp) -> Join {
 /// A registered runner `name` on machine `machine_name`.
 pub fn runner(name: &str, machine_name: &str) -> RunnerRow {
     RunnerRow {
+        core_score: Some(4321),
+        bench: Some(1),
         name: name.to_string(),
         machine_name: machine_name.to_string(),
         programs: BTreeSet::from(["git".to_string()]),

@@ -17,6 +17,8 @@ fn ranking(steps: &[&str]) -> ZoneRanking {
 fn sized(name: &str, mem_mb: u64, cpu: u32) -> RunnerView {
     RunnerView {
         caps: Capabilities {
+            core_score: None,
+            bench: None,
             mem_mb,
             cpu,
             ..caps()

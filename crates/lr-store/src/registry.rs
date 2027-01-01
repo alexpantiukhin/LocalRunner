@@ -174,6 +174,8 @@ fn accept_floors(r: &Row<'_>, idx: usize) -> rusqlite::Result<(Option<u64>, Opti
 fn runner_row(r: &Row<'_>) -> rusqlite::Result<RunnerRow> {
     let (accept_min_mem_mb, accept_min_free_disk_mb) = accept_floors(r, 10)?;
     Ok(RunnerRow {
+        core_score: None,
+        bench: None,
         name: r.get(0)?,
         machine_name: r.get(1)?,
         programs: col_json(r, 2)?,

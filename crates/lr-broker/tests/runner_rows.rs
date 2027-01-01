@@ -84,6 +84,8 @@ async fn a_restored_runner_still_has_its_min_free_disk_mb() {
             "r1",
             "10.0.0.7",
             WireCapabilities {
+                core_score: None,
+                bench: None,
                 accept_min_free_disk_mb: Some(40_960),
                 ..linux()
             },
@@ -112,6 +114,8 @@ async fn a_restored_runner_still_has_its_program_versions() {
             "r1",
             "10.0.0.7",
             WireCapabilities {
+                core_score: None,
+                bench: None,
                 programs: std::collections::BTreeSet::from(["tool".to_string()]),
                 program_versions: versions.clone(),
                 ..linux()
@@ -193,6 +197,8 @@ async fn a_restored_runner_keeps_where_it_runs_and_its_operating_system() {
             "in-box",
             "10.0.0.7",
             WireCapabilities {
+                core_score: None,
+                bench: None,
                 environment: Some(RunnerEnvironment::Container),
                 os: Some("Alpine Linux v3.20".into()),
                 ..linux()

@@ -534,6 +534,10 @@ pub struct RunnerRow {
     pub last_seen: Option<Timestamp>,
     /// State.
     pub state: RunnerState,
+    /// Speed of one core as the runner measured it; `None` when it did not report one.
+    pub core_score: Option<u64>,
+    /// Version of the benchmark that gave `core_score`.
+    pub bench: Option<u16>,
 }
 
 /// History retention (spec 8): by age and total log size, whichever comes first.

@@ -450,10 +450,14 @@ fn runners_on_another_version_are_named_per_broker() {
     use lr_core::Timestamp;
     use lr_proto::{RunnerInfo, WireCapabilities};
     let runner = |name: &str, version: Option<&str>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: true,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -519,10 +523,14 @@ fn doctor_warns_about_runners_of_a_broker_that_miss_programs_but_not_about_its_o
     use lr_core::Timestamp;
     use lr_proto::{RunnerInfo, WireCapabilities};
     let runner = |name: &str, missing: &[&str]| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: true,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -765,10 +773,14 @@ fn a_cache_limit_that_cannot_fit_is_warned() {
     assert!(cache_fit_note(0, 50_000, 153_600).is_none());
 
     let runner = |online: bool, kind: Option<RunnerKind>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: "r".into(),
         online,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -974,10 +986,14 @@ mod unmanaged_doctor {
 
     fn runner(seen: Option<u64>) -> RunnerInfo {
         RunnerInfo {
+            speed_milli: None,
+            speed_manual: false,
             zone: Some(Zone::Local),
             name: "gh".into(),
             online: true,
             caps: WireCapabilities {
+                core_score: None,
+                bench: None,
                 environment: None,
                 os: None,
                 secrets: Default::default(),

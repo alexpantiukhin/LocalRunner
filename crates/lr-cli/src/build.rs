@@ -353,6 +353,8 @@ pub async fn hub(layout: &Layout, foreground: bool) -> Result<HubParts, String> 
             Arc::new(move || crate::upgrade_lock::live_here(&layout).is_some())
         }),
         profiles_dir: layout.root.join("profiles"),
+        bench: Arc::new(lr_exec::BuiltinBench::default()),
+        speeds_file: layout.root.join(crate::speed_store::FILE),
     })
     .with_logging_reload(logging_reloader(layout, &logger))
     .with_policy_reload(hub_policy_reloader(layout));
@@ -585,6 +587,7 @@ pub async fn runner(
         disk: Arc::new(host::HostDiskSpace),
         awake: Arc::new(lr_exec::system_keep_awake()),
         load: Some(Arc::new(host_load::SystemHostLoad::new())),
+        bench: Arc::new(lr_exec::BuiltinBench::default()),
         upgrade_live: Some({
             let layout = layout.clone();
             Arc::new(move || crate::upgrade_lock::live_here(&layout).is_some())

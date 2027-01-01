@@ -1,3 +1,14 @@
+/// Version of the benchmark behind [`CoreBench`]; scores of different versions are not
+/// compared.
+pub const BENCH_VERSION: u16 = 1;
+
+/// Measures how fast one core of this machine is. The call is long (about half a second) and
+/// blocks, so a role makes it off its async threads.
+pub trait CoreBench: Send + Sync {
+    /// A score above 0; a faster core scores more.
+    fn score(&self) -> u64;
+}
+
 /// A receiver of metric updates (spec 12.2), implemented by `lr-obs`.
 ///
 /// Names are the full exported names (`localrunner_queue_length`, ...) and labels are given as

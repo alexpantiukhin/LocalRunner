@@ -14,6 +14,8 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 
 fn runner() -> Capabilities {
     Capabilities {
+        core_score: None,
+        bench: None,
         platforms: set(&["linux", "android"]),
         mem_mb: 16384,
         cpu: 8,

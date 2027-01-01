@@ -52,6 +52,7 @@ pub mod runner_lock;
 pub mod runner_reload;
 pub mod runner_rows;
 pub mod secrets;
+pub mod speed_store;
 pub mod state_dir;
 pub mod stop_events;
 pub mod unit_env;

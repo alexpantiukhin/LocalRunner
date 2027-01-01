@@ -1026,6 +1026,14 @@ pub struct RunnerInfo {
     /// it yet; absent from an older broker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconnecting: bool,
+    /// Speed of one core of the runner in thousandths of the speed of the machine of the hub
+    /// that relays the answer, or the value set by hand there; absent for a runner without a
+    /// measurement and in an answer that did not pass a hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_milli: Option<u32>,
+    /// `speed_milli` was set by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub speed_manual: bool,
 }
 
 /// A pool: the budget its runners share.

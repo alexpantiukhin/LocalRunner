@@ -2,10 +2,11 @@ mod common;
 
 use common::broker::{FakeBroker, Script};
 use common::*;
+use lr_abstractions::Files;
 use lr_core::JobId;
 use lr_proto::{
     BrokerToHub, CliRead, CliReply, CliRequest, HubToBroker, LogChunk, ProtocolErrorCode,
-    ReadAnswer, ReadReply, ReadRequest, Topic,
+    ReadAnswer, ReadReply, ReadRequest, RunnerInfo, Topic,
 };
 
 fn log(follow: bool) -> CliRequest {
@@ -362,4 +363,96 @@ async fn another_brokers_log_chunks_never_reach_the_stream() {
             end: true
         }
     );
+}
+
+fn listed(name: &str, score: Option<(u64, u16)>) -> RunnerInfo {
+    let mut caps = common::broker::caps(&["linux"], None);
+    caps.core_score = score.map(|s| s.0);
+    caps.bench = score.map(|s| s.1);
+    RunnerInfo {
+        name: name.into(),
+        online: true,
+        caps,
+        last_seen: None,
+        free_mem_mb: 0,
+        free_cpu: 0,
+        held_tags: Vec::new(),
+        services: Vec::new(),
+        unmet: Vec::new(),
+        liveness: None,
+        silent_for_s: None,
+        kind: None,
+        pool: None,
+        can_start_now: None,
+        busy: None,
+        zone: None,
+        unmanaged: None,
+        reconnecting: false,
+        speed_milli: None,
+        speed_manual: false,
+    }
+}
+
+async fn relayed_speeds(rig: &mut Rig, runners: Vec<RunnerInfo>) -> Vec<(Option<u32>, bool)> {
+    let local = connected(rig).await;
+    let cli = rig.cli().await;
+    cli.send(CliRequest::Read(CliRead {
+        broker: Some("local".into()),
+        request: ReadRequest::Runners,
+    }))
+    .await;
+    let req = asked(&local).await;
+    local
+        .send(BrokerToHub::ReadReply(ReadAnswer {
+            req,
+            reply: ReadReply::Runners {
+                runners,
+                pools: Vec::new(),
+            },
+        }))
+        .await;
+    match cli.reply().await {
+        CliReply::Read {
+            reply: ReadReply::Runners { runners, .. },
+            ..
+        } => runners
+            .into_iter()
+            .map(|r| (r.speed_milli, r.speed_manual))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_hub_fills_relative_and_manual_speed() {
+    let mut rig = Rig::new();
+    let text = "\"local:r2\" = 0.25\n\"local:old\" = 2\n\"far:r1\" = 9.0\n";
+    rig.files
+        .write(&speeds_file(), text.as_bytes())
+        .await
+        .unwrap();
+    let speeds = relayed_speeds(
+        &mut rig,
+        vec![
+            listed("local:r1", Some((1000, 1))),
+            listed("r2", Some((1000, 1))),
+            listed("local:old", None),
+        ],
+    )
+    .await;
+    assert_eq!(
+        speeds,
+        [(Some(500), false), (Some(250), true), (Some(2000), true)]
+    );
+}
+
+#[tokio::test]
+async fn an_old_runner_has_no_speed() {
+    let mut rig = Rig::new();
+    let speeds = relayed_speeds(
+        &mut rig,
+        vec![listed("local:old", None), listed("local:next", Some((9000, 2)))],
+    )
+    .await;
+    assert_eq!(speeds, [(None, false), (None, false)]);
 }

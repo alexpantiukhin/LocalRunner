@@ -43,6 +43,8 @@ fn capabilities_and_requirements_of_older_senders_have_no_command_names() {
     let old: Requirements = serde_json::from_value(without(req, &["commands"])).unwrap();
     assert!(old.commands.is_empty());
     let named = WireCapabilities {
+        core_score: None,
+        bench: None,
         commands: ["build".to_string()].into(),
         ..caps()
     };
@@ -83,4 +85,24 @@ fn assignment_and_runner_status_without_the_job_names_of_an_older_peer_parse() {
         (running_profile, running_client_label, running_since),
         (None, None, None)
     );
+}
+
+#[test]
+fn capabilities_and_runner_rows_of_older_senders_have_no_speed() {
+    let new = serde_json::to_value(caps()).unwrap();
+    assert!(new.get("core_score").is_none() && new.get("bench").is_none(), "{new}");
+    let measured = WireCapabilities {
+        core_score: Some(1500),
+        bench: Some(1),
+        ..caps()
+    };
+    let v = serde_json::to_value(&measured).unwrap();
+    assert_eq!((&v["core_score"], &v["bench"]), (&1500.into(), &1.into()));
+    let old: WireCapabilities =
+        serde_json::from_value(without(v, &["core_score", "bench"])).unwrap();
+    assert_eq!((old.core_score, old.bench), (None, None));
+    let row = serde_json::to_value(runner_info()).unwrap();
+    assert!(row.get("speed_milli").is_none() && row.get("speed_manual").is_none());
+    let old: RunnerInfo = serde_json::from_value(row).unwrap();
+    assert_eq!((old.speed_milli, old.speed_manual), (None, false));
 }

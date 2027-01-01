@@ -50,6 +50,8 @@ fn more_loads(q: &CapabilitiesQuery, script: &Script) -> Vec<WindowLoad> {
 
 pub fn caps(platforms: &[&str], machine: Option<&str>) -> WireCapabilities {
     WireCapabilities {
+        core_score: None,
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),

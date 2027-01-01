@@ -18,6 +18,8 @@ fn disk(free_disk_mb: Option<u64>) -> RunnerToBroker {
 
 fn guarded(min_free_disk_mb: u64) -> WireCapabilities {
     WireCapabilities {
+        core_score: None,
+        bench: None,
         accept_min_free_disk_mb: Some(min_free_disk_mb),
         ..linux()
     }

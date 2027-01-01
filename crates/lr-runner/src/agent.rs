@@ -8,6 +8,7 @@ use crate::services::Services;
 use crate::settings::{RunnerSettings, MAX_LOST_KILL_S};
 use crate::source::WorkspaceLayout;
 use lr_abstractions::{
+    CoreBench,
     CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample, LogSink,
     Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
     TransportError,
@@ -101,6 +102,8 @@ pub struct RunnerDeps {
     pub awake: Arc<dyn KeepAwake>,
     /// Reads the load of this machine for the heartbeat; `None` sends none.
     pub load: Option<Arc<dyn HostLoad>>,
+    /// Measures one core of this machine, once, before the runner registers.
+    pub bench: Arc<dyn CoreBench>,
 }
 
 /// How [`RunnerAgent::run`] ended.

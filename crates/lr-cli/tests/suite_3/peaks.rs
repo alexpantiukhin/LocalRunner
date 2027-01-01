@@ -191,6 +191,8 @@ fn status_json_carries_peaks_of_recent_jobs() {
 #[test]
 fn runners_list_shows_enforcement() {
     let caps = |enforcement: Option<&str>| WireCapabilities {
+        core_score: None,
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -218,6 +220,8 @@ fn runners_list_shows_enforcement() {
         program_versions: Default::default(),
     };
     let runner = |name: &str, enforcement: Option<&str>| RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: true,

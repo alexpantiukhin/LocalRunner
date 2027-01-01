@@ -339,10 +339,14 @@ async fn remove_keeps_a_value_file_that_the_template_still_names() {
 fn reporting_runner(name: &str, set: bool) -> lr_proto::RunnerInfo {
     use lr_proto::{RunnerInfo, WireCapabilities, WireSecret};
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: true,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: std::collections::BTreeMap::from([(

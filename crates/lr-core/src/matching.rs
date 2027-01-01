@@ -60,6 +60,10 @@ pub struct Capabilities {
     /// Names the runner provides to a job through `[job_env]` or `inherit`; `None` when the
     /// runner does not report them.
     pub job_env: Option<BTreeSet<String>>,
+    /// Speed of one core as the benchmark of the runner measured it.
+    pub core_score: Option<u64>,
+    /// Version of that benchmark.
+    pub bench: Option<u16>,
 }
 
 /// One reason a runner does not suit an order.

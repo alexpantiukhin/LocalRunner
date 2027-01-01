@@ -2399,6 +2399,8 @@ fn report_lines_give_the_reason_a_restarted_runner_was_refused() {
 
 fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::RunnerInfo {
     let caps = lr_proto::WireCapabilities {
+        core_score: None,
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -2426,6 +2428,8 @@ fn runner_info(name: &str, machine: &str, version: Option<&str>) -> lr_proto::Ru
         program_versions: Default::default(),
     };
     lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: true,
@@ -2486,6 +2490,8 @@ fn only_joined_runners_the_owner_did_not_allow_may_be_refused() {
     use lr_cli::commands::upgrade_pool::joined_runners;
     use lr_proto::RunnerKind;
     let info = |name, kind| lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         kind,
         ..runner_info(name, "m", Some("0.39.0"))
     };
@@ -2510,6 +2516,8 @@ fn a_runner_its_broker_refuses_is_named_by_doctor_and_stays_listed() {
     refused.liveness = Some(lr_proto::RunnerLiveness::Offline);
     refused.silent_for_s = Some(lr_proto::LONG_OFFLINE_S * 2);
     let gone = lr_proto::RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         name: "gone".into(),
         ..refused.clone()
     };

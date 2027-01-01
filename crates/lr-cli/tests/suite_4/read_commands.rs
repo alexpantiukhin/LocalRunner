@@ -675,10 +675,14 @@ fn stats_and_runners_print_per_broker() {
         assert!(text.contains(needed), "{needed}:\n{text}");
     }
     let runner = RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: "r1".into(),
         online: true,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),
@@ -972,10 +976,14 @@ fn runner_outbox_drop_takes_a_job_and_an_optional_runner() {
 
 fn runner_info(name: &str, liveness: RunnerLiveness, silent: u64) -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: name.into(),
         online: liveness != RunnerLiveness::Offline,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             environment: None,
             os: None,
             secrets: Default::default(),

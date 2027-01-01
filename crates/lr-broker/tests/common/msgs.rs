@@ -48,6 +48,8 @@ pub fn slot_hello(name: &str) -> HubToBroker {
 
 pub fn caps(platforms: &[&str], mem_mb: u64, cpu: u32) -> WireCapabilities {
     WireCapabilities {
+        core_score: None,
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),

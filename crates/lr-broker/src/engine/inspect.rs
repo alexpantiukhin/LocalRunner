@@ -151,6 +151,8 @@ impl Engine {
                     slot.wire.accept_min_free_disk_mb,
                 );
                 RunnerInfo {
+                    speed_milli: None,
+                    speed_manual: false,
                     name: name.clone(),
                     online: liveness != RunnerLiveness::Offline,
                     caps: {

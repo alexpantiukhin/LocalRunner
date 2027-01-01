@@ -77,6 +77,8 @@ pub fn steps() -> Vec<StepSpec> {
 
 pub fn caps() -> WireCapabilities {
     WireCapabilities {
+        core_score: None,
+        bench: None,
         environment: None,
         os: None,
         secrets: Default::default(),
@@ -204,6 +206,8 @@ pub fn step_view() -> StepView {
 
 pub fn runner_info() -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         zone: None,
         name: "r-1".into(),
         online: true,

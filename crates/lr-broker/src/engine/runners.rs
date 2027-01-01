@@ -116,6 +116,8 @@ pub(crate) fn environment_of(text: &str) -> RunnerEnvironment {
 
 pub(crate) fn row_of(name: &str, owner: &str, wire: &WireCapabilities, at: Timestamp) -> RunnerRow {
     RunnerRow {
+        core_score: None,
+        bench: None,
         name: name.to_string(),
         machine_name: owner.to_string(),
         programs: wire.programs.clone(),

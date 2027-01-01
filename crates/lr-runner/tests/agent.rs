@@ -852,3 +852,17 @@ async fn the_disk_is_reported_without_a_load_sample() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn the_runner_reports_its_score_once() {
+    let rig = Rig::new();
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    let first = b.hello.capabilities.clone().unwrap();
+    assert_eq!((first.core_score, first.bench), (Some(3000), Some(1)));
+    drop(b);
+    rig.advance(30 * SEC).await;
+    let b = Broker::accept(&rig).await;
+    assert_eq!(b.hello.capabilities.clone().unwrap().core_score, Some(3000));
+    assert_eq!(rig.bench.calls(), 1);
+}

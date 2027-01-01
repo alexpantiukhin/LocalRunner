@@ -14,9 +14,13 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 
 fn runner() -> RunnerInfo {
     RunnerInfo {
+        speed_milli: None,
+        speed_manual: false,
         name: "dev-win".into(),
         online: true,
         caps: WireCapabilities {
+            core_score: None,
+            bench: None,
             platforms: set(&["windows"]),
             mem_mb: 32768,
             cpu: 16,
