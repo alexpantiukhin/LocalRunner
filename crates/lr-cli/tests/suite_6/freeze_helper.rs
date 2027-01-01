@@ -611,7 +611,8 @@ fn a_daemon_helper_needs_root_and_without_it_nothing_is_touched() {
         "{e}"
     );
     let installed = daemon_text(&i);
-    let e = turn_off_daemon(&files, &i, &system, &installed, false, os_freeze()).unwrap_err();
+    let e =
+        turn_off_daemon(&files, &i, &system, &installed, &[], false, os_freeze()).unwrap_err();
     assert!(
         e.contains("sudo /opt/bin/localrunner unmanaged helper off --user ci"),
         "{e}"
