@@ -132,8 +132,7 @@ impl KeyFileDialer {
         if let Some(tls) = self.tls.get() {
             return Ok(tls);
         }
-        let key =
-            ClientKey::load(&self.key).map_err(|e| format!("{}: {e}", self.key.display()))?;
+        let key = ClientKey::load(&self.key).map_err(|e| format!("{}: {e}", self.key.display()))?;
         let tls = TlsDialer::new(Arc::new(key)).with_warnings(self.warnings.clone());
         Ok(self.tls.get_or_init(|| tls))
     }

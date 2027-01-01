@@ -15,8 +15,8 @@ use lr_broker::{Broker, BrokerDeps, BrokerHandle};
 use lr_exec::{ExecRunner, OsProcessInspector, SystemClock};
 use lr_hub::{parse_hub_policy, Hub, HubDeps};
 use lr_net::{
-    current_os_principal, current_os_user, BrokerIdentity, IpcAccess, IpcDialer,
-    IpcListener, Registry,
+    current_os_principal, current_os_user, BrokerIdentity, IpcAccess, IpcDialer, IpcListener,
+    Registry,
 };
 use lr_obs::logger::Resource;
 use lr_obs::{Logger, LoggingConfig, Metrics, ObsEnv, RedactingSecrets};

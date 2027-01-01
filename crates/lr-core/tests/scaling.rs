@@ -2,8 +2,8 @@ mod common;
 
 use common::{caps, req};
 use lr_core::{
-    apply_layer, parse_layer_file, parse_profiles, satisfies, speed_milli_of, speed_text, Capabilities, LayerError,
-    Requirements, Scaling,
+    apply_layer, parse_layer_file, parse_profiles, satisfies, speed_milli_of, speed_text,
+    Capabilities, LayerError, Requirements, Scaling,
 };
 
 fn scaled() -> Requirements {
