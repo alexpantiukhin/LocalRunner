@@ -5229,3 +5229,35 @@ fn a_formula_is_shown_and_a_cell_accepts_one() {
     assert_eq!(out["edited"], "200 + 400 / speed", "{out}");
     assert_eq!(out["posts"][0]["body"]["value"], "300 / speed", "{out}");
 }
+
+#[test]
+fn a_refused_value_keeps_the_editor_open_with_the_typed_text() {
+    let out = profiles(
+        "a_refused_value_keeps_the_editor_open_with_the_typed_text",
+        r#"
+  await open("build");
+  var td = cells()[2];
+  td.fire("click");
+  var input = td.children[0];
+  input.value = "3 /";
+  routes["/api/profiles"] = { ok: false, body: "not a formula" };
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.kept = cells()[2] === td && td.children[0] === input;
+  out.value = input.value;
+  out.note = $("pf-note").text();
+  out.hidden = $("pf-note").hidden;
+  td.children[2].fire("click"); await tick();
+  out.after = cells()[2].text();
+  out.cleared = $("pf-note").hidden;
+"#,
+    );
+    assert_eq!(out["kept"], true, "{out}");
+    assert_eq!(out["value"], "3 /", "{out}");
+    assert!(
+        out["note"].as_str().unwrap().contains("not a formula"),
+        "{out}"
+    );
+    assert_eq!(out["hidden"], false, "{out}");
+    assert_eq!(out["after"], "2", "{out}");
+    assert_eq!(out["cleared"], true, "{out}");
+}
