@@ -90,7 +90,10 @@ fn assignment_and_runner_status_without_the_job_names_of_an_older_peer_parse() {
 #[test]
 fn capabilities_and_runner_rows_of_older_senders_have_no_speed() {
     let new = serde_json::to_value(caps()).unwrap();
-    assert!(new.get("core_score").is_none() && new.get("bench").is_none(), "{new}");
+    assert!(
+        new.get("core_score").is_none() && new.get("bench").is_none(),
+        "{new}"
+    );
     let measured = WireCapabilities {
         core_score: Some(1500),
         bench: Some(1),

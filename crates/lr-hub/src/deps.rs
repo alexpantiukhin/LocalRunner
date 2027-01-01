@@ -1,5 +1,7 @@
 use crate::policy::HubPolicy;
-use lr_abstractions::{Clock, CoreBench, Dialer, Files, HubStore, Listener, LogSink, Meter, ProcessInspector};
+use lr_abstractions::{
+    Clock, CoreBench, Dialer, Files, HubStore, Listener, LogSink, Meter, ProcessInspector,
+};
 use std::sync::Arc;
 
 /// Tells whether an `upgrade` of this installation runs now; the assembly passes a check of

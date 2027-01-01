@@ -8,17 +8,16 @@ use crate::services::Services;
 use crate::settings::{RunnerSettings, MAX_LOST_KILL_S};
 use crate::source::WorkspaceLayout;
 use lr_abstractions::{
-    CoreBench, BENCH_VERSION,
-    CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample, LogSink,
-    Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
-    TransportError,
+    CacheKey, Clock, CoreBench, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample,
+    LogSink, Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
+    TransportError, BENCH_VERSION,
 };
 use lr_core::{JobId, Timestamp};
 use lr_proto::{
     DrainReason, ProtocolError, ProtocolErrorCode, ReasonCode, WireCapabilities, WireServiceStatus,
 };
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;

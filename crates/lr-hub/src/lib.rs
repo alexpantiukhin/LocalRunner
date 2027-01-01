@@ -32,8 +32,8 @@ pub mod reaper;
 mod relay;
 pub mod removed;
 pub mod select;
-pub mod stage;
 mod speeds;
+pub mod stage;
 mod track;
 mod turns;
 

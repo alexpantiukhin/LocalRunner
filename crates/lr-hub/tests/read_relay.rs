@@ -451,7 +451,10 @@ async fn an_old_runner_has_no_speed() {
     let mut rig = Rig::new();
     let speeds = relayed_speeds(
         &mut rig,
-        vec![listed("local:old", None), listed("local:next", Some((9000, 2)))],
+        vec![
+            listed("local:old", None),
+            listed("local:next", Some((9000, 2))),
+        ],
     )
     .await;
     assert_eq!(speeds, [(None, false), (None, false)]);

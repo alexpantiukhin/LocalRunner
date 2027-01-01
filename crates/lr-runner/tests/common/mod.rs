@@ -4,8 +4,8 @@ pub mod svc;
 pub mod wrap;
 
 use lr_abstractions::fakes::{
-    FakeDiskSpace, FakeHostLoad, FixedBench, FakeKeepAwake, FakeListener, FakeNetwork, FakeProcessRunner,
-    JobScript, ManualClock, MemoryFiles, MemoryLogSink, MemoryMeter, MemoryRunnerStore,
+    FakeDiskSpace, FakeHostLoad, FakeKeepAwake, FakeListener, FakeNetwork, FakeProcessRunner,
+    FixedBench, JobScript, ManualClock, MemoryFiles, MemoryLogSink, MemoryMeter, MemoryRunnerStore,
     MemorySecrets,
 };
 use lr_abstractions::{

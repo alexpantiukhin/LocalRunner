@@ -36,8 +36,7 @@ pub static BROKER: Schema = Schema {
     create: include_str!("sql/broker.sql"),
     migrations: &[
         broker_v2, broker_v3, broker_v4, broker_v5, broker_v6, broker_v7, broker_v8, broker_v9,
-        broker_v10, broker_v11, broker_v12, broker_v13, broker_v14, broker_v15,
-        broker_v16,
+        broker_v10, broker_v11, broker_v12, broker_v13, broker_v14, broker_v15, broker_v16,
     ],
 };
 
