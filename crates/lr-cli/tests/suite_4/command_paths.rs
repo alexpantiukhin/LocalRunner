@@ -46,8 +46,7 @@ fn reply_to(req: &CliRequest, verdict: &DryRunVerdict) -> CliReply {
                     fits: true,
                     reasons: Vec::new(),
                     state: RunnerLiveness::Online,
-                    unmanaged: false,
-                }],
+                    unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }],
             },
         },
         CliRequest::Submit(_) => CliReply::DryRun {

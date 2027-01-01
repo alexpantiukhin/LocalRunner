@@ -60,8 +60,7 @@ fn run(
             zone: None,
             priority: None,
             rule: None,
-            runner_os: None,
-        },
+            runner_os: None, ran_with: None, },
         steps: Vec::new(),
         spec: JobSpecRow {
             resolved_json: "{}".into(),

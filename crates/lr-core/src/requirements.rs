@@ -2,6 +2,7 @@ use crate::error::ProfileError;
 use crate::matching::Capabilities;
 use crate::model::Zone;
 use crate::profile::{resolve_for_platform, Profile, Program, VariantWhen};
+use crate::scaling::Scaling;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +78,11 @@ pub struct Requirements {
     /// The keys the hub layer set over the profile, for display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hub_values: Vec<String>,
+    /// Formulas of the hub layer that depend on the speed of the runner; `timeout_s` and `cpu`
+    /// hold the values of speed 1 until [`Requirements::for_runner`]. Absent from senders of an
+    /// earlier minor version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaling: Option<Scaling>,
 }
 
 /// [`Requirements`] as it is read: a record written before zones were a collection carries the
@@ -110,6 +116,8 @@ struct WireRequirements {
     exclusive_dir: Option<String>,
     #[serde(default)]
     hub_values: Vec<String>,
+    #[serde(default)]
+    scaling: Option<Scaling>,
 }
 
 impl From<WireRequirements> for Requirements {
@@ -133,6 +141,7 @@ impl From<WireRequirements> for Requirements {
             variant_programs: w.variant_programs,
             exclusive_dir: w.exclusive_dir,
             hub_values: w.hub_values,
+            scaling: w.scaling,
         }
     }
 }
@@ -261,6 +270,7 @@ impl Requirements {
             variant_programs,
             exclusive_dir: None,
             hub_values: Vec::new(),
+            scaling: None,
         })
     }
 }

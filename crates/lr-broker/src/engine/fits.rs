@@ -125,8 +125,7 @@ impl Engine {
                     fits: reasons.is_empty(),
                     reasons,
                     state,
-                    unmanaged: view.slots_only,
-                };
+                    unmanaged: view.slots_only, speed_milli: None, timeout_s: None, cpu: None, };
                 Some((fit, long_offline))
             })
             .collect()

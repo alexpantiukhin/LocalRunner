@@ -829,6 +829,7 @@ mod tests {
                 variant_programs: Vec::new(),
                 exclusive_dir: None,
                 hub_values: Vec::new(),
+                scaling: None,
             },
             steps: Vec::new(),
             zone_steps: Default::default(),

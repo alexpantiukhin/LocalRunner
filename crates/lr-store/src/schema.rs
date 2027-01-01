@@ -200,6 +200,13 @@ fn broker_v16(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              ALTER TABLE runner ADD COLUMN bench INTEGER;",
         )?;
     }
+    if !has_column(tx, "job", "ran_speed_milli")? {
+        tx.execute_batch(
+            "ALTER TABLE job ADD COLUMN ran_timeout_s INTEGER;
+             ALTER TABLE job ADD COLUMN ran_cpu INTEGER;
+             ALTER TABLE job ADD COLUMN ran_speed_milli INTEGER;",
+        )?;
+    }
     Ok(())
 }
 

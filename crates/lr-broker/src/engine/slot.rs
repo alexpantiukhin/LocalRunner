@@ -519,8 +519,7 @@ impl Engine {
             zone: None,
             priority,
             rule: None,
-            runner_os: None,
-        };
+            runner_os: None, ran_with: None, };
         let resolved = serde_json::json!({
             "requirements": {
                 "mem_mb": row.mem_mb,

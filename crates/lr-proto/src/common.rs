@@ -138,6 +138,10 @@ pub struct Welcome {
     /// (`Requirements.variant_programs`); absent from an older broker, which ignores the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub variant_programs: bool,
+    /// Whether the broker computes the formulas of an order for each runner
+    /// (`Requirements.scaling`); absent from an older broker, which ignores the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub speed_formulas: bool,
 }
 
 /// Broker's answer to [`Join`]: the code is redeemed and the key registered. It is the only

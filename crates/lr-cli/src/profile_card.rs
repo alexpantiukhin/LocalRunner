@@ -12,8 +12,7 @@ pub(crate) fn needs_of(requirements: Requirements) -> JobNeeds {
         requirements,
         args: Default::default(),
         bound_args: Vec::new(),
-        zones_default: false,
-    }
+        zones_default: false, ran_with: None, }
 }
 
 fn plain(label: &str, value: impl Into<String>) -> CardRow {

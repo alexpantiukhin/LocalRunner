@@ -40,6 +40,7 @@ pub struct Script {
     pub capacity: Option<usize>,
     pub exclusive_dir: bool,
     pub variant_programs: bool,
+    pub speed_formulas: bool,
     pub wait: Option<String>,
 }
 
@@ -101,6 +102,7 @@ impl Script {
             capacity: None,
             exclusive_dir: true,
             variant_programs: true,
+            speed_formulas: true,
             wait: None,
         }
     }
@@ -125,6 +127,7 @@ impl Script {
             capacity: None,
             exclusive_dir: true,
             variant_programs: true,
+            speed_formulas: true,
             wait: None,
         }
     }
@@ -138,6 +141,12 @@ impl Script {
     /// A broker of an earlier version: it does not know the programs of a profile variant.
     pub fn without_variant_programs(mut self) -> Script {
         self.variant_programs = false;
+        self
+    }
+
+    /// A broker of an earlier version: it does not compute formulas.
+    pub fn without_speed_formulas(mut self) -> Script {
+        self.speed_formulas = false;
         self
     }
 
@@ -283,6 +292,7 @@ impl FakeBroker {
                 broker_version: None,
                 exclusive_dir: script.exclusive_dir,
                 variant_programs: script.variant_programs,
+                speed_formulas: script.speed_formulas,
             }),
         )
         .await;

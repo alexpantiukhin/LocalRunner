@@ -47,8 +47,7 @@ fn welcome() -> BrokerToHub {
         broker_lost_kill_s: None,
         broker_version: None,
         exclusive_dir: false,
-        variant_programs: false,
-    })
+        variant_programs: false, speed_formulas: false, })
 }
 
 async fn holding_broker(listener: IpcListener, released: &Mutex<Vec<String>>) {

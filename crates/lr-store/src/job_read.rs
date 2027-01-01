@@ -9,7 +9,7 @@ use lr_abstractions::{
     Ending, GithubRunRow, JobFilter, JobKey, JobLogRow, JobPage, JobRecord, JobRow, JobSpecRow,
     OrderRow, Stats, StatsQuery, StepRow, MOVED_CODE, REJECTED_PREFIX, SLOT_MARK,
 };
-use lr_core::{CpuHeld, JobId, JobState, Timestamp};
+use lr_core::{CpuHeld, JobId, JobState, RanWith, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension, Row};
 
@@ -17,7 +17,20 @@ const JOB_COLUMNS: &str = "client_key, id, project, source, label, note, cwd, pr
     platform, runner_name, client_machine, client_label, os_user, secrets, \
     queued_at, started_at, finished_at, state, exit_code, cancelled_by, \
     cancel_reason, peak_mem_mb, peak_disk_mb, zone, priority, rule, runner_os, \
-    cpu_held_ms, cpu_run_ms, cpu_quota";
+    cpu_held_ms, cpu_run_ms, cpu_quota, ran_timeout_s, ran_cpu, ran_speed_milli";
+
+fn ran_with(r: &Row<'_>) -> rusqlite::Result<Option<RanWith>> {
+    let timeout_s = col_opt_u64(r, 30)?;
+    let (cpu, speed_milli): (Option<u32>, Option<u32>) = (r.get(31)?, r.get(32)?);
+    Ok(match (timeout_s, cpu, speed_milli) {
+        (Some(timeout_s), Some(cpu), Some(speed_milli)) => Some(RanWith {
+            timeout_s,
+            cpu,
+            speed_milli,
+        }),
+        _ => None,
+    })
+}
 
 fn cpu_held(r: &Row<'_>) -> rusqlite::Result<Option<CpuHeld>> {
     let (held, run) = (col_opt_u64(r, 27)?, col_opt_u64(r, 28)?);
@@ -64,6 +77,7 @@ fn job_row(r: &Row<'_>) -> rusqlite::Result<JobRow> {
         priority: r.get(24)?,
         rule: r.get(25)?,
         runner_os: r.get(26)?,
+        ran_with: ran_with(r)?,
     })
 }
 

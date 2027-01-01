@@ -62,13 +62,13 @@ fn set_creates_the_file_of_the_project_and_adds_to_it() {
     let path = set_values(&dir.0, "acme/app", "build", &mem(4096)).unwrap();
     assert_eq!(path.file_name().unwrap(), "acme-app.toml");
     let cpu = ResourceLayer {
-        cpu: Some(2),
+        cpu: Some(2.into()),
         ..ResourceLayer::default()
     };
     assert_eq!(set_values(&dir.0, "acme/app", "build", &cpu).unwrap(), path);
     let (_, layer) = layer_of(&dir.0, "acme/app").unwrap().unwrap();
     assert_eq!(layer.profiles["build"].mem_mb, Some(4096));
-    assert_eq!(layer.profiles["build"].cpu, Some(2));
+    assert_eq!(layer.profiles["build"].cpu, Some(2.into()));
 }
 
 #[test]
@@ -193,8 +193,7 @@ fn the_job_rows_name_the_hub_values() {
         requirements,
         args: Default::default(),
         bound_args: Vec::new(),
-        zones_default: true,
-    });
+        zones_default: true, ran_with: None, });
     assert!(rows
         .iter()
         .any(|r| r.label == "hub values" && r.value == "mem_mb, cpu"));

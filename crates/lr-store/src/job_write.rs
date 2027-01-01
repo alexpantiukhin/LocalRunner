@@ -210,7 +210,8 @@ pub(crate) fn grant(
             return Err(not_found(format!("order {}/{}", key.client, key.job)));
         }
         tx.execute(
-            "UPDATE job SET runner_name = ?3, zone = ?4, priority = ?5, rule = ?6, runner_os = ?7 \
+            "UPDATE job SET runner_name = ?3, zone = ?4, priority = ?5, rule = ?6, runner_os = ?7, \
+             ran_timeout_s = ?8, ran_cpu = ?9, ran_speed_milli = ?10 \
              WHERE client_key = ?1 AND id = ?2",
             params![
                 key.client,
@@ -219,7 +220,10 @@ pub(crate) fn grant(
                 placement.zone,
                 placement.priority,
                 placement.rule,
-                placement.runner_os
+                placement.runner_os,
+                opt_int(placement.ran_with.map(|r| r.timeout_s)),
+                placement.ran_with.map(|r| r.cpu),
+                placement.ran_with.map(|r| r.speed_milli)
             ],
         )?;
         Ok(())
@@ -282,6 +286,7 @@ pub(crate) fn requeue(conn: &mut Connection, key: &JobKey) -> R<()> {
         };
         tx.execute(
             "UPDATE job SET runner_name = NULL, zone = NULL, priority = NULL, rule = NULL, runner_os = NULL, \
+             ran_timeout_s = NULL, ran_cpu = NULL, ran_speed_milli = NULL, \
              send_seq_runner = 0, recv_seq_runner = 0 WHERE client_key = ?1 AND id = ?2",
             [&key.client, &key.job.0],
         )?;

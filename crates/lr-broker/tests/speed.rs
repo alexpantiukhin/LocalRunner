@@ -1,0 +1,195 @@
+mod common;
+
+use common::harness::*;
+use lr_abstractions::BENCH_VERSION;
+use lr_core::{JobId, JobState, RanWith, Requirements, Scaling};
+use lr_proto::*;
+use std::time::Duration;
+
+const ALEX: &str = "local:alex";
+const HUB_SCORE: u64 = 1000;
+
+fn measured(score: u64) -> WireCapabilities {
+    WireCapabilities {
+        core_score: Some(score),
+        bench: Some(BENCH_VERSION),
+        ..linux()
+    }
+}
+
+fn scaled(timeout: &str, cpu: Option<&str>, base_timeout_s: u64) -> Requirements {
+    let mut r = req(512, 2, base_timeout_s);
+    r.scaling = Some(Scaling {
+        timeout: Some(timeout.into()),
+        cpu: cpu.map(str::to_string),
+        base_timeout_s,
+        base_cpu: 2,
+        hub_score: HUB_SCORE,
+        bench: BENCH_VERSION,
+        ..Scaling::default()
+    });
+    r
+}
+
+fn slow_order(job: &str) -> HubToBroker {
+    order(job, scaled("200 + 400 / speed", Some("2 / speed"), 600))
+}
+
+#[tokio::test]
+async fn a_slow_runner_gets_a_longer_timeout_and_steps_follow() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    hub.accepted().await;
+    let assign = r.assign().await;
+    let needs = &assign.spec.requirements;
+    assert_eq!((needs.timeout_s, needs.cpu), (1000, 4));
+    assert_eq!(assign.spec.steps[0].timeout_s, 100);
+    let row = h.job_row(ALEX, "j1").await.unwrap();
+    assert_eq!(
+        row.job.ran_with,
+        Some(RanWith {
+            timeout_s: 1000,
+            cpu: 4,
+            speed_milli: 500
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_requeued_order_is_recomputed() {
+    let h = Harness::start("");
+    let mut slow = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    hub.accepted().await;
+    assert_eq!(slow.assign().await.spec.requirements.timeout_s, 1000);
+    let mut fast = h.member_runner("r2", "10.0.0.8", measured(2000)).await;
+    slow.send(&RunnerToBroker::Drain {
+        reason: DrainReason::Upgrade,
+    })
+    .await;
+    slow.send(&RunnerToBroker::JobResult(JobResult {
+        job: JobId("j1".into()),
+        seq: 1,
+        state: JobState::Failed,
+        exit_code: None,
+        reason: Some(ReasonCode::RunnerDraining),
+        detail: None,
+        peak_disk_mb: None,
+        cpu_held: None,
+        peak_mem_mb: None,
+        finished_at: None,
+    }))
+    .await;
+    let assign = fast.assign().await;
+    let needs = &assign.spec.requirements;
+    assert_eq!((needs.timeout_s, needs.cpu), (400, 1));
+    assert_eq!(assign.spec.steps[0].timeout_s, 40);
+}
+
+#[tokio::test]
+async fn the_grant_counts_the_cpu_of_the_runner() {
+    let h = Harness::start("[pool]\ncpu = 6\n");
+    let mut first = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    hub.accepted().await;
+    first.assign().await;
+    let mut second = h.member_runner("r2", "10.0.0.8", measured(500)).await;
+    hub.send(&slow_order("j2")).await;
+    let accepted = hub.accepted().await;
+    assert!(
+        accepted.waiting.is_some(),
+        "4 of 6 cores are granted: {accepted:?}"
+    );
+    second.quiet().await;
+}
+
+#[tokio::test]
+async fn above_the_ceiling_does_not_fit_with_the_speed_in_the_reason() {
+    let h = Harness::start("");
+    let caps = WireCapabilities {
+        max_job_timeout_s: Some(800),
+        ..measured(500)
+    };
+    let _r = h.member_runner("r1", "10.0.0.7", caps).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    let rejected = hub.rejected().await;
+    assert!(
+        rejected.detail.contains(
+            "needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.50)"
+        ),
+        "{}",
+        rejected.detail
+    );
+}
+
+#[tokio::test]
+async fn a_broker_maximum_applies_to_the_value_of_the_runner() {
+    let h = Harness::start("[limits]\nmax_job_timeout_s = 800\n");
+    let _r = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    let rejected = hub.rejected().await;
+    assert!(
+        rejected
+            .detail
+            .contains("the timeout ceiling is 800 s, 1000 needed"),
+        "{}",
+        rejected.detail
+    );
+
+    let h = Harness::start("[limits]\nmax_job_timeout_s = 800\ntimeout_above_max = \"trim\"\n");
+    let mut r = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&slow_order("j1")).await;
+    hub.accepted().await;
+    assert_eq!(r.assign().await.spec.requirements.timeout_s, 800);
+}
+
+#[tokio::test]
+async fn the_lost_deadline_uses_the_value_of_the_runner() {
+    let h = Harness::start("[grace]\nlost_min = 2\n");
+    let mut r = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&order("j1", scaled("60 / speed", None, 60))).await;
+    hub.accepted().await;
+    r.assign().await;
+    r.send(&started("j1", 1)).await;
+    hub.started_notice().await;
+    r.close().await;
+    hub.until_runner("r1", false).await;
+    h.clock.advance(Duration::from_millis(239_999));
+    h.poke().await;
+    assert_eq!(
+        h.job_row(ALEX, "j1").await.unwrap().job.state,
+        JobState::Running
+    );
+    h.clock.advance(Duration::from_millis(1));
+    h.poke().await;
+    h.until_state(ALEX, "j1", JobState::Lost).await;
+}
+
+#[tokio::test]
+async fn the_fit_list_names_speed_and_values() {
+    let h = Harness::start("");
+    let _r = h.member_runner("r1", "10.0.0.7", measured(500)).await;
+    let mut hub = h.local_hub("alex").await;
+    let needs = JobNeeds {
+        requirements: scaled("200 + 400 / speed", Some("2 / speed"), 600),
+        args: Default::default(),
+        bound_args: Vec::new(),
+        zones_default: false,
+        ran_with: None,
+    };
+    let ReadReply::Fits { fits } = hub.read(ReadRequest::Fits { needs }).await else {
+        panic!("fits expected")
+    };
+    assert_eq!(
+        (fits[0].speed_milli, fits[0].timeout_s, fits[0].cpu),
+        (Some(500), Some(1000), Some(4))
+    );
+}

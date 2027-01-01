@@ -36,6 +36,7 @@ pub fn req(mem_mb: u64, cpu: u32) -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 

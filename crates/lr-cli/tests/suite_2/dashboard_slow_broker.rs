@@ -378,8 +378,7 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
-                unmanaged: false,
-            }]),
+                unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }]),
             wait: None,
         },
         ReadRequest::HistoryShow { job, .. } if job.0 == format!("run-{name}") => {
@@ -399,8 +398,7 @@ fn answer(name: &str, request: &ReadRequest) -> ReadReply {
                     fits: reasons.is_empty(),
                     reasons,
                     state: RunnerLiveness::Online,
-                    unmanaged: false,
-                }],
+                    unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }],
             }
         }
         _ => ReadReply::NotFound {

@@ -1,7 +1,7 @@
 //! The hub layer files as the CLI and the dashboard read and change them.
 
 use crate::paths::Layout;
-use lr_core::{parse_layer_file, pick_layer, same_project, LayerFile, ResourceLayer};
+use lr_core::{parse_layer_file, pick_layer, same_project, Amount, LayerFile, ResourceLayer};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -217,12 +217,12 @@ pub fn set_aside(dir: &Path, project: &str) -> Result<SetAside, String> {
     Ok(out)
 }
 
-fn pairs(values: &ResourceLayer) -> [(&'static str, Option<u64>); 4] {
+fn pairs(values: &ResourceLayer) -> [(&'static str, Option<Amount>); 4] {
     [
-        ("timeout_s", values.timeout_s),
-        ("mem_mb", values.mem_mb),
-        ("cpu", values.cpu.map(u64::from)),
-        ("disk_mb", values.disk_mb),
+        ("timeout_s", values.timeout_s.clone()),
+        ("mem_mb", values.mem_mb.map(Amount::Number)),
+        ("cpu", values.cpu.clone()),
+        ("disk_mb", values.disk_mb.map(Amount::Number)),
     ]
 }
 
@@ -274,8 +274,11 @@ fn change(
     Ok(path)
 }
 
-fn put(table: &mut dyn TableLike, key: &str, value: u64) {
-    let mut new = Value::from(i64::try_from(value).unwrap_or(i64::MAX));
+fn put(table: &mut dyn TableLike, key: &str, value: Amount) {
+    let mut new = match value {
+        Amount::Number(n) => Value::from(i64::try_from(n).unwrap_or(i64::MAX)),
+        Amount::Formula(text) => Value::from(text),
+    };
     match table.get_mut(key).and_then(Item::as_value_mut) {
         Some(old) => {
             *new.decor_mut() = old.decor().clone();

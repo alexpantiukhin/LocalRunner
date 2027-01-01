@@ -395,9 +395,9 @@ pub fn edit(layout: &Layout, edit: &ProfileEdit) -> Result<(), DataError> {
         Some(value) => {
             let mut values = ResourceLayer::default();
             match edit.key.as_str() {
-                "timeout_s" => values.timeout_s = Some(value),
+                "timeout_s" => values.timeout_s = Some(value.into()),
                 "mem_mb" => values.mem_mb = Some(value),
-                "cpu" => values.cpu = u32::try_from(value).ok(),
+                "cpu" => values.cpu = u32::try_from(value).ok().map(|_| value.into()),
                 "disk_mb" => values.disk_mb = Some(value),
                 other => return Err(DataError::Refused(format!("unknown value {other}"))),
             }

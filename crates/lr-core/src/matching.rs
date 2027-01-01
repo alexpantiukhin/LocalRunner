@@ -1,6 +1,7 @@
 use crate::model::Zone;
 use crate::program::unmet;
 use crate::requirements::{MachineRef, Requirements};
+use crate::scaling::speed_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -173,6 +174,27 @@ pub enum MismatchReason {
     },
     /// The runner already had this order and ran out of disk for it (`avoid` of the order).
     OutOfDiskBefore,
+    /// A value computed for the speed of the runner does not suit it.
+    Scaled {
+        /// Speed of the runner in thousandths.
+        speed_milli: u32,
+        /// What does not suit.
+        reason: Box<MismatchReason>,
+    },
+    /// A value computed for the runner is above the pool of the broker.
+    PoolCpu {
+        /// Needed CPU.
+        needed: u32,
+        /// Pool CPU.
+        limit: u32,
+    },
+    /// A timeout computed for the runner is above the maximum of the broker.
+    BrokerTimeout {
+        /// Needed seconds.
+        needed: u64,
+        /// Maximum seconds.
+        ceiling: u64,
+    },
 }
 
 impl fmt::Display for MismatchReason {
@@ -246,6 +268,16 @@ impl fmt::Display for MismatchReason {
                 write!(f, "the slot runs only on its own runner {runner}")
             }
             Self::OutOfDiskBefore => write!(f, "ran out of disk for this order before"),
+            Self::Scaled {
+                speed_milli,
+                reason,
+            } => write!(f, "{reason} (speed {})", speed_text(*speed_milli)),
+            Self::PoolCpu { needed, limit } => {
+                write!(f, "needs {needed} CPU, the pool maximum is {limit}")
+            }
+            Self::BrokerTimeout { needed, ceiling } => {
+                write!(f, "the timeout ceiling is {ceiling} s, {needed} needed")
+            }
         }
     }
 }

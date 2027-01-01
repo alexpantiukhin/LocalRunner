@@ -214,8 +214,7 @@ impl Broker {
             broker_lost_kill_s: lost_kill,
             broker_version: None,
             exclusive_dir: false,
-            variant_programs: false,
-        }))
+            variant_programs: false, speed_formulas: false, }))
         .await;
         b
     }
@@ -356,6 +355,7 @@ pub fn requirements(timeout_s: u64) -> Requirements {
         exclusive_dir: None,
         env: Default::default(),
         hub_values: Vec::new(),
+        scaling: None,
     }
 }
 

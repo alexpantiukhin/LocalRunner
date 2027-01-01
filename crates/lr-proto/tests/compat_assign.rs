@@ -109,3 +109,22 @@ fn capabilities_and_runner_rows_of_older_senders_have_no_speed() {
     let old: RunnerInfo = serde_json::from_value(row).unwrap();
     assert_eq!((old.speed_milli, old.speed_manual), (None, false));
 }
+
+#[test]
+fn a_welcome_a_fit_and_job_needs_of_older_brokers_have_no_speed_formulas() {
+    let welcome: Welcome = serde_json::from_value(serde_json::json!({
+        "version": PROTOCOL_VERSION,
+        "zone": null,
+        "heartbeat_s": 15,
+        "broker_lost_kill_s": null
+    }))
+    .unwrap();
+    assert!(!welcome.speed_formulas);
+    let fit: RunnerFit = serde_json::from_value(serde_json::json!({
+        "runner": "r1",
+        "fits": true,
+        "state": "online"
+    }))
+    .unwrap();
+    assert_eq!((fit.speed_milli, fit.timeout_s, fit.cpu), (None, None, None));
+}

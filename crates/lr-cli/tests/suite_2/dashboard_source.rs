@@ -1497,11 +1497,11 @@ pub fn needs_of_a_job() -> lr_proto::JobNeeds {
             exclusive_dir: None,
             env: Default::default(),
             hub_values: Vec::new(),
+            scaling: None,
         },
         args: Default::default(),
         bound_args: Vec::new(),
-        zones_default: false,
-    }
+        zones_default: false, ran_with: None, }
 }
 
 fn fit_of(runner: &str, fits: bool) -> lr_proto::RunnerFit {
@@ -1514,8 +1514,7 @@ fn fit_of(runner: &str, fits: bool) -> lr_proto::RunnerFit {
             vec!["tag gradle is not declared".into()]
         },
         state: lr_proto::RunnerLiveness::Online,
-        unmanaged: false,
-    }
+        unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }
 }
 
 #[tokio::test]

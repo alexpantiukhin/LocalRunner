@@ -292,8 +292,7 @@ pub(crate) fn stored_needs(rec: &JobRecord) -> Option<JobNeeds> {
         requirements: spec.requirements,
         args: spec.args.into_iter().collect(),
         bound_args: spec.bound_args,
-        zones_default: spec.zones_default,
-    })
+        zones_default: spec.zones_default, ran_with: None, })
 }
 
 /// The unmasked full record of a stored run.

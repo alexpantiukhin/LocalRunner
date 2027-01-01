@@ -1,7 +1,7 @@
 //! The profiles of a project as a table, with the values the hub sets over them.
 
 use crate::commands::profile_summary::ArgSummary;
-use lr_core::{LayerFile, Profile, ProfileFile, ResourceLayer};
+use lr_core::{Amount, LayerFile, Profile, ProfileFile, ResourceLayer};
 
 /// One resource of one profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -186,9 +186,9 @@ fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
             (true, true) => "command".into(),
             (true, false) => format!("{} steps", p.steps.len()),
         },
-        timeout_s: cell(declared, set.timeout_s),
+        timeout_s: cell(declared, set.timeout_s.as_ref().and_then(Amount::base)),
         mem_mb: cell(p.mem_mb, set.mem_mb),
-        cpu: cell(p.cpu.map(u64::from), set.cpu.map(u64::from)),
+        cpu: cell(p.cpu.map(u64::from), set.cpu.as_ref().and_then(Amount::base)),
         disk_mb: cell(p.disk_mb, set.disk_mb),
         zones: lr_core::effective_zones(p)
             .iter()
@@ -218,9 +218,9 @@ pub fn layer_rows(layer: &LayerFile) -> Vec<ProfileRow> {
         .map(|(name, set)| ProfileRow {
             name: name.clone(),
             runs: String::new(),
-            timeout_s: alone(set.timeout_s),
+            timeout_s: alone(set.timeout_s.as_ref().and_then(Amount::base)),
             mem_mb: alone(set.mem_mb),
-            cpu: alone(set.cpu.map(u64::from)),
+            cpu: alone(set.cpu.as_ref().and_then(Amount::base)),
             disk_mb: alone(set.disk_mb),
             zones: Vec::new(),
             tags: Vec::new(),

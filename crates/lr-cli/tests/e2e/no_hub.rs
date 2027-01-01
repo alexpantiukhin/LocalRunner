@@ -58,8 +58,7 @@ async fn answer_as_an_older_broker(listener: IpcListener) {
         broker_lost_kill_s: None,
         broker_version: None,
         exclusive_dir: false,
-        variant_programs: false,
-    };
+        variant_programs: false, speed_formulas: false, };
     send(t.as_ref(), BrokerToHub::Welcome(welcome)).await;
     assert!(matches!(received(t.as_ref()).await, HubToBroker::Read(_)));
     let refusal = ProtocolError {

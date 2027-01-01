@@ -146,8 +146,7 @@ impl Engine {
             runner_os: self
                 .runners
                 .get(&a.runner)
-                .and_then(|slot| slot.wire.os.clone()),
-        };
+                .and_then(|slot| slot.wire.os.clone()), ran_with: None, };
         if self
             .store
             .grant_with(&self.queue[i].key, &a.runner, placement)

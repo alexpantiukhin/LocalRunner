@@ -428,8 +428,7 @@ pub async fn hub_fits_awaiting(
                         requirements: requirements.clone(),
                         args: args.iter().cloned().collect(),
                         bound_args: Vec::new(),
-                        zones_default: false,
-                    },
+                        zones_default: false, ran_with: None, },
                 };
                 let _step = awaiting(broker);
                 let problem = match super::view::read(client, broker, request).await {
@@ -975,9 +974,9 @@ pub async fn run(layout: &Layout, mut action: ProfileAction) -> Result<i32, Stri
             project,
         } => {
             let values = ResourceLayer {
-                timeout_s: timeout,
+                timeout_s: timeout.map(Into::into),
                 mem_mb: mem,
-                cpu,
+                cpu: cpu.map(|c| u64::from(c).into()),
                 disk_mb: disk,
             };
             set(layout, &profile, &values, project.as_deref())

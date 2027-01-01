@@ -280,15 +280,13 @@ async fn explain_returns_the_fits_of_a_job_and_404_for_an_unknown_job() {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
-                unmanaged: false,
-            },
+                unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, },
             RunnerFit {
                 runner: "mac-1".into(),
                 fits: false,
                 reasons: vec!["tag gradle is not declared".into()],
                 state: RunnerLiveness::Offline,
-                unmanaged: false,
-            },
+                unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, },
         ]),
     );
     source.set_fits(JobId("j-run".into()), None);
@@ -525,8 +523,7 @@ async fn the_fits_of_a_profile_are_asked_by_project_and_name() {
                 fits: true,
                 reasons: Vec::new(),
                 state: RunnerLiveness::Online,
-                unmanaged: false,
-            }]),
+                unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }]),
             pending: vec!["office".into()],
             unanswered: vec!["vps".into()],
             note: Some("each run brings --mem".into()),

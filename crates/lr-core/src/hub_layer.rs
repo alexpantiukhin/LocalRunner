@@ -1,6 +1,6 @@
 //! The resource values a hub sets over the profiles of a repository.
 
-use crate::{Identity, Profile, StepSpec};
+use crate::{Formula, Identity, Profile, StepSpec, SPEED_ONE};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,14 +9,57 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceLayer {
-    /// Job timeout in seconds.
-    pub timeout_s: Option<u64>,
+    /// Job timeout in seconds, or a formula of `speed`.
+    pub timeout_s: Option<Amount>,
     /// Memory in MB.
     pub mem_mb: Option<u64>,
-    /// CPU count.
-    pub cpu: Option<u32>,
+    /// CPU count, or a formula of `speed`.
+    pub cpu: Option<Amount>,
     /// Disk in MB.
     pub disk_mb: Option<u64>,
+}
+
+/// A value of the hub layer that may depend on the speed of the runner.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Amount {
+    /// The same value on every runner.
+    Number(u64),
+    /// A formula, see [`Formula`].
+    Formula(String),
+}
+
+impl Amount {
+    /// The value at speed 1; `None` for a text that is not a formula.
+    pub fn base(&self) -> Option<u64> {
+        match self {
+            Amount::Number(n) => Some(*n),
+            Amount::Formula(text) => Formula::parse(text).ok()?.eval(SPEED_ONE),
+        }
+    }
+
+    /// The formula, when the value is one.
+    pub fn formula(&self) -> Option<&str> {
+        match self {
+            Amount::Number(_) => None,
+            Amount::Formula(text) => Some(text),
+        }
+    }
+}
+
+impl std::fmt::Display for Amount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Amount::Number(n) => write!(f, "{n}"),
+            Amount::Formula(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<u64> for Amount {
+    fn from(value: u64) -> Amount {
+        Amount::Number(value)
+    }
 }
 
 /// One file of the hub layer: the values of the profiles of one project.
@@ -62,10 +105,20 @@ pub fn parse_layer_file(file: &str, text: &str) -> Result<LayerFile, LayerError>
         return Err(invalid("project is empty".into()));
     }
     for (name, values) in &parsed.profiles {
+        for (key, amount) in [("timeout_s", &values.timeout_s), ("cpu", &values.cpu)] {
+            if let Some(Amount::Formula(text)) = amount {
+                if let Err(e) = Formula::parse(text) {
+                    return Err(invalid(format!("profile {name}: {key}: {e}")));
+                }
+            }
+        }
+        if matches!(values.cpu, Some(Amount::Number(n)) if n > u64::from(u32::MAX)) {
+            return Err(invalid(format!("profile {name}: cpu is too large")));
+        }
         let zero = [
-            ("timeout_s", values.timeout_s == Some(0)),
+            ("timeout_s", values.timeout_s == Some(Amount::Number(0))),
             ("mem_mb", values.mem_mb == Some(0)),
-            ("cpu", values.cpu == Some(0)),
+            ("cpu", values.cpu == Some(Amount::Number(0))),
             ("disk_mb", values.disk_mb == Some(0)),
         ]
         .into_iter()
@@ -150,7 +203,7 @@ pub fn same_project(a: &str, b: &str) -> bool {
 pub fn apply_layer(profile: &mut Profile, layer: &ResourceLayer) -> Vec<&'static str> {
     let mut applied = Vec::new();
     let overrides = &mut profile.platform_overrides;
-    if let Some(timeout) = layer.timeout_s {
+    if let Some(timeout) = layer.timeout_s.as_ref().and_then(Amount::base) {
         applied.push("timeout_s");
         profile.timeout_s = Some(timeout);
         overrides.values_mut().for_each(|o| o.timeout_s = None);
@@ -179,7 +232,12 @@ pub fn apply_layer(profile: &mut Profile, layer: &ResourceLayer) -> Vec<&'static
         overrides.values_mut().for_each(|o| o.mem_mb = None);
         each_step(profile, |s| s.mem_mb = None);
     }
-    if let Some(cpu) = layer.cpu {
+    if let Some(cpu) = layer
+        .cpu
+        .as_ref()
+        .and_then(Amount::base)
+        .map(|c| u32::try_from(c).unwrap_or(u32::MAX))
+    {
         applied.push("cpu");
         profile.cpu = Some(cpu);
         profile
@@ -278,9 +336,9 @@ timeout_s = 1800
         assert_eq!(
             parsed.profiles["x"],
             ResourceLayer {
-                timeout_s: Some(5),
+                timeout_s: Some(5.into()),
                 mem_mb: Some(4096),
-                cpu: Some(3),
+                cpu: Some(3.into()),
                 disk_mb: Some(7),
             }
         );
@@ -358,7 +416,7 @@ timeout_s = 1800
     #[test]
     fn a_raised_timeout_keeps_the_step_timeouts_of_steps() {
         let layer = ResourceLayer {
-            timeout_s: Some(5400),
+            timeout_s: Some(5400.into()),
             ..ResourceLayer::default()
         };
         let mut p = profile("x");

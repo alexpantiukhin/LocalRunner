@@ -4,7 +4,7 @@ use crate::history_select::HistorySelect;
 use crate::load_view::{LoadFilter, LoadView};
 use crate::reason::ReasonCode;
 use crate::stats_view::StatsView;
-use lr_core::{JobId, JobState, Requirements, StepState, Timestamp};
+use lr_core::{JobId, JobState, RanWith, Requirements, StepState, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -474,6 +474,10 @@ pub struct JobNeeds {
     /// broker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zones_default: bool,
+    /// The values the run was granted with, for an order with formulas; absent before the grant
+    /// and from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_with: Option<RanWith>,
 }
 
 /// What an order asks for.
@@ -973,6 +977,15 @@ pub struct RunnerFit {
     /// false also from a broker that does not say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmanaged: bool,
+    /// Speed of the runner in thousandths, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_milli: Option<u32>,
+    /// The job timeout the runner would get, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
+    /// The CPU count the runner would get, for an order with formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<u32>,
 }
 
 /// A runner on the runners page.
