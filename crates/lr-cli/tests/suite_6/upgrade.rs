@@ -4768,8 +4768,9 @@ async fn every_upgrade_raises_the_file_limit_of_old_autostart_entries_and_a_dry_
 async fn a_renamed_binary_is_the_source_of_the_upgrade() {
     let mut c = case("0.1.0 (protocol 1.0)", "0.1.1 (protocol 1.0)");
     c.exe = "new/lr-new";
+    c.starts_answer = true;
     let o = run(c).await;
-    assert_eq!(o.result, Ok(0), "{:?}", o.said_err);
+    assert_eq!(o.result, Ok(0), "{:?} {:?}", o.report, o.said_err);
     assert!(
         o.copies.iter().any(|a| a.contains("lr-new")),
         "{:?}",

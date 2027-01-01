@@ -1172,7 +1172,7 @@ impl WaitHub {
         };
         let mut summary = summary(&job.0, *state);
         summary.platform = Some("linux".into());
-        summary.runner = Some(format!("on-{broker}"));
+        summary.runner = Some(format!("{broker}:r1"));
         summary.reason = moved.then_some(lr_proto::ReasonCode::Moved);
         ReadReply::Job(Box::new(JobDetail {
             runner_os: Some("linux".into()),
@@ -1295,7 +1295,7 @@ async fn wait_json_of_a_moved_order_names_broker_os_and_platform() {
     ];
     let line = placed_by(records, told_by_events(true)).await;
     assert_eq!(line["broker"], "vps", "{line}");
-    assert_eq!(line["runner"], "vps:on-vps", "{line}");
+    assert_eq!(line["runner"], "vps:r1", "{line}");
     assert_eq!(line["platform"], "linux", "{line}");
     assert_eq!(line["runner_os"], "linux", "{line}");
     assert_eq!(line["moved"], true, "{line}");
@@ -1306,7 +1306,7 @@ async fn wait_json_followed_live_has_the_record_fields() {
     let records = vec![("vps", "j1", JobState::Passed, false)];
     let line = placed_by(records, told_by_events(false)).await;
     assert_eq!(line["broker"], "vps", "{line}");
-    assert_eq!(line["runner"], "vps:on-vps", "{line}");
+    assert_eq!(line["runner"], "vps:r1", "{line}");
     assert_eq!(line["platform"], "linux", "{line}");
     assert_eq!(line["runner_os"], "linux", "{line}");
     assert_eq!(line["moved"], false, "{line}");
