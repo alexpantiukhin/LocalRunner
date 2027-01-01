@@ -129,49 +129,50 @@ where
             }
         }
     }
-    if !kinds.drain.is_empty() {
-        let told = down_cmd::drain_to_restart(layout, kinds.drain.clone(), roles).await;
-        let mut code = match told {
-            Ok(code) => code,
+    let mut told = Vec::new();
+    let mut failed = Vec::new();
+    for name in &kinds.drain {
+        match down_cmd::drain_to_restart(layout, vec![name.clone()], roles).await {
+            Ok(0) => told.push(name.clone()),
+            Ok(_) => failed.push(name.clone()),
             Err(why) => {
-                if let Some(helper) = helper {
-                    helper.close().await;
-                }
-                return Err(why);
+                roles.say_err(&format!("{name}: {why}"));
+                failed.push(name.clone());
             }
-        };
-        let within = down_cmd::exit_limit(wait_timeout);
-        let (left, _) = down_cmd::exits(roles, &kinds.drain, &kinds.running_services, within).await;
-        if !left.is_empty() {
-            down_cmd::say_still_there(roles, &left, within).await;
-            code = 1;
-        }
-        if code != 0 {
-            for service in &kinds.running_services {
-                roles.say_err(&draining_line(Os::current(), &service.name));
-            }
-            if let Some(helper) = helper {
-                helper.close().await;
-            }
-            return Ok(code);
         }
     }
+    let within = down_cmd::exit_limit(wait_timeout);
+    let (left, _) = down_cmd::exits(roles, &told, &kinds.running_services, within).await;
+    if !left.is_empty() {
+        down_cmd::say_still_there(roles, &left, within).await;
+        for service in &kinds.running_services {
+            if left.contains(&service.name) {
+                roles.say_err(&draining_line(Os::current(), &service.name));
+            }
+        }
+        failed.extend(left);
+    }
+    let wanted: Vec<String> = services
+        .iter()
+        .filter(|n| !failed.contains(n))
+        .cloned()
+        .collect();
     let started = match &mut helper {
-        _ if services.is_empty() => Vec::new(),
-        Some(helper) => match helper.run(Phase::Runners).await {
-            Ok(_) => services.clone(),
+        _ if wanted.is_empty() => Vec::new(),
+        Some(helper) if wanted == services => match helper.run(Phase::Runners).await {
+            Ok(_) => wanted.clone(),
             Err(why) => {
                 roles.say_err(&format!("runner services not started: {why}"));
                 Vec::new()
             }
         },
-        None => roles.start_runner_services_again(&services, &exe).await,
+        _ => roles.start_runner_services_again(&wanted, &exe).await,
     };
     if let Some(helper) = helper {
         helper.close().await;
     }
-    let mut code = 0;
-    for name in services.iter().filter(|n| !started.contains(n)) {
+    let mut code = i32::from(!failed.is_empty());
+    for name in wanted.iter().filter(|n| !started.contains(n)) {
         roles.say_err(&unreachable_line(
             Os::current(),
             name,
@@ -180,9 +181,14 @@ where
         ));
         code = 1;
     }
-    let up = match (services.is_empty(), kinds.plain.is_empty()) {
+    let plain: Vec<String> = kinds
+        .plain
+        .into_iter()
+        .filter(|n| !failed.contains(n))
+        .collect();
+    let up = match (services.is_empty() && failed.is_empty(), plain.is_empty()) {
         (true, _) => Some(start(names).await),
-        (false, false) => Some(start(kinds.plain).await),
+        (false, false) => Some(start(plain).await),
         (false, true) => None,
     };
     let deadline = tokio::time::Instant::now() + SERVICES_WITHIN;
