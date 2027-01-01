@@ -1084,8 +1084,8 @@ fn a_finished_record_of_the_history_gives_the_end_and_the_place_of_a_forgotten_o
     place.fill("local", &s);
     assert_eq!(
         place.runner.as_deref(),
-        Some("local:kept"),
-        "what the events told stays"
+        Some("local:r1"),
+        "the record of the broker that ran the order wins"
     );
 }
 
