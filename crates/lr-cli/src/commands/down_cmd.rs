@@ -20,7 +20,7 @@ use lr_proto::{
 };
 use lr_proto::{IpcChannel, RunnerControl};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
