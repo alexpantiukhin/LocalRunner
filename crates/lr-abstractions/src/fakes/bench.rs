@@ -1,4 +1,5 @@
 use crate::CoreBench;
+use async_trait::async_trait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -24,8 +25,9 @@ impl FixedBench {
     }
 }
 
+#[async_trait]
 impl CoreBench for FixedBench {
-    fn score(&self) -> u64 {
+    async fn score(&self) -> u64 {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.score
     }

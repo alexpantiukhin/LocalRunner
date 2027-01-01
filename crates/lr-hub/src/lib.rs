@@ -46,5 +46,5 @@ pub use policy::{
 };
 pub use rank::{BrokerCandidate, BrokerRanker, PolicyRanker};
 pub use removed::{Replacement, REMOVED_BROKER_KEYS};
-pub use speeds::parse_speeds;
+pub use speeds::{parse_speeds, speed_milli};
 pub use stage::{LoadMetric, LoadStage, Stage};

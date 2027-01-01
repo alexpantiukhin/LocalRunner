@@ -8,7 +8,7 @@ use crate::services::Services;
 use crate::settings::{RunnerSettings, MAX_LOST_KILL_S};
 use crate::source::WorkspaceLayout;
 use lr_abstractions::{
-    CoreBench,
+    CoreBench, BENCH_VERSION,
     CacheKey, Clock, Dialer, DiskSpace, Files, HostLoad, KeepAwake, Level, LoadSample, LogSink,
     Meter, ProcessInspector, ProcessRunner, RunnerStore, SecretSource, Stop, StopHandle,
     TransportError,
@@ -18,7 +18,7 @@ use lr_proto::{
     DrainReason, ProtocolError, ProtocolErrorCode, ReasonCode, WireCapabilities, WireServiceStatus,
 };
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
@@ -290,6 +290,7 @@ pub(crate) struct Shared {
     pub(crate) services_changed: Notify,
     pub(crate) sweep_lock: tokio::sync::Mutex<()>,
     pub(crate) state: Mutex<State>,
+    pub(crate) core_score: OnceLock<u64>,
 }
 
 impl Shared {
@@ -413,6 +414,10 @@ impl Shared {
     pub(crate) async fn capabilities(&self) -> WireCapabilities {
         let used = self.caches().used_mb().await;
         let mut caps = self.deps.settings.get().capabilities(used);
+        if let Some(score) = self.core_score.get() {
+            caps.core_score = Some(*score);
+            caps.bench = Some(BENCH_VERSION);
+        }
         caps.disk_mb = self.free_disk_mb().await;
         caps.cache_free_mb = self.caches().free_mb();
         caps.accept_min_free_disk_mb = self.disk_floor();
@@ -544,6 +549,7 @@ impl RunnerAgent {
         let lost_since = Some(deps.clock.now());
         RunnerAgent {
             shared: Arc::new(Shared {
+                core_score: OnceLock::new(),
                 deps,
                 fixed,
                 diag,
@@ -588,6 +594,8 @@ impl RunnerAgent {
     pub async fn run(mut self) -> AgentExit {
         let shared = self.shared.clone();
         shared.diag.event(Level::Info, "runner started", &[]);
+        let score = shared.deps.bench.score().await;
+        let _ = shared.core_score.set(score);
         recover(&shared).await;
         let mut slot = JobSlot::default();
         let mut backoff = MIN_BACKOFF;

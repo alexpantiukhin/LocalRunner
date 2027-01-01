@@ -562,10 +562,13 @@ impl Engine {
                 };
                 s.pending.forget(req, &name);
                 let msg = match answer {
-                    Some(lr_proto::BrokerToHub::ReadReply(a)) => CliReply::Read {
-                        reply: with_routing(&s, &name, a.reply),
-                        broker: name,
-                    },
+                    Some(lr_proto::BrokerToHub::ReadReply(mut a)) => {
+                        s.fill_speeds(&name, &mut a.reply).await;
+                        CliReply::Read {
+                            reply: with_routing(&s, &name, a.reply),
+                            broker: name,
+                        }
+                    }
                     _ => error(
                         ProtocolErrorCode::Unavailable,
                         format!("broker {name} did not answer"),

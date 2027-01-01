@@ -56,6 +56,8 @@ pub(crate) struct Shared {
     pub(crate) log: Arc<dyn LogSink>,
     pub(crate) meter: Arc<dyn Meter>,
     pub(crate) name: String,
+    pub(crate) core_score: u64,
+    pub(crate) speeds_file: std::path::PathBuf,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
     pub(crate) ranker: Arc<dyn BrokerRanker>,
@@ -84,6 +86,31 @@ impl Shared {
             r = r.field(k, v);
         }
         self.log.write(&r);
+    }
+
+    /// Gives every runner of a relayed list its speed; the file is read each time, so a value
+    /// set by hand counts at once.
+    pub(crate) async fn fill_speeds(&self, broker: &str, reply: &mut lr_proto::ReadReply) {
+        let lr_proto::ReadReply::Runners { runners, .. } = reply else {
+            return;
+        };
+        let manual = match self.files.read(&self.speeds_file).await {
+            Ok(None) => Ok(Default::default()),
+            Ok(Some(bytes)) => String::from_utf8(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| crate::speeds::parse_speeds(&text)),
+            Err(e) => Err(e.to_string()),
+        }
+        .unwrap_or_else(|why| {
+            let path = self.speeds_file.display().to_string();
+            self.diag(
+                Level::Warn,
+                "speeds set by hand are not used: the file cannot be read",
+                &[("path", &path), ("error", &why)],
+            );
+            Default::default()
+        });
+        crate::speeds::fill(runners, broker, self.core_score, &manual);
     }
 }
 
@@ -234,7 +261,10 @@ impl Hub {
         let reload_policy = self.reload_policy;
         let timing = self.timing;
         let ranker = self.ranker;
+        let core_score = d.bench.score().await;
         let shared = Arc::new(Shared {
+            core_score,
+            speeds_file: d.speeds_file,
             reload_logging,
             reload_policy,
             ranker,
@@ -893,6 +923,8 @@ mod tests {
                 log: Arc::new(MemoryLogSink::new()),
                 meter: Arc::new(MemoryMeter::new()),
                 name: "laptop".into(),
+                core_score: 1,
+                speeds_file: Default::default(),
                 reload_logging: None,
                 reload_policy: None,
                 ranker: Arc::new(PolicyRanker),

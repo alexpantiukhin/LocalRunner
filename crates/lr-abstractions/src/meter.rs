@@ -1,12 +1,15 @@
 /// Version of the benchmark behind [`CoreBench`]; scores of different versions are not
+use async_trait::async_trait;
+
 /// compared.
 pub const BENCH_VERSION: u16 = 1;
 
-/// Measures how fast one core of this machine is. The call is long (about half a second) and
-/// blocks, so a role makes it off its async threads.
+/// Measures how fast one core of this machine is.
+#[async_trait]
 pub trait CoreBench: Send + Sync {
-    /// A score above 0; a faster core scores more.
-    fn score(&self) -> u64;
+    /// A score above 0; a faster core scores more. The measurement takes about half a second
+    /// and does not run on the async threads.
+    async fn score(&self) -> u64;
 }
 
 /// A receiver of metric updates (spec 12.2), implemented by `lr-obs`.

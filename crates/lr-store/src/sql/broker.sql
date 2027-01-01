@@ -63,7 +63,9 @@ CREATE TABLE runner (
     version       TEXT,
     environment   TEXT,
     os            TEXT,
-    program_versions TEXT NOT NULL DEFAULT '{}'
+    program_versions TEXT NOT NULL DEFAULT '{}',
+    core_score    INTEGER,
+    bench         INTEGER
 );
 
 CREATE TABLE job (

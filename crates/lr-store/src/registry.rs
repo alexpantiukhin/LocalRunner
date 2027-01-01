@@ -19,7 +19,7 @@ const CODE: &str = "code_hash, kind, name, label, uses_left, issued_at, expires_
                     machine_name";
 const RUNNER: &str = "name, machine_name, programs, platforms, tags, max_timeout_s, cache_max_mb, \
                       cache_used_mb, free_disk_mb, services, accept, last_seen, state, enforcement, \
-                      version, environment, os, program_versions";
+                      version, environment, os, program_versions, core_score, bench";
 
 fn machine_row(r: &Row<'_>) -> rusqlite::Result<MachineRow> {
     Ok(MachineRow {
@@ -174,8 +174,6 @@ fn accept_floors(r: &Row<'_>, idx: usize) -> rusqlite::Result<(Option<u64>, Opti
 fn runner_row(r: &Row<'_>) -> rusqlite::Result<RunnerRow> {
     let (accept_min_mem_mb, accept_min_free_disk_mb) = accept_floors(r, 10)?;
     Ok(RunnerRow {
-        core_score: None,
-        bench: None,
         name: r.get(0)?,
         machine_name: r.get(1)?,
         programs: col_json(r, 2)?,
@@ -195,6 +193,8 @@ fn runner_row(r: &Row<'_>) -> rusqlite::Result<RunnerRow> {
         environment: r.get(15)?,
         os: r.get(16)?,
         program_versions: col_json(r, 17)?,
+        core_score: col_opt_u64(r, 18)?,
+        bench: col_opt_u64(r, 19)?.and_then(|v| u16::try_from(v).ok()),
     })
 }
 
@@ -439,7 +439,7 @@ pub(crate) fn upsert_runner(conn: &mut Connection, r: RunnerRow) -> R<()> {
             });
         tx.execute(
             &format!(
-                "INSERT INTO runner ({RUNNER}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18) \
+                "INSERT INTO runner ({RUNNER}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) \
                  ON CONFLICT (name) DO UPDATE SET machine_name = excluded.machine_name, \
                  programs = excluded.programs, platforms = excluded.platforms, \
                  tags = excluded.tags, max_timeout_s = excluded.max_timeout_s, \
@@ -448,7 +448,8 @@ pub(crate) fn upsert_runner(conn: &mut Connection, r: RunnerRow) -> R<()> {
                  accept = excluded.accept, last_seen = excluded.last_seen, state = excluded.state, \
                  enforcement = excluded.enforcement, version = excluded.version, \
                  environment = excluded.environment, os = excluded.os, \
-                 program_versions = excluded.program_versions"
+                 program_versions = excluded.program_versions, \
+                 core_score = excluded.core_score, bench = excluded.bench"
             ),
             params![
                 r.name,
@@ -468,7 +469,9 @@ pub(crate) fn upsert_runner(conn: &mut Connection, r: RunnerRow) -> R<()> {
                 r.version,
                 r.environment,
                 r.os,
-                json(&r.program_versions)
+                json(&r.program_versions),
+                opt_int(r.core_score),
+                r.bench
             ],
         )?;
         Ok(())
