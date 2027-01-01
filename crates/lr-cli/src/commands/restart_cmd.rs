@@ -141,8 +141,7 @@ where
             }
         };
         let within = down_cmd::exit_limit(wait_timeout);
-        let (left, _) =
-            down_cmd::exits(roles, &kinds.drain, &kinds.running_services, within).await;
+        let (left, _) = down_cmd::exits(roles, &kinds.drain, &kinds.running_services, within).await;
         if !left.is_empty() {
             down_cmd::say_still_there(roles, &left, within).await;
             code = 1;

@@ -913,21 +913,14 @@ impl IpcRoles<'_> {
         let exe = exe.to_path_buf();
         let restarted = names.clone();
         let done = within(SERVICES_WITHIN, move || {
-            super::rights::run_with_rights_from(
-                &exe,
-                need,
-                &session,
-                &args,
-                true,
-                || {
-                    Ok(super::service_cmd::restart_runner_services_on(
-                        &crate::os_service::OsSystem,
-                        Os::current(),
-                        &names,
-                        &|line| println!("{line}"),
-                    ))
-                },
-            )
+            super::rights::run_with_rights_from(&exe, need, &session, &args, true, || {
+                Ok(super::service_cmd::restart_runner_services_on(
+                    &crate::os_service::OsSystem,
+                    Os::current(),
+                    &names,
+                    &|line| println!("{line}"),
+                ))
+            })
         })
         .await;
         match done {
