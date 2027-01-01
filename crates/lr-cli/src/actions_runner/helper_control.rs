@@ -10,7 +10,8 @@ use crate::os_service::autostart::{
     WINDOWS_LAUNCHER,
 };
 use crate::os_service::plans::{
-    autostart_off, autostart_on, autostart_start, points_at, AutostartInputs, Entry,
+    autostart_off, autostart_on, autostart_start, points_at, root_owned_binary, AutostartInputs,
+    Entry,
 };
 use crate::os_service::{apply_all, Action, Os, OsSystem, System};
 use crate::paths::{Layout, UNIX_DEFAULT};
@@ -99,15 +100,39 @@ pub fn helper_binary(_os: Os) -> PathBuf {
     PathBuf::from("/usr/local/libexec/al-localrunner/helper/localrunner")
 }
 
-/// Installs the helper of `inputs` as a LaunchDaemon of `inputs.user` and waits for it `within`;
-/// `false` when that daemon runs already with this binary and `version`. Without `elevated` rights
-/// nothing is touched. A daemon that does not start is removed again.
+fn copy_dir(copy: &Path) -> PathBuf {
+    copy.parent().unwrap_or(copy).to_path_buf()
+}
+
+/// Puts `exe` in place of the copy `copy`, in directories that only root writes.
+fn copy_binary(exe: &Path, copy: &Path) -> Vec<Action> {
+    let mut plan = vec![Action::RootOnly {
+        path: copy_dir(&copy_dir(copy)),
+        dir: true,
+    }];
+    plan.extend(root_owned_binary(exe, copy));
+    plan
+}
+
+/// Removes the copy unless one of the daemons `others`, beside the one of `user`, runs it.
+fn copy_removal(user: &str, others: &[HelperDaemon]) -> Option<Action> {
+    let copy = helper_binary(Os::MacOs);
+    let used = others
+        .iter()
+        .any(|d| d.user != user && daemon_program(&d.definition).as_ref() == Some(&copy));
+    (!used).then(|| Action::RemoveDirAll(copy_dir(&copy)))
+}
+
+/// Copies the binary of `inputs` to [`helper_binary`], installs the copy as a LaunchDaemon of
+/// `inputs.user` and waits for it `within`; a repeated run replaces the copy and starts it again.
+/// `runs` says whether that user can execute the copy. Without `elevated` rights nothing is
+/// touched. A daemon that does not start is removed again.
 #[allow(clippy::too_many_arguments)]
 pub fn turn_on_daemon(
     files: &HelperFiles,
     inputs: &AutostartInputs,
     system: &dyn System,
-    _runs: &dyn Fn(&Path) -> bool,
+    runs: &dyn Fn(&Path) -> bool,
     definition: Option<&str>,
     agent: Option<&AutostartInputs>,
     version: &str,
@@ -121,15 +146,20 @@ pub fn turn_on_daemon(
             root_command_for(inputs, true)
         ));
     }
-    if let Some(definition) = definition {
-        if !points_at(definition, inputs) {
-            return Err(ANOTHER.into());
-        }
-        if agent.is_none() && starts(definition, inputs) && is_current(files, version) {
-            return Ok(false);
-        }
+    if definition.is_some_and(|definition| !points_at(definition, inputs)) {
+        return Err(ANOTHER.into());
     }
-    let plan = daemon_on(inputs);
+    let mut daemon = inputs.clone();
+    daemon.exe = helper_binary(inputs.os);
+    apply_all(system, &copy_binary(&inputs.exe, &daemon.exe))?;
+    if !runs(&daemon.exe) {
+        return Err(format!(
+            "the OS user {} cannot run {}; no helper was started",
+            inputs.user,
+            daemon.exe.display()
+        ));
+    }
+    let plan = daemon_on(&daemon);
     let agent_off = agent.map(autostart_off).unwrap_or_default();
     let (unload, remove) = agent_off.split_at(agent_off.len().min(1));
     apply_all(system, &plan[..1])?;
@@ -140,17 +170,18 @@ pub fn turn_on_daemon(
         apply_all(system, &plan[1..])?;
         match until(within, || is_current(files, version)) {
             true => Ok(()),
-            false => Err(format!(
-                "the helper did not start; its log: {}; the OS user {} must be able to run {}",
-                files.log().display(),
-                inputs.user,
-                inputs.exe.display()
-            )),
+            false => Err(match files.log().exists() {
+                true => format!(
+                    "the helper did not start; its log: {}",
+                    files.log().display()
+                ),
+                false => "the helper did not start".to_string(),
+            }),
         }
     });
     let started = started.and_then(|()| apply_all(system, remove).map(|()| true));
     started.map_err(|e| {
-        for undo in daemon_off(inputs) {
+        for undo in daemon_off(&daemon) {
             let _ = system.apply(&undo);
         }
         for again in agent.map(autostart_on).unwrap_or_default() {
@@ -165,9 +196,10 @@ pub fn turn_on_daemon(
     })
 }
 
-/// What the user of an installed daemon helper can do without root: `false` when it runs with this
-/// binary and `version`; else the running one is asked to end, launchd starts it again, and the new
-/// one is waited for `within`.
+/// What the user of an installed daemon helper can do without root: `false` when it runs with
+/// `version`. A daemon that runs the copy of root is only waited for `within`: an older copy is an
+/// error with the root command. One that runs the binary of `inputs` is asked to end, launchd
+/// starts it again, and the new one is waited for `within`.
 pub fn refresh_daemon(
     files: &HelperFiles,
     inputs: &AutostartInputs,
@@ -176,13 +208,19 @@ pub fn refresh_daemon(
     within: Duration,
 ) -> Result<bool, String> {
     let as_root = root_command_for(inputs, true);
-    if !starts(definition, inputs) {
+    let mut daemon = inputs.clone();
+    daemon.exe = helper_binary(inputs.os);
+    let copied = starts(definition, &daemon);
+    if !copied && !starts(definition, inputs) {
         return Err(format!(
             "the LaunchDaemon of the helper starts another binary; run: {as_root}"
         ));
     }
     if is_current(files, version) {
         return Ok(false);
+    }
+    if copied && files.runs() && files.info().is_some() {
+        return Err(format!("the helper runs an older copy; run: {as_root}"));
     }
     let request = files.stop_request();
     if files.runs() {
@@ -199,14 +237,15 @@ pub fn refresh_daemon(
     }
 }
 
-/// Removes the daemon helper of `inputs`, whose plist is `definition`, and lets go what it held.
+/// Removes the daemon helper of `inputs`, whose plist is `definition`, and lets go what it held;
+/// the copy of the binary goes too when none of the daemons `others` of another user runs it.
 /// Without `elevated` rights nothing is touched.
 pub fn turn_off_daemon(
     files: &HelperFiles,
     inputs: &AutostartInputs,
     system: &dyn System,
     definition: &str,
-    _others: &[HelperDaemon],
+    others: &[HelperDaemon],
     elevated: bool,
     (table, clock): (Arc<dyn ProcessTable>, Arc<dyn Clock>),
 ) -> Result<Vec<String>, String> {
@@ -222,6 +261,9 @@ pub fn turn_off_daemon(
     }
     apply_all(system, &daemon_off(inputs))?;
     let mut lines = stop(files, table, clock, WITHIN)?;
+    if let Some(removal) = copy_removal(&inputs.user, others) {
+        system.apply(&removal)?;
+    }
     lines.push(format!(
         "the LaunchDaemon that froze idle Actions runners of {} is removed",
         inputs.user
@@ -289,7 +331,7 @@ fn daemon_serving(state_dir: &Path) -> Option<(String, String)> {
 }
 
 /// Those of `found` that `uninstall` of the state directory `state_dir` and the binary `exe` has
-/// to remove: the ones that serve that directory or start that binary.
+/// to remove: the ones that serve that directory or start that binary or [`helper_binary`].
 pub fn uninstall_daemons(
     found: &[HelperDaemon],
     state_dir: &Path,
@@ -297,11 +339,13 @@ pub fn uninstall_daemons(
 ) -> Vec<HelperDaemon> {
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let binary = real(exe);
+    let copy = helper_binary(Os::MacOs);
     found
         .iter()
         .filter(|d| {
             daemon_state_dir(&d.definition).as_deref() == Some(state_dir)
-                || daemon_program(&d.definition).is_some_and(|program| real(&program) == binary)
+                || daemon_program(&d.definition)
+                    .is_some_and(|program| program == copy || real(&program) == binary)
         })
         .cloned()
         .collect()
@@ -350,6 +394,9 @@ pub fn remove_daemon(
     })?;
     if dry_run {
         apply_all(system, &daemon_off(&inputs))?;
+        if let Some(removal) = copy_removal(&inputs.user, others) {
+            system.apply(&removal)?;
+        }
         return Ok(Vec::new());
     }
     turn_off_daemon(
@@ -536,7 +583,7 @@ impl HelperHost for OsHelper {
             &HelperFiles::in_dir(&inputs.state_dir.join("unmanaged")),
             &inputs,
             &OsSystem,
-            &|_| true,
+            &|copy| crate::unmanaged_hooks::user_runs(inputs.uid, copy),
             definition.as_deref(),
             agent,
             env!("CARGO_PKG_VERSION"),

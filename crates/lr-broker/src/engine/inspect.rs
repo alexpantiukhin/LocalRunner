@@ -12,6 +12,10 @@ use lr_proto::{
 };
 use std::collections::BTreeSet;
 
+/// For how long after its start a broker waits for a restored runner that has a job before it
+/// shows it as offline.
+const RECONNECT_GRACE_S: u64 = 60;
+
 /// The capabilities of a runner as the hub matches them: a runner restored from the database
 /// that has not reconnected reads as one that has not reported its secrets, as the broker
 /// reads it.
@@ -189,7 +193,11 @@ impl Engine {
                         name,
                     )),
                     unmanaged: None,
-                    reconnecting: false,
+                    reconnecting: busy
+                        && slot.conn.is_none()
+                        && slot.restored
+                        && !slot.connected_once
+                        && now < self.booted_at.plus_secs(RECONNECT_GRACE_S),
                 }
             })
             .chain(self.unmanaged_infos(client))

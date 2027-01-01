@@ -537,19 +537,25 @@ fn systemd_words(line: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut chars = line.trim().chars().peekable();
     while chars.peek().is_some() {
-        if chars.next()? != '"' {
-            return None;
+        let quote = chars.next_if(|c| matches!(c, '"' | '\''));
+        if quote.is_none() && words.is_empty() {
+            while chars.next_if(|c| "-@+!:".contains(*c)).is_some() {}
         }
         let mut word = String::new();
         loop {
-            match chars.next()? {
-                '"' => break,
-                '\\' => word.push(chars.next()?),
-                c @ ('%' | '$') => {
+            let next = match quote {
+                Some(_) => Some(chars.next()?),
+                None => chars.next_if(|c| !c.is_whitespace()),
+            };
+            match next {
+                None => break,
+                Some(c) if Some(c) == quote => break,
+                Some('\\') => word.push(chars.next()?),
+                Some(c @ ('%' | '$')) => {
                     chars.next_if_eq(&c)?;
                     word.push(c);
                 }
-                c => word.push(c),
+                Some(c) => word.push(c),
             }
         }
         words.push(word);

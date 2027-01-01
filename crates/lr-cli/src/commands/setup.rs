@@ -615,8 +615,14 @@ pub async fn uninstall_with(
     if let Some(t) = target.as_ref().filter(|_| !dry_run) {
         println!("deleting the state directory {}", t.display());
     }
-    for daemon in &left {
-        match remove_daemon(layout, daemon, &[], apply, dry_run) {
+    for (at, daemon) in left.iter().enumerate() {
+        let others: Vec<_> = daemons
+            .found
+            .iter()
+            .filter(|d| !left[..at].iter().any(|gone| gone.user == d.user))
+            .cloned()
+            .collect();
+        match remove_daemon(layout, daemon, &others, apply, dry_run) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(e) => {
                 eprintln!("the helper daemon of the OS user {}: {e}", daemon.user);

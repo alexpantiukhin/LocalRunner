@@ -1170,6 +1170,22 @@ impl Roles for IpcRoles<'_> {
         .await
     }
 
+    async fn runner_service_program(&self, name: &str) -> Option<PathBuf> {
+        let name = name.to_string();
+        ask_manager(None, move || {
+            use crate::os_service::runner_service::{
+                defined_program, definition_path, service_config,
+            };
+            let os = Os::current();
+            let definition = match os {
+                Os::Windows => service_config(os, &name)??.command,
+                _ => std::fs::read_to_string(definition_path(os, &name)?).ok()?,
+            };
+            defined_program(os, &definition)
+        })
+        .await
+    }
+
     async fn runner_service_doubt(&self, name: &str) -> Option<String> {
         let name = name.to_string();
         ask_manager(

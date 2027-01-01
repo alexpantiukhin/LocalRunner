@@ -552,6 +552,9 @@ pub fn behind_text(runner: Option<&str>, current: &str) -> String {
 }
 
 pub(crate) fn liveness_text(r: &RunnerInfo) -> String {
+    if r.reconnecting && !r.online {
+        return "busy".into();
+    }
     match (r.liveness, r.online) {
         (Some(RunnerLiveness::Stale), _) => match r.silent_for_s {
             Some(s) => format!("stale (silent {s} s)"),
@@ -611,6 +614,7 @@ fn state_cell(r: &RunnerInfo) -> Cell {
     let tone = match (r.liveness, r.online) {
         (Some(RunnerLiveness::Stale), _) => Tone::Warn,
         (Some(RunnerLiveness::Online), _) | (None, true) => Tone::Ok,
+        _ if r.reconnecting => Tone::Plain,
         _ => Tone::Bad,
     };
     Cell::new(liveness_text(r), tone)
@@ -1022,19 +1026,49 @@ pub fn starting_runners(
     per: &[RunnerView],
     alive: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
+    starting_among(per.iter().flat_map(|(_, runners, _)| runners), alive)
+}
+
+/// The names of `alive` that none of `rows` shows as connected or as having a job.
+pub(crate) fn starting_among<'a>(
+    rows: impl Iterator<Item = &'a RunnerInfo> + Clone,
+    alive: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
     alive
         .iter()
         .filter(|name| {
-            !per.iter()
-                .flat_map(|(_, runners, _)| runners)
-                .any(|r| r.online && same_runner(&r.name, name))
+            !rows.clone().any(|r| {
+                (r.online || r.reconnecting || r.busy == Some(true)) && same_runner(&r.name, name)
+            })
         })
         .cloned()
         .collect()
 }
 
-/// Rewrites the runners of one broker for the text views.
-pub fn settle_runners(_lists: Vec<&mut Vec<RunnerInfo>>, _alive: &std::collections::BTreeSet<String>) {}
+/// Rewrites the rows of runners whose process runs on this machine (`alive`) and that a broker
+/// does not see connected, for the text views: one with a job is shown as reconnecting, another
+/// one is left out, since it is shown as starting. A process that runs is never shown offline.
+pub fn settle_runners(
+    lists: Vec<&mut Vec<RunnerInfo>>,
+    alive: &std::collections::BTreeSet<String>,
+) {
+    let online: Vec<String> = lists
+        .iter()
+        .flat_map(|runners| runners.iter())
+        .filter(|r| r.online)
+        .map(|r| r.name.clone())
+        .collect();
+    for runners in lists {
+        runners.retain_mut(|r| {
+            let runs = !r.online && alive.iter().any(|name| same_runner(&r.name, name));
+            if !runs {
+                return true;
+            }
+            r.reconnecting |= r.busy == Some(true);
+            r.reconnecting && !online.iter().any(|name| same_runner(name, &r.name))
+        });
+    }
+}
 
 /// The line about a runner that is `starting`.
 pub fn starting_text(name: &str) -> String {
@@ -1068,6 +1102,10 @@ pub async fn runners(layout: &Layout, a: RunnersArgs) -> Result<i32, String> {
     let (per, problems) = fetched?;
     let alive = super::up_cmd::running_roles(layout).await.runners;
     let starting = starting_runners(&per, &alive);
+    let mut per = per;
+    if !a.json {
+        settle_runners(per.iter_mut().map(|(_, runners, _)| runners).collect(), &alive);
+    }
     let (per, hidden) = if a.all || a.name.is_some() {
         (per, Vec::new())
     } else {

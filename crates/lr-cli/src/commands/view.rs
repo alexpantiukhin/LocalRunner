@@ -504,6 +504,9 @@ fn not_serving(r: &RunnerInfo) -> Option<&'static str> {
     if r.long_offline() {
         return None;
     }
+    if r.reconnecting && !r.online {
+        return Some("busy");
+    }
     match (r.liveness, r.online) {
         (Some(RunnerLiveness::Stale), _) => Some("stale"),
         (Some(RunnerLiveness::Offline), _) | (None, false) => Some("offline"),
@@ -631,7 +634,7 @@ pub fn runners_up_lines(per: &[(String, Vec<RunnerInfo>)]) -> Vec<String> {
         }
         let up: Vec<&str> = known
             .iter()
-            .filter(|r| not_serving(r).is_none())
+            .filter(|r| not_serving(r).is_none_or(|state| state == "busy"))
             .map(|r| r.name.as_str())
             .collect();
         match up.is_empty() {
@@ -1238,6 +1241,15 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
             println!("{}", crate::upgrade_lock::describe(&lock));
         }
         let out = Out::detect();
+        let alive = super::up_cmd::running_roles(layout).await.runners;
+        let starting = super::read_cmd::starting_among(
+            per_runners.iter().flat_map(|(_, runners)| runners),
+            &alive,
+        );
+        super::read_cmd::settle_runners(
+            per_runners.iter_mut().map(|(_, runners)| runners).collect(),
+            &alive,
+        );
         for line in status_lines(views, now, &out) {
             println!("{line}");
         }
@@ -1262,6 +1274,12 @@ pub async fn status(layout: &Layout, args: StatusArgs, json_out: bool) -> Result
         }
         for line in runner_note_lines(per_runners) {
             println!("{line}");
+        }
+        for name in &starting {
+            println!(
+                "{}",
+                out.paint(&super::read_cmd::starting_text(name), Tone::Warn)
+            );
         }
         for line in &drift {
             println!("warn: {line}");

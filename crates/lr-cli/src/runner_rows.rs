@@ -279,8 +279,12 @@ pub fn runner_rows(r: &RunnerInfo, jobs: &[RunnerJob]) -> Vec<CardRow> {
     let mut state = liveness_text(r);
     if let (Some(busy), Some(can)) = (r.busy, r.can_start_now) {
         state = format!(
-            "{state}, {}; can start a job now: {}",
-            if busy { "busy" } else { "idle" },
+            "{state}{}; can start a job now: {}",
+            match busy {
+                _ if state == "busy" => "",
+                true => ", busy",
+                false => ", idle",
+            },
             if can { "yes" } else { "no" }
         );
     }

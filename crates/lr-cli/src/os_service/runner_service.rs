@@ -1052,6 +1052,26 @@ pub fn kept_line(os: Os, name: &str, why: &str) -> String {
     )
 }
 
+/// What `upgrade` says of runner `name` whose OS service starts `program`, a binary it does not
+/// replace; `how` updates it.
+pub fn foreign_line(os: Os, name: &str, program: &Path, how: &str) -> String {
+    format!(
+        "runner {name}: OS service {} runs {path}, which this upgrade does not replace: it keeps the old version until {path} is updated by {how}",
+        service_name(os, name),
+        path = program.display()
+    )
+}
+
+/// The program the service definition `definition` starts (the unit, the property list or the
+/// Windows command line).
+pub fn defined_program(os: Os, definition: &str) -> Option<PathBuf> {
+    match os {
+        Os::Windows => split_command_line(definition).into_iter().next(),
+        _ => super::autostart::definition_command(definition, os).map(|(program, _)| program),
+    }
+    .map(PathBuf::from)
+}
+
 /// What `upgrade` says of runner `name` whose OS service did not run before it: `upgrade` does
 /// not start it.
 pub fn stays_stopped_line(os: Os, name: &str) -> String {
