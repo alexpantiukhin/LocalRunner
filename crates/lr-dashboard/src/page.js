@@ -322,6 +322,7 @@
   }
   function fillResource(td, row, key) {
     var cell = row[key], text = cell.value == null ? "-" : String(cell.value);
+    if (cell.formula) text = cell.formula + " = " + text;
     var value = el("button", { type: "button", cls: "val", title: "Click to change", "aria-label": "Change " + key + " of " + row.name, text: text });
     td.appendChild(value);
     if (cell.hub) {
@@ -333,12 +334,14 @@
   function editCell(td, row, key) {
     S.pf.editing = td;
     S.pf.editedPage = S.pf.page;
-    var input = el("input", { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
-    input.value = row[key].value == null ? "" : String(row[key].value);
+    var typed = key === "timeout_s" || key === "cpu";
+    var input = el("input", typed ? { type: "text", "aria-label": key + " of " + row.name } : { type: "number", min: "1", step: "1", "aria-label": key + " of " + row.name });
+    var now = row[key].formula || row[key].value;
+    input.value = now == null ? "" : String(now);
     var cancel = function () { leaveCell(td, row, key); };
     var save = function () {
-      var value = Number(input.value);
-      if (Number.isInteger(value) && value > 0) setProfileValue(row.name, key, value);
+      var value = input.value.trim(), number = Number(value);
+      if (value && (typed || Number.isInteger(number) && number > 0)) setProfileValue(row.name, key, value);
     };
     var button = function (text, title, run) {
       var b = el("button", { type: "button", title: title, "aria-label": title, text: text });
@@ -935,7 +938,8 @@
       return g.broker === broker && (g.runners || []).some(function (x) { return x.name === name && x.kind === "unmanaged"; });
     });
   }
-  var FIT_COLS = ["Runner", "Zone", "Verdict", "Why not"];
+  var FIT_COLS = ["Runner", "Zone", "Speed", "timeout_s", "cpu", "Verdict", "Why not"];
+  var known = function (value) { return value == null ? "-" : String(value); };
   function renderFits(c) {
     var profile = c.type === "profile", pane = $(profile ? "profile-runners" : "card-runners"), mark = tappable(el("span", { cls: "await", role: "status" }));
     var note = el("div", { cls: "bar" }, [el("span", { cls: "rn-warn", text: "The runners of every broker, as they are now." }), mark]);
@@ -953,8 +957,11 @@
       return el("tr", { "data-runner": f.runner }, [
         el("td", { "data-label": FIT_COLS[0] }, [link(runnerOf(broker, f.runner), function () { openRunner(broker, f.runner, true); }), " ", el("span", { cls: "chip", text: f.state })]),
         el("td", { "data-label": FIT_COLS[1], text: zoneOf(broker, f.runner) }),
-        el("td", { "data-label": FIT_COLS[2], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
-        el("td", { "data-label": FIT_COLS[3] }, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
+        el("td", { "data-label": FIT_COLS[2], text: f.speed_milli == null ? "-" : (f.speed_milli / 1000).toFixed(2) }),
+        el("td", { "data-label": FIT_COLS[3], text: known(f.timeout_s) }),
+        el("td", { "data-label": FIT_COLS[4], text: known(f.cpu) }),
+        el("td", { "data-label": FIT_COLS[5], cls: f.fits ? "state-passed" : "state-failed", text: f.fits ? "fits" : "does not fit" }),
+        el("td", { "data-label": FIT_COLS[6] }, (f.reasons || []).map(function (x) { return el("div", { text: x }); }))
       ]);
     });
     var table = el("table", { cls: "fits" }, [

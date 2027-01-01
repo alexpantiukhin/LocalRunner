@@ -449,12 +449,19 @@ impl DataSource for HubSource {
         let profile = profile_of(&self.layout, &client, project, profile).await;
         let brokers = known_brokers(&client).await;
         client.close().await;
-        let needs = lr_hub::profile_needs(&profile?).map_err(DataError::Refused)?;
+        let (profile, values) = profile?;
+        let needs = lr_hub::profile_needs(&profile).map_err(DataError::Refused)?;
+        let speeds = crate::speed_store::read(&self.layout.root);
         let brokers = brokers.map_err(unavailable)?;
         let names = available(&brokers);
         let by = Instant::now() + ANSWER_WITHIN;
         let judged = join_all(needs.platforms.into_iter().map(|r| {
-            let (platform, needs, names) = (r.platform.clone(), needs_of(r), &names);
+            let (platform, mut needs, names) = (r.platform.clone(), needs_of(r), &names);
+            needs.requirements.scaling =
+                lr_core::Scaling::of(&values, &needs.requirements).map(|mut scaling| {
+                    scaling.manual_milli = speeds.clone();
+                    scaling
+                });
             async move { (platform, self.desk.fits(names, &needs, by).await) }
         }))
         .await;

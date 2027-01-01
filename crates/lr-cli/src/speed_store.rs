@@ -38,3 +38,12 @@ pub fn set(root: &Path, key: &str, value: Option<f64>) -> Result<(), String> {
     std::fs::write(&next, lines).map_err(shown)?;
     std::fs::rename(&next, &path).map_err(shown)
 }
+
+/// The speeds set by hand in the state directory `root`, in thousandths by `broker:runner`; none
+/// when the file is missing or cannot be read.
+pub fn read(root: &Path) -> std::collections::BTreeMap<String, u32> {
+    std::fs::read_to_string(root.join(FILE))
+        .ok()
+        .and_then(|text| parse_speeds(&text).ok())
+        .unwrap_or_default()
+}

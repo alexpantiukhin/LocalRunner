@@ -295,6 +295,13 @@ fn parsed_in(root: &Path) -> Result<ProfileFile, String> {
     lr_core::parse_profile_file(&text).map_err(|e| e.to_string())
 }
 
+fn values_of(layer: Option<&LayerFile>, profile: &str) -> ResourceLayer {
+    layer
+        .and_then(|l| l.profiles.get(profile))
+        .cloned()
+        .unwrap_or_default()
+}
+
 fn with_values(mut profile: Profile, layer: Option<&LayerFile>) -> Profile {
     if let Some(values) = layer.and_then(|l| l.profiles.get(&profile.name)) {
         lr_core::apply_layer(&mut profile, values);
@@ -303,13 +310,13 @@ fn with_values(mut profile: Profile, layer: Option<&LayerFile>) -> Profile {
 }
 
 /// The profile `name` of `project` as the page shows it: of the main folder, with the values of
-/// the hub.
+/// the hub, and those values, which may be formulas.
 pub async fn profile_of(
     layout: &Layout,
     client: &IpcClient,
     project: &str,
     name: &str,
-) -> Result<Profile, DataError> {
+) -> Result<(Profile, ResourceLayer), DataError> {
     let found = find(layout, client, Some(project.to_string())).await?;
     let source = found.picked.and_then(|(_, source)| source);
     let source = source.filter(|s| s.profiles).ok_or_else(|| {
@@ -322,7 +329,9 @@ pub async fn profile_of(
     let profile = file.profiles.into_iter().find(|p| p.name == name);
     let profile = profile.ok_or(DataError::NotFound)?;
     let layer = layer_store::layer_of(&found.dir, project).map_err(DataError::Refused)?;
-    Ok(with_values(profile, layer.as_ref().map(|(_, l)| l)))
+    let layer = layer.as_ref().map(|(_, l)| l);
+    let values = values_of(layer, name);
+    Ok((with_values(profile, layer), values))
 }
 
 /// The page of `wanted`, or of the first project with profiles when none is asked for. The
@@ -406,14 +415,19 @@ pub async fn page(
 /// Writes one value into the layer file of the project, or removes it.
 pub fn edit(layout: &Layout, edit: &ProfileEdit) -> Result<(), DataError> {
     let dir = layer_store::profiles_dir(layout).map_err(DataError::Unavailable)?;
-    let written = match edit.value {
+    let written = match &edit.value {
         Some(value) => {
             let mut values = ResourceLayer::default();
+            let amount = |key| layer_store::parse_amount(key, value).map_err(DataError::Refused);
+            let megabytes = || match value.trim().parse::<u64>() {
+                Ok(n) if n > 0 => Ok(n),
+                _ => Err(DataError::Refused(format!("{value} is not a number of MB"))),
+            };
             match edit.key.as_str() {
-                "timeout_s" => values.timeout_s = Some(value.into()),
-                "mem_mb" => values.mem_mb = Some(value),
-                "cpu" => values.cpu = u32::try_from(value).ok().map(|_| value.into()),
-                "disk_mb" => values.disk_mb = Some(value),
+                "timeout_s" => values.timeout_s = Some(amount("timeout")?),
+                "mem_mb" => values.mem_mb = Some(megabytes()?),
+                "cpu" => values.cpu = Some(amount("cpu")?),
+                "disk_mb" => values.disk_mb = Some(megabytes()?),
                 other => return Err(DataError::Refused(format!("unknown value {other}"))),
             }
             layer_store::set_values(&dir, &edit.project, &edit.profile, &values)

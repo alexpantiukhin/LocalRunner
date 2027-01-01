@@ -117,8 +117,9 @@ pub struct ProfileEdit {
     pub profile: String,
     /// `timeout_s`, `mem_mb`, `cpu` or `disk_mb`.
     pub key: String,
-    /// The new value; `None` returns the repository one.
-    pub value: Option<u64>,
+    /// The new value as typed, a number or for `timeout_s` and `cpu` a formula of `speed`;
+    /// `None` returns the repository one.
+    pub value: Option<String>,
 }
 
 /// Why the data source could not answer.
