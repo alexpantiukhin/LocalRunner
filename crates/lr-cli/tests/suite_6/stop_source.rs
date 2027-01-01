@@ -46,6 +46,12 @@ fn who(command: &str) -> String {
     )
 }
 
+/// `line` as the JSON log file holds it.
+fn logged(line: &str) -> String {
+    let text = serde_json::to_string(line).unwrap();
+    text[1..text.len() - 1].to_string()
+}
+
 #[test]
 fn every_stop_has_its_line() {
     let causes = [
@@ -100,8 +106,8 @@ async fn a_hub_and_a_broker_log_the_command_that_stops_them() {
         .await
         .expect("broker stops")
         .expect("the broker is told to stop");
-    assert_eq!(log_lines_with(&layout.root, &who("upgrade")), 1);
-    assert_eq!(log_lines_with(&layout.root, &who("restart")), 1);
+    assert_eq!(log_lines_with(&layout.root, &logged(&who("upgrade"))), 1);
+    assert_eq!(log_lines_with(&layout.root, &logged(&who("restart"))), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

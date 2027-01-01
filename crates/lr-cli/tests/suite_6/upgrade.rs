@@ -1400,7 +1400,11 @@ fn the_upgrade_plan_replaces_the_binary_and_never_copies_over_it() {
     assert!(plan
         .iter()
         .all(|a| matches!(a, Action::ReplaceBinary { .. })));
-    assert!(upgrade_plan(PathBuf::from("/bin/localrunner"), PathBuf::from("/bin")).is_empty());
+    let installed = PathBuf::from("/bin").join(match cfg!(windows) {
+        true => "localrunner.exe",
+        false => "localrunner",
+    });
+    assert!(upgrade_plan(installed, PathBuf::from("/bin")).is_empty());
 }
 
 fn peer(name: &str, machine: &str, version: Option<&str>, online: bool) -> PoolRunner {
