@@ -320,7 +320,9 @@ fn step_commands(list: &[&str]) -> ReadRequest {
             requirements,
             args: Default::default(),
             bound_args: Vec::new(),
-            zones_default: false, ran_with: None, },
+            zones_default: false,
+            ran_with: None,
+        },
     }
 }
 

@@ -193,7 +193,9 @@ fn the_job_rows_name_the_hub_values() {
         requirements,
         args: Default::default(),
         bound_args: Vec::new(),
-        zones_default: true, ran_with: None, });
+        zones_default: true,
+        ran_with: None,
+    });
     assert!(rows
         .iter()
         .any(|r| r.label == "hub values" && r.value == "mem_mb, cpu"));

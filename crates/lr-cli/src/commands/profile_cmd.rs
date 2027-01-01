@@ -428,7 +428,9 @@ pub async fn hub_fits_awaiting(
                         requirements: requirements.clone(),
                         args: args.iter().cloned().collect(),
                         bound_args: Vec::new(),
-                        zones_default: false, ran_with: None, },
+                        zones_default: false,
+                        ran_with: None,
+                    },
                 };
                 let _step = awaiting(broker);
                 let problem = match super::view::read(client, broker, request).await {

@@ -162,7 +162,9 @@ fn intake(key: &JobKey, client: &Client, spec: &OrderSpec, entry: &QueueEntry) -
             zone: None,
             priority: None,
             rule: None,
-            runner_os: None, ran_with: None, },
+            runner_os: None,
+            ran_with: None,
+        },
         steps: spec
             .steps
             .iter()

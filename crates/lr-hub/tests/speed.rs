@@ -79,7 +79,11 @@ async fn run_flags_replace_a_formula() {
 async fn an_order_carries_the_speeds_set_by_hand_for_its_broker() {
     let mut rig = rig();
     let local = rig.local_broker(slow(Script::local_runner(), Some(800)));
-    let far = rig.broker("far", Zone::Shared, slow(Script::linux(Zone::Shared), Some(800)));
+    let far = rig.broker(
+        "far",
+        Zone::Shared,
+        slow(Script::linux(Zone::Shared), Some(800)),
+    );
     let text = "\"local:r1\" = 0.25\n\"far:r1\" = 3\n";
     rig.files
         .write(&speeds_file(), text.as_bytes())
@@ -90,7 +94,10 @@ async fn an_order_carries_the_speeds_set_by_hand_for_its_broker() {
     let needs = sent(&rig, &far, submit("unit", None)).await;
     assert!(local.orders().is_empty());
     let manual = needs.scaling.unwrap().manual_milli;
-    assert_eq!(manual.into_iter().collect::<Vec<_>>(), [("r1".to_string(), 3000)]);
+    assert_eq!(
+        manual.into_iter().collect::<Vec<_>>(),
+        [("r1".to_string(), 3000)]
+    );
 }
 
 #[tokio::test]

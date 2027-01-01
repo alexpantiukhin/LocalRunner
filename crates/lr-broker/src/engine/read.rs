@@ -289,11 +289,9 @@ impl Engine {
             }
             let rec = self.store.job(&job.key).await.ok().flatten();
             let steps = match (&rec, a.sees_fields()) {
-                (Some(r), true) => crate::api::live_steps(
-                    crate::api::step_views(r),
-                    summary.state,
-                    job.started_at,
-                ),
+                (Some(r), true) => {
+                    crate::api::live_steps(crate::api::step_views(r), summary.state, job.started_at)
+                }
                 _ => Vec::new(),
             };
             let last_output_ago_ms = a

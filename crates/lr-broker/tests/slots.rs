@@ -2255,7 +2255,9 @@ async fn the_verdict_for_an_unmanaged_registration_says_so() {
             requirements: req(512, 1, 60),
             args: Default::default(),
             bound_args: Vec::new(),
-            zones_default: false, ran_with: None, },
+            zones_default: false,
+            ran_with: None,
+        },
     };
     let ReadReply::Fits { fits } = alex.read(request).await else {
         panic!("expected fits");

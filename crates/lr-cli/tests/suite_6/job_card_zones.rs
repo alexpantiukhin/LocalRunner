@@ -47,7 +47,9 @@ fn card(zones_default: bool, zones: &[Zone]) -> String {
             },
             args: BTreeMap::new(),
             bound_args: Vec::new(),
-            zones_default, ran_with: None, }),
+            zones_default,
+            ran_with: None,
+        }),
     };
     show_lines("office", &detail).join("\n")
 }

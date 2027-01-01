@@ -47,5 +47,8 @@ fn a_text_that_is_not_a_formula_is_refused_with_the_reason() {
         assert!(why.contains(part), "{text}: {why}");
     }
     let long = format!("1{}", " + 1".repeat(60));
-    assert!(Formula::parse(&long).unwrap_err().to_string().contains("200"));
+    assert!(Formula::parse(&long)
+        .unwrap_err()
+        .to_string()
+        .contains("200"));
 }

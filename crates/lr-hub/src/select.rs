@@ -579,7 +579,11 @@ impl Choice {
                     for r in runners {
                         let (fits, note) = match (
                             r.online,
-                            satisfies(&r.clone().into_capabilities(), &self.req_for(&c.name), &r.name),
+                            satisfies(
+                                &r.clone().into_capabilities(),
+                                &self.req_for(&c.name),
+                                &r.name,
+                            ),
                         ) {
                             (false, _) => (false, "not connected".to_string()),
                             (true, Ok(())) => (true, "fits".to_string()),
@@ -656,16 +660,18 @@ impl Choice {
 
     fn why_not(&self, broker: &str, answer: Option<&Answer>) -> Why {
         match answer {
-            Some(Answer::Runners(runners, now, figures)) => match suitable(runners, &self.req_for(broker)) {
-                Err(_) => Why::unfit(broker, "", &self.unfit_runners(broker, runners)),
-                Ok(_) if now.is_none() => {
-                    Why::said(broker, "does not say whether it would start it")
+            Some(Answer::Runners(runners, now, figures)) => {
+                match suitable(runners, &self.req_for(broker)) {
+                    Err(_) => Why::unfit(broker, "", &self.unfit_runners(broker, runners)),
+                    Ok(_) if now.is_none() => {
+                        Why::said(broker, "does not say whether it would start it")
+                    }
+                    Ok(_) => match &figures.wait {
+                        Some(wait) => Why::said(broker, &format!("would wait ({wait})")),
+                        None => Why::said(broker, "would wait"),
+                    },
                 }
-                Ok(_) => match &figures.wait {
-                    Some(wait) => Why::said(broker, &format!("would wait ({wait})")),
-                    None => Why::said(broker, "would wait"),
-                },
-            },
+            }
             Some(Answer::Refused(code, detail)) => {
                 let listed = (*code == ReasonCode::Rejected(RejectReason::NoMatchingRunner))
                     .then(|| not_moved::refused_runners(detail))

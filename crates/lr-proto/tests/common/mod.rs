@@ -341,7 +341,9 @@ pub fn welcome() -> Welcome {
         broker_lost_kill_s: Some(180),
         broker_version: None,
         exclusive_dir: false,
-        variant_programs: false, speed_formulas: false, }
+        variant_programs: false,
+        speed_formulas: false,
+    }
 }
 
 pub fn joined() -> Joined {

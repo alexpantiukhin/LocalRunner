@@ -129,7 +129,9 @@ impl Conn {
             broker_lost_kill_s: None,
             broker_version: None,
             exclusive_dir: false,
-            variant_programs: false, speed_formulas: false, }))
+            variant_programs: false,
+            speed_formulas: false,
+        }))
         .await;
     }
 

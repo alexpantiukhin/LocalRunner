@@ -322,10 +322,8 @@ impl Engine {
         for order in assigned.map(|e| &e.order) {
             let on = plan.assignments.iter().find(|a| a.job == order.job);
             match on.and_then(|a| self.runners.get_key_value(&a.runner)) {
-                Some((name, slot)) => sched.insert_running(
-                    &order.job,
-                    &order.requirements.for_runner(name, &slot.caps),
-                ),
+                Some((name, slot)) => sched
+                    .insert_running(&order.job, &order.requirements.for_runner(name, &slot.caps)),
                 None => sched.insert_running(&order.job, &order.requirements),
             }
         }

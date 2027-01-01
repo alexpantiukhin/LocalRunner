@@ -328,11 +328,7 @@ pub fn detail_of(rec: &JobRecord, wait_reason: Option<String>) -> JobDetail {
         os_user: Some(row.os_user.clone()),
         source: Some(wire_source(row.source)),
         github_run_url: rec.github.as_ref().map(|g| g.run_url.clone()),
-        steps: live_steps(
-            step_views(rec),
-            row.state,
-            row.started_at,
-        ),
+        steps: live_steps(step_views(rec), row.state, row.started_at),
         secrets: row.secrets.clone(),
         cancelled_by: row.cancelled_by.clone().filter(|b| !b.is_empty()),
         wait_reason,

@@ -1896,7 +1896,11 @@ fn explain_of_a_waiting_order_names_the_runners_of_the_other_brokers() {
             fits,
             reasons: reasons.iter().map(|r| r.to_string()).collect(),
             state: RunnerLiveness::Online,
-            unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, },
+            unmanaged: false,
+            speed_milli: None,
+            timeout_s: None,
+            cpu: None,
+        },
     };
     let rows = vec![
         row("local", "a", false, &["busy"]),
@@ -1966,7 +1970,11 @@ fn fit_rows() -> Vec<lr_cli::dashboard::FitRow> {
             fits,
             reasons: if fits { vec![] } else { vec!["busy".into()] },
             state: RunnerLiveness::Online,
-            unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, },
+            unmanaged: false,
+            speed_milli: None,
+            timeout_s: None,
+            cpu: None,
+        },
     };
     vec![
         row("local", "a", false),
@@ -2468,7 +2476,9 @@ fn record(given: &[(&str, &str)], bound: &[(&str, &str)]) -> JobDetail {
             requirements: requirements(),
             args: pairs(given).into_iter().collect(),
             bound_args: pairs(bound),
-            zones_default: false, ran_with: None, }),
+            zones_default: false,
+            ran_with: None,
+        }),
     }
 }
 

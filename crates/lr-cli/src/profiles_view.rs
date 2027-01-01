@@ -188,7 +188,10 @@ fn row(p: &Profile, layer: Option<&ResourceLayer>) -> ProfileRow {
         },
         timeout_s: cell(declared, set.timeout_s.as_ref().and_then(Amount::base)),
         mem_mb: cell(p.mem_mb, set.mem_mb),
-        cpu: cell(p.cpu.map(u64::from), set.cpu.as_ref().and_then(Amount::base)),
+        cpu: cell(
+            p.cpu.map(u64::from),
+            set.cpu.as_ref().and_then(Amount::base),
+        ),
         disk_mb: cell(p.disk_mb, set.disk_mb),
         zones: lr_core::effective_zones(p)
             .iter()

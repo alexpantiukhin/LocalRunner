@@ -214,7 +214,9 @@ impl Broker {
             broker_lost_kill_s: lost_kill,
             broker_version: None,
             exclusive_dir: false,
-            variant_programs: false, speed_formulas: false, }))
+            variant_programs: false,
+            speed_formulas: false,
+        }))
         .await;
         b
     }

@@ -69,7 +69,9 @@ async fn huge_welcome_values_are_clamped_without_panic() {
             broker_lost_kill_s: Some(u64::MAX),
             broker_version: None,
             exclusive_dir: false,
-            variant_programs: false, speed_formulas: false, }))
+            variant_programs: false,
+            speed_formulas: false,
+        }))
         .unwrap(),
     )
     .await
@@ -312,7 +314,9 @@ async fn stalled_broker_is_dropped_and_a_large_outbox_replayed() {
             broker_lost_kill_s: None,
             broker_version: None,
             exclusive_dir: false,
-            variant_programs: false, speed_formulas: false, }))
+            variant_programs: false,
+            speed_formulas: false,
+        }))
         .unwrap(),
     )
     .await

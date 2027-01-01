@@ -370,7 +370,10 @@ pub async fn grant_with_a_placement_is_stored_with_the_run(store: &dyn BrokerSto
     assert_eq!(row.priority, Some(7));
     assert_eq!(row.rule.as_deref(), Some("ci-first"));
     assert_eq!(row.runner_os.as_deref(), Some("Ubuntu 26.04 LTS"));
-    assert_eq!(row.ran_with.map(|r| (r.timeout_s, r.cpu, r.speed_milli)), Some((1000, 3, 500)));
+    assert_eq!(
+        row.ran_with.map(|r| (r.timeout_s, r.cpu, r.speed_milli)),
+        Some((1000, 3, 500))
+    );
     store.requeue(&key).await.unwrap();
     let row = store.job(&key).await.unwrap().unwrap().job;
     assert_eq!((row.zone, row.priority, row.rule), (None, None, None));

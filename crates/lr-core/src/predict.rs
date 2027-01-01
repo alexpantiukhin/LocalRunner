@@ -316,7 +316,8 @@ pub fn pick_next(policy: &dyn Policy, site: &Site, state: &QueueState<'_>, now: 
         let job = &entry.order.job;
         let on = |name: &str| {
             let at = state.runners.iter().position(|r| r.name == name);
-            at.and_then(|at| scaled[i].get(at)).unwrap_or(&state.queue[i])
+            at.and_then(|at| scaled[i].get(at))
+                .unwrap_or(&state.queue[i])
         };
         let ends = |own: &QueueEntry| now.plus_secs(own.order.requirements.timeout_s);
         let startable = planner

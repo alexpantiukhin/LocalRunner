@@ -1534,7 +1534,11 @@ fn fit(runner: &str, reasons: &[&str], state: RunnerLiveness) -> RunnerFit {
         fits: reasons.is_empty(),
         reasons: reasons.iter().map(|r| r.to_string()).collect(),
         state,
-        unmanaged: false, speed_milli: None, timeout_s: None, cpu: None, }
+        unmanaged: false,
+        speed_milli: None,
+        timeout_s: None,
+        cpu: None,
+    }
 }
 
 async fn one_fits_of_three(h: &Harness) -> (Vec<Conn>, Conn) {
@@ -1565,7 +1569,9 @@ fn fits_query(requirements: lr_core::Requirements) -> ReadRequest {
             requirements,
             args: Default::default(),
             bound_args: Vec::new(),
-            zones_default: false, ran_with: None, },
+            zones_default: false,
+            ran_with: None,
+        },
     }
 }
 

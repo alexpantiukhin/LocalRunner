@@ -126,5 +126,8 @@ fn a_welcome_a_fit_and_job_needs_of_older_brokers_have_no_speed_formulas() {
         "state": "online"
     }))
     .unwrap();
-    assert_eq!((fit.speed_milli, fit.timeout_s, fit.cpu), (None, None, None));
+    assert_eq!(
+        (fit.speed_milli, fit.timeout_s, fit.cpu),
+        (None, None, None)
+    );
 }

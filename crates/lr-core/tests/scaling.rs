@@ -105,15 +105,15 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
         "{why}"
     );
     assert!(
-        why.contains(
-            "needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.50)"
-        ),
+        why.contains("needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.50)"),
         "{why}"
     );
     let scaling = r.scaling.as_mut().unwrap();
     scaling.limit_cpu = Some(3);
     scaling.limit_timeout_s = Some(900);
-    let why = satisfies(&measured(500), &r, "slow").unwrap_err().to_string();
+    let why = satisfies(&measured(500), &r, "slow")
+        .unwrap_err()
+        .to_string();
     assert!(
         why.contains("needs 4 CPU, the pool maximum is 3 (speed 0.50)"),
         "{why}"
@@ -144,11 +144,10 @@ fn a_formula_of_the_hub_layer_sets_the_value_of_speed_one() {
         "project = \"a/b\"\n[profile.x]\ntimeout_s = \"200 + 400 / speed\"\ncpu = \"2 / speed\"\n",
     )
     .unwrap();
-    let mut profile = parse_profiles(
-        "[profile.x]\nzones = [\"local\"]\ncommand = \"c\"\ntimeout_s = 100\n",
-    )
-    .unwrap()
-    .remove(0);
+    let mut profile =
+        parse_profiles("[profile.x]\nzones = [\"local\"]\ncommand = \"c\"\ntimeout_s = 100\n")
+            .unwrap()
+            .remove(0);
     let keys = apply_layer(&mut profile, &file.profiles["x"]);
     assert_eq!(keys, ["timeout_s", "cpu"]);
     let needs = Requirements::from_profile(&profile, None).unwrap();

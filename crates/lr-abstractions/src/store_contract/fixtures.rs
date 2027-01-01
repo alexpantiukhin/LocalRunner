@@ -57,7 +57,9 @@ pub fn intake(client: &str, job: &str, profile: &str, queued_at: Timestamp) -> I
             zone: None,
             priority: None,
             rule: None,
-            runner_os: None, ran_with: None, },
+            runner_os: None,
+            ran_with: None,
+        },
         steps: vec![step(0, "build"), step(1, "test")],
         spec: JobSpecRow {
             resolved_json: format!("{{\"job\":\"{job}\"}}"),
