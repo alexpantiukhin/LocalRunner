@@ -152,12 +152,17 @@ pub fn install_plan(exe: PathBuf, dir: PathBuf) -> Vec<Action> {
 }
 
 /// The plan of `upgrade`: each binary of the new build replaces the installed one by renaming
-/// that aside, so a running client keeps its file.
+/// that aside, so a running client keeps its file. The main binary is copied from `exe` itself,
+/// whatever it is named; the others from the files beside it.
 pub fn upgrade_plan(exe: PathBuf, dir: PathBuf) -> Vec<Action> {
     binaries()
         .into_iter()
         .filter_map(|name| {
-            let (from, to) = (exe.with_file_name(name), dir.join(name));
+            let from = match name == binary_name() {
+                true => exe.clone(),
+                false => exe.with_file_name(name),
+            };
+            let to = dir.join(name);
             (from != to).then_some(Action::ReplaceBinary { from, to })
         })
         .collect()

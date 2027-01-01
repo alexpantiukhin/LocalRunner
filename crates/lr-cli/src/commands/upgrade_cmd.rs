@@ -1000,6 +1000,7 @@ impl Job<'_> {
             ),
         }
         let copies = upgrade_plan(self.exe.to_path_buf(), self.dir.to_path_buf());
+        sources_exist(roles, &copies)?;
         println!("{KEEP_OLD_NOTE}");
         if self.dry_run {
             for a in &copies {
@@ -1936,6 +1937,22 @@ impl Job<'_> {
         }
         Ok(true)
     }
+}
+
+/// An error when a file `copies` would copy is missing.
+fn sources_exist(roles: &dyn Roles, copies: &[Action]) -> Result<(), String> {
+    for action in copies {
+        if let Action::ReplaceBinary { from, to } = action {
+            if !roles.binary_source_exists(from) {
+                return Err(format!(
+                    "upgrade cannot replace {}: {} does not exist; nothing was stopped",
+                    to.display(),
+                    from.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stopped_line(name: &str) -> String {
