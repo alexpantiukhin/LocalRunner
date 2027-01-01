@@ -30,12 +30,8 @@ async fn sent(rig: &Rig, broker: &FakeBroker, req: SubmitRequest) -> Requirement
 }
 
 async fn dry_run(rig: &Rig) -> (DryRunVerdict, Vec<String>) {
-    dry_run_on(rig, None).await
-}
-
-async fn dry_run_on(rig: &Rig, platform: Option<&str>) -> (DryRunVerdict, Vec<String>) {
     let cli = rig.cli().await;
-    let mut req = submit("unit", platform);
+    let mut req = submit("unit", None);
     req.dry_run = true;
     cli.send(CliRequest::Submit(req)).await;
     match cli.reply().await {
@@ -106,6 +102,7 @@ async fn an_order_carries_the_speeds_of_the_runners_of_its_broker() {
 #[tokio::test]
 async fn a_runner_is_judged_by_the_values_of_its_speed() {
     let mut rig = rig();
+    let _local = rig.local_broker(capped(Script::local_runner(), 500));
     let _far = rig.broker(
         "far",
         Zone::Shared,
@@ -115,7 +112,7 @@ async fn a_runner_is_judged_by_the_values_of_its_speed() {
     speeds_are(&rig, &text).await;
     rig.join("far").await;
     rig.start();
-    let (verdict, _) = dry_run_on(&rig, Some("linux")).await;
+    let (verdict, _) = dry_run(&rig).await;
     let DryRunVerdict::Refused { detail, .. } = verdict else {
         panic!("{verdict:?}")
     };
