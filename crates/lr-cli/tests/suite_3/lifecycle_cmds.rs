@@ -30,7 +30,7 @@ struct ExitsBeforeAnswering {
 #[async_trait]
 impl AdminApi for ExitsBeforeAnswering {
     async fn handle(&self, _peer: &Peer, req: AdminRequest) -> AdminReply {
-        if matches!(req, AdminRequest::Shutdown) {
+        if matches!(req, AdminRequest::Shutdown { .. }) {
             self.asked.notify_one();
             panic!("the broker process ends before its answer leaves");
         }
