@@ -16,12 +16,9 @@ fn rig() -> Rig {
     rig
 }
 
-/// A runner at half the speed of the hub of the rig, which scores 2000.
-fn slow(mut script: Script, ceiling: Option<u64>) -> Script {
-    let caps = &mut script.runners[0].caps;
-    caps.core_score = Some(1000);
-    caps.bench = Some(BENCH_VERSION);
-    caps.max_job_timeout_s = ceiling;
+/// A runner with a timeout ceiling.
+fn capped(mut script: Script, ceiling: u64) -> Script {
+    script.runners[0].caps.max_job_timeout_s = Some(ceiling);
     script
 }
 
@@ -48,7 +45,7 @@ async fn dry_run(rig: &Rig) -> (DryRunVerdict, Vec<String>) {
 #[tokio::test]
 async fn a_formula_is_sent_with_its_base_value() {
     let mut rig = rig();
-    let local = rig.local_broker(slow(Script::local_runner(), None));
+    let local = rig.local_broker(Script::local_runner());
     rig.start();
     let needs = sent(&rig, &local, submit("unit", None)).await;
     assert_eq!((needs.timeout_s, needs.cpu), (600, 2));
@@ -57,8 +54,7 @@ async fn a_formula_is_sent_with_its_base_value() {
     assert_eq!(scaling.timeout.as_deref(), Some("200 + 400 / speed"));
     assert_eq!(scaling.cpu.as_deref(), Some("2 / speed"));
     assert_eq!((scaling.base_timeout_s, scaling.base_cpu), (600, 2));
-    assert_eq!((scaling.hub_score, scaling.bench), (2000, BENCH_VERSION));
-    assert!(scaling.manual_milli.is_empty());
+    assert!(scaling.speeds_milli.is_empty());
 }
 
 #[tokio::test]
@@ -75,35 +71,43 @@ async fn run_flags_replace_a_formula() {
     assert!(needs.hub_values.is_empty());
 }
 
-#[tokio::test]
-async fn an_order_carries_the_speeds_set_by_hand_for_its_broker() {
-    let mut rig = rig();
-    let local = rig.local_broker(slow(Script::local_runner(), Some(800)));
-    let far = rig.broker(
-        "far",
-        Zone::Shared,
-        slow(Script::linux(Zone::Shared), Some(800)),
-    );
-    let text = "\"local:r1\" = 0.25\n\"far:r1\" = 3\n";
+async fn speeds_are(rig: &Rig, text: &str) {
     rig.files
         .write(&speeds_file(), text.as_bytes())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn an_order_carries_the_speeds_of_the_runners_of_its_broker() {
+    let mut rig = rig();
+    let local = rig.local_broker(capped(Script::local_runner(), 500));
+    let far = rig.broker("far", Zone::Shared, Script::linux(Zone::Shared));
+    let text = format!(
+        "[own]\n\"far:r1\" = 3\n\"local:r1\" = 0.25\n[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n\"far:r2\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n\"far:r3\" = {{ speed = 0.5, bench = {} }}\n",
+        BENCH_VERSION + 1
+    );
+    speeds_are(&rig, &text).await;
     rig.join("far").await;
     rig.start();
     let needs = sent(&rig, &far, submit("unit", None)).await;
     assert!(local.orders().is_empty());
-    let manual = needs.scaling.unwrap().manual_milli;
+    let speeds = needs.scaling.unwrap().speeds_milli;
     assert_eq!(
-        manual.into_iter().collect::<Vec<_>>(),
-        [("r1".to_string(), 3000)]
+        speeds.into_iter().collect::<Vec<_>>(),
+        [("r1".to_string(), 3000), ("r2".to_string(), 500)]
     );
 }
 
 #[tokio::test]
 async fn a_runner_is_judged_by_the_values_of_its_speed() {
     let mut rig = rig();
-    let _local = rig.local_broker(slow(Script::local_runner(), Some(800)));
+    let _far = rig.broker("far", Zone::Shared, capped(Script::linux(Zone::Shared), 800));
+    let text = format!(
+        "[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n"
+    );
+    speeds_are(&rig, &text).await;
+    rig.join("far").await;
     rig.start();
     let (verdict, _) = dry_run(&rig).await;
     let DryRunVerdict::Refused { detail, .. } = verdict else {
@@ -118,7 +122,7 @@ async fn a_runner_is_judged_by_the_values_of_its_speed() {
 #[tokio::test]
 async fn an_older_broker_gets_base_values_and_a_warning() {
     let mut rig = rig();
-    let script = slow(Script::local_runner(), Some(800));
+    let script = capped(Script::local_runner(), 800);
     let local = rig.local_broker(script.without_speed_formulas());
     rig.start();
     let (verdict, warnings) = dry_run(&rig).await;

@@ -1,5 +1,6 @@
 mod common;
 
+use lr_abstractions::BENCH_VERSION;
 use common::broker::{FakeBroker, Script};
 use common::*;
 use lr_abstractions::Files;
@@ -365,10 +366,8 @@ async fn another_brokers_log_chunks_never_reach_the_stream() {
     );
 }
 
-fn listed(name: &str, score: Option<(u64, u16)>) -> RunnerInfo {
-    let mut caps = common::broker::caps(&["linux"], None);
-    caps.core_score = score.map(|s| s.0);
-    caps.bench = score.map(|s| s.1);
+fn listed(name: &str) -> RunnerInfo {
+    let caps = common::broker::caps(&["linux"], None);
     RunnerInfo {
         name: name.into(),
         online: true,
@@ -424,38 +423,28 @@ async fn relayed_speeds(rig: &mut Rig, runners: Vec<RunnerInfo>) -> Vec<(Option<
 }
 
 #[tokio::test]
-async fn the_hub_fills_relative_and_manual_speed() {
+async fn the_runners_of_this_machine_are_always_of_speed_one() {
     let mut rig = Rig::new();
-    let text = "\"local:r2\" = 0.25\n\"local:old\" = 2\n\"far:r1\" = 9.0\n";
+    let text = "[own]\n\"local:r2\" = 0.25\n[measured]\n\"local:r1\" = { speed = 0.5, bench = 1 }\n";
     rig.files
         .write(&speeds_file(), text.as_bytes())
         .await
         .unwrap();
-    let speeds = relayed_speeds(
-        &mut rig,
-        vec![
-            listed("local:r1", Some((1000, 1))),
-            listed("r2", Some((1000, 1))),
-            listed("local:old", None),
-        ],
-    )
-    .await;
-    assert_eq!(
-        speeds,
-        [(Some(500), false), (Some(250), true), (Some(2000), true)]
-    );
+    let speeds = relayed_speeds(&mut rig, vec![listed("local:r1"), listed("r2")]).await;
+    assert_eq!(speeds, [(Some(1000), false), (Some(1000), false)]);
 }
 
-#[tokio::test]
-async fn an_old_runner_has_no_speed() {
-    let mut rig = Rig::new();
-    let speeds = relayed_speeds(
-        &mut rig,
-        vec![
-            listed("local:old", None),
-            listed("local:next", Some((9000, 2))),
-        ],
-    )
-    .await;
-    assert_eq!(speeds, [(None, false), (None, false)]);
+#[test]
+fn an_own_value_replaces_the_measured_one_and_an_old_test_is_not_applied() {
+    let text = format!(
+        "[own]\n\"far:r1\" = 9.0\n[measured]\n\"far:r1\" = {{ speed = 0.5, bench = {BENCH_VERSION} }}\n\"far:r2\" = {{ speed = 0.8, bench = {BENCH_VERSION}, loaded = true }}\n\"far:r3\" = {{ speed = 0.5, bench = {} }}\n",
+        BENCH_VERSION + 1
+    );
+    let speeds = lr_hub::parse_speeds(&text).unwrap();
+    assert_eq!(speeds.applied("far", "r1"), Some(9000));
+    assert_eq!(speeds.applied("far", "local:r2"), Some(800));
+    assert_eq!(speeds.applied("far", "r3"), None);
+    assert_eq!(speeds.applied("far", "r4"), None);
+    assert_eq!(speeds.applied("local", "r1"), Some(1000));
+    assert_eq!(lr_hub::parse_speeds(&speeds.render()).unwrap(), speeds);
 }

@@ -356,7 +356,6 @@ impl Rig {
                 Arc::new(move || flag.load(Ordering::SeqCst))
             }),
             profiles_dir: layers_dir(),
-            bench: Arc::new(lr_abstractions::fakes::FixedBench::new(2000)),
             speeds_file: speeds_file(),
         }
     }

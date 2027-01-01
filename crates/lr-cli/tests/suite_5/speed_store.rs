@@ -1,22 +1,22 @@
 use crate::common::TempDir;
-use lr_cli::speed_store::{set, FILE};
+use lr_cli::speed_store::{read, set, FILE};
 
 #[test]
-fn a_manual_speed_is_written_replaced_and_removed() {
+fn an_own_speed_is_written_replaced_and_removed_beside_the_measured_ones() {
     let dir = TempDir::new("speed-store");
-    let path = dir.path().join(FILE);
-    let read = || lr_hub::parse_speeds(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    set(dir.path(), "local:r1", Some(0.5)).unwrap();
+    std::fs::write(
+        dir.path().join(FILE),
+        "[measured]\n\"far:r1\" = { speed = 0.5, bench = 1, loaded = true }\n",
+    )
+    .unwrap();
+    let own = || read(dir.path()).unwrap().own.into_iter().collect::<Vec<_>>();
     set(dir.path(), "far:r1", Some(2.0)).unwrap();
-    set(dir.path(), "local:r1", Some(0.25)).unwrap();
-    assert_eq!(
-        read().into_iter().collect::<Vec<_>>(),
-        [("far:r1".to_string(), 2000), ("local:r1".to_string(), 250)]
-    );
+    set(dir.path(), "far:r1", Some(0.25)).unwrap();
+    assert_eq!(own(), [("far:r1".to_string(), 250)]);
     set(dir.path(), "far:r1", None).unwrap();
-    assert_eq!(
-        read().into_iter().collect::<Vec<_>>(),
-        [("local:r1".to_string(), 250)]
-    );
-    assert!(set(dir.path(), "local:r1", Some(1000.0)).is_err());
+    assert!(own().is_empty());
+    let measured = read(dir.path()).unwrap().measured;
+    assert!(measured["far:r1"].loaded);
+    assert_eq!(measured["far:r1"].milli, 500);
+    assert!(set(dir.path(), "far:r1", Some(1000.0)).is_err());
 }

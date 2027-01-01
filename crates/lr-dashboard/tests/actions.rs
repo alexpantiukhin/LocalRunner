@@ -181,3 +181,42 @@ async fn a_project_is_forgotten_only_by_a_post_with_the_header_that_names_it() {
     assert_eq!(send(&router, request).await.0, StatusCode::NO_CONTENT);
     assert_eq!(source.forgotten(), ["o/r"]);
 }
+
+async fn speed_post(uri: &str, csrf_given: bool, body: serde_json::Value) -> (StatusCode, Vec<String>) {
+    let source = common::source();
+    source.set_speeds(serde_json::json!({"rows": []}));
+    let dash = dashboard(source.clone());
+    let router = dash.router(common::http::PORT);
+    let (cookie, csrf) = login(&router, dash.launch_token()).await;
+    let csrf = csrf_given.then_some(csrf.as_str());
+    let request = post(uri, &cookie, csrf, body.to_string());
+    let (status, _, _) = send(&router, request).await;
+    (status, source.speed_calls())
+}
+
+#[tokio::test]
+async fn speeds_are_measured_and_set_only_by_a_post_with_the_header() {
+    let own = |value: serde_json::Value| serde_json::json!({"runner": "vps:box", "value": value});
+    for (uri, body) in [
+        ("/api/speeds/measure", serde_json::json!({})),
+        ("/api/speeds", own("1.1".into())),
+    ] {
+        let (status, calls) = speed_post(uri, false, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(calls.is_empty());
+    }
+    for (uri, body, call) in [
+        ("/api/speeds/measure", serde_json::json!({}), "measure"),
+        ("/api/speeds", own("1.1".into()), "set vps:box 1.1"),
+        ("/api/speeds", own(serde_json::Value::Null), "clear vps:box"),
+    ] {
+        let (status, calls) = speed_post(uri, true, body).await;
+        assert!(status.is_success(), "{status}");
+        assert_eq!(calls, [call]);
+    }
+    for value in ["fast", "", "nan"] {
+        let (status, calls) = speed_post("/api/speeds", true, own(value.into())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+        assert!(calls.is_empty());
+    }
+}

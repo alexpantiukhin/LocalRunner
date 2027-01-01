@@ -90,20 +90,15 @@ fn assignment_and_runner_status_without_the_job_names_of_an_older_peer_parse() {
 #[test]
 fn capabilities_and_runner_rows_of_older_senders_have_no_speed() {
     let new = serde_json::to_value(caps()).unwrap();
-    assert!(
-        new.get("core_score").is_none() && new.get("bench").is_none(),
-        "{new}"
-    );
-    let measured = WireCapabilities {
-        core_score: Some(1500),
+    assert!(new.get("bench").is_none(), "{new}");
+    let measuring = WireCapabilities {
         bench: Some(1),
         ..caps()
     };
-    let v = serde_json::to_value(&measured).unwrap();
-    assert_eq!((&v["core_score"], &v["bench"]), (&1500.into(), &1.into()));
-    let old: WireCapabilities =
-        serde_json::from_value(without(v, &["core_score", "bench"])).unwrap();
-    assert_eq!((old.core_score, old.bench), (None, None));
+    let v = serde_json::to_value(&measuring).unwrap();
+    assert_eq!(v["bench"], 1);
+    let old: WireCapabilities = serde_json::from_value(without(v, &["bench"])).unwrap();
+    assert_eq!(old.bench, None);
     let row = serde_json::to_value(runner_info()).unwrap();
     assert!(row.get("speed_milli").is_none() && row.get("speed_manual").is_none());
     let old: RunnerInfo = serde_json::from_value(row).unwrap();
@@ -129,5 +124,28 @@ fn a_welcome_a_fit_and_job_needs_of_older_brokers_have_no_speed_formulas() {
     assert_eq!(
         (fit.speed_milli, fit.timeout_s, fit.cpu),
         (None, None, None)
+    );
+}
+
+#[test]
+fn the_messages_of_a_measurement_are_harmless_to_older_peers() {
+    let ask = serde_json::to_value(BrokerToRunner::Measure).unwrap();
+    assert_eq!(ask, serde_json::json!({"type": "measure"}));
+    let request: ReadRequest =
+        serde_json::from_value(serde_json::json!({"type": "a_newer_request"})).unwrap();
+    assert_eq!(request, ReadRequest::Unknown);
+    let reply = serde_json::to_value(ReadReply::Speeds {
+        runners: vec![MeasuredRunner {
+            name: "r1".into(),
+            score: None,
+            bench: None,
+        }],
+        busy: false,
+    })
+    .unwrap();
+    assert_eq!(
+        reply["runners"],
+        serde_json::json!([{"name": "r1"}]),
+        "{reply}"
     );
 }

@@ -5261,3 +5261,39 @@ fn a_refused_value_keeps_the_editor_open_with_the_typed_text() {
     assert_eq!(out["after"], "2", "{out}");
     assert_eq!(out["cleared"], true, "{out}");
 }
+
+#[test]
+fn the_nodes_table_shows_the_speeds_measures_and_takes_an_own_value() {
+    let out = run(
+        r#"
+  var table = function (speed) { return { warnings: [], rows: [
+    { runner: "home:box-1", measured: speed, own: null, speed: speed, fixed: false }] }; };
+  routes["/api/speeds/measure"] = { body: table("0.80") };
+  routes["/api/speeds"] = { body: table("-") };
+  sources[0].onopen(); await tick();
+  press("g"); press("n"); await tick();
+  var one = function (pred) { return find($("tab-nodes"), pred)[0]; };
+  one(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; }).fire("click"); await tick();
+  var line = function () { return one(function (n) { return n.attrs && n.attrs["data-speed"] === "home:box-1"; }); };
+  var cells = function () { return line().children.slice(-2).map(function (td) { return td.text(); }); };
+  out.before = cells();
+  one(function (n) { return n.attrs && n.attrs.id === "speed-measure"; }).fire("click"); await tick();
+  out.after = cells();
+  var own = line().children[line().children.length - 1];
+  own.fire("click");
+  var input = own.children[0];
+  input.value = "1.1";
+  input.fire("keydown", { key: "Enter" }); await tick();
+  out.posts = posts;
+"#,
+        "the_nodes_table_shows_the_speeds",
+    );
+    assert_eq!(out["before"], serde_json::json!(["-", "-"]), "{out}");
+    assert_eq!(out["after"], serde_json::json!(["0.80", "-"]), "{out}");
+    assert_eq!(out["posts"][0]["url"], "/api/speeds/measure", "{out}");
+    assert_eq!(
+        out["posts"][1]["body"],
+        serde_json::json!({"runner": "home:box-1", "value": "1.1"}),
+        "{out}"
+    );
+}

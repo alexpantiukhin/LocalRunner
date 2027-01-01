@@ -1,12 +1,12 @@
 use crate::common::TempDir;
-use lr_abstractions::fakes::{channel_pair, ManualClock};
-use lr_abstractions::{Frame, Peer, PeerAccess, Transport};
-use lr_cli::commands::runner_speed_cmd::speed_on;
+use lr_abstractions::fakes::{channel_pair, FixedBench, ManualClock};
+use lr_abstractions::{BENCH_VERSION, Frame, Peer, PeerAccess, Transport};
+use lr_cli::commands::runner_speed_cmd::{measure_on, speed_on};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
-    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, ReadReply, ReadRequest,
-    PROTOCOL_VERSION,
+    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasuredRunner, ReadReply,
+    ReadRequest, RunnerInfo, PROTOCOL_VERSION,
 };
 use std::sync::Arc;
 
@@ -86,8 +86,8 @@ async fn a_speed_is_set_and_returned_to_the_measured_one() {
     let back = speed_on(dir.path(), &client, "home:r1", None)
         .await
         .unwrap();
-    assert_eq!(back.line, "speed of home:r1: the measured value is used");
-    assert_eq!(stored(&dir), "");
+    assert_eq!(back.line, "speed of home:r1: the own value is removed");
+    assert!(!stored(&dir).contains("home:r1"), "{}", stored(&dir));
 }
 
 #[tokio::test]
@@ -121,4 +121,134 @@ async fn a_silent_broker_keeps_the_speed_with_a_warning() {
         set.warning.as_deref(),
         Some("warning: broker home does not answer: the speed applies when its runner is listed")
     );
+}
+
+#[tokio::test]
+async fn this_machine_takes_no_value_of_its_own() {
+    let dir = TempDir::new("runner-speed-local");
+    let client = hub_with("local", true).await;
+    for value in [Some(1.1), None] {
+        let refused = speed_on(dir.path(), &client, "local:pc", value).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "local:pc: this machine is the unit of speed: its runners are always 1.00 and take no value of their own"
+        );
+    }
+    assert_eq!(stored(&dir), "");
+}
+
+fn runner(name: &str) -> RunnerInfo {
+    serde_json::from_value(serde_json::json!({
+        "name": name, "online": true, "last_seen": null,
+        "caps": {"platforms": ["linux"], "mem_mb": 1024, "cpu": 2, "disk_mb": 1, "programs": [],
+                 "tags": [], "services": {}},
+        "free_mem_mb": 0, "free_cpu": 0, "held_tags": [], "services": [], "unmet": []
+    }))
+    .expect("a runner of the wire")
+}
+
+async fn fleet() -> IpcClient {
+    let peer = |user: &str| Peer {
+        endpoint: Endpoint::Ipc {
+            os_user: user.into(),
+        },
+        key: None,
+        access: PeerAccess::Local,
+    };
+    let clock = Arc::new(ManualClock::new(Timestamp(0)));
+    let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+    tokio::spawn(async move {
+        let _hello = hub.recv().await.expect("hello");
+        let ready = IpcOpenReply::Ready {
+            version: PROTOCOL_VERSION,
+        };
+        hub.send(Frame::json(&ready).unwrap()).await.unwrap();
+        while let Ok(frame) = hub.recv().await {
+            let req: CliRequest = lr_proto::decode(frame.as_bytes()).unwrap();
+            let reply = match req {
+                CliRequest::Brokers => CliReply::Brokers {
+                    brokers: ["local", "far", "old", "gone"]
+                        .iter()
+                        .map(|name| BrokerStatus {
+                            name: name.to_string(),
+                            zone: Some(Zone::Lan),
+                            available: *name != "gone",
+                            outbox: 0,
+                            since: None,
+                            version: None,
+                        })
+                        .collect(),
+                },
+                CliRequest::Read(CliRead {
+                    broker: Some(b),
+                    request,
+                }) => {
+                    let listed = |names: &[&str]| ReadReply::Runners {
+                        runners: names.iter().map(|n| runner(n)).collect(),
+                        pools: Vec::new(),
+                    };
+                    let reply = match (b.as_str(), request) {
+                        ("local", ReadRequest::Runners) => listed(&["local:pc"]),
+                        ("local", ReadRequest::Status(_)) => ReadReply::Status(Default::default()),
+                        ("old", ReadRequest::Runners) => listed(&["r9"]),
+                        ("old", ReadRequest::MeasureSpeeds) => ReadReply::Unknown,
+                        ("far", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
+                            runners: vec![
+                                MeasuredRunner {
+                                    name: "r1".into(),
+                                    score: Some(1000),
+                                    bench: Some(BENCH_VERSION),
+                                },
+                                MeasuredRunner {
+                                    name: "r2".into(),
+                                    score: None,
+                                    bench: None,
+                                },
+                            ],
+                            busy: false,
+                        },
+                        other => panic!("measure asked {other:?}"),
+                    };
+                    CliReply::Read { broker: b, reply }
+                }
+                other => panic!("measure asked {other:?}"),
+            };
+            hub.send(Frame::json(&reply).unwrap()).await.unwrap();
+        }
+    });
+    IpcClient::open(Box::new(cli), IpcChannel::Cli)
+        .await
+        .expect("the fake hub opens the channel")
+}
+
+#[tokio::test]
+async fn a_measurement_stores_the_speeds_and_prints_the_table() {
+    let dir = TempDir::new("runner-speed-measure");
+    let text = format!(
+        "[own]\n\"far:r2\" = 1.1\n[measured]\n\"gone:g1\" = {{ speed = 0.8, bench = {BENCH_VERSION} }}\n"
+    );
+    std::fs::write(dir.path().join("runner-speeds.toml"), text).unwrap();
+    let client = fleet().await;
+    let bench = FixedBench::new(2000);
+    let table = measure_on(dir.path(), &client, &bench).await.unwrap();
+    assert_eq!(
+        table.lines(),
+        [
+            "RUNNER    MEASURED      OWN   SPEED",
+            "far:r1    0.50          -     0.50",
+            "far:r2    -             1.10  1.10",
+            "gone:g1   0.80          -     0.80",
+            "local:pc  this machine  -     1.00",
+            "old:r9    -             -     1.00",
+        ]
+    );
+    assert_eq!(
+        table.warnings,
+        [
+            "warning: broker old is older than speed measurement: its runners count as 1.00; upgrade localrunner on its machine",
+            "warning: broker gone does not answer: its runners keep their earlier values",
+        ]
+    );
+    assert_eq!(bench.calls(), 1);
+    assert!(stored(&dir).contains("\"far:r1\""), "{}", stored(&dir));
 }

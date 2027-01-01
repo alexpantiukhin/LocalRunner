@@ -356,15 +356,13 @@ async fn the_runners_of_a_profile_show_the_values_a_formula_gives_each() {
     assert_eq!(cell["value"], 600, "{page}");
     assert_eq!(cell["formula"], "200 + 400 / speed", "{page}");
 
-    for (speed, timeout_s) in [(0.5, 1000), (2.0, 400)] {
-        lr_cli::speed_store::set(&main.root, "local:r1", Some(speed)).unwrap();
-        let told = source.profile_fits(project, "quick").await.expect("fits");
-        let rows = told.fits.expect("the broker answers");
-        let fit = &rows[0].fit;
-        assert_eq!(fit.speed_milli, Some((speed * 1000.0) as u32), "{rows:?}");
-        assert_eq!(fit.timeout_s, Some(timeout_s), "{rows:?}");
-        assert_eq!(fit.cpu, Some(1), "{rows:?}");
-    }
+    lr_cli::speed_store::set(&main.root, "local:r1", Some(0.5)).unwrap();
+    let told = source.profile_fits(project, "quick").await.expect("fits");
+    let rows = told.fits.expect("the broker answers");
+    let fit = &rows[0].fit;
+    assert_eq!(fit.speed_milli, Some(1000), "this machine: {rows:?}");
+    assert_eq!(fit.timeout_s, Some(600), "{rows:?}");
+    assert_eq!(fit.cpu, Some(1), "{rows:?}");
 
     runner.stopped().await;
     hub.stopped().await;

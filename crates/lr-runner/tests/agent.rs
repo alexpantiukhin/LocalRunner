@@ -854,16 +854,22 @@ async fn the_disk_is_reported_without_a_load_sample() {
 }
 
 #[tokio::test]
-async fn the_runner_reports_its_score_once() {
+async fn the_runner_measures_only_when_asked() {
     let rig = Rig::new();
     let (_c, _h) = rig.start();
     let b = Broker::accept(&rig).await;
-    let first = b.hello.capabilities.clone().unwrap();
-    assert_eq!((first.core_score, first.bench), (Some(3000), Some(1)));
-    rig.net.cut(BROKER);
-    rig.advance(10 * SEC).await;
-    rig.advance(SEC).await;
-    let b = Broker::accept(&rig).await;
-    assert_eq!(b.hello.capabilities.clone().unwrap().core_score, Some(3000));
+    assert_eq!(b.hello.capabilities.clone().unwrap().bench, Some(1));
+    assert_eq!(rig.bench.calls(), 0);
+    b.send(BrokerToRunner::Measure).await;
+    let answer = b
+        .until(|m| matches!(m, RunnerToBroker::Measured { .. }))
+        .await;
+    assert_eq!(
+        answer,
+        RunnerToBroker::Measured {
+            score: 3000,
+            bench: 1
+        }
+    );
     assert_eq!(rig.bench.calls(), 1);
 }
