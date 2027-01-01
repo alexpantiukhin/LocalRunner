@@ -15,6 +15,7 @@ use lr_obs::{Logger, Metrics};
 use lr_runner::AgentExit;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -38,6 +39,8 @@ pub struct Running {
     released: Vec<build::Released>,
     role: Role,
     marks: Vec<PathBuf>,
+    /// Set when a hub or broker ends because a command asked it to.
+    asked: Arc<AtomicBool>,
 }
 
 /// Where the roles of a [`Running`] write why they stop.
@@ -164,13 +167,15 @@ impl Running {
             };
             match self.stop_signal.clone() {
                 Some(stop) => tokio::select! {
+                    biased;
+                    _ = stop.notified() => self.asked.store(true, Ordering::SeqCst),
                     _ = all => {}
-                    _ = stop.notified() => {}
                 },
                 None => all.await,
             }
         }
-        if panicked {
+        let by_itself = self.role != Role::Runner && !self.asked.load(Ordering::SeqCst);
+        if panicked || by_itself {
             self.marks.clear();
         }
         let admin = self.admin.take();
@@ -296,6 +301,7 @@ pub async fn start_broker(layout: &Layout, foreground: bool) -> Result<Running, 
         released: vec![parts.released],
         role: Role::Broker,
         marks: marks.into_iter().collect(),
+        asked: Default::default(),
     })
 }
 
@@ -313,7 +319,9 @@ pub async fn start_hub_timed(
 ) -> Result<Running, String> {
     let parts = build::hub(layout, foreground).await?;
     let marks = mark(layout, Marked::Hub, Role::Hub, &parts.logger);
-    let task = tokio::spawn(parts.hub.with_reaper_timing(timing).run());
+    let asked = Arc::new(AtomicBool::new(false));
+    let hub = parts.hub.with_reaper_timing(timing);
+    let task = tokio::spawn(hub.with_stop_flag(asked.clone()).run());
     Ok(Running {
         tasks: vec![task],
         admin: None,
@@ -329,6 +337,7 @@ pub async fn start_hub_timed(
         released: vec![parts.released],
         role: Role::Hub,
         marks: marks.into_iter().collect(),
+        asked,
     })
 }
 
@@ -390,6 +399,7 @@ pub async fn start_runners(
         released: Vec::new(),
         role: Role::Runner,
         marks: Vec::new(),
+        asked: Default::default(),
     };
     for n in instance_names(&base, count)? {
         let parts = build::runner(layout, &n, config, foreground).await?;

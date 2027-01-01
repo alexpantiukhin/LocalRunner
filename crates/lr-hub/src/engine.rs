@@ -20,7 +20,7 @@ use lr_proto::{
     ProtocolErrorCode, ReasonCode, RejectReason,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
@@ -235,6 +235,7 @@ pub struct Hub {
     reload_policy: Option<ReloadPolicy>,
     timing: Timing,
     ranker: Arc<dyn BrokerRanker>,
+    stop_asked: Arc<AtomicBool>,
 }
 
 impl Hub {
@@ -246,6 +247,7 @@ impl Hub {
             reload_policy: None,
             timing: Timing::default(),
             ranker: Arc::new(PolicyRanker),
+            stop_asked: Default::default(),
         }
     }
 
@@ -258,6 +260,12 @@ impl Hub {
     /// Runs the dead-submitter rule on the given schedule instead of the production one.
     pub fn with_reaper_timing(mut self, timing: Timing) -> Hub {
         self.timing = timing;
+        self
+    }
+
+    /// Sets `asked` when the hub stops because a command asked it to, and not by itself.
+    pub fn with_stop_flag(mut self, asked: Arc<AtomicBool>) -> Hub {
+        self.stop_asked = asked;
         self
     }
 
@@ -282,6 +290,7 @@ impl Hub {
         let reload_logging = self.reload_logging;
         let reload_policy = self.reload_policy;
         let timing = self.timing;
+        let stop_asked = self.stop_asked;
         let ranker = self.ranker;
         let core_score = d.bench.score().await;
         let shared = Arc::new(Shared {
@@ -364,6 +373,9 @@ impl Hub {
             engine.start_selection(&job);
         }
         while let Some(ev) = rx.recv().await {
+            if matches!(&ev, Event::Cli(e) if matches!(e.req, CliRequest::Shutdown { .. })) {
+                stop_asked.store(true, Ordering::SeqCst);
+            }
             if !engine.handle(ev).await {
                 break;
             }

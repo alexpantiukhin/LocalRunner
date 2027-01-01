@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::signal::windows;
-use tokio::sync::mpsc as queue;
+use tokio::sync::broadcast as queue;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// How long the end of a session is held for the role to write its stop down.
 const HELD: Duration = Duration::from_secs(5);
 
-static ENDING: OnceLock<queue::UnboundedSender<StopCause>> = OnceLock::new();
+static ENDING: OnceLock<queue::Sender<StopCause>> = OnceLock::new();
 static DONE: OnceLock<Mutex<mpsc::Receiver<()>>> = OnceLock::new();
 static TOLD: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
@@ -89,15 +89,17 @@ fn pump() {
     }
 }
 
-fn session_end() -> queue::UnboundedReceiver<StopCause> {
-    let (ending, ended) = queue::unbounded_channel();
-    let (told, done) = mpsc::channel();
-    if ENDING.set(ending).is_ok() {
-        let _ = TOLD.set(told);
-        let _ = DONE.set(Mutex::new(done));
-        std::thread::spawn(pump);
-    }
-    ended
+/// Each call gets the ends of a session from then on; the window is made by the first one.
+fn session_end() -> queue::Receiver<StopCause> {
+    ENDING
+        .get_or_init(|| {
+            let (told, done) = mpsc::channel();
+            let _ = TOLD.set(told);
+            let _ = DONE.set(Mutex::new(done));
+            std::thread::spawn(pump);
+            queue::channel(1).0
+        })
+        .subscribe()
 }
 
 macro_rules! console_event {
@@ -117,8 +119,8 @@ pub(super) async fn watch() -> StopCause {
     let mut session = session_end();
     let session = async {
         match session.recv().await {
-            Some(cause) => cause,
-            None => std::future::pending().await,
+            Ok(cause) => cause,
+            Err(_) => std::future::pending().await,
         }
     };
     tokio::select! {
