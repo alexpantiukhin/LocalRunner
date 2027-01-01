@@ -190,5 +190,5 @@ fn a_run_with_formulas_names_the_values_it_ran_with() {
     });
     let rows = needs_rows(&n);
     let ran = rows.iter().find(|r| r.label == "ran with").expect("a row");
-    assert_eq!(ran.value, "timeout 3600 s, cpu 2, speed 0.50");
+    assert_eq!(ran.value, "timeout 3600 s, cpu 2, speed 0.5");
 }

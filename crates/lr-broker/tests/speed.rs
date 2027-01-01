@@ -125,7 +125,7 @@ async fn above_the_ceiling_does_not_fit_with_the_speed_in_the_reason() {
     assert!(
         rejected
             .detail
-            .contains("needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.50)"),
+            .contains("needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.5)"),
         "{}",
         rejected.detail
     );

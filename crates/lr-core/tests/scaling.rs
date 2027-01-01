@@ -2,7 +2,7 @@ mod common;
 
 use common::{caps, req};
 use lr_core::{
-    apply_layer, parse_layer_file, parse_profiles, satisfies, Capabilities, LayerError,
+    apply_layer, parse_layer_file, parse_profiles, satisfies, speed_milli_of, speed_text, Capabilities, LayerError,
     Requirements, Scaling,
 };
 
@@ -20,6 +20,29 @@ fn scaled() -> Requirements {
         ..Scaling::default()
     }));
     r
+}
+
+#[test]
+fn a_measured_speed_is_a_tenth_of_at_least_one_tenth() {
+    for (score, milli) in [(93, 900), (998, 1000), (95, 1000), (949, 900), (1, 100)] {
+        let hub = if score < 100 { 100 } else { 1000 };
+        assert_eq!(speed_milli_of(score, hub), milli, "{score}/{hub}");
+    }
+    assert_eq!(speed_milli_of(2040, 1000), 2000);
+}
+
+#[test]
+fn a_speed_is_shown_as_the_formulas_use_it() {
+    for (milli, text) in [
+        (1000, "1.0"),
+        (900, "0.9"),
+        (125, "0.125"),
+        (50, "0.05"),
+        (2500, "2.5"),
+        (100_000, "100.0"),
+    ] {
+        assert_eq!(speed_text(milli), text);
+    }
 }
 
 #[test]
@@ -92,11 +115,11 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
     };
     let why = satisfies(&small, &r, "slow").unwrap_err().to_string();
     assert!(
-        why.contains("needs 4 CPU, the runner has 3 (speed 0.50)"),
+        why.contains("needs 4 CPU, the runner has 3 (speed 0.5)"),
         "{why}"
     );
     assert!(
-        why.contains("needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.50)"),
+        why.contains("needs a timeout of 1000 s, the runner ceiling is 800 s (speed 0.5)"),
         "{why}"
     );
     let scaling = r.scaling.as_mut().unwrap();
@@ -104,11 +127,11 @@ fn a_runner_the_computed_values_do_not_suit_says_its_speed() {
     scaling.limit_timeout_s = Some(900);
     let why = satisfies(&caps(), &r, "slow").unwrap_err().to_string();
     assert!(
-        why.contains("needs 4 CPU, the pool maximum is 3 (speed 0.50)"),
+        why.contains("needs 4 CPU, the pool maximum is 3 (speed 0.5)"),
         "{why}"
     );
     assert!(
-        why.contains("the timeout ceiling is 900 s, 1000 needed (speed 0.50)"),
+        why.contains("the timeout ceiling is 900 s, 1000 needed (speed 0.5)"),
         "{why}"
     );
     assert!(satisfies(&caps(), &r, "fast").is_ok());

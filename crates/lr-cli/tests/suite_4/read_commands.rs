@@ -3086,7 +3086,7 @@ fn the_runner_table_shows_the_speed_of_each_runner() {
     assert!(has_cells(&text, &["CPU", "SPEED", "DISK"]), "{text}");
     let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
     assert!(line("measured").contains(" 1.25 "), "{text}");
-    assert!(line("by-hand").contains(" 0.50 set "), "{text}");
+    assert!(line("by-hand").contains(" 0.5 set "), "{text}");
     let at = line("SPEED").find("SPEED").unwrap();
     assert!(line("old")[at..].starts_with("- "), "{text}");
 }

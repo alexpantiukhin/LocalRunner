@@ -1111,7 +1111,7 @@ async fn the_fit_lines_of_a_scaled_profile_show_the_values_of_each_runner() {
                 "r2",
                 100,
                 4200,
-                &["the timeout ceiling is 3600 s, 4200 needed (speed 0.10)"],
+                &["the timeout ceiling is 3600 s, 4200 needed (speed 0.1)"],
             ),
         ]
     });
@@ -1121,16 +1121,16 @@ async fn the_fit_lines_of_a_scaled_profile_show_the_values_of_each_runner() {
         .unwrap();
     let full = fit_lines(&list).join("\n");
     assert!(
-        full.contains("r1 (online): fits, speed 0.50, timeout 1000 s, cpu 4"),
+        full.contains("r1 (online): fits, speed 0.5, timeout 1000 s, cpu 4"),
         "{full}"
     );
     assert!(
-        full.contains("r2 (online): does not fit, speed 0.10, timeout 4200 s, cpu 4"),
+        full.contains("r2 (online): does not fit, speed 0.1, timeout 4200 s, cpu 4"),
         "{full}"
     );
     let compact = compact_fit_lines(&list).join("\n");
     assert!(
-        compact.contains("fits: r1 (speed 0.50, timeout 1000 s, cpu 4) (1 does not)"),
+        compact.contains("fits: r1 (speed 0.5, timeout 1000 s, cpu 4) (1 does not)"),
         "{compact}"
     );
 }

@@ -1,7 +1,9 @@
 use crate::common::{self, TempDir};
 use crate::kit::*;
 use crate::support::*;
-use lr_cli::commands::join_cmd::{runner_join, RunnerJoin};
+use lr_cli::commands::join_cmd::{hub_join, runner_join, RunnerJoin};
+use lr_cli::commands::reload_cmd::reload;
+use lr_cli::commands::RoleArg;
 use lr_cli::ipc_client::IpcClient;
 use lr_cli::paths::Layout;
 use lr_cli::roles::{start_broker, start_hub, start_runners};
@@ -113,6 +115,28 @@ async fn join_runner_by_code_then_job_runs_remote() {
     remote.stopped().await;
     hub_role.stopped().await;
     broker.stopped().await;
+    remove(dir).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_hub_without_a_key_reaches_a_broker_joined_by_reload() {
+    let dir = TempDir::new("e2e-jr");
+    let (main, roles) = machine(&dir, "main", "", &[], &platform_runner_toml()).await;
+    let guest = layout(&dir, "laptop", "");
+    let guest_hub = start_hub(&guest, false).await.expect("the hub starts");
+    let (address, code) = crate::kit::join_code(&main, Some("laptop"), None, None).await;
+    assert_eq!(
+        hub_join(&guest, &address, &code, Some("main".into())).await,
+        Ok(0)
+    );
+    assert_eq!(reload(&guest, Some(RoleArg::Hub), None).await, Ok(0));
+    until_hub(&guest, "the reloaded hub reaches the joined broker", || {
+        broker_available(&guest)
+    })
+    .await;
+
+    guest_hub.stopped().await;
+    roles.stopped().await;
     remove(dir).await;
 }
 

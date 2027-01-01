@@ -117,7 +117,7 @@ async fn a_runner_is_judged_by_the_values_of_its_speed() {
         panic!("{verdict:?}")
     };
     assert!(
-        detail.contains("the runner ceiling is 800 s (speed 0.50)"),
+        detail.contains("the runner ceiling is 800 s (speed 0.5)"),
         "{detail}"
     );
 }

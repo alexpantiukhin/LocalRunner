@@ -5185,7 +5185,9 @@ fn profile_runners_show_speed_and_values() {
         r#"
   routes["/api/profiles/fits"] = { body: { fits: [
     { broker: "home", runner: "local:box-1", fits: true, state: "online", speed_milli: 500, timeout_s: 1000, cpu: 4 },
-    { broker: "home", runner: "local:box-2", fits: true, state: "online" }] } };
+    { broker: "home", runner: "local:box-2", fits: true, state: "online" },
+    { broker: "home", runner: "local:box-3", fits: true, state: "online", speed_milli: 125 },
+    { broker: "home", runner: "local:box-4", fits: true, state: "online", speed_milli: 1000 }] } };
   await open("build");
   openCard();
   $("profile-tab-runners").fire("click"); await tick();
@@ -5196,7 +5198,12 @@ fn profile_runners_show_speed_and_values() {
     );
     assert_eq!(
         out["rows"],
-        serde_json::json!([["0.50", "1000", "4"], ["-", "-", "-"]]),
+        serde_json::json!([
+            ["0.5", "1000", "4"],
+            ["-", "-", "-"],
+            ["0.125", "-", "-"],
+            ["1.0", "-", "-"]
+        ]),
         "{out}"
     );
 }
@@ -5296,6 +5303,39 @@ fn the_nodes_table_shows_the_speeds_measures_and_takes_an_own_value() {
     assert_eq!(
         out["posts"][1]["body"],
         serde_json::json!({"runner": "home:box-1", "value": "1.1"}),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_nodes_table_names_the_broker_of_runners_that_share_a_name() {
+    let first = running(StepState::Running, StepState::Queued, JobState::Running);
+    let mut v: Value = serde_json::from_str(&first).unwrap();
+    let mut far = v["brokers"][0].clone();
+    far["name"] = "far".into();
+    v["brokers"].as_array_mut().unwrap().push(far);
+    let mut listed = v["runners"][0].clone();
+    listed["broker"] = "far".into();
+    let mut alone = listed["runners"][0].clone();
+    alone["name"] = "box-2".into();
+    listed["runners"].as_array_mut().unwrap().push(alone);
+    v["runners"].as_array_mut().unwrap().push(listed);
+    let out = run_snapshot(
+        "{ live: true, logs: {} }",
+        &v.to_string(),
+        r#"
+  sources[0].onopen(); await tick();
+  var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  press("g"); press("n"); await tick();
+  find($("tab-nodes"), function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; })[0].fire("click"); await tick();
+  out.names = find($("tab-nodes"), function (n) { return n.tagName === "TR" && n.className.indexOf("node-row") >= 0 && n.children[1].text() === "runner"; }).map(function (n) { return n.children[0].text(); }).sort();
+"#,
+        "the_nodes_table_names_the_broker",
+    );
+    assert_eq!(
+        out["names"],
+        serde_json::json!(["box-2", "far:box-1", "home:box-1"]),
         "{out}"
     );
 }

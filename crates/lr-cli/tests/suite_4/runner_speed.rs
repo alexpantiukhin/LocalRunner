@@ -71,7 +71,7 @@ async fn a_speed_is_set_and_returned_to_the_measured_one() {
     let set = speed_on(dir.path(), &client, "home:r1", Some(0.5))
         .await
         .unwrap();
-    assert_eq!(set.line, "speed of home:r1 set to 0.50");
+    assert_eq!(set.line, "speed of home:r1 set to 0.5");
     assert_eq!(
         set.warning.as_deref(),
         Some(
@@ -116,7 +116,7 @@ async fn a_silent_broker_keeps_the_speed_with_a_warning() {
     let set = speed_on(dir.path(), &client, "home:r1", Some(2.0))
         .await
         .unwrap();
-    assert_eq!(set.line, "speed of home:r1 set to 2.00");
+    assert_eq!(set.line, "speed of home:r1 set to 2.0");
     assert_eq!(
         set.warning.as_deref(),
         Some("warning: broker home does not answer: the speed applies when its runner is listed")
@@ -131,7 +131,7 @@ async fn this_machine_takes_no_value_of_its_own() {
         let refused = speed_on(dir.path(), &client, "local:pc", value).await;
         assert_eq!(
             refused.unwrap_err(),
-            "local:pc: this machine is the unit of speed: its runners are always 1.00 and take no value of their own"
+            "local:pc: this machine is the unit of speed: its runners are always 1.0 and take no value of their own"
         );
     }
     assert_eq!(stored(&dir), "");
@@ -256,20 +256,20 @@ async fn a_measurement_stores_the_speeds_and_prints_the_table() {
         table.lines(),
         [
             "RUNNER    MEASURED      OWN   SPEED",
-            "far:r1    0.50          -     0.50",
-            "far:r2    -             1.10  1.10",
-            "gone:g1   -             -     1.00",
-            "gone:g2   -             2.00  2.00",
-            "local:pc  this machine  -     1.00",
-            "local:vm  2.00          -     2.00",
-            "old:r9    -             -     1.00",
+            "far:r1    0.5           -     0.5",
+            "far:r2    -             1.1   1.1",
+            "gone:g1   -             -     1.0",
+            "gone:g2   -             2.0   2.0",
+            "local:pc  this machine  -     1.0",
+            "local:vm  2.0           -     2.0",
+            "old:r9    -             -     1.0",
         ]
     );
     assert_eq!(
         table.warnings,
         [
-            "warning: broker old is older than speed measurement: its runners count as 1.00; upgrade localrunner on its machine",
-            "warning: broker gone does not answer: its runners count as 1.00 unless they have a value of their own",
+            "warning: broker old is older than speed measurement: its runners count as 1.0; upgrade localrunner on its machine",
+            "warning: broker gone does not answer: its runners count as 1.0 unless they have a value of their own",
         ]
     );
     assert_eq!(bench.calls(), 1);
@@ -287,7 +287,7 @@ async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
     let set = speed_on(dir.path(), &client, "local:vm", Some(0.5))
         .await
         .unwrap();
-    assert_eq!(set.line, "speed of local:vm set to 0.50");
+    assert_eq!(set.line, "speed of local:vm set to 0.5");
     assert_eq!(set.warning, None);
     let refused = speed_on(dir.path(), &client, "local:pc", Some(0.5)).await;
     assert!(refused
@@ -295,6 +295,24 @@ async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
         .contains("this machine is the unit of speed"));
     assert!(
         stored(&dir).contains("\"local:vm\" = 0.5"),
+        "{}",
+        stored(&dir)
+    );
+}
+
+#[tokio::test]
+async fn a_measured_speed_is_stored_and_shown_in_tenths() {
+    let dir = TempDir::new("runner-speed-tenths");
+    let client = fleet().await;
+    let table = measure_on(dir.path(), &client, &FixedBench::new(1075))
+        .await
+        .unwrap();
+    let lines = table.lines().join("\n");
+    assert!(lines.contains("far:r1    0.9"), "{lines}");
+    assert!(
+        stored(&dir).contains(&format!(
+            "\"far:r1\" = {{ speed = 0.9, bench = {BENCH_VERSION} }}"
+        )),
         "{}",
         stored(&dir)
     );
