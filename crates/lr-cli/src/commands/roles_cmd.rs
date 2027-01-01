@@ -18,11 +18,6 @@ pub(crate) async fn terminated() {
     }
 }
 
-#[cfg(not(unix))]
-async fn terminated() {
-    std::future::pending().await
-}
-
 async fn until_interrupted(mut running: Running) -> Result<i32, String> {
     let request = running.stop_request();
     let log = running.stop_log();
