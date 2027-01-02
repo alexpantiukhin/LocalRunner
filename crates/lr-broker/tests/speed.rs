@@ -219,87 +219,220 @@ async fn asked(r: &mut Conn) {
     }
 }
 
-async fn measure_reply(hub: &mut Conn) -> (Vec<MeasuredRunner>, bool) {
+async fn answers(r: &Conn, score: u64) {
+    r.send(&RunnerToBroker::Measured {
+        score,
+        bench: BENCH_VERSION,
+    })
+    .await;
+}
+
+async fn measurement(hub: &mut Conn, queue: bool, unit: bool, cancel: bool) -> MeasurementState {
+    let request = ReadRequest::Measurement {
+        queue,
+        unit,
+        cancel,
+    };
+    match hub.read(request).await {
+        ReadReply::Measurement(state) => state,
+        other => panic!("expected a measurement, got {other:?}"),
+    }
+}
+
+async fn queued(hub: &mut Conn) -> MeasurementState {
+    measurement(hub, true, false, false).await
+}
+
+async fn scores(hub: &mut Conn) -> Vec<(Option<String>, u64)> {
     loop {
-        if let BrokerToHub::ReadReply(a) = hub.hub().await {
-            match a.reply {
-                ReadReply::Speeds { runners, busy } => return (runners, busy),
-                other => panic!("expected speeds, got {other:?}"),
-            }
+        if let BrokerToHub::SpeedScores(s) = hub.hub().await {
+            return s.scores.into_iter().map(|s| (s.runner, s.score)).collect();
         }
     }
 }
 
-async fn ask_speeds(hub: &Conn) {
-    let call = ReadCall {
-        req: 7,
-        request: ReadRequest::MeasureSpeeds,
-    };
-    hub.send(&HubToBroker::Read(call)).await;
+fn of(runner: &str, score: u64) -> Vec<(Option<String>, u64)> {
+    vec![(Some(runner.to_string()), score)]
 }
 
-fn scored(name: &str, score: Option<u64>) -> MeasuredRunner {
-    MeasuredRunner {
-        name: name.into(),
-        score,
-        bench: score.map(|_| BENCH_VERSION),
+async fn status(hub: &mut Conn) -> StatusView {
+    match hub.read(ReadRequest::Status(StatusFilter::default())).await {
+        ReadReply::Status(view) => *view,
+        other => panic!("expected status, got {other:?}"),
     }
 }
 
+async fn finish(r: &mut Conn, job: &str) {
+    r.send(&started(job, 1)).await;
+    r.send(&RunnerToBroker::JobResult(JobResult {
+        job: JobId(job.into()),
+        seq: 2,
+        state: JobState::Passed,
+        exit_code: Some(0),
+        reason: None,
+        detail: None,
+        peak_disk_mb: None,
+        cpu_held: None,
+        peak_mem_mb: None,
+        finished_at: None,
+    }))
+    .await;
+}
+
 #[tokio::test]
-async fn a_measurement_collects_the_score_of_every_runner() {
+async fn the_runners_are_measured_one_after_another_and_the_old_one_is_left_out() {
     let h = Harness::start("");
     let mut first = h.member_runner("r1", "10.0.0.7", measurable()).await;
     let mut second = h.member_runner("r2", "10.0.0.8", measurable()).await;
     let _old = h.member_runner("r3", "10.0.0.9", linux()).await;
     let mut hub = h.local_hub("alex").await;
-    ask_speeds(&hub).await;
-    asked(&mut first).await;
-    asked(&mut second).await;
-    for (runner, score) in [(&first, 1500), (&second, 700)] {
-        runner
-            .send(&RunnerToBroker::Measured {
-                score,
-                bench: BENCH_VERSION,
-            })
-            .await;
-    }
-    let (runners, busy) = measure_reply(&mut hub).await;
+    let state = queued(&mut hub).await;
+    assert!(state.pending);
+    assert_eq!(state.waiting, ["r1", "r2"]);
     assert_eq!(
-        runners,
-        [
-            scored("r1", Some(1500)),
-            scored("r2", Some(700)),
-            scored("r3", None)
-        ]
+        state.skipped,
+        [SkippedRunner {
+            name: "r3".into(),
+            older: true
+        }]
     );
-    assert!(!busy);
+    asked(&mut first).await;
+    second.quiet().await;
+    answers(&first, 1500).await;
+    assert_eq!(scores(&mut hub).await, of("r1", 1500));
+    asked(&mut second).await;
+    answers(&second, 700).await;
+    assert_eq!(scores(&mut hub).await, of("r2", 700));
+    assert!(!measurement(&mut hub, false, false, false).await.pending);
 }
 
 #[tokio::test]
-async fn a_silent_runner_has_no_score_after_the_wait() {
+async fn it_waits_for_the_running_job_and_goes_ahead_of_the_waiting_orders() {
     let h = Harness::start("");
-    let mut silent = h.member_runner("r1", "10.0.0.7", measurable()).await;
-    let mut hub = h.local_hub("alex").await;
-    ask_speeds(&hub).await;
-    asked(&mut silent).await;
-    h.clock.advance(Duration::from_secs(20));
-    h.poke().await;
-    assert_eq!(measure_reply(&mut hub).await.0, [scored("r1", None)]);
-}
-
-#[tokio::test]
-async fn a_runner_that_leaves_ends_its_measurement_and_a_busy_broker_is_marked() {
-    let h = Harness::start("");
-    let mut working = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut first = h.member_runner("r1", "10.0.0.7", measurable()).await;
     let mut hub = h.local_hub("alex").await;
     hub.send(&order("j1", req(512, 2, 600))).await;
     hub.accepted().await;
-    working.assign().await;
-    ask_speeds(&hub).await;
-    asked(&mut working).await;
-    working.close().await;
-    let (runners, busy) = measure_reply(&mut hub).await;
-    assert_eq!(runners, [scored("r1", None)]);
-    assert!(busy);
+    first.assign().await;
+    let mut second = h.member_runner("r2", "10.0.0.8", measurable()).await;
+    queued(&mut hub).await;
+    second.quiet().await;
+    hub.send(&order("j2", req(512, 2, 600))).await;
+    let accepted = hub.accepted().await;
+    assert_eq!(
+        accepted.waiting.as_deref(),
+        Some("a speed measurement is ahead")
+    );
+    second.quiet().await;
+    let view = status(&mut hub).await;
+    assert_eq!(view.queue[0].summary.job.0, MEASUREMENT_JOB);
+    assert_eq!(view.queue[0].summary.state, JobState::Queued);
+    assert_eq!((view.queue[1].position, view.queue.len()), (2, 2));
+    finish(&mut first, "j1").await;
+    asked(&mut first).await;
+    second.quiet().await;
+    let view = status(&mut hub).await;
+    assert_eq!(view.running[0].summary.job.0, MEASUREMENT_JOB);
+    assert_eq!(view.running[0].summary.runner.as_deref(), Some("r1"));
+    answers(&first, 1500).await;
+    asked(&mut second).await;
+    answers(&second, 700).await;
+    let assigned = tokio::select! {
+        a = first.assign() => a,
+        a = second.assign() => a,
+    };
+    assert_eq!(assigned.job.0, "j2");
+}
+
+#[tokio::test]
+async fn a_held_slot_is_not_interrupted() {
+    let h = Harness::start("");
+    let mut runner = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&HubToBroker::UnmanagedAdd(UnmanagedAdd {
+        name: "ci".into(),
+        kind: UnmanagedKind::Actions,
+        dir: None,
+        ttl_s: 3600,
+        label: None,
+        freeze: None,
+    }))
+    .await;
+    assert!(matches!(hub.hub().await, BrokerToHub::UnmanagedDone(_)));
+    let mut hook = h.local_slot("alex").await;
+    hook.send(&HubToBroker::SlotAcquire(SlotAcquire {
+        name: "ci".into(),
+        progress: false,
+        job: None,
+    }))
+    .await;
+    assert!(matches!(hook.hub().await, BrokerToHub::SlotGranted(_)));
+    assert!(queued(&mut hub).await.pending);
+    runner.quiet().await;
+    hook.send(&HubToBroker::SlotRelease(SlotRelease {
+        name: "ci".into(),
+        job: None,
+    }))
+    .await;
+    asked(&mut runner).await;
+}
+
+#[tokio::test]
+async fn a_second_request_adds_nothing_and_a_cancel_lets_the_orders_start() {
+    let h = Harness::start("");
+    let mut first = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    hub.send(&order("j1", req(512, 2, 600))).await;
+    hub.accepted().await;
+    first.assign().await;
+    let mut second = h.member_runner("r2", "10.0.0.8", measurable()).await;
+    queued(&mut hub).await;
+    queued(&mut hub).await;
+    assert_eq!(status(&mut hub).await.queue.len(), 1);
+    hub.send(&order("j2", req(512, 2, 600))).await;
+    hub.accepted().await;
+    assert!(measurement(&mut hub, false, false, true).await.cancelled);
+    assert_eq!(second.assign().await.job.0, "j2");
+    assert!(!measurement(&mut hub, false, false, true).await.cancelled);
+}
+
+#[tokio::test]
+async fn the_own_machine_of_the_asker_is_measured_and_its_runners_are_not() {
+    let h = Harness::start("");
+    let mut own = h.local_runner("alex", "pc", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    let state = measurement(&mut hub, true, true, false).await;
+    assert!(state.unit_waiting);
+    assert!(state.waiting.is_empty());
+    assert_eq!(scores(&mut hub).await, [(None, OWN_SCORE)]);
+    own.quiet().await;
+    let mut later = h.local_hub("bob").await;
+    assert_eq!(scores(&mut later).await, [(None, OWN_SCORE)]);
+}
+
+#[tokio::test]
+async fn a_silent_runner_is_passed_after_the_wait() {
+    let h = Harness::start("");
+    let mut silent = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut second = h.member_runner("r2", "10.0.0.8", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    queued(&mut hub).await;
+    asked(&mut silent).await;
+    h.clock.advance(Duration::from_secs(20));
+    h.poke().await;
+    asked(&mut second).await;
+    answers(&second, 700).await;
+    assert_eq!(scores(&mut hub).await, of("r2", 700));
+}
+
+#[tokio::test]
+async fn a_runner_that_leaves_is_passed() {
+    let h = Harness::start("");
+    let mut leaving = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut second = h.member_runner("r2", "10.0.0.8", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    queued(&mut hub).await;
+    asked(&mut leaving).await;
+    leaving.close().await;
+    asked(&mut second).await;
 }

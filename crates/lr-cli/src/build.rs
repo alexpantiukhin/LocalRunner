@@ -242,6 +242,7 @@ pub async fn broker(layout: &Layout, foreground: bool) -> Result<BrokerParts, St
         NetAdmission::new(vec![owner]).with_admins(Arc::new(lr_net::is_machine_admin)),
     ))
     .with_log_sink(logger.clone())
+    .with_core_bench(Arc::new(lr_exec::BuiltinBench::default()))
     .with_runner_gate(gate)
     .with_policy_path(policy_path.display().to_string())
     .with_service_policy(policy_path.parent() == Some(crate::paths::service_root().as_path()));

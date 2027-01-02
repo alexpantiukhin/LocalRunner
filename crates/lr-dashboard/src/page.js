@@ -1093,11 +1093,18 @@
     S.speed.asked = true;
     return showSpeeds(fetch("/api/speeds", { credentials: "same-origin" }));
   }
+  function toldSpeeds() {
+    var table = (S.speed.table && S.speed.table.warnings) || [];
+    return (S.speed.told || []).concat(table.filter(function (w) { return (S.speed.told || []).indexOf(w) < 0; }));
+  }
+  function speedsWaiting() {
+    return ((S.speed.table || {}).rows || []).some(function (r) { return r.measured === "waiting"; });
+  }
   function measureSpeeds() {
     S.speed.busy = true;
     renderNodes();
     var done = function () { S.speed.busy = false; renderNodes(); };
-    showSpeeds(post("/api/speeds/measure", {})).then(done);
+    showSpeeds(post("/api/speeds/measure", {})).then(function () { S.speed.told = (S.speed.table && S.speed.table.warnings) || []; done(); });
   }
   function setSpeed(key) {
     var value = S.speed.typed.trim() || null;
@@ -1134,10 +1141,10 @@
     return td;
   }
   function speedBar() {
-    var button = el("button", { type: "button", id: "speed-measure", title: "Measure one core of this machine and of every runner", text: S.speed.busy ? "Measuring…" : "Measure" });
+    var button = el("button", { type: "button", id: "speed-measure", title: "Queue a measurement of one core of this machine and of every runner, ahead of the waiting orders", text: S.speed.busy ? "Measuring…" : "Measure" });
     button.disabled = S.speed.busy;
     button.addEventListener("click", measureSpeeds);
-    var warnings = (S.speed.table && S.speed.table.warnings) || [];
+    var warnings = toldSpeeds();
     return el("div", { cls: "bar speed-bar" }, [button].concat(
       S.speed.error ? [el("span", { cls: "error", text: " " + S.speed.error })] : [],
       warnings.map(function (w) { return el("span", { cls: "note", text: " " + w }); })));
@@ -1748,6 +1755,7 @@
         S.shownN = n;
         S.data = d;
         showsQuery();
+        if (speedsWaiting()) S.speed.asked = false;
         render();
         stepBack(d.history_page);
       }).catch(function () {

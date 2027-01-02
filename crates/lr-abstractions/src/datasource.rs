@@ -247,7 +247,7 @@ pub trait DataSource: Send + Sync {
         ))
     }
 
-    /// Measures every runner and this machine and returns the speeds.
+    /// Queues a measurement of every runner and this machine and returns the speeds known now.
     async fn measure_speeds(&self) -> Result<serde_json::Value, DataError> {
         Err(DataError::Unavailable(
             "speeds are not served by this source".into(),

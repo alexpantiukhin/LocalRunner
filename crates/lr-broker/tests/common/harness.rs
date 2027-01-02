@@ -2,7 +2,7 @@ use super::faulty::FaultyStore;
 use super::listeners::{Stall, StallListener};
 pub use super::msgs::*;
 use lr_abstractions::fakes::{
-    FakeListener, FakeNetwork, ManualClock, MemoryBrokerStore, MemoryLogSink, MemoryMeter,
+    FakeListener, FakeNetwork, FixedBench, ManualClock, MemoryBrokerStore, MemoryLogSink, MemoryMeter,
     MemorySecrets,
 };
 use lr_abstractions::{
@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, watch};
 
 pub const START: u64 = 1_700_000_000_000;
 pub const ADDR: &str = "broker";
+pub const OWN_SCORE: u64 = 2000;
 pub const POOL: &str = "[pool]\nmem_mb = 16384\ncpu = 8\n";
 pub const USERS: &str = "[[local_user]]\nname = \"alex\"\n[[local_user]]\nname = \"bob\"\n\
 [[local_user]]\nname = \"root\"\n";
@@ -211,7 +212,8 @@ impl Harness {
         .with_local_admission(Arc::new(ExactLocalUsers::with_owners(
             owners.iter().map(|s| s.to_string()),
         )))
-        .with_log_sink(log.clone());
+        .with_log_sink(log.clone())
+        .with_core_bench(Arc::new(FixedBench::new(OWN_SCORE)));
         let broker = match &policy_at {
             Some((path, service)) => broker
                 .with_policy_path(path.clone())

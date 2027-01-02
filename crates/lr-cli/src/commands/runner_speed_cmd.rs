@@ -5,15 +5,22 @@ use crate::commands::view::{known_brokers, problem, read};
 use crate::ipc_client::IpcClient;
 use crate::paths::Layout;
 use crate::speed_store;
-use lr_abstractions::CoreBench;
-use lr_core::{speed_milli_of, speed_text, SPEED_ONE};
-use lr_hub::{of_this_machine, speed_milli, Measurement, Speeds, LOCAL_BROKER};
+use lr_abstractions::{CoreBench, BENCH_VERSION};
+use lr_core::{speed_text, SPEED_ONE};
+use lr_hub::{of_this_machine, speed_milli, Speeds, Unit, LOCAL_BROKER};
 use lr_proto::{
-    BrokerStatus, MeasuredRunner, ReadReply, ReadRequest, RunnerInfo, RunnerKind, StatusFilter,
+    BrokerStatus, MeasurementState, ReadReply, ReadRequest, RunnerInfo, RunnerKind, SkippedRunner,
+    MEASUREMENT_JOB,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+/// The refusal of a cancel when no broker has a measurement.
+pub(crate) const NO_MEASUREMENT: &str = "no speed measurement is waiting or running";
+
+/// What the table shows for a runner whose measurement has not ended.
+pub const WAITING: &str = "waiting";
 
 /// What `runner speed` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,12 +134,26 @@ fn silent(broker: &str) -> String {
     format!("warning: broker {broker} does not answer: its runners keep their earlier values")
 }
 
-fn unmeasured(broker: &str) -> String {
-    format!("warning: broker {broker} does not answer: its runners count as 1.0 unless they have a value of their own")
+fn no_job(broker: &str) -> String {
+    format!("warning: broker {broker} does not answer: it gets no measurement")
 }
 
 fn older(broker: &str) -> String {
-    format!("warning: broker {broker} is older than speed measurement: its runners count as 1.0; upgrade localrunner on its machine")
+    format!("warning: broker {broker} is older than queued speed measurement: it gets no measurement; upgrade localrunner on its machine")
+}
+
+fn skipped(broker: &str, runner: &SkippedRunner) -> String {
+    let key = format!("{broker}:{}", bare(&runner.name));
+    match runner.older {
+        true => format!("warning: runner {key} is older than speed measurement: it gets no measurement; upgrade localrunner on its machine"),
+        false => format!("warning: runner {key} is offline: it gets no measurement"),
+    }
+}
+
+/// Whether both warnings say that one broker does not answer.
+fn same_broker(a: &str, b: &str) -> bool {
+    let of = |w: &str| w.split_once(" does not answer").map(|(head, _)| head.to_string());
+    of(a).is_some() && of(a) == of(b)
 }
 
 /// The stored runners of the brokers in `unheard`, as `broker:runner`.
@@ -154,6 +175,7 @@ fn table_of(
     speeds: &Speeds,
     listed: &Listed,
     stored: BTreeSet<String>,
+    waiting: &Waiting,
     warnings: Vec<String>,
 ) -> Table {
     let mut keys = stored;
@@ -168,17 +190,15 @@ fn table_of(
         .filter_map(|key| {
             let (broker, runner) = key.split_once(':')?;
             let fixed = listed.here.contains(&key);
+            let unit_missing =
+                waiting.unit && speeds.unit.is_none() && waiting.brokers.contains(broker);
             let measured = match speeds.measured.get(&key) {
+                _ if fixed && waiting.unit => WAITING.to_string(),
                 _ if fixed => "this machine".to_string(),
-                Some(m) => {
-                    let mut text = speed_text(m.milli);
-                    if m.stale() {
-                        text.push_str(" stale");
-                    } else if m.loaded {
-                        text.push_str(" under load");
-                    }
-                    text
-                }
+                _ if waiting.runners.contains(&key) => WAITING.to_string(),
+                Some(m) if m.stale() => format!("{} stale", speed_text(m.milli)),
+                Some(m) => speed_text(m.milli),
+                None if unit_missing => WAITING.to_string(),
                 None => "-".to_string(),
             };
             let own = speeds.own.get(&key).filter(|_| !fixed).copied();
@@ -195,9 +215,47 @@ fn table_of(
     Table { rows, warnings }
 }
 
+/// The runners a broker has not measured yet, and whether its own machine waits.
+#[derive(Default)]
+struct Waiting {
+    /// `broker:runner`.
+    runners: BTreeSet<String>,
+    unit: bool,
+    /// The brokers that keep a measurement, and so may still give a value.
+    brokers: BTreeSet<String>,
+}
+
+impl Waiting {
+    fn add(&mut self, broker: &str, state: &MeasurementState) {
+        let keys = state.waiting.iter().map(|r| format!("{broker}:{}", bare(r)));
+        self.runners.extend(keys);
+        self.brokers.insert(broker.to_string());
+        self.unit |= broker == LOCAL_BROKER && state.unit_waiting;
+    }
+}
+
+async fn measurement(
+    client: &IpcClient,
+    broker: &str,
+    queue: bool,
+    cancel: bool,
+) -> Result<Option<MeasurementState>, String> {
+    let request = ReadRequest::Measurement {
+        queue,
+        unit: queue && broker == LOCAL_BROKER,
+        cancel,
+    };
+    match read(client, broker, request).await? {
+        ReadReply::Measurement(state) => Ok(Some(state)),
+        ReadReply::Unknown => Ok(None),
+        other => Err(problem(broker, &other)),
+    }
+}
+
 /// The speeds of the runners of every broker of the hub behind `client`, without a measurement.
 pub async fn table_on(root: &Path, client: &IpcClient) -> Result<Table, String> {
     let (mut listed, mut unheard) = (Listed::default(), BTreeSet::new());
+    let mut waiting = Waiting::default();
     let mut warnings = Vec::new();
     for BrokerStatus {
         name, available, ..
@@ -208,7 +266,12 @@ pub async fn table_on(root: &Path, client: &IpcClient) -> Result<Table, String> 
             false => None,
         };
         match runners {
-            Some(runners) => listed.add(&name, &runners),
+            Some(runners) => {
+                listed.add(&name, &runners);
+                if let Ok(Some(state)) = measurement(client, &name, false, false).await {
+                    waiting.add(&name, &state);
+                }
+            }
             None => {
                 warnings.push(silent(&name));
                 unheard.insert(name);
@@ -217,125 +280,65 @@ pub async fn table_on(root: &Path, client: &IpcClient) -> Result<Table, String> 
     }
     let speeds = speed_store::read(root)?;
     let stored = stored_of(&speeds, &unheard);
-    Ok(table_of(&speeds, &listed, stored, warnings))
+    Ok(table_of(&speeds, &listed, stored, &waiting, warnings))
 }
 
-/// What the brokers answered to a measurement.
-#[derive(Default)]
-struct Answers {
-    listed: Listed,
-    unheard: BTreeSet<String>,
-    warnings: Vec<String>,
-    /// Broker, runner, score, benchmark version and whether the broker was busy.
-    scores: Vec<(String, String, u64, u16, bool)>,
-    local_busy: bool,
-}
-
-impl Answers {
-    fn lost(&mut self, broker: String) {
-        self.warnings.push(unmeasured(&broker));
-        self.unheard.insert(broker);
-    }
-
-    fn score(&mut self, broker: &str, runners: Vec<MeasuredRunner>, busy: bool) {
-        for r in runners {
-            let runner = bare(&r.name).to_string();
-            if self.listed.here.contains(&format!("{broker}:{runner}")) {
-                continue;
-            }
-            if let (Some(score), Some(bench)) = (r.score, r.bench) {
-                let scored = (broker.to_string(), runner, score, bench, busy);
-                self.scores.push(scored);
-            }
-        }
-    }
-
-    /// The broker of this machine: only its runners of other machines are measured.
-    async fn ask_local(&mut self, client: &IpcClient, name: String) {
-        let status = ReadRequest::Status(StatusFilter::default());
-        if let Ok(ReadReply::Status(view)) = read(client, &name, status).await {
-            self.local_busy =
-                view.pool.used_cpu > 0 || view.pool.used_mem_mb > 0 || !view.slots.is_empty();
-        }
-        let Ok(runners) = runners_of(client, &name).await else {
-            return self.lost(name);
-        };
-        self.listed.add(&name, &runners);
-        if !runners.iter().any(|r| r.other_machine) {
-            return;
-        }
-        match read(client, &name, ReadRequest::MeasureSpeeds).await {
-            Ok(ReadReply::Speeds { runners, busy }) => self.score(&name, runners, busy),
-            Ok(ReadReply::Unknown) => self.warnings.push(older(&name)),
-            _ => self.lost(name),
-        }
-    }
-
-    async fn ask_other(&mut self, client: &IpcClient, name: String) {
-        match read(client, &name, ReadRequest::MeasureSpeeds).await {
-            Ok(ReadReply::Speeds { runners, busy }) => {
-                let listed = runners
-                    .iter()
-                    .map(|r| (name.clone(), bare(&r.name).to_string()));
-                self.listed.runners.extend(listed);
-                self.score(&name, runners, busy);
-            }
-            Ok(ReadReply::Unknown) => {
-                self.warnings.push(older(&name));
-                match runners_of(client, &name).await {
-                    Ok(runners) => self.listed.add(&name, &runners),
-                    Err(_) => self.lost(name),
-                }
-            }
-            _ => self.lost(name),
-        }
-    }
-}
-
-async fn ask_brokers(client: &IpcClient) -> Result<Answers, String> {
-    let mut answers = Answers::default();
-    for BrokerStatus {
-        name, available, ..
-    } in known_brokers(client).await?
-    {
-        match name.as_str() {
-            _ if !available => answers.lost(name),
-            LOCAL_BROKER => answers.ask_local(client, name).await,
-            _ => answers.ask_other(client, name).await,
-        }
-    }
-    Ok(answers)
-}
-
-/// Measures one core of this machine with `bench` and then of the runners of other machines of
-/// every broker of the hub behind `client`, stores the speeds in the state directory `root` and
-/// returns them. Values measured earlier are dropped: a runner that did not answer counts as 1.
+/// Puts a measurement into the queue of every broker of the hub behind `client` and returns the
+/// speeds as they are, without waiting for it. A hub without a broker of its own measures its
+/// machine with `bench` at once.
 pub async fn measure_on(
     root: &Path,
     client: &IpcClient,
     bench: &dyn CoreBench,
 ) -> Result<Table, String> {
     speed_store::read(root)?;
-    let here = bench.score().await;
-    let answers = ask_brokers(client).await?;
-    let mut speeds = speed_store::read(root)?;
-    let stored = stored_of(&speeds, &answers.unheard);
-    speeds.measured.clear();
-    for key in &answers.listed.here {
-        speeds.own.remove(key);
+    let brokers = known_brokers(client).await?;
+    if !brokers.iter().any(|b| b.name == LOCAL_BROKER) {
+        let score = bench.score().await;
+        let mut speeds = speed_store::read(root)?;
+        speeds.unit = Some(Unit {
+            score,
+            bench: BENCH_VERSION,
+        });
+        speed_store::write(root, &speeds)?;
     }
-    for (broker, runner, score, version, busy) in answers.scores {
-        let measured = Measurement {
-            milli: speed_milli_of(score, here).min(100_000),
-            bench: version,
-            loaded: busy || answers.local_busy,
-        };
-        speeds
-            .measured
-            .insert(format!("{broker}:{runner}"), measured);
+    let mut warnings = Vec::new();
+    for BrokerStatus {
+        name, available, ..
+    } in brokers
+    {
+        if !available {
+            warnings.push(no_job(&name));
+            continue;
+        }
+        match measurement(client, &name, true, false).await {
+            Ok(Some(state)) => {
+                warnings.extend(state.skipped.iter().map(|r| skipped(&name, r)));
+            }
+            Ok(None) => warnings.push(older(&name)),
+            Err(_) => warnings.push(no_job(&name)),
+        }
     }
-    speed_store::write(root, &speeds)?;
-    Ok(table_of(&speeds, &answers.listed, stored, answers.warnings))
+    let mut table = table_on(root, client).await?;
+    table.warnings.retain(|w| !warnings.iter().any(|new| same_broker(w, new)));
+    warnings.append(&mut table.warnings);
+    table.warnings = warnings;
+    Ok(table)
+}
+
+/// Drops the measurement of every broker of the hub behind `client`; whether there was one.
+pub async fn cancel_on(client: &IpcClient) -> Result<bool, String> {
+    let mut cancelled = false;
+    for BrokerStatus {
+        name, available, ..
+    } in known_brokers(client).await?
+    {
+        if available {
+            let state = measurement(client, &name, false, true).await?;
+            cancelled |= state.is_some_and(|s| s.cancelled);
+        }
+    }
+    Ok(cancelled)
 }
 
 /// Stores the own speed of `target` (`broker:runner`) in the state directory `root` of the hub,
@@ -417,7 +420,13 @@ pub async fn speed(
             }),
         None => measure_on(&layout.root, &client, bench).await.map(|table| {
             table.warnings.iter().for_each(|w| eprintln!("{w}"));
-            table.lines()
+            let mut lines = table.lines();
+            if table.rows.iter().any(|r| r.measured == WAITING) {
+                lines.push(format!(
+                    "the measurement is queued ahead of the waiting orders: `localrunner status` shows it, `localrunner cancel {MEASUREMENT_JOB}` drops it"
+                ));
+            }
+            lines
         }),
     };
     client.close().await;

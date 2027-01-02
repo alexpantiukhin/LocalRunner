@@ -272,12 +272,15 @@ impl Engine {
                 running: &running,
                 served: &self.served,
             };
-            let plan = pick_next(&policy, &self.site, &state, now);
+            let mut plan = pick_next(&policy, &self.site, &state, now);
             match self.costlier_runner(&plan, &entries, free_mb) {
                 Some(name) if !excluded.contains(&name) => {
                     excluded.insert(name);
                 }
-                _ => return plan,
+                _ => {
+                    self.hold_for_measurement(&mut plan);
+                    return plan;
+                }
             }
         }
     }

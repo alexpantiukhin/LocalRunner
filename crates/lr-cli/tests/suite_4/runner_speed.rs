@@ -1,14 +1,17 @@
 use crate::common::TempDir;
 use lr_abstractions::fakes::{channel_pair, FixedBench, ManualClock};
 use lr_abstractions::{Frame, Peer, PeerAccess, Transport, BENCH_VERSION};
-use lr_cli::commands::runner_speed_cmd::{measure_on, speed_on};
+use lr_cli::commands::runner_speed_cmd::{cancel_on, measure_on, speed_on};
 use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
-    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasuredRunner,
-    ReadReply, ReadRequest, RunnerInfo, PROTOCOL_VERSION,
+    BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasurementState,
+    ReadReply, ReadRequest, RunnerInfo, SkippedRunner,
+    PROTOCOL_VERSION,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+type Asked = Arc<Mutex<Vec<(String, bool, bool, bool)>>>;
 
 async fn hub_with(broker: &str, available: bool) -> IpcClient {
     let peer = |user: &str| Peer {
@@ -137,24 +140,6 @@ async fn this_machine_takes_no_value_of_its_own() {
     assert_eq!(stored(&dir), "");
 }
 
-fn idle() -> ReadReply {
-    ReadReply::Status(Box::new(
-        serde_json::from_value(serde_json::json!({
-            "running": [], "queue": [], "recent": [], "next": null,
-            "pool": {"used_mem_mb": 0, "total_mem_mb": 1024, "used_cpu": 0, "total_cpu": 2}
-        }))
-        .expect("a status of the wire"),
-    ))
-}
-
-fn scored(name: &str, score: Option<u64>) -> MeasuredRunner {
-    MeasuredRunner {
-        name: name.into(),
-        score,
-        bench: score.map(|_| BENCH_VERSION),
-    }
-}
-
 fn away(name: &str) -> RunnerInfo {
     RunnerInfo {
         other_machine: true,
@@ -172,7 +157,23 @@ fn runner(name: &str) -> RunnerInfo {
     .expect("a runner of the wire")
 }
 
-async fn fleet() -> IpcClient {
+fn state(waiting: &[&str], unit: bool, skipped: &[(&str, bool)]) -> ReadReply {
+    ReadReply::Measurement(MeasurementState {
+        pending: unit || !waiting.is_empty(),
+        waiting: waiting.iter().map(|r| r.to_string()).collect(),
+        unit_waiting: unit,
+        cancelled: false,
+        skipped: skipped
+            .iter()
+            .map(|&(name, older)| SkippedRunner {
+                name: name.into(),
+                older,
+            })
+            .collect(),
+    })
+}
+
+async fn fleet() -> (IpcClient, Asked) {
     let peer = |user: &str| Peer {
         endpoint: Endpoint::Ipc {
             os_user: user.into(),
@@ -182,6 +183,8 @@ async fn fleet() -> IpcClient {
     };
     let clock = Arc::new(ManualClock::new(Timestamp(0)));
     let (cli, hub) = channel_pair(clock, peer("alex"), peer("alex"));
+    let asked = Asked::default();
+    let seen = asked.clone();
     tokio::spawn(async move {
         let _hello = hub.recv().await.expect("hello");
         let ready = IpcOpenReply::Ready {
@@ -217,17 +220,29 @@ async fn fleet() -> IpcClient {
                             runners: vec![runner("local:pc"), away("vm")],
                             pools: Vec::new(),
                         },
-                        ("local", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
-                            runners: vec![scored("local:pc", Some(3000)), scored("vm", Some(4000))],
-                            busy: false,
-                        },
-                        ("local", ReadRequest::Status(_)) => idle(),
+                        ("far", ReadRequest::Runners) => listed(&["r1", "r2"]),
                         ("old", ReadRequest::Runners) => listed(&["r9"]),
-                        ("old", ReadRequest::MeasureSpeeds) => ReadReply::Unknown,
-                        ("far", ReadRequest::MeasureSpeeds) => ReadReply::Speeds {
-                            runners: vec![scored("r1", Some(1000)), scored("r2", None)],
-                            busy: false,
-                        },
+                        ("old", ReadRequest::Measurement { .. }) => ReadReply::Unknown,
+                        (
+                            name,
+                            ReadRequest::Measurement {
+                                queue,
+                                unit,
+                                cancel,
+                            },
+                        ) => {
+                            seen.lock()
+                                .unwrap()
+                                .push((name.to_string(), queue, unit, cancel));
+                            match (name, cancel) {
+                                (_, true) => ReadReply::Measurement(MeasurementState {
+                                    cancelled: name == "far",
+                                    ..MeasurementState::default()
+                                }),
+                                ("local", false) => state(&["vm"], true, &[]),
+                                _ => state(&["r1"], false, &[("r2", false), ("r3", true)]),
+                            }
+                        }
                         other => panic!("measure asked {other:?}"),
                     };
                     CliReply::Read { broker: b, reply }
@@ -237,53 +252,96 @@ async fn fleet() -> IpcClient {
             hub.send(Frame::json(&reply).unwrap()).await.unwrap();
         }
     });
-    IpcClient::open(Box::new(cli), IpcChannel::Cli)
+    let client = IpcClient::open(Box::new(cli), IpcChannel::Cli)
         .await
-        .expect("the fake hub opens the channel")
+        .expect("the fake hub opens the channel");
+    (client, asked)
 }
 
 #[tokio::test]
-async fn a_measurement_stores_the_speeds_and_prints_the_table() {
+async fn a_measurement_is_queued_at_every_broker_and_the_old_values_stay() {
     let dir = TempDir::new("runner-speed-measure");
     let text = format!(
-        "[own]\n\"far:r2\" = 1.1\n\"gone:g2\" = 2.0\n\"local:pc\" = 0.5\n[measured]\n\"far:r2\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"old:r9\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"gone:g1\" = {{ speed = 0.8, bench = {BENCH_VERSION} }}\n"
+        "[own]\n\"far:r2\" = 1.1\n\"gone:g2\" = 2.0\n\"local:pc\" = 0.5\n[measured]\n\"far:r1\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"far:r2\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n\"gone:g1\" = {{ speed = 0.8, bench = {BENCH_VERSION} }}\n"
     );
-    std::fs::write(dir.path().join("runner-speeds.toml"), text).unwrap();
-    let client = fleet().await;
+    std::fs::write(dir.path().join("runner-speeds.toml"), &text).unwrap();
+    let (client, asked) = fleet().await;
     let bench = FixedBench::new(2000);
     let table = measure_on(dir.path(), &client, &bench).await.unwrap();
     assert_eq!(
         table.lines(),
         [
-            "RUNNER    MEASURED      OWN  SPEED",
-            "far:r1    0.5           -    0.5",
-            "far:r2    -             1.1  1.1",
-            "gone:g1   -             -    1.0",
-            "gone:g2   -             2.0  2.0",
-            "local:pc  this machine  -    1.0",
-            "local:vm  2.0           -    2.0",
-            "old:r9    -             -    1.0",
+            "RUNNER    MEASURED  OWN  SPEED",
+            "far:r1    waiting   -    0.7",
+            "far:r2    0.7       1.1  1.1",
+            "gone:g1   0.8       -    0.8",
+            "gone:g2   -         2.0  2.0",
+            "local:pc  waiting   -    1.0",
+            "local:vm  waiting   -    1.0",
+            "old:r9    waiting   -    1.0",
         ]
     );
     assert_eq!(
         table.warnings,
         [
-            "warning: broker old is older than speed measurement: its runners count as 1.0; upgrade localrunner on its machine",
-            "warning: broker gone does not answer: its runners count as 1.0 unless they have a value of their own",
+            "warning: runner far:r2 is offline: it gets no measurement",
+            "warning: runner far:r3 is older than speed measurement: it gets no measurement; upgrade localrunner on its machine",
+            "warning: broker old is older than queued speed measurement: it gets no measurement; upgrade localrunner on its machine",
+            "warning: broker gone does not answer: it gets no measurement",
         ]
     );
+    assert_eq!(bench.calls(), 0);
+    assert_eq!(stored(&dir), text);
+    let queued: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, queue, ..)| *queue)
+        .cloned()
+        .collect();
+    assert_eq!(
+        queued,
+        [
+            ("local".to_string(), true, true, false),
+            ("far".to_string(), true, false, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_goes_to_every_broker_that_answers() {
+    let (client, asked) = fleet().await;
+    assert!(cancel_on(&client).await.unwrap());
+    let cancelled: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(name, _, _, cancel)| (name.clone(), *cancel))
+        .collect();
+    assert_eq!(
+        cancelled,
+        [("local".to_string(), true), ("far".to_string(), true)]
+    );
+}
+
+#[tokio::test]
+async fn a_hub_without_a_broker_measures_its_machine_itself() {
+    let dir = TempDir::new("runner-speed-no-broker");
+    let client = hub_with("home", false).await;
+    let bench = FixedBench::new(2000);
+    let table = measure_on(dir.path(), &client, &bench).await.unwrap();
     assert_eq!(bench.calls(), 1);
-    let kept = stored(&dir);
-    for gone in ["local:pc", "gone:g1", "old:r9"] {
-        assert!(!kept.contains(gone), "{gone}: {kept}");
-    }
-    assert!(!kept.contains("speed = 0.7"), "{kept}");
+    assert!(stored(&dir).contains("score = 2000"), "{}", stored(&dir));
+    assert_eq!(
+        table.warnings,
+        ["warning: broker home does not answer: it gets no measurement"]
+    );
 }
 
 #[tokio::test]
 async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
     let dir = TempDir::new("runner-speed-away");
-    let client = fleet().await;
+    let (client, _) = fleet().await;
     let set = speed_on(dir.path(), &client, "local:vm", Some(0.5))
         .await
         .unwrap();
@@ -300,20 +358,3 @@ async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
     );
 }
 
-#[tokio::test]
-async fn a_measured_speed_is_stored_and_shown_in_tenths() {
-    let dir = TempDir::new("runner-speed-tenths");
-    let client = fleet().await;
-    let table = measure_on(dir.path(), &client, &FixedBench::new(1075))
-        .await
-        .unwrap();
-    let lines = table.lines().join("\n");
-    assert!(lines.contains("far:r1    0.9"), "{lines}");
-    assert!(
-        stored(&dir).contains(&format!(
-            "\"far:r1\" = {{ speed = 0.9, bench = {BENCH_VERSION} }}"
-        )),
-        "{}",
-        stored(&dir)
-    );
-}

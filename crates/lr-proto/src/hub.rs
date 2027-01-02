@@ -382,6 +382,25 @@ pub enum HubToBroker {
     Error(ProtocolError),
 }
 
+/// The score of one core measured by a runner, or by the broker on its own machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedScore {
+    /// Runner name as the broker lists it; absent for the machine of the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    /// Score of one core.
+    pub score: u64,
+    /// Version of the benchmark that gave the score.
+    pub bench: u16,
+}
+
+/// The scores a broker has measured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedScores {
+    /// The scores.
+    pub scores: Vec<SpeedScore>,
+}
+
 /// Messages a broker sends to a hub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -436,6 +455,9 @@ pub enum BrokerToHub {
     UnmanagedDone(UnmanagedDone),
     /// The registered runners that must not take new work; sent only to a client that asked.
     Paused(PausedRunners),
+    /// Scores of a speed measurement, sent to every hub as they arrive and after its hello; an
+    /// older hub ignores it.
+    SpeedScores(SpeedScores),
     /// A refusal.
     Error(ProtocolError),
 }
@@ -500,6 +522,7 @@ message!(
         "slot_released",
         "unmanaged_done",
         "paused",
+        "speed_scores",
         "error"
     ],
     check: |m: &BrokerToHub| match m {

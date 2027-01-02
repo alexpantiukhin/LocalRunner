@@ -628,6 +628,13 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
                 dir: "/opt/runner-2".into(),
             }],
         }),
+        BrokerToHub::SpeedScores(SpeedScores {
+            scores: vec![SpeedScore {
+                runner: Some("r-1".into()),
+                score: 1500,
+                bench: 1,
+            }],
+        }),
         BrokerToHub::Error(protocol_error()),
     ]
 }

@@ -292,10 +292,21 @@ pub enum ReadRequest {
         /// The `req` of the following `log` call.
         req: u64,
     },
-    /// Measure one core of every runner of the broker now; answered with
-    /// [`ReadReply::Speeds`] once all have answered or the wait has passed, by an older broker
-    /// with [`ReadReply::Unknown`].
-    MeasureSpeeds,
+    /// The speed measurement the broker keeps in its own queue; answered at once with
+    /// [`ReadReply::Measurement`], by an older broker with [`ReadReply::Unknown`]. Without
+    /// `queue` and `cancel` it only asks.
+    Measurement {
+        /// Put a measurement of every runner ahead of the waiting orders, unless one is there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        queue: bool,
+        /// Measure the machine of the broker too, and of its runners only those of other
+        /// machines: asked of the broker of the asker's own machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unit: bool,
+        /// Drop the measurement.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancel: bool,
+    },
     /// A request of a newer minor version; answered with [`ReadReply::Unknown`].
     #[serde(other)]
     Unknown,
@@ -1104,30 +1115,46 @@ pub struct ReserveView {
     pub expires_at: Timestamp,
 }
 
-/// What one runner answered to a measurement.
+/// The job id under which a broker shows its speed measurement in `status`, and by which it is
+/// cancelled.
+pub const MEASUREMENT_JOB: &str = "speed-measurement";
+
+/// A runner that gets no measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MeasuredRunner {
+pub struct SkippedRunner {
     /// Runner name as the broker lists it.
     pub name: String,
-    /// Score of one core; absent when the runner did not answer or cannot measure.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub score: Option<u64>,
-    /// Version of the benchmark that gave the score.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bench: Option<u16>,
+    /// It is connected and too old to measure; else it is offline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older: bool,
+}
+
+/// The speed measurement of a broker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasurementState {
+    /// A measurement waits or runs.
+    #[serde(default)]
+    pub pending: bool,
+    /// The runners that are not measured yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+    /// The machine of the broker is not measured yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unit_waiting: bool,
+    /// The request cancelled a measurement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// The runners the request left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedRunner>,
 }
 
 /// Answers to read requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReadReply {
-    /// Answer to `measure_speeds`.
-    Speeds {
-        /// Every runner of the broker.
-        runners: Vec<MeasuredRunner>,
-        /// Whether a job ran on the broker, so the machine was measured under load.
-        busy: bool,
-    },
+    /// Answer to `measurement`.
+    Measurement(MeasurementState),
     /// Answer to `secret_access`.
     SecretAccess {
         /// The label of the asking client, which the policy compares with.

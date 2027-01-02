@@ -22,7 +22,6 @@ fn an_own_speed_is_written_replaced_and_removed_beside_the_measured_ones() {
     set(dir.path(), "far:r1", None).unwrap();
     assert!(own().is_empty());
     let measured = read(dir.path()).unwrap().measured;
-    assert!(measured["far:r1"].loaded);
     assert_eq!(measured["far:r1"].milli, 500);
     assert!(set(dir.path(), "far:r1", Some(1000.0)).is_err());
 }

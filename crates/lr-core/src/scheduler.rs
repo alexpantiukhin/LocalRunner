@@ -95,6 +95,8 @@ pub enum Wait {
     /// Every runner that suits the order is draining: it takes no order until it stops or is
     /// started again.
     RunnerDraining,
+    /// A speed measurement of the broker is ahead: nothing starts until it ends.
+    Measurement,
     /// No registered runner suits the order.
     NoRunner,
     /// Starting now would delay the reserved start of the head order.
@@ -200,6 +202,7 @@ impl fmt::Display for Wait {
                 f.write_str(&parts.join("; "))
             }
             Self::RunnerDraining => write!(f, "the matching runners are draining"),
+            Self::Measurement => write!(f, "a speed measurement is ahead"),
             Self::NoRunner => write!(f, "no matching runner"),
             Self::HeadReserved { head, at } => {
                 write!(f, "the start is reserved for {head} at {at}")

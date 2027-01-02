@@ -13,6 +13,7 @@ use lr_core::{Identity, JobId, JobState};
 use lr_obs::Redactor;
 use lr_proto::{
     CancelRequest, CancelTarget, CliReply, CliRequest, IpcChannel, ReasonCode, SubmitRequest,
+    MEASUREMENT_JOB,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
@@ -1332,6 +1333,13 @@ pub async fn cancel(
     };
     let actor = identity(Some(label), None)?;
     let client = hub(layout).await?;
+    if target == CancelTarget::Job(JobId(MEASUREMENT_JOB.into())) {
+        if !super::runner_speed_cmd::cancel_on(&client).await? {
+            return Err(super::runner_speed_cmd::NO_MEASUREMENT.into());
+        }
+        println!("{MEASUREMENT_JOB}");
+        return Ok(0);
+    }
     let req = CliRequest::Cancel(CancelRequest {
         actor,
         target,
