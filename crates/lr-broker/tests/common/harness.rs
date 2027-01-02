@@ -2,8 +2,8 @@ use super::faulty::FaultyStore;
 use super::listeners::{Stall, StallListener};
 pub use super::msgs::*;
 use lr_abstractions::fakes::{
-    FakeListener, FakeNetwork, FixedBench, ManualClock, MemoryBrokerStore, MemoryLogSink, MemoryMeter,
-    MemorySecrets,
+    FakeListener, FakeNetwork, FixedBench, ManualClock, MemoryBrokerStore, MemoryLogSink,
+    MemoryMeter, MemorySecrets,
 };
 use lr_abstractions::{
     BrokerStore, Clock, Dialer, Frame, Join, JoinCodeRow, Listener, MachineKind, MachineRow, Peer,

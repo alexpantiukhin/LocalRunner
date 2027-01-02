@@ -6,8 +6,7 @@ use lr_cli::ipc_client::IpcClient;
 use lr_core::{Endpoint, Timestamp, Zone};
 use lr_proto::{
     BrokerStatus, CliRead, CliReply, CliRequest, IpcChannel, IpcOpenReply, MeasurementState,
-    ReadReply, ReadRequest, RunnerInfo, SkippedRunner,
-    PROTOCOL_VERSION,
+    ReadReply, ReadRequest, RunnerInfo, SkippedRunner, PROTOCOL_VERSION,
 };
 use std::sync::{Arc, Mutex};
 
@@ -357,4 +356,3 @@ async fn a_runner_of_another_machine_on_the_local_broker_takes_its_own_value() {
         stored(&dir)
     );
 }
-

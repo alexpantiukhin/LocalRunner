@@ -50,9 +50,8 @@ use crate::own_address::{addresses_in, interface_addresses, RunnerGate};
 use crate::policy::{ActivePolicy, ListenValue, PolicyFile};
 use conn::{Command, ConnId, Outlet, COMMAND_QUEUE};
 use lr_abstractions::{
-    BENCH_VERSION,
-    BrokerStore, Clock, CoreBench, JobKey, Level, Listener, LogSink, Meter, Peer, Record, SecretSource,
-    TransportError,
+    BrokerStore, Clock, CoreBench, JobKey, Level, Listener, LogSink, Meter, Peer, Record,
+    SecretSource, TransportError, BENCH_VERSION,
 };
 use lr_core::{Endpoint, JobId, QueueEntry, ServeLog, Site, Timestamp};
 use lr_proto::{OrderSpec, Topic};

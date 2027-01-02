@@ -6,8 +6,8 @@ use super::conn::{Command, ConnId};
 use super::{Client, Engine, Role};
 use lr_core::{JobId, JobState, Plan, Timestamp, Wait};
 use lr_proto::{
-    BrokerToHub, BrokerToRunner, JobSummary, MeasurementState, QueueEvent, ReasonCode,
-    RunningView, SkippedRunner, SpeedScore, SpeedScores, MEASUREMENT_JOB,
+    BrokerToHub, BrokerToRunner, JobSummary, MeasurementState, QueueEvent, ReasonCode, RunningView,
+    SkippedRunner, SpeedScore, SpeedScores, MEASUREMENT_JOB,
 };
 use std::collections::VecDeque;
 

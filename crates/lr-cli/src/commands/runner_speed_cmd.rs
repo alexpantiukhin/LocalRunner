@@ -152,7 +152,10 @@ fn skipped(broker: &str, runner: &SkippedRunner) -> String {
 
 /// Whether both warnings say that one broker does not answer.
 fn same_broker(a: &str, b: &str) -> bool {
-    let of = |w: &str| w.split_once(" does not answer").map(|(head, _)| head.to_string());
+    let of = |w: &str| {
+        w.split_once(" does not answer")
+            .map(|(head, _)| head.to_string())
+    };
     of(a).is_some() && of(a) == of(b)
 }
 
@@ -227,7 +230,10 @@ struct Waiting {
 
 impl Waiting {
     fn add(&mut self, broker: &str, state: &MeasurementState) {
-        let keys = state.waiting.iter().map(|r| format!("{broker}:{}", bare(r)));
+        let keys = state
+            .waiting
+            .iter()
+            .map(|r| format!("{broker}:{}", bare(r)));
         self.runners.extend(keys);
         self.brokers.insert(broker.to_string());
         self.unit |= broker == LOCAL_BROKER && state.unit_waiting;
@@ -320,7 +326,9 @@ pub async fn measure_on(
         }
     }
     let mut table = table_on(root, client).await?;
-    table.warnings.retain(|w| !warnings.iter().any(|new| same_broker(w, new)));
+    table
+        .warnings
+        .retain(|w| !warnings.iter().any(|new| same_broker(w, new)));
     warnings.append(&mut table.warnings);
     table.warnings = warnings;
     Ok(table)
