@@ -530,7 +530,8 @@ fn gave_back(j: &DashboardJob) -> bool {
 
 pub type QueueKey = (std::cmp::Reverse<i64>, Timestamp, String, String);
 
-/// The order of every waiting order of the hub's brokers: priority first (higher before lower),
+/// The order of every waiting order of the hub's brokers: a speed measurement goes first, then
+/// priority (higher before lower),
 /// then the time it was queued, then the broker and the job id so that equal keys keep one
 /// stable order. With a project, source or label filter the brokers' answers hold only the
 /// matching rows, so the whole queues are read once more to number the visible rows by the
@@ -596,8 +597,12 @@ pub fn queue_key(priority: Option<i64>, queued: Timestamp, broker: &str, job: &J
 }
 
 fn key_of(priority: Option<i64>, queued: Timestamp, broker: &str, job: &JobId) -> QueueKey {
+    let rank = match job.0 == lr_proto::MEASUREMENT_JOB {
+        true => i64::MAX,
+        false => priority.unwrap_or(0),
+    };
     (
-        std::cmp::Reverse(priority.unwrap_or(0)),
+        std::cmp::Reverse(rank),
         queued,
         broker.to_string(),
         job.0.clone(),

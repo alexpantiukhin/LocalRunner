@@ -333,7 +333,7 @@ impl Engine {
             queue.push(QueueItem {
                 summary,
                 position: 1,
-                wait_reason: Some("waits for the running jobs and held slots to end".into()),
+                wait_reason: Some("the running jobs and held slots must end first".into()),
                 wait_code: None,
                 priority: None,
                 requested: None,
