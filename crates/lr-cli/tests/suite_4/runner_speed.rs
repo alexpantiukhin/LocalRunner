@@ -277,7 +277,7 @@ async fn a_measurement_is_queued_at_every_broker_and_the_old_values_stay() {
             "gone:g2   -         2.0  2.0",
             "local:pc  waiting   -    1.0",
             "local:vm  waiting   -    1.0",
-            "old:r9    waiting   -    1.0",
+            "old:r9    -         -    1.0",
         ]
     );
     assert_eq!(

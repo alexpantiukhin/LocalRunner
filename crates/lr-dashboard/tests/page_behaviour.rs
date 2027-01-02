@@ -5308,6 +5308,39 @@ fn the_nodes_table_shows_the_speeds_measures_and_takes_an_own_value() {
 }
 
 #[test]
+fn the_nodes_table_asks_again_while_a_speed_is_waiting() {
+    let out = run(
+        r#"
+  var table = function (speed, warnings) { return { warnings: warnings, rows: [
+    { runner: "home:box-1", measured: speed, own: null, speed: "1.0", fixed: false }] }; };
+  routes["/api/speeds/measure"] = { body: table("waiting", ["warning: broker far does not answer"]) };
+  routes["/api/speeds"] = { body: table("-", []) };
+  sources[0].onopen(); await tick();
+  var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
+  var find = function (root, pred, out) { out = out || []; if (pred(root)) out.push(root); (root.children || []).forEach(function (c) { find(c, pred, out); }); return out; };
+  press("g"); press("n"); await tick();
+  var one = function (pred) { return find($("tab-nodes"), pred)[0]; };
+  one(function (n) { return n.tagName === "BUTTON" && n.textContent === "Table"; }).fire("click"); await tick();
+  var line = function () { return one(function (n) { return n.attrs && n.attrs["data-speed"] === "home:box-1"; }); };
+  var measured = function () { return line().children.slice(-2)[0].text(); };
+  one(function (n) { return n.attrs && n.attrs.id === "speed-measure"; }).fire("click"); await tick();
+  out.queued = measured();
+  routes["/api/speeds"] = { body: table("0.80", []) };
+  sources[0].onopen(); await tick(); await tick();
+  out.after = measured();
+  out.text = $("tab-nodes").text();
+"#,
+        "the_nodes_table_asks_again_while_a_speed_is_waiting",
+    );
+    assert_eq!(out["queued"], "waiting", "{out}");
+    assert_eq!(out["after"], "0.80", "{out}");
+    assert!(
+        out["text"].as_str().unwrap().contains("broker far does not answer"),
+        "{out}"
+    );
+}
+
+#[test]
 fn the_nodes_table_names_the_broker_of_runners_that_share_a_name() {
     let first = running(StepState::Running, StepState::Queued, JobState::Running);
     let mut v: Value = serde_json::from_str(&first).unwrap();
