@@ -5335,7 +5335,10 @@ fn the_nodes_table_asks_again_while_a_speed_is_waiting() {
     assert_eq!(out["queued"], "waiting", "{out}");
     assert_eq!(out["after"], "0.80", "{out}");
     assert!(
-        out["text"].as_str().unwrap().contains("broker far does not answer"),
+        out["text"]
+            .as_str()
+            .unwrap()
+            .contains("broker far does not answer"),
         "{out}"
     );
 }
