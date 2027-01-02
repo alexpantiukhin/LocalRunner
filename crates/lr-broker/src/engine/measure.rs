@@ -299,7 +299,11 @@ impl Engine {
     }
 
     fn ask_again(&mut self, target: &Target) {
-        let awaited = |m: &Measurement| m.run.as_ref().is_some_and(|r| r.at.as_ref() == Some(target));
+        let awaited = |m: &Measurement| {
+            m.run
+                .as_ref()
+                .is_some_and(|r| r.at.as_ref() == Some(target))
+        };
         if !self.measurement.as_ref().is_some_and(awaited) {
             return;
         }
