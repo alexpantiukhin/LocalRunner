@@ -506,12 +506,12 @@ async fn a_running_measurement_takes_the_runners_a_later_request_adds() {
     assert_eq!(scores(&mut hub).await, [(None, OWN_SCORE)]);
     asked(&mut member).await;
     let state = queued(&mut hub).await;
-    assert_eq!(state.waiting, ["r1", "pc"]);
+    assert_eq!(state.waiting, ["r1", "local:pc"]);
     answers(&member, 1500).await;
     assert_eq!(scores(&mut hub).await, of("r1", 1500));
     asked(&mut own).await;
     answers(&own, 700).await;
-    assert_eq!(scores(&mut hub).await, of("pc", 700));
+    assert_eq!(scores(&mut hub).await, of("local:pc", 700));
     assert!(!measurement(&mut hub, false, false, false).await.pending);
 }
 
