@@ -2,6 +2,7 @@ mod common;
 
 use common::harness::*;
 use lr_abstractions::BENCH_VERSION;
+use lr_broker::own_address::Interface;
 use lr_core::{JobId, JobState, RanWith, Requirements, Scaling};
 use lr_proto::*;
 use std::time::Duration;
@@ -492,7 +493,12 @@ async fn a_late_score_of_the_own_machine_does_not_complete_the_next_run() {
 
 #[tokio::test]
 async fn a_running_measurement_takes_the_runners_a_later_request_adds() {
-    let h = Harness::start("");
+    let interfaces = vec![Interface {
+        name: "eth0".into(),
+        ip: "192.168.1.35".parse().unwrap(),
+        prefix: 24,
+    }];
+    let h = Harness::on_host("[[remote_runner]]\nname = \"r1\"\n", interfaces);
     let mut member = h.member_runner("r1", "10.0.0.7", measurable()).await;
     let mut own = h.local_runner("alex", "pc", measurable()).await;
     let mut hub = h.local_hub("alex").await;
