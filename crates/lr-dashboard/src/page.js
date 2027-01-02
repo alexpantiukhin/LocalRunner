@@ -1098,7 +1098,7 @@
     return (S.speed.told || []).concat(table.filter(function (w) { return (S.speed.told || []).indexOf(w) < 0; }));
   }
   function speedsWaiting() {
-    return ((S.speed.table || {}).rows || []).some(function (r) { return r.measured === "waiting"; });
+    return ((S.speed.table || {}).rows || []).some(function (r) { return /waiting$/.test(r.measured); });
   }
   function measureSpeeds() {
     S.speed.busy = true;

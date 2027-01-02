@@ -19,7 +19,8 @@ use std::path::Path;
 /// The refusal of a cancel when no broker has a measurement.
 pub(crate) const NO_MEASUREMENT: &str = "no speed measurement is waiting or running";
 
-/// What the table shows for a runner whose measurement has not ended.
+/// What the table shows for a runner whose measurement has not ended, after the value it still
+/// has.
 pub const WAITING: &str = "waiting";
 
 /// What `runner speed` says.
@@ -195,14 +196,21 @@ fn table_of(
             let fixed = listed.here.contains(&key);
             let unit_missing =
                 waiting.unit && speeds.unit.is_none() && waiting.brokers.contains(broker);
-            let measured = match speeds.measured.get(&key) {
-                _ if fixed && waiting.unit => WAITING.to_string(),
-                _ if fixed => "this machine".to_string(),
-                _ if waiting.runners.contains(&key) => WAITING.to_string(),
-                Some(m) if m.stale() => format!("{} stale", speed_text(m.milli)),
-                Some(m) => speed_text(m.milli),
-                None if unit_missing => WAITING.to_string(),
-                None => "-".to_string(),
+            let value = match speeds.measured.get(&key) {
+                _ if fixed => Some("this machine".to_string()),
+                Some(m) if m.stale() => Some(format!("{} stale", speed_text(m.milli))),
+                Some(m) => Some(speed_text(m.milli)),
+                None => None,
+            };
+            let pending = match fixed {
+                true => waiting.unit,
+                false => waiting.runners.contains(&key) || (value.is_none() && unit_missing),
+            };
+            let measured = match (value, pending) {
+                (Some(value), true) => format!("{value}, {WAITING}"),
+                (Some(value), false) => value,
+                (None, true) => WAITING.to_string(),
+                (None, false) => "-".to_string(),
             };
             let own = speeds.own.get(&key).filter(|_| !fixed).copied();
             let applied = speeds.applied(broker, runner).filter(|_| !fixed);
@@ -429,7 +437,7 @@ pub async fn speed(
         None => measure_on(&layout.root, &client, bench).await.map(|table| {
             table.warnings.iter().for_each(|w| eprintln!("{w}"));
             let mut lines = table.lines();
-            if table.rows.iter().any(|r| r.measured == WAITING) {
+            if table.rows.iter().any(|r| r.measured.ends_with(WAITING)) {
                 lines.push(format!(
                     "the measurement is queued ahead of the waiting orders: `localrunner status` shows it, `localrunner cancel {MEASUREMENT_JOB}` drops it"
                 ));

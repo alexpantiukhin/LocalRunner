@@ -278,7 +278,8 @@ pub(crate) struct State {
     pub(crate) services: Book,
     pub(crate) services_down: Option<bool>,
     pub(crate) measuring: bool,
-    pub(crate) measured: Option<u64>,
+    pub(crate) attempt: Option<u64>,
+    pub(crate) measured: Option<(u64, Option<u64>)>,
 }
 
 pub(crate) struct Shared {
@@ -405,18 +406,28 @@ impl Shared {
         }
     }
 
-    /// Measures one core in its own task, once at a time; the session sends the score.
-    pub(crate) fn measure_detached(self: &Arc<Self>) {
-        if std::mem::replace(&mut self.state().measuring, true) {
-            return;
+    /// Measures one core in its own task, once at a time; the session sends the score with the
+    /// attempt it answers. A newer attempt asked meanwhile is measured again.
+    pub(crate) fn measure_detached(self: &Arc<Self>, attempt: Option<u64>) {
+        {
+            let mut st = self.state();
+            st.attempt = attempt;
+            if std::mem::replace(&mut st.measuring, true) {
+                return;
+            }
         }
         let shared = self.clone();
         tokio::spawn(async move {
-            let score = shared.deps.bench.score().await;
-            {
+            let mut asked = attempt;
+            loop {
+                let score = shared.deps.bench.score().await;
                 let mut st = shared.state();
-                st.measuring = false;
-                st.measured = Some(score);
+                if st.attempt == asked {
+                    st.measuring = false;
+                    st.measured = Some((score, asked));
+                    break;
+                }
+                asked = st.attempt;
             }
             shared.wake.notify_one();
         });
@@ -586,6 +597,7 @@ impl RunnerAgent {
                     services: Book::default(),
                     services_down: None,
                     measuring: false,
+                    attempt: None,
                     measured: None,
                 }),
             }),

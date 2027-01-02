@@ -69,6 +69,7 @@ pub(crate) enum Command {
     Admin(super::admin::AdminCommand),
     Scored {
         score: u64,
+        attempt: u64,
     },
 }
 

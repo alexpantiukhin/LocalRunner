@@ -180,6 +180,8 @@ impl Broker {
                 rate: rate::Rate::default(),
                 follows: Vec::new(),
                 measurement: None,
+                attempts: 0,
+                unanswered: Default::default(),
                 scores: BTreeMap::new(),
                 bench: None,
                 commands: None,
@@ -432,6 +434,8 @@ pub(crate) struct Engine {
     pub(crate) rate: rate::Rate,
     pub(crate) follows: Vec<follow::Follow>,
     pub(crate) measurement: Option<measure::Measurement>,
+    pub(crate) attempts: u64,
+    pub(crate) unanswered: BTreeSet<String>,
     pub(crate) scores: BTreeMap<Option<String>, (u64, u16)>,
     pub(crate) bench: Option<Arc<dyn CoreBench>>,
     commands: Option<mpsc::Sender<Command>>,
@@ -486,7 +490,9 @@ impl Engine {
             Command::Closed { conn } => self.closed(conn).await,
             Command::Drained { conn } => self.pump(conn),
             Command::Admin(cmd) => self.admin(cmd).await,
-            Command::Scored { score } => self.measured(None, score, BENCH_VERSION),
+            Command::Scored { score, attempt } => {
+                self.measured(None, Some(attempt), score, BENCH_VERSION)
+            }
         }
         self.advance_measurement().await;
     }

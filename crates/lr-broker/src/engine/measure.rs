@@ -9,7 +9,7 @@ use lr_proto::{
     BrokerToHub, BrokerToRunner, JobSummary, MeasurementState, QueueEvent, ReasonCode, RunningView,
     SkippedRunner, SpeedScore, SpeedScores, MEASUREMENT_JOB,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 /// How long a runner, or the own benchmark, has to answer.
 const MEASURE_WAIT_S: u64 = 20;
@@ -29,7 +29,9 @@ struct Run {
     started_at: Timestamp,
     todo: VecDeque<Target>,
     at: Option<Target>,
+    attempt: u64,
     until: Timestamp,
+    covered: BTreeSet<Target>,
 }
 
 impl Engine {
@@ -89,7 +91,11 @@ impl Engine {
         cancel: bool,
     ) -> MeasurementState {
         if cancel {
-            let cancelled = self.measurement.take().is_some();
+            let taken = self.measurement.take();
+            let cancelled = taken.is_some();
+            if let Some(Some(name)) = taken.and_then(|m| m.run).and_then(|r| r.at) {
+                self.unanswered.insert(name);
+            }
             if cancelled {
                 self.measurement_ended(JobState::Cancelled, Some(ReasonCode::CancelledByUser));
                 self.plan().await;
@@ -103,12 +109,23 @@ impl Engine {
             return self.measurement_state();
         }
         let (taken, skipped) = self.targets(unit, !unit);
+        let own = (unit && self.bench.is_some()).then_some(None);
+        let wanted: Vec<Target> = own
+            .into_iter()
+            .chain(taken.iter().cloned().map(Some))
+            .collect();
         match &mut self.measurement {
-            Some(m) if m.run.is_none() => {
+            Some(m) => {
                 m.unit |= unit;
                 m.every |= !unit;
+                if let Some(run) = &mut m.run {
+                    for target in wanted {
+                        if run.covered.insert(target.clone()) {
+                            run.todo.push_back(target);
+                        }
+                    }
+                }
             }
-            Some(_) => {}
             None if taken.is_empty() && !(unit && self.bench.is_some()) => {}
             None => {
                 self.measurement = Some(Measurement {
@@ -159,10 +176,13 @@ impl Engine {
             }
             let unit = (m.unit && self.bench.is_some()).then_some(None);
             let runners = self.targets(m.unit, m.every).0.into_iter().map(Some);
+            let todo: VecDeque<Target> = unit.into_iter().chain(runners).collect();
             m.run = Some(Run {
                 started_at: now,
-                todo: unit.into_iter().chain(runners).collect(),
+                covered: todo.iter().cloned().collect(),
+                todo,
                 at: None,
+                attempt: 0,
                 until: now,
             });
         }
@@ -178,12 +198,16 @@ impl Engine {
             self.measurement = Some(m);
             return;
         }
-        run.at = None;
+        if let Some(Some(name)) = run.at.take() {
+            self.unanswered.insert(name);
+        }
         while let Some(target) = run.todo.pop_front() {
-            if !self.ask(&target) {
+            let attempt = self.next_attempt();
+            if !self.ask(&target, attempt) {
                 continue;
             }
             run.at = Some(target);
+            run.attempt = attempt;
             run.until = now.plus_secs(MEASURE_WAIT_S);
             self.measurement = Some(m);
             return;
@@ -192,7 +216,13 @@ impl Engine {
         self.plan().await;
     }
 
-    fn ask(&mut self, target: &Target) -> bool {
+    /// A number no earlier request of this broker had, also across its restarts.
+    fn next_attempt(&mut self) -> u64 {
+        self.attempts = (self.attempts + 1).max(self.now().0);
+        self.attempts
+    }
+
+    fn ask(&mut self, target: &Target, attempt: u64) -> bool {
         match target {
             Some(name) => {
                 let Some(conn) = self
@@ -203,7 +233,12 @@ impl Engine {
                 else {
                     return false;
                 };
-                self.send(conn, &BrokerToRunner::Measure { attempt: None });
+                self.send(
+                    conn,
+                    &BrokerToRunner::Measure {
+                        attempt: Some(attempt),
+                    },
+                );
                 true
             }
             None => {
@@ -213,19 +248,33 @@ impl Engine {
                 };
                 tokio::spawn(async move {
                     let score = bench.score().await;
-                    let _ = commands.send(Command::Scored { score }).await;
+                    let _ = commands.send(Command::Scored { score, attempt }).await;
                 });
                 true
             }
         }
     }
 
-    /// Takes a score when it is the one the running measurement waits for.
-    pub(crate) fn measured(&mut self, target: Target, score: u64, bench: u16) {
+    /// Takes a score when it answers the request the running measurement waits for. An answer
+    /// without an attempt from a runner that still owes one to a given up request may be that old
+    /// one: it is dropped, and the runner is asked again when it is the one awaited.
+    pub(crate) fn measured(
+        &mut self,
+        target: Target,
+        attempt: Option<u64>,
+        score: u64,
+        bench: u16,
+    ) {
+        if let (Some(name), None) = (&target, attempt) {
+            if self.unanswered.remove(name) {
+                self.ask_again(&target);
+                return;
+            }
+        }
         let Some(run) = self.measurement.as_mut().and_then(|m| m.run.as_mut()) else {
             return;
         };
-        if run.at.as_ref() != Some(&target) {
+        if run.at.as_ref() != Some(&target) || attempt.is_some_and(|a| a != run.attempt) {
             return;
         }
         run.at = None;
@@ -246,6 +295,22 @@ impl Engine {
             .collect();
         for conn in hubs {
             self.send(conn, &message);
+        }
+    }
+
+    fn ask_again(&mut self, target: &Target) {
+        let awaited = |m: &Measurement| m.run.as_ref().is_some_and(|r| r.at.as_ref() == Some(target));
+        if !self.measurement.as_ref().is_some_and(awaited) {
+            return;
+        }
+        let attempt = self.next_attempt();
+        if !self.ask(target, attempt) {
+            return;
+        }
+        let until = self.now().plus_secs(MEASURE_WAIT_S);
+        if let Some(run) = self.measurement.as_mut().and_then(|m| m.run.as_mut()) {
+            run.attempt = attempt;
+            run.until = until;
         }
     }
 
