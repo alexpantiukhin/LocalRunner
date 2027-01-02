@@ -5313,7 +5313,7 @@ fn the_nodes_table_asks_again_while_a_speed_is_waiting() {
         r#"
   var table = function (speed, warnings) { return { warnings: warnings, rows: [
     { runner: "home:box-1", measured: speed, own: null, speed: "1.0", fixed: false }] }; };
-  routes["/api/speeds/measure"] = { body: table("waiting", ["warning: broker far does not answer"]) };
+  routes["/api/speeds/measure"] = { body: table("0.9, waiting", ["warning: broker far does not answer"]) };
   routes["/api/speeds"] = { body: table("-", []) };
   sources[0].onopen(); await tick();
   var press = function (k) { handlers["doc:keydown"]({ key: k, target: { tagName: "BODY" }, preventDefault: function () {} }); };
@@ -5332,7 +5332,7 @@ fn the_nodes_table_asks_again_while_a_speed_is_waiting() {
 "#,
         "the_nodes_table_asks_again_while_a_speed_is_waiting",
     );
-    assert_eq!(out["queued"], "waiting", "{out}");
+    assert_eq!(out["queued"], "0.9, waiting", "{out}");
     assert_eq!(out["after"], "0.80", "{out}");
     assert!(
         out["text"]

@@ -209,10 +209,10 @@ async fn a_runner_of_the_hubs_machine_ignores_a_stored_speed() {
     assert_eq!((needs.timeout_s, needs.cpu), (600, 2));
 }
 
-async fn asked(r: &mut Conn) {
+async fn asked(r: &mut Conn) -> Option<u64> {
     loop {
         match r.runner().await {
-            BrokerToRunner::Measure => return,
+            BrokerToRunner::Measure { attempt } => return attempt,
             BrokerToRunner::Ack(_) => continue,
             other => panic!("expected measure, got {other:?}"),
         }
@@ -220,9 +220,14 @@ async fn asked(r: &mut Conn) {
 }
 
 async fn answers(r: &Conn, score: u64) {
+    answers_to(r, None, score).await;
+}
+
+async fn answers_to(r: &Conn, attempt: Option<u64>, score: u64) {
     r.send(&RunnerToBroker::Measured {
         score,
         bench: BENCH_VERSION,
+        attempt,
     })
     .await;
 }
@@ -435,4 +440,87 @@ async fn a_runner_that_leaves_is_passed() {
     asked(&mut leaving).await;
     leaving.close().await;
     asked(&mut second).await;
+}
+
+#[tokio::test]
+async fn a_late_answer_of_a_cancelled_run_does_not_complete_the_next_one() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    queued(&mut hub).await;
+    let old = asked(&mut r).await;
+    measurement(&mut hub, false, false, true).await;
+    queued(&mut hub).await;
+    let new = asked(&mut r).await;
+    assert_ne!(old, new);
+    answers_to(&r, old, 111).await;
+    answers_to(&r, new, 1500).await;
+    assert_eq!(scores(&mut hub).await, of("r1", 1500));
+}
+
+#[tokio::test]
+async fn a_late_answer_without_an_attempt_is_dropped_and_the_runner_is_asked_again() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    queued(&mut hub).await;
+    asked(&mut r).await;
+    h.clock.advance(Duration::from_secs(20));
+    h.poke().await;
+    queued(&mut hub).await;
+    asked(&mut r).await;
+    answers(&r, 111).await;
+    asked(&mut r).await;
+    answers(&r, 1500).await;
+    assert_eq!(scores(&mut hub).await, of("r1", 1500));
+}
+
+#[tokio::test]
+async fn a_late_score_of_the_own_machine_does_not_complete_the_next_run() {
+    let h = Harness::start("");
+    let first = h.bench.hold();
+    let second = h.bench.hold();
+    let mut hub = h.local_hub("alex").await;
+    measurement(&mut hub, true, true, false).await;
+    measurement(&mut hub, false, false, true).await;
+    measurement(&mut hub, true, true, false).await;
+    first.send(111).unwrap();
+    h.poke().await;
+    second.send(1500).unwrap();
+    assert_eq!(scores(&mut hub).await, [(None, 1500)]);
+}
+
+#[tokio::test]
+async fn a_running_measurement_takes_the_runners_a_later_request_adds() {
+    let h = Harness::start("");
+    let mut member = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut own = h.local_runner("alex", "pc", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    measurement(&mut hub, true, true, false).await;
+    assert_eq!(scores(&mut hub).await, [(None, OWN_SCORE)]);
+    asked(&mut member).await;
+    let state = queued(&mut hub).await;
+    assert_eq!(state.waiting, ["r1", "pc"]);
+    answers(&member, 1500).await;
+    assert_eq!(scores(&mut hub).await, of("r1", 1500));
+    asked(&mut own).await;
+    answers(&own, 700).await;
+    assert_eq!(scores(&mut hub).await, of("pc", 700));
+    assert!(!measurement(&mut hub, false, false, false).await.pending);
+}
+
+#[tokio::test]
+async fn a_running_measurement_takes_the_machine_a_later_request_adds() {
+    let h = Harness::start("");
+    let mut r = h.member_runner("r1", "10.0.0.7", measurable()).await;
+    let mut hub = h.local_hub("alex").await;
+    queued(&mut hub).await;
+    asked(&mut r).await;
+    let state = measurement(&mut hub, true, true, false).await;
+    assert!(state.unit_waiting);
+    assert_eq!(state.waiting, ["r1"]);
+    answers(&r, 1500).await;
+    assert_eq!(scores(&mut hub).await, of("r1", 1500));
+    assert_eq!(scores(&mut hub).await, [(None, OWN_SCORE)]);
+    r.quiet().await;
 }

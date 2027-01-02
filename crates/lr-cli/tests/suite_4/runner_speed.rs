@@ -270,14 +270,14 @@ async fn a_measurement_is_queued_at_every_broker_and_the_old_values_stay() {
     assert_eq!(
         table.lines(),
         [
-            "RUNNER    MEASURED  OWN  SPEED",
-            "far:r1    waiting   -    0.7",
-            "far:r2    0.7       1.1  1.1",
-            "gone:g1   0.8       -    0.8",
-            "gone:g2   -         2.0  2.0",
-            "local:pc  waiting   -    1.0",
-            "local:vm  waiting   -    1.0",
-            "old:r9    -         -    1.0",
+            "RUNNER    MEASURED               OWN  SPEED",
+            "far:r1    0.7, waiting           -    0.7",
+            "far:r2    0.7                    1.1  1.1",
+            "gone:g1   0.8                    -    0.8",
+            "gone:g2   -                      2.0  2.0",
+            "local:pc  this machine, waiting  -    1.0",
+            "local:vm  waiting                -    1.0",
+            "old:r9    -                      -    1.0",
         ]
     );
     assert_eq!(

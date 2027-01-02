@@ -73,6 +73,7 @@ pub struct Harness {
     pub faults: Arc<FaultyStore>,
     pub log: Arc<MemoryLogSink>,
     pub meter: Arc<MemoryMeter>,
+    pub bench: FixedBench,
     pub net: FakeNetwork,
     pub events: broadcast::Receiver<BusEvent>,
     pub handle: BrokerHandle,
@@ -200,6 +201,7 @@ impl Harness {
         let (active, _) =
             ActivePolicy::start(&policy(extra), HOST_RES, extra.contains("\"container\""))
                 .expect("policy loads");
+        let bench = FixedBench::new(OWN_SCORE);
         let broker = Broker::new(BrokerDeps {
             clock: Arc::new(clock.clone()),
             store: faults.clone(),
@@ -213,7 +215,7 @@ impl Harness {
             owners.iter().map(|s| s.to_string()),
         )))
         .with_log_sink(log.clone())
-        .with_core_bench(Arc::new(FixedBench::new(OWN_SCORE)));
+        .with_core_bench(Arc::new(bench.clone()));
         let broker = match &policy_at {
             Some((path, service)) => broker
                 .with_policy_path(path.clone())
@@ -233,6 +235,7 @@ impl Harness {
             faults,
             log,
             meter,
+            bench,
             net,
             events,
             handle,

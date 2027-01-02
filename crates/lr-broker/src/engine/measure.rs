@@ -203,7 +203,7 @@ impl Engine {
                 else {
                     return false;
                 };
-                self.send(conn, &BrokerToRunner::Measure);
+                self.send(conn, &BrokerToRunner::Measure { attempt: None });
                 true
             }
             None => {

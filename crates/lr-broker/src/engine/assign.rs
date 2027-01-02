@@ -557,7 +557,9 @@ impl Engine {
                 self.capabilities_update(&name, u.capabilities).await
             }
             RunnerToBroker::ServicesReport(r) => self.services_report(&name, r).await,
-            RunnerToBroker::Measured { score, bench } => self.measured(Some(name), score, bench),
+            RunnerToBroker::Measured { score, bench, .. } => {
+                self.measured(Some(name), score, bench)
+            }
             RunnerToBroker::Hello(_) | RunnerToBroker::Join(_) => self.send(
                 conn,
                 &BrokerToRunner::Error(ProtocolError {

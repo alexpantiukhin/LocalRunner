@@ -66,6 +66,9 @@ pub enum RunnerToBroker {
         score: u64,
         /// Version of that benchmark.
         bench: u16,
+        /// The `attempt` of the `measure` this answers; a runner older than attempts sends none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u64>,
     },
     /// A refusal.
     Error(ProtocolError),
@@ -96,7 +99,11 @@ pub enum BrokerToRunner {
     /// A changed `[grace]` for a connected runner.
     SettingsUpdate(SettingsUpdate),
     /// Measure one core now; sent only to runners that name a benchmark version.
-    Measure,
+    Measure {
+        /// Names this request, so that a late answer to an earlier one is told apart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u64>,
+    },
     /// A refusal; an authorization failure is a command to kill the job tree.
     Error(ProtocolError),
 }

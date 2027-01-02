@@ -136,7 +136,7 @@ fn a_welcome_a_fit_and_job_needs_of_older_brokers_have_no_speed_formulas() {
 
 #[test]
 fn the_messages_of_a_measurement_are_harmless_to_older_peers() {
-    let ask = serde_json::to_value(BrokerToRunner::Measure).unwrap();
+    let ask = serde_json::to_value(BrokerToRunner::Measure { attempt: None }).unwrap();
     assert_eq!(ask, serde_json::json!({"type": "measure"}));
     let request: ReadRequest =
         serde_json::from_value(serde_json::json!({"type": "a_newer_request"})).unwrap();
