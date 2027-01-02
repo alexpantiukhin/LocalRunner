@@ -208,6 +208,7 @@ impl Engine {
                     self.resend_later(name);
                 }
             }
+            BrokerToHub::SpeedScores(scores) => self.s.take_scores(name, scores).await,
             _ => {}
         }
     }

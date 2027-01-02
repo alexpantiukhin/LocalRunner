@@ -1,9 +1,12 @@
 use lr_abstractions::BENCH_VERSION;
-use lr_core::{speed_text, Requirements, SPEED_ONE};
+use lr_core::{speed_milli_of, speed_text, Requirements, SPEED_ONE};
 use lr_proto::{RunnerInfo, RunnerKind};
 use std::collections::BTreeMap;
 
 use crate::LOCAL_BROKER;
+
+/// The key of the unit among the measured speeds: no runner, as it names no broker.
+const UNIT: &str = "unit";
 
 const LOWEST: f64 = 0.01;
 const HIGHEST: f64 = 100.0;
@@ -15,8 +18,15 @@ pub struct Measurement {
     pub milli: u32,
     /// Version of the benchmark that measured it.
     pub bench: u16,
-    /// Whether a job ran while it was measured.
-    pub loaded: bool,
+}
+
+/// The score of one core of the machine of the hub, the unit of the measured speeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unit {
+    /// Score of one core.
+    pub score: u64,
+    /// Version of the benchmark that gave the score.
+    pub bench: u16,
 }
 
 impl Measurement {
@@ -33,9 +43,11 @@ pub struct Speeds {
     pub own: BTreeMap<String, u32>,
     /// Measured on command.
     pub measured: BTreeMap<String, Measurement>,
+    /// What the machine of the hub scored last.
+    pub unit: Option<Unit>,
 }
 
-fn bare(runner: &str) -> &str {
+pub(crate) fn bare(runner: &str) -> &str {
     runner.strip_prefix("local:").unwrap_or(runner)
 }
 
@@ -62,6 +74,21 @@ impl Speeds {
             .collect()
     }
 
+    /// Turns the `scores` of runners, by `broker:runner`, into measured speeds; nothing changes
+    /// while the own machine has no score of this version of the benchmark.
+    pub fn absorb(&mut self, scores: &BTreeMap<String, (u64, u16)>) {
+        let Some(unit) = self.unit.filter(|u| u.bench == BENCH_VERSION) else {
+            return;
+        };
+        for (key, &(score, bench)) in scores {
+            let measured = Measurement {
+                milli: speed_milli_of(score, unit.score).min(100_000),
+                bench,
+            };
+            self.measured.insert(key.clone(), measured);
+        }
+    }
+
     /// The text of `runner-speeds.toml`.
     pub fn render(&self) -> String {
         let quoted = |key: &str| toml::Value::String(key.to_string()).to_string();
@@ -72,12 +99,17 @@ impl Speeds {
                 text.push_str(&format!("{} = {}\n", quoted(key), speed_text(*milli)));
             }
         }
-        if !self.measured.is_empty() {
+        if !self.measured.is_empty() || self.unit.is_some() {
             text.push_str("[measured]\n");
-            for (key, m) in &self.measured {
-                let loaded = if m.loaded { ", loaded = true" } else { "" };
+            if let Some(unit) = self.unit {
                 text.push_str(&format!(
-                    "{} = {{ speed = {}, bench = {}{loaded} }}\n",
+                    "{UNIT} = {{ speed = 1.0, bench = {}, score = {} }}\n",
+                    unit.bench, unit.score,
+                ));
+            }
+            for (key, m) in &self.measured {
+                text.push_str(&format!(
+                    "{} = {{ speed = {}, bench = {} }}\n",
                     quoted(key),
                     f64::from(m.milli) / f64::from(SPEED_ONE),
                     m.bench,
@@ -119,10 +151,17 @@ pub fn parse_speeds(text: &str) -> Result<Speeds, String> {
                         .and_then(toml::Value::as_integer)
                         .and_then(|v| u16::try_from(v).ok())
                         .ok_or_else(|| format!("{key}: bench is the version of the benchmark"))?;
+                    let score = entry
+                        .get("score")
+                        .and_then(toml::Value::as_integer)
+                        .and_then(|v| u64::try_from(v).ok());
+                    if let Some(score) = score.filter(|_| key == UNIT) {
+                        speeds.unit = Some(Unit { score, bench });
+                        continue;
+                    }
                     let measured = Measurement {
                         milli: factor_of(key, entry.get("speed"))?,
                         bench,
-                        loaded: entry.get("loaded").and_then(toml::Value::as_bool) == Some(true),
                     };
                     speeds.measured.insert(key.clone(), measured);
                 }

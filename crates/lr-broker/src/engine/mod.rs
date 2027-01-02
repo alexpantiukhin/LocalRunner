@@ -50,8 +50,8 @@ use crate::own_address::{addresses_in, interface_addresses, RunnerGate};
 use crate::policy::{ActivePolicy, ListenValue, PolicyFile};
 use conn::{Command, ConnId, Outlet, COMMAND_QUEUE};
 use lr_abstractions::{
-    BrokerStore, Clock, JobKey, Level, Listener, LogSink, Meter, Peer, Record, SecretSource,
-    TransportError,
+    BrokerStore, Clock, CoreBench, JobKey, Level, Listener, LogSink, Meter, Peer, Record,
+    SecretSource, TransportError, BENCH_VERSION,
 };
 use lr_core::{Endpoint, JobId, QueueEntry, ServeLog, Site, Timestamp};
 use lr_proto::{OrderSpec, Topic};
@@ -179,7 +179,12 @@ impl Broker {
                 client_seen: HashMap::new(),
                 rate: rate::Rate::default(),
                 follows: Vec::new(),
-                measures: Vec::new(),
+                measurement: None,
+                attempts: 0,
+                unanswered: Default::default(),
+                scores: BTreeMap::new(),
+                bench: None,
+                commands: None,
                 retries: Vec::new(),
                 retry_at: Timestamp(0),
                 retry_round: false,
@@ -194,6 +199,13 @@ impl Broker {
             tx,
             rx,
         }
+    }
+
+    /// Measures the machine of the broker with `bench` when a speed measurement asks for it;
+    /// without it only the runners are measured.
+    pub fn with_core_bench(mut self, bench: Arc<dyn CoreBench>) -> Broker {
+        self.engine.bench = Some(bench);
+        self
     }
 
     /// Replaces how local IPC peers are admitted (the OS-specific account rules live with the
@@ -255,6 +267,7 @@ impl Broker {
             tx,
             mut rx,
         } = self;
+        engine.commands = Some(tx.clone());
         engine.recover().await;
         engine.report();
         engine.sample_outbox().await;
@@ -420,7 +433,12 @@ pub(crate) struct Engine {
     pub(crate) client_seen: HashMap<String, Timestamp>,
     pub(crate) rate: rate::Rate,
     pub(crate) follows: Vec<follow::Follow>,
-    pub(crate) measures: Vec<measure::Measure>,
+    pub(crate) measurement: Option<measure::Measurement>,
+    pub(crate) attempts: u64,
+    pub(crate) unanswered: BTreeSet<String>,
+    pub(crate) scores: BTreeMap<Option<String>, (u64, u16)>,
+    pub(crate) bench: Option<Arc<dyn CoreBench>>,
+    commands: Option<mpsc::Sender<Command>>,
     pub(crate) retries: Vec<retry::Retry>,
     pub(crate) retry_at: Timestamp,
     pub(crate) retry_round: bool,
@@ -472,8 +490,11 @@ impl Engine {
             Command::Closed { conn } => self.closed(conn).await,
             Command::Drained { conn } => self.pump(conn),
             Command::Admin(cmd) => self.admin(cmd).await,
+            Command::Scored { score, attempt } => {
+                self.measured(None, Some(attempt), score, BENCH_VERSION)
+            }
         }
-        self.answer_measures();
+        self.advance_measurement().await;
     }
 
     async fn closed(&mut self, conn: ConnId) {

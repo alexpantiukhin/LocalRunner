@@ -569,7 +569,8 @@ pub enum RunnerAction {
         /// Remove the value set by hand, so the measured one is used.
         #[arg(long)]
         clear: bool,
-        /// Measure every runner of every broker and this machine now.
+        /// Queue a measurement of every runner of every broker and of this machine, ahead of the
+        /// waiting orders, and return without waiting for it.
         #[arg(long)]
         measure: bool,
     },

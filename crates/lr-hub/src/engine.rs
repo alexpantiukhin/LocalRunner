@@ -57,6 +57,7 @@ pub(crate) struct Shared {
     pub(crate) meter: Arc<dyn Meter>,
     pub(crate) name: String,
     pub(crate) speeds_file: std::path::PathBuf,
+    scores: Mutex<std::collections::BTreeMap<String, (u64, u16)>>,
     pub(crate) reload_logging: Option<ReloadLogging>,
     pub(crate) reload_policy: Option<ReloadPolicy>,
     pub(crate) ranker: Arc<dyn BrokerRanker>,
@@ -95,6 +96,62 @@ impl Shared {
         };
         let speeds = self.speeds().await;
         crate::speeds::fill(runners, broker, &speeds);
+    }
+
+    /// Takes the scores a broker measured into the speeds file. Only the broker of this machine
+    /// gives the unit; runners measured before it is known wait in memory.
+    pub(crate) async fn take_scores(&self, broker: &str, scores: lr_proto::SpeedScores) {
+        let bytes = match self.files.read(&self.speeds_file).await {
+            Ok(bytes) => bytes.unwrap_or_default(),
+            Err(e) => return self.speeds_lost(&e.to_string()),
+        };
+        let mut speeds = match String::from_utf8(bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|text| crate::speeds::parse_speeds(&text))
+        {
+            Ok(speeds) => speeds,
+            Err(why) => return self.speeds_lost(&why),
+        };
+        let before = speeds.clone();
+        let known = {
+            let mut known = self.scores.lock().unwrap_or_else(|e| e.into_inner());
+            for s in scores.scores {
+                match s.runner {
+                    Some(runner) => {
+                        let key = format!("{broker}:{}", crate::speeds::bare(&runner));
+                        known.insert(key, (s.score, s.bench));
+                    }
+                    None if broker == crate::LOCAL_BROKER => {
+                        speeds.unit = Some(crate::speeds::Unit {
+                            score: s.score,
+                            bench: s.bench,
+                        });
+                    }
+                    None => {}
+                }
+            }
+            known.clone()
+        };
+        speeds.absorb(&known);
+        if speeds == before {
+            return;
+        }
+        let written = self
+            .files
+            .write(&self.speeds_file, speeds.render().as_bytes())
+            .await;
+        if let Err(e) = written {
+            self.speeds_lost(&e.to_string());
+        }
+    }
+
+    fn speeds_lost(&self, why: &str) {
+        let path = self.speeds_file.display().to_string();
+        self.diag(
+            Level::Warn,
+            "measured speeds are not stored",
+            &[("path", &path), ("error", why)],
+        );
     }
 
     /// Gives the formulas of requirements asked about `broker` what the hub knows.
@@ -291,6 +348,7 @@ impl Hub {
         let ranker = self.ranker;
         let shared = Arc::new(Shared {
             speeds_file: d.speeds_file,
+            scores: Default::default(),
             reload_logging,
             reload_policy,
             ranker,
@@ -953,6 +1011,7 @@ mod tests {
                 meter: Arc::new(MemoryMeter::new()),
                 name: "laptop".into(),
                 speeds_file: Default::default(),
+                scores: Default::default(),
                 reload_logging: None,
                 reload_policy: None,
                 ranker: Arc::new(PolicyRanker),

@@ -396,6 +396,7 @@ pub fn runner_to_broker() -> Vec<RunnerToBroker> {
         RunnerToBroker::Measured {
             score: 1200,
             bench: 1,
+            attempt: Some(3),
         },
         RunnerToBroker::Bye(Bye {
             reason: Some("down".into()),
@@ -422,7 +423,7 @@ pub fn broker_to_runner() -> Vec<BrokerToRunner> {
         BrokerToRunner::Ack(ack(3)),
         BrokerToRunner::Heartbeat,
         BrokerToRunner::Bye(Bye { reason: None }),
-        BrokerToRunner::Measure,
+        BrokerToRunner::Measure { attempt: Some(3) },
         BrokerToRunner::Assign(Assign {
             job: job(1),
             seq: 1,
@@ -626,6 +627,13 @@ pub fn broker_to_hub() -> Vec<BrokerToHub> {
                 name: "ci-2".into(),
                 kind: UnmanagedKind::Actions,
                 dir: "/opt/runner-2".into(),
+            }],
+        }),
+        BrokerToHub::SpeedScores(SpeedScores {
+            scores: vec![SpeedScore {
+                runner: Some("r-1".into()),
+                score: 1500,
+                bench: 1,
             }],
         }),
         BrokerToHub::Error(protocol_error()),

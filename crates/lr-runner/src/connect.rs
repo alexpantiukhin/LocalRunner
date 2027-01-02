@@ -307,10 +307,11 @@ impl Session<'_> {
             }
         }
         let measured = self.shared.state().measured.take();
-        if let Some(score) = measured {
+        if let Some((score, attempt)) = measured {
             let answer = RunnerToBroker::Measured {
                 score,
                 bench: BENCH_VERSION,
+                attempt,
             };
             if !self.send_msg_reading(&answer, inbox).await {
                 return false;
@@ -411,7 +412,7 @@ impl Session<'_> {
             BrokerToRunner::Assign(a) => on_assign(self, a).await,
             BrokerToRunner::Cancel(c) => on_cancel(self, c).await,
             BrokerToRunner::StopService(s) => self.shared.stop_service_detached(s.name),
-            BrokerToRunner::Measure => self.shared.measure_detached(),
+            BrokerToRunner::Measure { attempt } => self.shared.measure_detached(attempt),
             BrokerToRunner::SettingsUpdate(u) => {
                 self.shared.set_broker_lost_kill(u.broker_lost_kill_s);
             }

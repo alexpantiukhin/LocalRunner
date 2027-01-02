@@ -4,7 +4,10 @@ use common::broker::{FakeBroker, Script};
 use common::*;
 use lr_abstractions::{Files, BENCH_VERSION};
 use lr_core::{Requirements, Zone};
-use lr_proto::{CliReply, CliRequest, DryRunVerdict, SubmitRequest};
+use lr_proto::{
+    BrokerToHub, CliReply, CliRequest, DryRunVerdict, ProtocolError, ProtocolErrorCode, SpeedScore,
+    SpeedScores, SubmitRequest,
+};
 
 const FORMULAS: &str =
     "project = \"acme/app\"\n[profile.unit]\ntimeout_s = \"200 + 400 / speed\"\ncpu = \"2 / speed\"\n";
@@ -137,4 +140,58 @@ async fn an_older_broker_gets_base_values_and_a_warning() {
     assert_eq!(warnings, [warning]);
     let needs = sent(&rig, &local, submit("unit", None)).await;
     assert_eq!((needs.timeout_s, needs.cpu), (600, 2));
+}
+
+async fn measured(broker: &FakeBroker, scores: &[(Option<&str>, u64)]) {
+    let scores = scores
+        .iter()
+        .map(|(runner, score)| SpeedScore {
+            runner: runner.map(str::to_string),
+            score: *score,
+            bench: BENCH_VERSION,
+        })
+        .collect();
+    broker
+        .send(BrokerToHub::SpeedScores(SpeedScores { scores }))
+        .await;
+}
+
+async fn taken(rig: &Rig, broker: &FakeBroker, nth: usize) -> String {
+    broker
+        .send(BrokerToHub::Error(ProtocolError {
+            code: ProtocolErrorCode::Malformed,
+            message: "after the scores".into(),
+            supported: None,
+        }))
+        .await;
+    until_log(&rig.log, "the scores are taken", || {
+        rig.log_text().matches("after the scores").count() == nth
+    })
+    .await;
+    let bytes = rig.files.read(&speeds_file()).await.unwrap();
+    String::from_utf8(bytes.unwrap_or_default()).unwrap()
+}
+
+#[tokio::test]
+async fn pushed_scores_are_stored_against_the_own_machine() {
+    let mut rig = Rig::new();
+    let local = rig.local_broker(Script::local_runner());
+    rig.start();
+    until(&local, "connected", || local.hellos() == 1).await;
+    let stored = format!(
+        "[own]\n\"far:r9\" = 2.0\n[measured]\n\"far:r7\" = {{ speed = 0.7, bench = {BENCH_VERSION} }}\n"
+    );
+    speeds_are(&rig, &stored).await;
+    measured(&local, &[(Some("local:vm"), 500)]).await;
+    let text = taken(&rig, &local, 1).await;
+    assert!(!text.contains("local:vm"), "no unit yet: {text}");
+    measured(&local, &[(None, 1000)]).await;
+    let speeds = lr_hub::parse_speeds(&taken(&rig, &local, 2).await).unwrap();
+    assert_eq!(speeds.measured["local:vm"].milli, 500);
+    assert_eq!(speeds.measured["far:r7"].milli, 700);
+    assert_eq!(speeds.own["far:r9"], 2000);
+    measured(&local, &[(None, 2000)]).await;
+    let speeds = lr_hub::parse_speeds(&taken(&rig, &local, 3).await).unwrap();
+    assert_eq!(speeds.measured["local:vm"].milli, 300);
+    assert_eq!(speeds.unit.map(|u| u.score), Some(2000));
 }

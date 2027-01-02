@@ -75,6 +75,11 @@ pub fn read_requests() -> Vec<ReadRequest> {
             since: Some(lr_core::Timestamp(3)),
         }),
         ReadRequest::Runners,
+        ReadRequest::Measurement {
+            queue: true,
+            unit: true,
+            cancel: false,
+        },
         ReadRequest::Subscribe {
             topics: vec![Topic::Queue, Topic::Runners],
         },
@@ -229,6 +234,16 @@ pub fn read_replies() -> Vec<ReadReply> {
             runners: vec![runner_info()],
             pools: vec![],
         },
+        ReadReply::Measurement(MeasurementState {
+            pending: true,
+            waiting: vec!["r-1".into()],
+            unit_waiting: true,
+            cancelled: false,
+            skipped: vec![SkippedRunner {
+                name: "r-2".into(),
+                older: true,
+            }],
+        }),
         ReadReply::Subscribed { sub: 4 },
         ReadReply::Unsubscribed { sub: 4 },
         ReadReply::NotFound {

@@ -2,8 +2,8 @@ use super::faulty::FaultyStore;
 use super::listeners::{Stall, StallListener};
 pub use super::msgs::*;
 use lr_abstractions::fakes::{
-    FakeListener, FakeNetwork, ManualClock, MemoryBrokerStore, MemoryLogSink, MemoryMeter,
-    MemorySecrets,
+    FakeListener, FakeNetwork, FixedBench, ManualClock, MemoryBrokerStore, MemoryLogSink,
+    MemoryMeter, MemorySecrets,
 };
 use lr_abstractions::{
     BrokerStore, Clock, Dialer, Frame, Join, JoinCodeRow, Listener, MachineKind, MachineRow, Peer,
@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, watch};
 
 pub const START: u64 = 1_700_000_000_000;
 pub const ADDR: &str = "broker";
+pub const OWN_SCORE: u64 = 2000;
 pub const POOL: &str = "[pool]\nmem_mb = 16384\ncpu = 8\n";
 pub const USERS: &str = "[[local_user]]\nname = \"alex\"\n[[local_user]]\nname = \"bob\"\n\
 [[local_user]]\nname = \"root\"\n";
@@ -72,6 +73,7 @@ pub struct Harness {
     pub faults: Arc<FaultyStore>,
     pub log: Arc<MemoryLogSink>,
     pub meter: Arc<MemoryMeter>,
+    pub bench: FixedBench,
     pub net: FakeNetwork,
     pub events: broadcast::Receiver<BusEvent>,
     pub handle: BrokerHandle,
@@ -199,6 +201,7 @@ impl Harness {
         let (active, _) =
             ActivePolicy::start(&policy(extra), HOST_RES, extra.contains("\"container\""))
                 .expect("policy loads");
+        let bench = FixedBench::new(OWN_SCORE);
         let broker = Broker::new(BrokerDeps {
             clock: Arc::new(clock.clone()),
             store: faults.clone(),
@@ -211,7 +214,8 @@ impl Harness {
         .with_local_admission(Arc::new(ExactLocalUsers::with_owners(
             owners.iter().map(|s| s.to_string()),
         )))
-        .with_log_sink(log.clone());
+        .with_log_sink(log.clone())
+        .with_core_bench(Arc::new(bench.clone()));
         let broker = match &policy_at {
             Some((path, service)) => broker
                 .with_policy_path(path.clone())
@@ -231,6 +235,7 @@ impl Harness {
             faults,
             log,
             meter,
+            bench,
             net,
             events,
             handle,

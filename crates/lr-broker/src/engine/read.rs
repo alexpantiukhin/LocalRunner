@@ -236,7 +236,11 @@ impl Engine {
                 self.load(&viewer, &super::fits::client_view(client), f)
                     .await
             }
-            ReadRequest::MeasureSpeeds => return self.measure(conn, call.req),
+            ReadRequest::Measurement {
+                queue,
+                unit,
+                cancel,
+            } => ReadReply::Measurement(self.measurement(client, queue, unit, cancel).await),
             ReadRequest::Unknown => ReadReply::Unknown,
         };
         self.answer(
@@ -314,6 +318,10 @@ impl Engine {
                 needs: a.sees_fields().then(|| needs_of(job)),
             });
         }
+        let filtered = f.project.is_some() || f.label.is_some() || f.source.is_some();
+        if !filtered {
+            running.extend(self.running_measurement());
+        }
         running.truncate(limit);
         let entries: Vec<_> = self.queue.iter().map(|j| j.entry.clone()).collect();
         let order = self
@@ -321,6 +329,19 @@ impl Engine {
             .policy()
             .order(&entries, &self.served, self.now());
         let mut queue = Vec::new();
+        if let Some(summary) = self.waiting_measurement().filter(|_| !filtered) {
+            queue.push(QueueItem {
+                summary,
+                position: 1,
+                wait_reason: Some("the running jobs and held slots must end first".into()),
+                wait_code: None,
+                priority: None,
+                requested: None,
+                detail: None,
+                needs: None,
+            });
+        }
+        let ahead = queue.len() as u32;
         let mut blocking_slots = std::collections::BTreeSet::new();
         for (pos, i) in order.into_iter().enumerate() {
             let job = &self.queue[i];
@@ -334,7 +355,7 @@ impl Engine {
             }
             queue.push(QueueItem {
                 summary,
-                position: pos as u32 + 1,
+                position: ahead + pos as u32 + 1,
                 wait_reason: a
                     .sees_fields()
                     .then(|| self.waits.get(&job.key).cloned())
@@ -362,7 +383,6 @@ impl Engine {
         let recent = self.recent(viewer, &f, limit as u64).await;
         let used = self.running_jobs();
         let pool = self.policy.policy().pool();
-        let filtered = f.project.is_some() || f.label.is_some() || f.source.is_some();
         let now = self.now();
         let (slots, waiting_slots) = match filtered {
             true => (

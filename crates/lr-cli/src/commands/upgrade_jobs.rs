@@ -160,9 +160,14 @@ impl Activity {
 
     /// Adds the jobs of one broker's whole `status` (every page of its queue).
     pub fn add(&mut self, v: &StatusView) {
-        self.queued
-            .extend(v.queue.iter().map(|q| q.summary.job.0.clone()));
-        for r in &v.running {
+        let job = |id: &str| id != lr_proto::MEASUREMENT_JOB;
+        self.queued.extend(
+            v.queue
+                .iter()
+                .filter(|q| job(&q.summary.job.0))
+                .map(|q| q.summary.job.0.clone()),
+        );
+        for r in v.running.iter().filter(|r| job(&r.summary.job.0)) {
             let s = &r.summary;
             let running = s.started_at.map_or(String::new(), |t| {
                 format!(", running {}", format_ms(now().0.saturating_sub(t.0)))

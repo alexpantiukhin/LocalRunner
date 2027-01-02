@@ -35,7 +35,7 @@ use lr_dashboard::{Dashboard, DashboardOptions, LOG_TAIL_BYTES};
 use lr_obs::Redactor;
 use lr_proto::{
     BrokerStatus, CancelTarget, CliReply, CliRequest, DashboardEvent, DashboardSnapshot,
-    QueueEvent, ReadReply, ReadRequest, RunnerFit, SilentBroker, StatusFilter,
+    QueueEvent, ReadReply, ReadRequest, RunnerFit, SilentBroker, StatusFilter, MEASUREMENT_JOB,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -567,6 +567,14 @@ impl DataSource for HubSource {
         let actor =
             crate::facts::collect_session(&request.actor, None, &cwd).map_err(unavailable)?;
         let client = self.hub.open().await.map_err(unavailable)?;
+        if job.0 == MEASUREMENT_JOB {
+            let done = runner_speed_cmd::cancel_on(&client).await;
+            client.close().await;
+            return match done.map_err(DataError::Refused)? {
+                true => Ok(()),
+                false => Err(DataError::Refused(runner_speed_cmd::NO_MEASUREMENT.into())),
+            };
+        }
         let req = CliRequest::Cancel(lr_proto::CancelRequest {
             actor,
             target: CancelTarget::Job(job.clone()),

@@ -860,7 +860,7 @@ async fn the_runner_measures_only_when_asked() {
     let b = Broker::accept(&rig).await;
     assert_eq!(b.hello.capabilities.clone().unwrap().bench, Some(1));
     assert_eq!(rig.bench.calls(), 0);
-    b.send(BrokerToRunner::Measure).await;
+    b.send(BrokerToRunner::Measure { attempt: None }).await;
     let answer = b
         .until(|m| matches!(m, RunnerToBroker::Measured { .. }))
         .await;
@@ -868,8 +868,41 @@ async fn the_runner_measures_only_when_asked() {
         answer,
         RunnerToBroker::Measured {
             score: 3000,
-            bench: 1
+            bench: 1,
+            attempt: None
         }
     );
     assert_eq!(rig.bench.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_new_request_during_a_measurement_is_measured_and_answered_by_itself() {
+    let rig = Rig::new();
+    let first = rig.bench.hold();
+    let second = rig.bench.hold();
+    let (_c, _h) = rig.start();
+    let b = Broker::accept(&rig).await;
+    b.send(BrokerToRunner::Measure { attempt: Some(1) }).await;
+    b.send(BrokerToRunner::Measure { attempt: Some(2) }).await;
+    first.send(111).unwrap();
+    second.send(1500).unwrap();
+    let answer = b
+        .until(|m| {
+            matches!(
+                m,
+                RunnerToBroker::Measured {
+                    attempt: Some(2),
+                    ..
+                }
+            )
+        })
+        .await;
+    assert_eq!(
+        answer,
+        RunnerToBroker::Measured {
+            score: 1500,
+            bench: 1,
+            attempt: Some(2)
+        }
+    );
 }

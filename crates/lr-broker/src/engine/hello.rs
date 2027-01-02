@@ -225,5 +225,6 @@ impl Engine {
         }
         self.welcome(conn, &peer.endpoint, &hello);
         self.note_connected(conn);
+        self.tell_scores(conn);
     }
 }

@@ -67,6 +67,10 @@ pub(crate) enum Command {
     },
     Tick,
     Admin(super::admin::AdminCommand),
+    Scored {
+        score: u64,
+        attempt: u64,
+    },
 }
 
 fn heartbeat() -> Frame {

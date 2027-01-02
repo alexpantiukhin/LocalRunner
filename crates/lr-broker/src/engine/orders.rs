@@ -290,7 +290,7 @@ impl Engine {
             HubToBroker::Read(call)
                 if matches!(
                     call.request,
-                    ReadRequest::Status(_) | ReadRequest::Runners | ReadRequest::MeasureSpeeds
+                    ReadRequest::Status(_) | ReadRequest::Runners
                 ) =>
             {
                 match self.rate_limited(&client.key) {

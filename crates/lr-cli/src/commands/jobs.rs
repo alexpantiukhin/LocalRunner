@@ -13,6 +13,7 @@ use lr_core::{Identity, JobId, JobState};
 use lr_obs::Redactor;
 use lr_proto::{
     CancelRequest, CancelTarget, CliReply, CliRequest, IpcChannel, ReasonCode, SubmitRequest,
+    MEASUREMENT_JOB,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
@@ -1233,6 +1234,7 @@ pub async fn cancel_cli(
     let label = match label {
         Some(label) => label,
         None if force && !mine && job.is_some() => FORCE_ACTOR.to_string(),
+        None if !mine && job.as_deref() == Some(MEASUREMENT_JOB) => FORCE_ACTOR.to_string(),
         None => return Err(missing_label_error(layout, job.as_deref()).await),
     };
     let label = label.as_str();
@@ -1332,6 +1334,13 @@ pub async fn cancel(
     };
     let actor = identity(Some(label), None)?;
     let client = hub(layout).await?;
+    if target == CancelTarget::Job(JobId(MEASUREMENT_JOB.into())) {
+        if !super::runner_speed_cmd::cancel_on(&client).await? {
+            return Err(super::runner_speed_cmd::NO_MEASUREMENT.into());
+        }
+        println!("{MEASUREMENT_JOB}");
+        return Ok(0);
+    }
     let req = CliRequest::Cancel(CancelRequest {
         actor,
         target,
