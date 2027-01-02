@@ -333,6 +333,10 @@ async fn it_waits_for_the_running_job_and_goes_ahead_of_the_waiting_orders() {
     let view = status(&mut hub).await;
     assert_eq!(view.queue[0].summary.job.0, MEASUREMENT_JOB);
     assert_eq!(view.queue[0].summary.state, JobState::Queued);
+    assert_eq!(
+        view.queue[0].wait_reason.as_deref(),
+        Some("the running jobs and held slots must end first")
+    );
     assert_eq!((view.queue[1].position, view.queue.len()), (2, 2));
     finish(&mut first, "j1").await;
     asked(&mut first).await;

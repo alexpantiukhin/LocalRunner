@@ -268,3 +268,27 @@ fn a_status_of_one_broker_keeps_the_numbers_of_the_whole_hub() {
     number_hub_queue(&mut views, &order);
     assert_eq!(positions(&views), vec![("b1".into(), 2)]);
 }
+
+#[test]
+fn a_speed_measurement_is_number_one_and_the_waiting_orders_come_after_it() {
+    use lr_cli::commands::view::number_hub_queue;
+    use lr_cli::dashboard_model::queue_key;
+    let mut views = vec![(
+        "a".to_string(),
+        status_view(&[("speed-measurement", None, 40), ("a1", Some(5), 20)]),
+    )];
+    let mut order: Vec<QueueKey> = views
+        .iter()
+        .flat_map(|(b, v)| {
+            v.queue
+                .iter()
+                .map(|q| queue_key(q.priority, q.summary.queued_at, b, &q.summary.job))
+        })
+        .collect();
+    order.sort();
+    number_hub_queue(&mut views, &order);
+    assert_eq!(
+        positions(&views),
+        vec![("speed-measurement".into(), 1), ("a1".into(), 2)]
+    );
+}
